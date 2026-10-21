@@ -457,19 +457,25 @@ public sealed partial class SettingsEditor
     }
 
     /// <summary>
-    ///     <c>defaultProfile</c> must name, ignoring case, a built-in profile or one defined in the target file or a layer
-    ///     below it, so a user setting never depends on one project's profiles.
+    ///     <c>defaultProfile</c> must name, ignoring case, a <c>main</c> profile defined in the target file or a layer below
+    ///     it, so a user setting never depends on one project's profiles.
     /// </summary>
     private void CheckKnownProfile(SettingsLayer target, SettingsKey key, Settings written)
     {
         var name = written.DefaultProfile!;
-        var known = Merge(ReadLayers().Where(layer => layer.Kind <= target)).Profiles?.Keys.ToArray() ?? [];
+        var profiles = Merge(ReadLayers().Where(layer => layer.Kind <= target)).Profiles ?? [];
+        var profile = profiles.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
 
-        if (!known.Any(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)))
+        if (profile is null)
         {
             throw new SettingsEditException(
                 $"cannot set {key.Name}: unknown profile '{DisplayText.Safe(name)}'; known profiles: " +
-                string.Join(", ", known.Select(DisplayText.Safe)));
+                string.Join(", ", profiles.Select(p => DisplayText.Safe(p.Name))));
+        }
+
+        if (profile.IsSub)
+        {
+            throw new SettingsEditException($"cannot set {key.Name}: {ProfileResolver.SubProfileRefusal(profile.Name)}");
         }
     }
 
@@ -534,7 +540,7 @@ public sealed partial class SettingsEditor
     /// </summary>
     private static Settings Merge(IEnumerable<Layer> layers)
     {
-        var merged = BuiltInProfiles.GetDefaultSettings();
+        var merged = DefaultSettings.Get();
         var hintShown = false;
         foreach (var layer in layers)
         {
@@ -686,6 +692,7 @@ public sealed partial class SettingsEditor
             new SettingsKey("context.maxHandoffs", Live: false, Json(ContextSettings.DefaultMaxHandoffs)),
             new SettingsKey("handoff.testCommands", Live: true, Json(HandoffSettings.DefaultTestCommands)),
             new SettingsKey("editor.variable", Live: true, Json(EditorSettings.DefaultVariable)),
+            new SettingsKey("agents.routing.policy", Live: false, Json(RoutingSettings.DefaultPolicy)),
             new SettingsKey("tmux.enabled", Live: false, Json(false)),
             new SettingsKey("tmux.statusPane", Live: false, Json(false)),
             new SettingsKey("chat.maxMessageChars", Live: false, Json(ChatSettings.DefaultMaxMessageChars)),

@@ -3,9 +3,9 @@ using CodeNinja.Decisions;
 namespace CodeNinja.Agents;
 
 /// <summary>
-///     <see cref="IChildRouter" /> backed by the <c>subagent.route</c> decision. With no candidate profiles, or a single
-///     candidate with no default effort (nothing to choose), it returns an empty opinion without asking the engine or
-///     logging; otherwise it makes exactly one fail-open decision.
+///     <see cref="IChildRouter" /> backed by the <c>subagent.route</c> decision. With fewer than two candidate profiles
+///     there is nothing to choose: it returns an empty opinion without asking the engine or logging; otherwise it makes
+///     exactly one fail-open decision under <c>agents.routing.policy</c>.
 /// </summary>
 public sealed class DecisionChildRouter : IChildRouter
 {
@@ -16,8 +16,8 @@ public sealed class DecisionChildRouter : IChildRouter
 
     /// <param name="isUsable">
     ///     Whether a resolved profile can be used right now; a profile it rejects is no candidate.
-    ///     The REPL passes its ChatGPT sign-in check. Null accepts every resolved profile. It is never called while
-    ///     <c>subagent.route</c> is disabled.
+    ///     The REPL passes its ChatGPT sign-in check and, for a harness profile, whether its CLI is on PATH. Null accepts
+    ///     every resolved profile. It is never called while <c>subagent.route</c> is disabled.
     /// </param>
     public DecisionChildRouter(IDecisionRunner decisions, Settings settings, Func<Profile, bool>? isUsable = null)
     {
@@ -30,17 +30,19 @@ public sealed class DecisionChildRouter : IChildRouter
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        // The usability check reads credential files, so it runs only when the engine can be asked. While the point is
-        // disabled the candidates are computed without it, which keeps the disabled fallback and its log line as they are.
-        var candidates = SubagentRoutePoint.Candidates(_settings, _decisions.EnabledFor(_point) ? _isUsable : null);
-        if (candidates.Count == 0 || (candidates.Count == 1 && string.IsNullOrWhiteSpace(candidates[0].DefaultEffort)))
+        // The usability check reads credential files and PATH, so it runs only when the engine can be asked. While the
+        // point is disabled the candidates are computed without it, which keeps the disabled fallback and its log line as
+        // they are.
+        var candidates = SubagentRoutePoint.Candidates(_settings, request, _decisions.EnabledFor(_point) ? _isUsable : null);
+        if (candidates.Count < 2)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             return new ChildRouteOpinion();
         }
 
-        var decision = await _decisions.RunAsync(_point, new SubagentRouteInput(request, candidates), cancellationToken);
+        var input = new SubagentRouteInput(request, RoutingSettings.PolicyOf(_settings), candidates);
+        var decision = await _decisions.RunAsync(_point, input, cancellationToken);
 
         return decision.Value ?? new ChildRouteOpinion();
     }

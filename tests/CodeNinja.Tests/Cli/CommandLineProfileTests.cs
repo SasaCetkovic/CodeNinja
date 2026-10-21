@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Xunit;
 
 namespace CodeNinja.Tests.Cli;
@@ -16,6 +17,7 @@ public sealed class CommandLineProfileTests : IDisposable
     private string Project => Path.Combine(_root, "project");
     private string UserRoot => Path.Combine(_root, "user");
     private string ProjectSettings => Path.Combine(Project, ".codeninja", "settings.json");
+    private string UserSettings => Path.Combine(UserRoot, "config", "codeninja", "settings.json");
 
     public CommandLineProfileTests()
     {
@@ -48,32 +50,75 @@ public sealed class CommandLineProfileTests : IDisposable
         int start = Array.IndexOf(lines, header);
         Assert.True(start >= 0, $"No listing block with header '{header}'");
         int end = start + 1;
-        while (end < lines.Length && !lines[end].StartsWith("  - ", StringComparison.Ordinal))
+        while (end < lines.Length && lines[end].Length > 0 && !lines[end].StartsWith("  - ", StringComparison.Ordinal))
         {
             end++;
         }
         return lines[start..end];
     }
 
-    // The listing merges the built-in profiles with the user tier (read from the run's XDG_CONFIG_HOME, DW-154) and the
-    // project tier (the temp project, never this checkout's, DW-161).
+    // A profile element on a custom endpoint, as the settings files of these tests write it.
+    private static string Custom(string name, string model, string extra = "") =>
+        $$"""{ "name": "{{name}}", "type": "main", "provider": "acme", "endpoint": "https://acme.example/v1", "model": "{{model}}"{{extra}} }""";
+
+    // The listing merges the shipped profiles, which the first run seeds into the user tier (read from the run's
+    // XDG_CONFIG_HOME, DW-154), with a profile the user added there and the project tier (the temp project, never this
+    // checkout's, DW-161), in layer order.
     [Theory]
     [InlineData("profiles")]
     [InlineData("profiles", "list")]
     [InlineData("--list-profiles")]
-    public async Task Listing_ShowsBuiltInUserAndProjectProfiles_AndExits0(params string[] args)
+    public async Task Listing_ShowsShippedUserAndProjectProfiles_AndExits0(params string[] args)
     {
-        string userSettings = Path.Combine(UserRoot, "config", "codeninja", "settings.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(userSettings)!);
-        File.WriteAllText(userSettings, """{ "profiles": { "user-tier-only": { "modelId": "user-tier-model" } } }""");
+        Assert.Equal(0, (await RunInProjectAsync("{}", ["profiles"])).ExitCode);
+        var user = JsonNode.Parse(File.ReadAllText(UserSettings))!;
+        user["profiles"]!.AsArray().Add(JsonNode.Parse(Custom("user-tier-only", "user-tier-model")));
+        File.WriteAllText(UserSettings, user.ToJsonString());
 
-        var result = await RunInProjectAsync("""{ "profiles": { "project-only": { "modelId": "project-model" } } }""", args);
+        var result = await RunInProjectAsync($$"""{ "profiles": [ {{Custom("project-only", "project-model")}} ] }""", args);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Contains("GLM-5.3", result.Stdout);
-        Assert.Contains("DeepSeek-V4.1-Flash", result.Stdout);
-        Assert.Contains("      Model ID: user-tier-model", ProfileBlock(result.Stdout, "  - user-tier-only:"));
-        Assert.Contains("      Model ID: project-model", ProfileBlock(result.Stdout, "  - project-only:"));
+        string[] headers = Lines(result.Stdout).Where(line => line.StartsWith("  - ", StringComparison.Ordinal)).ToArray();
+        Assert.Equal("  - GLM-5.3:", headers[0]);
+        Assert.Equal(["  - Claude Haiku 5.5:", "  - user-tier-only:", "  - project-only:"], headers[^3..]);
+        Assert.Equal(15, headers.Length);
+        Assert.Contains("      Model: user-tier-model", ProfileBlock(result.Stdout, "  - user-tier-only:"));
+        Assert.Contains("      Model: project-model", ProfileBlock(result.Stdout, "  - project-only:"));
+    }
+
+    // Each listing block names the profile's type, provider, model, effort, cost and description, then its provider's
+    // filled-in endpoint and key reference (unexpanded) and the request settings, each only when set.
+    [Fact]
+    public async Task Listing_ShowsTheDecisionFields_AndTheProvidersDefaults()
+    {
+        var result = await RunInProjectAsync("""
+            { "profiles": [
+              { "name": "fast", "type": "sub", "provider": "deepseek", "model": "deepseek-flash", "effort": "high", "cost": "economy",
+                "description": "Quick,\n  mechanical edits." },
+              { "name": "cx", "type": "sub", "provider": "codex" }
+            ] }
+            """, ["profiles"]);
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Equal(
+        [
+            "  - fast:",
+            "      Type: sub",
+            "      Provider: deepseek",
+            "      Model: deepseek-flash",
+            "      Effort: high",
+            "      Cost: economy",
+            "      Description: Quick, mechanical edits.",
+            "      Endpoint: https://api.deepseek.com/v1",
+            "      API Key: ${DEEPSEEK_API_KEY}",
+            "      Protocol: chat-completions"
+        ], ProfileBlock(result.Stdout, "  - fast:"));
+        Assert.Equal(["  - cx:", "      Type: sub", "      Provider: codex"], ProfileBlock(result.Stdout, "  - cx:"));
+        string[] chatGpt = ProfileBlock(result.Stdout, "  - chatgpt/gpt-6.1-sol:");
+        Assert.Contains("      Cost: subscription", chatGpt);
+        Assert.Contains("      Endpoint: https://chatgpt.com/backend-api/codex", chatGpt);
+        Assert.Contains("      Needs: codeninja login chatgpt", chatGpt);
+        Assert.DoesNotContain(chatGpt, line => line.Contains("API Key", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -81,17 +126,17 @@ public sealed class CommandLineProfileTests : IDisposable
     {
         var result = await RunInProjectAsync("""
             {
-                "profiles": {
-                    "literal-top": {
-                        "modelId": "literal-top-model",
+                "profiles": [
+                    {
+                        "name": "literal-top", "type": "main", "provider": "acme", "endpoint": "https://acme.example/v1",
+                        "model": "literal-top-model",
                         "apiKey": "sk-live-top-123"
                     },
-                    "literal-provider": {
-                        "modelId": "literal-provider-model",
-                        "provider": {
-                            "endpoint": "https://example.test/v1/",
-                            "apiKey": "sk-live-provider-456"
-                        },
+                    {
+                        "name": "literal-provider", "type": "main", "provider": "acme",
+                        "model": "literal-provider-model",
+                        "endpoint": "https://example.test/v1/",
+                        "apiKey": "sk-live-provider-456",
                         "extras": {
                             "api_key": "abc-extra-secret",
                             "header:Authorization": "Bearer xyz-header-secret",
@@ -100,16 +145,18 @@ public sealed class CommandLineProfileTests : IDisposable
                             "provider": { "order": ["alpha-route"], "secret": "nested-secret-value" }
                         }
                     },
-                    "mixed-value": {
-                        "modelId": "mixed-model",
+                    {
+                        "name": "mixed-value", "type": "main", "provider": "acme", "endpoint": "https://acme.example/v1",
+                        "model": "mixed-model",
                         "apiKey": "Bearer ${SOME_TOKEN}"
                     },
-                    "env-ref": {
-                        "modelId": "env-ref-model",
+                    {
+                        "name": "env-ref", "type": "main", "provider": "acme", "endpoint": "https://acme.example/v1",
+                        "model": "env-ref-model",
                         "apiKey": "${MY_REF_API_KEY}",
                         "extras": { "header:X-Key": "${HEADER_REF}" }
                     }
-                }
+                ]
             }
             """, ["profiles"]);
 
@@ -122,7 +169,9 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.DoesNotContain("t-token-secret", output);
         Assert.DoesNotContain("nested-secret-value", output);
         Assert.DoesNotContain("${SOME_TOKEN}", output);
-        Assert.Contains("Provider ApiKey: [redacted]", output);
+        Assert.Contains("      API Key: [redacted]", ProfileBlock(output, "  - literal-top:"));
+        Assert.Contains("      API Key: [redacted]", ProfileBlock(output, "  - literal-provider:"));
+        Assert.Contains("      API Key: [redacted]", ProfileBlock(output, "  - mixed-value:"));
         Assert.Contains("api_key=[redacted]", output);
         Assert.Contains("header:Authorization=[redacted]", output);
         Assert.Contains("x-auth-token=[redacted]", output);
@@ -131,7 +180,7 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.Contains("https://example.test/v1/", output);
         Assert.Contains("top_k=40", output);
         Assert.Contains("alpha-route", output);
-        Assert.Contains("Provider ApiKey: ${MY_REF_API_KEY}", output);
+        Assert.Contains("      API Key: ${MY_REF_API_KEY}", ProfileBlock(output, "  - env-ref:"));
         Assert.Contains("header:X-Key=${HEADER_REF}", output);
     }
 
@@ -140,60 +189,55 @@ public sealed class CommandLineProfileTests : IDisposable
     {
         string unsetVar = "UNSET_VAR_CLI_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(unsetVar, null);
+        string apiKey = $$""", "apiKey": "${{{unsetVar}}}" """;
 
-        var result = await RunInProjectAsync($$"""
-            {
-                "profiles": {
-                    "broken-env-profile": {
-                        "modelId": "test",
-                        "apiKey": "${{{unsetVar}}}"
-                    }
-                }
-            }
-            """, ["--profile", "broken-env-profile"]);
+        var result = await RunInProjectAsync($$"""{ "profiles": [ {{Custom("broken-env-profile", "test", apiKey)}} ] }""",
+            ["--profile", "broken-env-profile"]);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains(unsetVar, result.Stderr);
     }
 
-    // An unknown key, a wrong provider.auth, an unknown protocol (for a run and for the listing alike) and two profile
-    // names that differ only in case (DW-192) are settings errors at load, before any request: exit 2, naming the file
-    // and the key or name.
+    // An unknown key, a key of the old object form, a ChatGPT profile with a key or another protocol, an unknown protocol
+    // (for a run and for the listing alike), the old object form itself and two profile names that differ only in case
+    // (DW-192) are settings errors at load, before any request: exit 2, naming the file and the key.
     [Theory]
     [InlineData("""{ "invalidConfigKey": "oops" }""", "invalidConfigKey")]
-    [InlineData("""{ "defaultProfile": "sub", "profiles": { "sub": { "protocol": "responses", "provider": { "auth": "google" } } } }""",
-        "profiles.sub.provider.auth", "--prompt", "hi")]
-    [InlineData("""{ "defaultProfile": "sub", "profiles": { "sub": { "protocol": "chat-completions", "provider": { "auth": "chatgpt" } } } }""",
-        "profiles.sub.provider.auth", "--prompt", "hi")]
-    [InlineData("""{ "defaultProfile": "sub", "profiles": { "sub": { "modelId": "m", "protocol": "anthropic-messages" } } }""",
-        "profiles.sub.protocol", "-p", "hi", "--profile", "sub")]
-    [InlineData("""{ "defaultProfile": "sub", "profiles": { "sub": { "modelId": "m", "protocol": "anthropic-messages" } } }""",
-        "profiles.sub.protocol", "profiles")]
-    [InlineData("""{ "profiles": { "Kimi K3": { "modelId": "first" }, "KIMI K3": { "modelId": "second" } } }""",
-        "KIMI K3", "--list-profiles")]
+    [InlineData("""{ "defaultProfile": "sub", "profiles": [ { "name": "sub", "type": "main", "provider": "chatgpt", "model": "m", "apiKey": "k" } ] }""",
+        "profiles[0].apiKey", "--prompt", "hi")]
+    [InlineData("""{ "defaultProfile": "sub", "profiles": [ { "name": "sub", "type": "main", "provider": "chatgpt", "model": "m", "protocol": "chat-completions" } ] }""",
+        "profiles[0].protocol", "--prompt", "hi")]
+    [InlineData("""{ "defaultProfile": "sub", "profiles": [ { "name": "sub", "type": "main", "provider": "zhipu", "model": "m", "protocol": "anthropic-messages" } ] }""",
+        "profiles[0].protocol", "-p", "hi", "--profile", "sub")]
+    [InlineData("""{ "defaultProfile": "sub", "profiles": [ { "name": "sub", "type": "main", "provider": "zhipu", "model": "m", "protocol": "anthropic-messages" } ] }""",
+        "profiles[0].protocol", "profiles")]
+    [InlineData("""{ "profiles": [ { "name": "sub", "type": "main", "provider": "zhipu", "modelId": "m" } ] }""",
+        "profiles[0].modelId", "-p", "hi")]
+    [InlineData("""{ "profiles": [ { "name": "Kimi K3", "type": "main", "provider": "moonshot", "model": "first" }, { "name": "KIMI K3", "type": "main", "provider": "moonshot", "model": "second" } ] }""",
+        "profiles[1].name", "--list-profiles")]
     public async Task InvalidSettings_Exit2_NamingTheFileAndTheKey(string settingsJson, string key, params string[] args)
     {
         var result = await RunInProjectAsync(settingsJson, args);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains(ProjectSettings, result.Stderr);
-        Assert.Contains(key, result.Stderr);
+        Assert.Contains($"(key '{key}')", result.Stderr);
         Assert.DoesNotContain("no network in test", result.Stderr);
         Assert.Equal("", result.Stdout);
     }
 
-    // A project profile keyed "KIMI K3" replaces the built-in "Kimi K3" and is listed once, under the project's
-    // spelling; --profile and defaultProfile in yet another case resolve to it, and the unset-variable error names the
-    // settings key, not the spelling typed.
+    // A project profile named "KIMI K3" replaces the shipped "Kimi K3" in its place and is listed once, under the
+    // project's spelling; --profile and defaultProfile in yet another case resolve to it, and the unset-variable error
+    // names the settings name, not the spelling typed.
     [Fact]
-    public async Task ProfileNames_MatchCaseInsensitively_AndAProjectOverrideInAnotherCaseReplacesTheBuiltIn()
+    public async Task ProfileNames_MatchCaseInsensitively_AndAProjectOverrideInAnotherCaseReplacesTheShippedOne()
     {
         string unsetVar = "UNSET_VAR_CLI_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(unsetVar, null);
         string settingsJson = $$"""
             {
                 "defaultProfile": "kimi k3",
-                "profiles": { "KIMI K3": { "modelId": "project-kimi", "apiKey": "${{{unsetVar}}}" } }
+                "profiles": [ { "name": "KIMI K3", "type": "main", "provider": "moonshot", "model": "project-kimi", "apiKey": "${{{unsetVar}}}" } ]
             }
             """;
 
@@ -203,7 +247,9 @@ public sealed class CommandLineProfileTests : IDisposable
         var lines = Lines(listing.Stdout);
         Assert.Single(lines, line => line == "  - KIMI K3:");
         Assert.DoesNotContain("  - Kimi K3:", lines);
-        Assert.Contains("      Model ID: project-kimi", ProfileBlock(listing.Stdout, "  - KIMI K3:"));
+        Assert.Equal(["  - GLM-5.3:", "  - DeepSeek-V4.1-Flash:", "  - KIMI K3:"],
+            lines.Where(line => line.StartsWith("  - ", StringComparison.Ordinal)).Take(3));
+        Assert.Contains("      Model: project-kimi", ProfileBlock(listing.Stdout, "  - KIMI K3:"));
 
         foreach (string[] args in new[] { new[] { "--profile", "kimi k3", "--prompt", "hi" }, ["--prompt", "hi"] })
         {

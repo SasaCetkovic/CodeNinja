@@ -126,6 +126,46 @@ public sealed class SettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void AgentsRoutingPolicy_IsANonLiveKey_DefaultsToBalanced_AndOnlyAPolicyIsAccepted()
+    {
+        var row = Row("agents.routing.policy");
+        Assert.Equal("\"balanced\"", row.Key.Default);
+        Assert.Equal(("\"balanced\"", SettingsLayer.Default), (row.Value, row.Source));
+        Assert.False(row.Key.Live);
+
+        var ex = Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.User, "agents.routing.policy", "cheapest"));
+        Assert.Equal("cannot set agents.routing.policy: Expected 'economy', 'balanced', 'quality-first' or 'latency-first' for key " +
+                     "'agents.routing.policy'", ex.Message);
+        Assert.False(File.Exists(UserPath));
+
+        Editor.Set(SettingsLayer.Project, "agents.routing.policy", "economy");
+
+        Assert.Equal("economy", SettingsLoader.LoadAndValidateSettingsFile(ProjectPath).Agents!.Routing!.Policy);
+        Assert.Equal(("\"economy\"", SettingsLayer.Project), (Row("agents.routing.policy").Value, Row("agents.routing.policy").Source));
+        Assert.Equal("economy", RoutingSettings.PolicyOf(Editor.Effective()));
+    }
+
+    /// <summary><c>defaultProfile</c> must name a <c>main</c> profile: a <c>sub</c> one never runs a root session.</summary>
+    [Fact]
+    public void DefaultProfile_NamingASubProfile_IsRefused()
+    {
+        Write(UserPath, """
+            { "profiles": [
+              { "name": "m", "type": "main", "provider": "zhipu", "model": "glm-5.3" },
+              { "name": "s", "type": "sub", "provider": "codex" }
+            ] }
+            """);
+        string before = File.ReadAllText(UserPath);
+
+        var ex = Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.User, "defaultProfile", "S"));
+
+        Assert.Equal("cannot set defaultProfile: profile 's' has type 'sub' and only runs sub-agents", ex.Message);
+        Assert.Equal(before, File.ReadAllText(UserPath));
+        Editor.Set(SettingsLayer.User, "defaultProfile", "M");
+        Assert.Equal("M", SettingsLoader.LoadAndValidateSettingsFile(UserPath).DefaultProfile);
+    }
+
+    [Fact]
     public void EditorVariable_IsALiveKey_DefaultsToEDITOR_AndOnlyEDITORAndVISUALAreAccepted()
     {
         var row = Row("editor.variable");

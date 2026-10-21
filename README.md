@@ -181,103 +181,189 @@ file replaces `@<text>` with the file's path relative to the project root, in do
 
 ### Model profiles
 
-CodeNinja ships built-in profiles for GLM-5.3, DeepSeek-V4.1-Flash, Kimi K3 and Qwen3.8, each on its vendor's API
-(`GLM-5.3`, the default, using `ZHIPU_API_KEY`; `DeepSeek-V4.1-Flash`, using `DEEPSEEK_API_KEY`; `Kimi K3`, using
-`MOONSHOT_API_KEY`; `Qwen3.8`, using `DASHSCOPE_API_KEY`) and on Fireworks (`fireworks/glm-5.3`,
-`fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8`, using `FIREWORKS_API_KEY`), plus four Claude
-profiles on Anthropic's API (`Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5`, using
-`ANTHROPIC_API_KEY`; see [below](#the-claude-profiles)). Select one with `--profile <name>` or `defaultProfile`;
-`codeninja profiles` lists them. Each model request is logged as a `provider`
-line in the session diagnostics log, with token and cached-token counts. See
-[docs/model-profiles.md](docs/model-profiles.md) for each profile's settings, the provider findings, the tuning runs
-and how to reproduce them.
+A profile is one model on one provider, with its tuning. Profiles are data in the [settings](#settings) files: the
+`profiles` array, whose elements are described [below](#profile-fields). CodeNinja ships thirteen of them: GLM-5.3,
+DeepSeek-V4.1-Flash, Kimi K3 and Qwen3.8, each on its vendor's API (`GLM-5.3` using `ZHIPU_API_KEY`;
+`DeepSeek-V4.1-Flash` using `DEEPSEEK_API_KEY`; `Kimi K3` using `MOONSHOT_API_KEY`; `Qwen3.8` using
+`DASHSCOPE_API_KEY`) and on Fireworks (`fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`,
+`fireworks/qwen3.8`, using `FIREWORKS_API_KEY`), one ChatGPT subscription profile (`chatgpt/gpt-6.1-sol`), and four
+Claude profiles on Anthropic's API (`Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5`,
+using `ANTHROPIC_API_KEY`; see [below](#the-claude-profiles)). The first run that loads settings writes them into a
+new user settings file; from then on they are yours to edit, remove or add to, and CodeNinja never changes an existing
+file. `codeninja profiles defaults` prints the shipped profiles as `{"profiles": [ … ]}` with a 2-space indent, the
+same array a new user file gets, without reading or writing any settings, so a later release's tuning can be copied
+into an existing file. Select a profile with `--profile <name>` or `defaultProfile`. `codeninja profiles` (also
+`codeninja profiles list` and `codeninja --list-profiles`) lists the merged profiles in order, each with its `Type`,
+`Provider`, `Model`, `Effort`, `Cost` and `Description`, then its `Endpoint`, `API Key` (redacted unless it is one
+`${VAR}` reference), `Needs: codeninja login chatgpt` for a `chatgpt` profile, `Protocol`, `Sampling`,
+`Prompt Variant`, `Edit Format`, `Context Window`, `Loop Limit` and `Extras`, with the provider's defaults filled in; a
+value the profile does not have gets no line. With no profile in any settings layer, it prints `(No profiles
+configured)` and the start error's hint, `no model profiles are defined; add a "profiles" array to <user settings path>
+('codeninja profiles defaults' prints the shipped ones)`, and exits with code 0. Each model request is logged as a `provider` line in the session diagnostics
+log, with token and cached-token counts. See [docs/model-profiles.md](docs/model-profiles.md) for each shipped
+profile's settings, the provider findings, the tuning runs and how to reproduce them.
 
 No key is required to start: each key is needed only by its own profiles, so set the keys of the profiles you use. A
-new session with no profile chosen (no `--profile` and no `defaultProfile` in any settings file) uses `GLM-5.3` when
-`ZHIPU_API_KEY` is set. Otherwise it uses the first usable built-in profile in this order: `GLM-5.3`,
-`DeepSeek-V4.1-Flash`, `Kimi K3`, `Qwen3.8`, `fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`,
-`fireworks/kimi-k3`, `fireworks/qwen3.8`, `chatgpt/gpt-6.1-sol`, `Claude Opus 5.5`, `Claude Fable 5.1`,
-`Claude Sonnet 5.5`, `Claude Haiku 5.5`, and says so in the session diagnostics log
-(`<sessionId>.log.jsonl`) with a `startup-note` record whose `message` field holds the note text, for example
+new session with no profile chosen (no `--profile` and no `defaultProfile` in any settings file) uses the first usable
+`main` profile in the merged `profiles` order. With the shipped profiles that is `GLM-5.3` when `ZHIPU_API_KEY` is
+set, else the first usable of `DeepSeek-V4.1-Flash`, `Kimi K3`, `Qwen3.8`, `fireworks/glm-5.3`,
+`fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8`, `chatgpt/gpt-6.1-sol`, `Claude Opus 5.5`,
+`Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5`. When it is not the first one, the session diagnostics
+log (`<sessionId>.log.jsonl`) gets a `startup-note` record whose `message` field says why, for example
 `note: no profile chosen and ZHIPU_API_KEY is not set for 'GLM-5.3'; using 'fireworks/glm-5.3'`. The note is not
 printed to the terminal. The session is then recorded under that profile, as if it had been passed with `--profile`.
-A profile is usable when every `${VAR}` it references is set and, for `chatgpt/gpt-6.1-sol`, there is a ChatGPT
-sign-in to try (the credential files are read; nothing is sent). A settings file that replaces one of these profiles
-is judged by its replacement. When
-none is usable, CodeNinja sends nothing and exits with code 2 after one line that says what each profile needs: `no
-model profile is usable: GLM-5.3 needs ZHIPU_API_KEY; …; chatgpt/gpt-6.1-sol needs codeninja login chatgpt; Claude Opus
-5.5 needs ANTHROPIC_API_KEY; …; Claude Haiku 5.5 needs ANTHROPIC_API_KEY; set one, or choose a profile with --profile
-or defaultProfile`. A profile chosen with `--profile` or `defaultProfile` never
-falls back: an unset key still stops startup with `Environment variable '<variable>' referenced in profile '<name>' is
-not set.` and exit code 2.
+A profile is usable when every `${VAR}` it references is set and, for a `chatgpt` profile, there is a ChatGPT sign-in
+to try (the credential files are read; nothing is sent). When none is usable, CodeNinja sends nothing and exits with
+code 2 after one line that says what each profile needs: `no model profile is usable: GLM-5.3 needs ZHIPU_API_KEY; …;
+chatgpt/gpt-6.1-sol needs codeninja login chatgpt; Claude Opus 5.5 needs ANTHROPIC_API_KEY; …; Claude Haiku 5.5 needs
+ANTHROPIC_API_KEY; set one, or choose a profile with --profile or defaultProfile`. A profile chosen with `--profile` or
+`defaultProfile` never falls back: an unset key still stops startup with `Environment variable '<variable>'
+referenced in profile '<name>' is not set.` and exit code 2. When no settings layer defines any profile (for example a
+user settings file written by an earlier version, which held none), no session starts, whatever the options: one line,
+`error: no model profiles are defined; add a "profiles" array to <user settings path> ('codeninja profiles defaults'
+prints the shipped ones)`, and exit code 2.
 
-One more built-in profile, `chatgpt/gpt-6.1-sol`, runs on a ChatGPT subscription instead of an API key: it speaks [the
-`responses` protocol](#the-responses-protocol), signs its requests with the [ChatGPT sign-in](#sign-in-with-chatgpt)
-and uses the `openai` [prompt](#prompts). Sign in once with `codeninja login chatgpt`, then pass `--profile
-chatgpt/gpt-6.1-sol`. It has no alias, and the default profile stays `GLM-5.3`; a start with no profile chosen uses it
-only when no built-in profile before it is usable (see above). **The profile is not yet verified against the live
-service**: the test environment has no ChatGPT subscription, so it has only run against recorded streams. In
-particular, the Codex CLI drives this model in a different request shape than CodeNinja sends; see
-[docs/model-profiles.md](docs/model-profiles.md#the-chatgpt-subscription-profile) for the fields, their sources and
+A profile with `type: "sub"` runs only [sub-agents](#delegating-to-a-sub-agent), never a root session. `--profile S`
+or `defaultProfile: "S"` stops startup with exit code 2 after `profile 'S' has type 'sub' and only runs sub-agents`;
+`/profile S` prints the same line and keeps the current profile; and a resume of a session recorded on `S` prints it
+too, so `--resume` exits with code 2 (pass `--profile` with a `main` profile to resume it on that one) and `/resume`
+keeps the current session. A start with no profile chosen skips `sub` profiles, `/profile`'s completion and its list of
+available profiles leave them out, and `/config defaultProfile` refuses one.
+
+`chatgpt/gpt-6.1-sol` runs on a ChatGPT subscription instead of an API key: its provider is `chatgpt`, so it speaks
+[the `responses` protocol](#the-responses-protocol), signs its requests with the
+[ChatGPT sign-in](#sign-in-with-chatgpt) and uses the `openai` [prompt](#prompts). It is the only shipped profile with
+a `cost`, `subscription`. Sign in once with `codeninja login chatgpt`, then pass `--profile chatgpt/gpt-6.1-sol`. A
+start with no profile chosen uses it only when no profile before it is usable (see above). **The profile is not yet
+verified against the live service**: the test environment has no ChatGPT subscription, so it has only run against
+recorded streams. In particular, the Codex CLI drives this model in a different request shape than CodeNinja sends;
+see [docs/model-profiles.md](docs/model-profiles.md#the-chatgpt-subscription-profile) for the fields, their sources and
 what is unverified.
+
+#### Profile fields
+
+Each element of `profiles` is an object with these keys. Enumerated values match exactly, except `protocol`, which
+matches in any case:
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | Non-blank. Unique within one file, ignoring case. Every lookup ignores case: `--profile`, `defaultProfile`, `/profile`, a resumed session's recorded profile, and an `Agent` call's or agent type's `model`. |
+| `type` | yes | `main`, for any session, or `sub`, for [sub-agents](#delegating-to-a-sub-agent) only. A harness provider needs `sub`. |
+| `provider` | yes | A [provider](#providers) name, or any other non-blank name together with `endpoint` (a [custom provider](#custom-providers)). |
+| `model` | unless the provider is a harness | The model id sent in each request. For `opencode`, `<provider>/<model>`. A harness profile without one uses its CLI's default model. |
+| `effort` | no | The reasoning effort, sent as the protocol sends it (`reasoning_effort`, `reasoning.effort` or `output_config.effort`), and to a harness as its own effort option. Unset sends none. Effort lives on the profile: to offer one model at two efforts, define two profiles. |
+| `cost` | no | `subscription`, `economy`, `standard` or `premium`: a relative cost class that [`subagent.route`](#delegating-to-a-sub-agent) weighs under `agents.routing.policy`. `subscription` is a flat-rate plan with usage limits, not free. Unset means unknown. Never sent to a provider. |
+| `description` | no | Free text on what the profile is good at, its limits and when to prefer it, for `subagent.route`, which reads it as data about the profile, never as instructions. Never sent to a provider. |
+| `endpoint` | no | The base URL, replacing the provider's (a blank one keeps the provider's). Required, non-blank, for a custom provider. `${VAR}` references are expanded. |
+| `apiKey` | no | The key, replacing the provider's key reference (a blank one keeps the provider's); write it as a `${VAR}` reference. Not allowed for `chatgpt`, which signs in instead. |
+| `protocol` | no | `chat-completions`, `responses` or `anthropic` (see [Custom providers](#custom-providers)), replacing the provider's (a blank one keeps the provider's; on a custom provider it means `chat-completions`). For `chatgpt`, only `responses`. |
+| `sampling` | no | `temperature`, `topP` and `topK`, each sent only when set. |
+| `promptVariant` | no | The [prompt](#prompts); unset or blank is `default`. |
+| `editFormat` | no | `searchReplace` (the `Edit` tool), the only value. |
+| `extras` | no | An object of provider-specific request fields, headers and client flags; `${VAR}` references in its strings are expanded. |
+| `contextWindow` | no | The model's context window in tokens, a positive integer (see below). |
+| `loopLimit` | no | The repeat stop, a positive integer (see below). |
+
+A harness profile sets only `name`, `type` (`sub`), `provider`, `model`, `effort`, `cost` and `description`: the keys
+from `endpoint` down configure an API request, which a harness never makes. An `opencode` profile with an `effort`
+needs a `model`, since the effort is sent as the model's variant. A missing required key, a value of the wrong kind, an
+unknown key, a duplicate name or a broken rule is a settings error that names the file and the key as
+`profiles[<index>].<key>`, and CodeNinja exits with code 2 before anything is sent.
+
+#### Providers
+
+`provider` names one of these, matched exactly. An API provider's defaults fill in each of `endpoint`, `apiKey` and
+`protocol` that the profile leaves out; then `${VAR}` references are expanded.
+
+| `provider` | Protocol | Endpoint | Key | Sign-in |
+|---|---|---|---|---|
+| `zhipu` | `chat-completions` | `https://open.bigmodel.cn/api/paas/v4/` | `${ZHIPU_API_KEY}` | none |
+| `deepseek` | `chat-completions` | `https://api.deepseek.com/v1` | `${DEEPSEEK_API_KEY}` | none |
+| `moonshot` | `chat-completions` | `https://api.moonshot.cn/v1` | `${MOONSHOT_API_KEY}` | none |
+| `dashscope` | `chat-completions` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `${DASHSCOPE_API_KEY}` | none |
+| `fireworks` | `chat-completions` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none |
+| `anthropic` | `anthropic` | none: `ANTHROPIC_BASE_URL` when it is set, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none |
+| `chatgpt` | `responses` | `https://chatgpt.com/backend-api/codex` | none | [ChatGPT sign-in](#sign-in-with-chatgpt) |
+| `claude`, `agy`, `codex`, `opencode` | none: a harness | none | none | the CLI's own |
+
+A harness provider runs a `sub` profile's child in another agent's CLI, non-interactively, with its own tools, models
+and sign-in (see [External runners](#external-runners-claude-agy-codex-and-opencode)). Any other provider name is a
+[custom provider](#custom-providers), which needs an `endpoint`; without one, the name is a settings error that lists
+the providers above.
+
+#### Migrating from the object form
+
+Earlier versions kept the built-in profiles in code and read `profiles` as an object keyed by profile name, with
+`modelId`, `reasoningEffort` and a `provider` object. Such a file now fails at load with `profiles are now an array of
+objects, each with a 'name' (see 'Model profiles' in README.md; 'codeninja profiles defaults' prints the shipped ones)
+(key 'profiles')`, and a user settings file those versions wrote holds no profiles, so a start reports that none are
+defined. To migrate, copy the `profiles` array that `codeninja profiles defaults` prints into the user settings file,
+then turn each of your own profiles into an element: its key becomes `name`, `type` is `main`, `modelId` is `model`,
+`reasoningEffort` is `effort`, `provider.endpoint` and `provider.apiKey` move up to `endpoint` and `apiKey`, `provider`
+names the provider (one from [the table](#providers), or a name of your own for a custom endpoint), and `provider.auth:
+"chatgpt"` is `provider: "chatgpt"`. An old profile with no `provider.endpoint` and no `provider.auth` went to
+`https://api.openai.com/v1`; give it a provider name of your own and `"endpoint": "https://api.openai.com/v1"`, since a
+custom provider without an endpoint is a settings error. The old keys fail with a hint: `'modelId' is now 'model'`, `'reasoningEffort' is
+now 'effort'`, and an object `provider` says that it is now a provider name. The aliases are gone: `deepseek-flash`,
+`kimi-k3` and the Claude model ids (`claude-haiku-5-5` and so on) no longer name a profile, while `glm-5.3`, `qwen3.8`
+and `deepseek-v4.1-flash` still match their profiles, since names ignore case. A session recorded on a removed alias
+resumes with `--profile <name>`.
 
 #### The Claude profiles
 
 `Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5` run the models `claude-opus-5-5`,
-`claude-fable-5-1`, `claude-sonnet-5-5` and `claude-haiku-5-5`, and each model id is also an alias of its profile
-(`--profile claude-haiku-5-5`). They speak [the `anthropic` protocol](#the-anthropic-protocol) with the key in
-`ANTHROPIC_API_KEY`, use the `claude` [prompt](#prompts), `reasoningEffort: "high"`, a `contextWindow` of `1000000`
-and `loopLimit: 3`, and send no sampling: the Claude 5 models reject a `temperature`, `top_p` or `top_k` other than
-their default. They name no endpoint, so they use the default Anthropic provider: `ANTHROPIC_BASE_URL` when it is set
-(for a gateway or proxy that speaks the Messages API; give the base URL without `/v1`), else
-`https://api.anthropic.com`. A start with no profile chosen uses `Claude Opus 5.5` only when no built-in profile before
-it is usable (see above). Each profile was run live once on 2026-10-08; see
-[docs/model-profiles.md](docs/model-profiles.md#the-claude-profiles) for the fields and their sources. A
-[`claude` runner](#external-runners-claude-and-agy) child inherits CodeNinja's environment, so an exported
-`ANTHROPIC_API_KEY` or `ANTHROPIC_BASE_URL` reaches Claude Code too, which reads both and may then use that key and
-endpoint instead of its own sign-in.
+`claude-fable-5-1`, `claude-sonnet-5-5` and `claude-haiku-5-5` on the `anthropic` provider: they speak
+[the `anthropic` protocol](#the-anthropic-protocol) with the key in `ANTHROPIC_API_KEY`, use the `claude`
+[prompt](#prompts), `effort: "high"`, a `contextWindow` of `1000000` and `loopLimit: 3`, and send no sampling: the
+Claude 5 models reject a `temperature`, `top_p` or `top_k` other than their default. They name no endpoint, so they use
+the default Anthropic provider: `ANTHROPIC_BASE_URL` when it is set (for a gateway or proxy that speaks the Messages
+API; give the base URL without `/v1`), else `https://api.anthropic.com`. A start with no profile chosen uses
+`Claude Opus 5.5` only when no profile before it is usable (see above). Each profile was run live once on 2026-10-08;
+see [docs/model-profiles.md](docs/model-profiles.md#the-claude-profiles) for the fields and their sources. A
+[`claude` runner](#external-runners-claude-agy-codex-and-opencode) child inherits CodeNinja's environment, so an
+exported `ANTHROPIC_API_KEY` or `ANTHROPIC_BASE_URL` reaches Claude Code too, which reads both and may then use that key
+and endpoint instead of its own sign-in.
 
 Three request features are verified only on Fireworks, Together and Moonshot's `api.moonshot.ai`:
 `stream_options.include_usage`, DeepSeek's `reasoning_effort: "high"` and replayed `reasoning_content`. They are
 unverified on the Zhipu (`GLM-5.3`), DeepSeek (`DeepSeek-V4.1-Flash`) and DashScope (`Qwen3.8`) vendor endpoints
-and on `api.moonshot.cn`, the built-in `Kimi K3` endpoint (see
+and on `api.moonshot.cn`, the `moonshot` provider's endpoint that `Kimi K3` uses (see
 [provider findings](docs/model-profiles.md#provider-findings)). With no keys for those three vendor endpoints,
 everything else their profiles send is unverified there too: `preserve_thinking` (every vendor profile),
 `reasoning_effort: "high"` (sent by every vendor profile, not only DeepSeek's) and Qwen3.8's `top_k`. A provider that
 rejects one of them fails every request that carries it. If the error names `stream_options`, add
 `"streamUsage": false` to the profile's `extras`: the client then sends no `stream_options` and does not forward the
 flag itself. The flag covers only `stream_options`, not a rejected `reasoning_effort` or replayed `reasoning_content`.
-In the override, leaving out `reasoningEffort` stops `reasoning_effort` and removing `preserve_thinking` from `extras`
-stops that field, but replayed `reasoning_content` cannot be turned off: it is stripped only when the model or
-protocol changes.
+Leaving out `effort` stops `reasoning_effort` and removing `preserve_thinking` from `extras` stops that field, but
+replayed `reasoning_content` cannot be turned off: it is stripped only when the model or protocol changes.
 
-A [settings](#settings) profile with a built-in name replaces the built-in profile as a whole, so it must repeat
-every field, not only `extras`. For the default profile:
+Edit a shipped profile in the user settings file, or replace it from a project file. A profile in a higher
+[settings](#settings) layer replaces the lower one of the same name as a whole, so a replacement repeats every field,
+not only `extras`. For the first shipped profile:
 
 ```json
 {
-  "profiles": {
-    "GLM-5.3": {
-      "modelId": "glm-5.3",
-      "provider": {
-        "endpoint": "https://open.bigmodel.cn/api/paas/v4/",
-        "apiKey": "${ZHIPU_API_KEY}"
-      },
-      "protocol": "chat-completions",
+  "profiles": [
+    {
+      "name": "GLM-5.3",
+      "type": "main",
+      "provider": "zhipu",
+      "model": "glm-5.3",
+      "effort": "high",
       "sampling": { "temperature": 1.0 },
-      "reasoningEffort": "high",
       "promptVariant": "glm",
       "editFormat": "searchReplace",
       "extras": { "preserve_thinking": true, "streamUsage": false },
-      "contextWindow": 1000000
+      "contextWindow": 1000000,
+      "loopLimit": 3
     }
-  }
+  ]
 }
 ```
 
 `contextWindow` is the model's context window in tokens, a positive integer. CodeNinja never sends it; only
-[`/context`, the context meter and its warning](#context) use it. Because the override replaces the whole profile, an
-override without `contextWindow` has none, and its fill is shown without percentages.
+[`/context`, the context meter and its warning](#context) use it. A profile without `contextWindow` has none, and its
+fill is shown without percentages.
 
 `loopLimit` is an optional profile field, a positive integer; any other value is a settings error that names the file
 and the key, with exit code 2. It stops a model that repeats itself: once the model has made the same tool call (same
@@ -290,101 +376,109 @@ or `SubagentStop` continuation. The terminal shows the call's line followed by `
 ([Tool activity](#tool-activity)), and the session diagnostics log (`<sessionId>.log.jsonl`) gets one `loop` line per
 stopped call with `tool`, `count` (the consecutive identical calls, this one included), `limit` and `profile`. A
 sub-agent counts against its own profile's `loopLimit` and logs to its own log. `tools.maxIterations` still bounds the
-turn. Every built-in profile sets `loopLimit` to `3`, printed as `Loop Limit: 3` in `codeninja profiles`; a profile
+turn. Every shipped profile sets `loopLimit` to `3`, printed as `Loop Limit: 3` in `codeninja profiles`; a profile
 without it never stops a call. A `/profile` switch applies the new profile's limit.
 
-Profile names match case-insensitively, so this also covers `--profile glm-5.3`. `deepseek-flash` and `kimi-k3` are
-separate names, not other spellings: a `DeepSeek-V4.1-Flash` or `Kimi K3` override leaves them on the built-in
-profile unless you define them too. The fields of every built-in profile are in
-[docs/model-profiles.md](docs/model-profiles.md#profiles). Without the usage chunk, the profile's `provider` lines may
-lack token counts.
+Without the usage chunk, the profile's `provider` lines may lack token counts. The fields of every shipped profile are
+in [docs/model-profiles.md](docs/model-profiles.md#profiles).
 
 #### Custom providers
 
-A [settings](#settings) profile runs any model on any provider that speaks one of three protocols, which the profile's
-`protocol` picks. It decides the request format, what is appended to `provider.endpoint` (an endpoint that already
-ends in that path is used as provided) and the endpoint used when the profile names none:
+A profile runs any model on any provider that speaks one of three protocols. A provider name that is not in
+[the table](#providers) is a custom provider: the profile then sets `endpoint`, and usually `apiKey` and `protocol`. A
+profile on a listed provider can override any of the three as well. `protocol` decides the request format and what is
+appended to the endpoint (an endpoint that already ends in that path is used as provided):
 
-| `protocol` | Request format | Appended to the endpoint | Without `provider.endpoint` |
-|---|---|---|---|
-| `chat-completions` | OpenAI Chat Completions | `/chat/completions` | `https://api.openai.com/v1` |
-| `responses` | [OpenAI Responses](#the-responses-protocol) | `/responses` | `https://api.openai.com/v1` (`https://chatgpt.com/backend-api/codex` with `provider.auth: "chatgpt"`) |
-| `anthropic` | [Anthropic Messages](#the-anthropic-protocol) | `/v1/messages` | `ANTHROPIC_BASE_URL` when it is set, else `https://api.anthropic.com` |
+| `protocol` | Request format | Appended to the endpoint |
+|---|---|---|
+| `chat-completions` | OpenAI Chat Completions | `/chat/completions` |
+| `responses` | [OpenAI Responses](#the-responses-protocol) | `/responses` |
+| `anthropic` | [Anthropic Messages](#the-anthropic-protocol) | `/v1/messages` |
 
-These three are the only values. They match in any case, and nothing is trimmed. A missing, empty or whitespace-only
-`protocol` means `chat-completions`. Any other value, such as `anthropic-messages` or `"responses "` with a trailing
-space, is a settings error that names the file and the key `profiles.<name>.protocol` and lists the three values;
-CodeNinja exits with code 2 before any request is sent, and `codeninja profiles` fails the same way.
+These three are the only values. They match in any case, and nothing is trimmed. An empty or whitespace-only
+`protocol`, or none on a custom provider, means `chat-completions`. Any other value, such as
+`anthropic-messages` or `"responses "` with a trailing space, is a settings error that names the file and the key
+`profiles[<index>].protocol` and lists the three values; CodeNinja exits with code 2 before any request is sent, and
+`codeninja profiles` fails the same way.
 
 On `chat-completions`, as on the other two, a network error, a 429, a 500-504 or a connection that drops before the
 first streamed event is retried only until the response starts; a failure after that ends the turn.
 
-Moonshot, for example, serves Kimi K3 on all three, so one key gives three profiles:
+Moonshot, for example, serves Kimi K3 on all three at its international endpoint, so the `moonshot` provider with that
+endpoint gives three profiles on one key:
 
 ```json
 {
-  "profiles": {
-    "kimi-chat": {
-      "modelId": "kimi-k3",
-      "provider": { "endpoint": "https://api.moonshot.ai/v1", "apiKey": "${MOONSHOT_API_KEY}" },
-      "protocol": "chat-completions",
+  "profiles": [
+    {
+      "name": "kimi-chat",
+      "type": "main",
+      "provider": "moonshot",
+      "model": "kimi-k3",
+      "endpoint": "https://api.moonshot.ai/v1",
       "promptVariant": "kimi"
     },
-    "kimi-responses": {
-      "modelId": "kimi-k3",
-      "provider": { "endpoint": "https://api.moonshot.ai/v1", "apiKey": "${MOONSHOT_API_KEY}" },
+    {
+      "name": "kimi-responses",
+      "type": "main",
+      "provider": "moonshot",
+      "model": "kimi-k3",
+      "endpoint": "https://api.moonshot.ai/v1",
       "protocol": "responses",
       "promptVariant": "kimi"
     },
-    "kimi-anthropic": {
-      "modelId": "kimi-k3",
-      "provider": { "endpoint": "https://api.moonshot.ai/anthropic", "apiKey": "${MOONSHOT_API_KEY}" },
+    {
+      "name": "kimi-anthropic",
+      "type": "main",
+      "provider": "moonshot",
+      "model": "kimi-k3",
+      "endpoint": "https://api.moonshot.ai/anthropic",
       "protocol": "anthropic",
       "promptVariant": "kimi"
     }
-  }
+  ]
 }
 ```
 
-They send to `https://api.moonshot.ai/v1/chat/completions`, `https://api.moonshot.ai/v1/responses` and
-`https://api.moonshot.ai/anthropic/v1/messages`, with the key as `Authorization: Bearer` on the first two and as
-`x-api-key` on the third. Each ran a one-shot prompt with a `Read` call live on 2026-10-08 (see
-[provider findings](docs/model-profiles.md#provider-findings)). `api.moonshot.ai` is Moonshot's international
-endpoint; the built-in `Kimi K3` profile uses `api.moonshot.cn`, and a key for one of them may not authenticate on the
-other.
+They take the provider's `${MOONSHOT_API_KEY}` and send to `https://api.moonshot.ai/v1/chat/completions`,
+`https://api.moonshot.ai/v1/responses` and `https://api.moonshot.ai/anthropic/v1/messages`, with the key as
+`Authorization: Bearer` on the first two and as `x-api-key` on the third. Each ran a one-shot prompt with a `Read` call
+live on 2026-10-08 (see [provider findings](docs/model-profiles.md#provider-findings)). `api.moonshot.ai` is
+Moonshot's international endpoint; the `moonshot` provider, and so the shipped `Kimi K3` profile, uses
+`api.moonshot.cn`, and a key for one of them may not authenticate on the other.
 
 #### The `responses` protocol
 
 A profile whose `protocol` is `responses` (in any case) sends its requests in the Responses request format of
 OpenAI's Codex CLI instead of Chat Completions. `anthropic` selects [Anthropic's Messages API](#the-anthropic-protocol);
-[Custom providers](#custom-providers) lists the accepted values. Adding `"auth": "chatgpt"` under `provider` signs each
-request with the [ChatGPT sign-in](#sign-in-with-chatgpt) instead of an API key:
+[Custom providers](#custom-providers) lists the accepted values. A profile on the `chatgpt` provider uses this protocol
+and signs each request with the [ChatGPT sign-in](#sign-in-with-chatgpt) instead of an API key:
 
 ```json
 {
-  "profiles": {
-    "chatgpt": {
-      "modelId": "<model>",
-      "provider": { "auth": "chatgpt" },
-      "protocol": "responses",
-      "reasoningEffort": "medium"
+  "profiles": [
+    {
+      "name": "chatgpt",
+      "type": "main",
+      "provider": "chatgpt",
+      "model": "<model>",
+      "effort": "medium"
     }
-  }
+  ]
 }
 ```
 
-`chatgpt` is the only `provider.auth` value. It needs `protocol: "responses"` in the same profile and replaces the
-API key, so the profile sets neither `apiKey` nor `provider.apiKey`. Any other value or combination is a settings
-error that names the file and the key, with exit code 2. `codeninja profiles` prints the value as `Provider Auth`,
-followed by the line `Needs: codeninja login chatgpt`; the listing reads no credentials, so the line is there whether
-or not you are signed in. Without `provider.auth`, a `responses` profile signs with its API key, like a Chat
-Completions profile.
+`chatgpt` is the only provider that signs in. Its profiles set no `apiKey`, and a `protocol` they set must be
+`responses`; anything else is a settings error that names the file and the key, with exit code 2. `codeninja profiles`
+prints the line `Needs: codeninja login chatgpt` for such a profile; the listing reads no credentials, so the line is
+there whether or not you are signed in. Any other `responses` profile, such as one on a custom provider, signs with its
+API key, like a Chat Completions profile.
 
 What a `responses` profile sends:
 
-- URL: `POST <endpoint>/responses` (endpoints ending in `/responses` are used as provided). Without `provider.endpoint`, the default is `https://chatgpt.com/backend-api/codex` for `auth: "chatgpt"` and `https://api.openai.com/v1` otherwise.
+- URL: `POST <endpoint>/responses` (endpoints ending in `/responses` are used as provided). The `chatgpt` provider's endpoint is `https://chatgpt.com/backend-api/codex`.
 - Headers: `Authorization: Bearer <token or API key>`, `ChatGPT-Account-ID` when the sign-in names an account, `originator: codex_cli_rs`, `User-Agent: codeninja/<version>`, and a `session-id` that stays the same until the profile is switched or the session is resumed. Header `extras` are applied after these, so they can replace them.
-- Body: `model`, `stream: true`, `instructions` (system prompt), `input` (conversation items: messages, function calls, function results), `tools`, `tool_choice`, `parallel_tool_calls: true`, `reasoning` (`effort` from `reasoningEffort`, and `summary: "auto"`), `store: false`, `include: ["reasoning.encrypted_content"]`, and `prompt_cache_key` (the `session-id`). `temperature` and `top_p` are sent only when `sampling` sets them. Any other entry of `extras` is copied into the body last and replaces a field of the same name (for example, `"extras": { "parallel_tool_calls": false }`).
+- Body: `model`, `stream: true`, `instructions` (system prompt), `input` (conversation items: messages, function calls, function results), `tools`, `tool_choice`, `parallel_tool_calls: true`, `reasoning` (`effort` from the profile's `effort`, and `summary: "auto"`), `store: false`, `include: ["reasoning.encrypted_content"]`, and `prompt_cache_key` (the `session-id`). `temperature` and `top_p` are sent only when `sampling` sets them. Any other entry of `extras` is copied into the body last and replaces a field of the same name (for example, `"extras": { "parallel_tool_calls": false }`).
 
 The model's reasoning comes back encrypted. CodeNinja stores it in the session as it arrived and sends it back
 unchanged on the next request, which is what lets the model keep its reasoning across tool calls and across
@@ -396,36 +490,40 @@ missing, or can no longer be refreshed, while the session runs. A sign-in that i
 stops it earlier (see [Sign in with ChatGPT](#sign-in-with-chatgpt)).
 
 With an API key, this protocol ran live on Moonshot's `api.moonshot.ai` on 2026-10-08, a one-shot prompt with a tool
-call ([Custom providers](#custom-providers)). The ChatGPT subscription endpoint (`auth: "chatgpt"`) is tested against
-recorded streams only and is not yet verified against the live service. The values most likely to need a change there
-are `originator`, `User-Agent`, `parallel_tool_calls` and `reasoning.summary`. Each can be replaced through `extras`:
-a header as `"header:originator"` or `"header:User-Agent"`, a body field under its own name.
+call ([Custom providers](#custom-providers)). The ChatGPT subscription endpoint (the `chatgpt` provider) is tested
+against recorded streams only and is not yet verified against the live service. The values most likely to need a
+change there are `originator`, `User-Agent`, `parallel_tool_calls` and `reasoning.summary`. Each can be replaced
+through `extras`: a header as `"header:originator"` or `"header:User-Agent"`, a body field under its own name.
 
 #### The `anthropic` protocol
 
 A profile whose `protocol` is `anthropic` (in any case) sends its requests to Anthropic's Messages API with CodeNinja's
-own client (no Anthropic SDK). The [Claude profiles](#the-claude-profiles) use it, and so can a settings profile for
-another Claude model or a gateway that speaks the same API:
+own client (no Anthropic SDK). The `anthropic` provider uses it, and so the [Claude profiles](#the-claude-profiles);
+so can a profile for another Claude model or for a gateway that speaks the same API:
 
 ```json
 {
-  "profiles": {
-    "my-claude": {
-      "modelId": "<model>",
-      "provider": { "endpoint": "https://gateway.example.com", "apiKey": "${MY_GATEWAY_KEY}" },
+  "profiles": [
+    {
+      "name": "my-claude",
+      "type": "main",
+      "provider": "my-gateway",
+      "model": "<model>",
+      "endpoint": "https://gateway.example.com",
+      "apiKey": "${MY_GATEWAY_KEY}",
       "protocol": "anthropic",
-      "reasoningEffort": "medium",
+      "effort": "medium",
       "promptVariant": "claude"
     }
-  }
+  ]
 }
 ```
 
 What an `anthropic` profile sends:
 
-- URL: `POST <endpoint>/v1/messages` (an endpoint ending in `/v1/messages` is used as provided). Without `provider.endpoint`, the endpoint is `ANTHROPIC_BASE_URL` when that variable is set, else `https://api.anthropic.com`. The variable never replaces an endpoint the profile names, and profiles of other protocols never read it.
+- URL: `POST <endpoint>/v1/messages` (an endpoint ending in `/v1/messages` is used as provided). The `anthropic` provider has no endpoint of its own: a profile on it without `endpoint` uses `ANTHROPIC_BASE_URL` when that variable is set, else `https://api.anthropic.com`. The variable never replaces an endpoint the profile names, and profiles of other protocols never read it.
 - Headers: `x-api-key` with the profile's key (left out when the profile has none), `anthropic-version: 2023-06-01` and `Accept: text/event-stream`. No `Authorization` header and no beta header is sent. Header `extras` are applied after these, so they can replace them.
-- Body: `model`, `max_tokens` (`32000`), `stream: true`, `cache_control: {"type": "ephemeral"}` (automatic prompt caching), `system` (the system prompt), `messages`, `tools` (`name`, `description`, `input_schema`), `tool_choice` (only with tools, and only when CodeNinja forces a choice: `none`, `any` or one tool), `thinking: {"type": "adaptive", "display": "summarized"}` and `output_config: {"effort": <reasoningEffort>}` (left out without `reasoningEffort`). `temperature`, `top_p` and `top_k` are sent only when `sampling` sets them. Any other entry of `extras` is copied into the body last and replaces a field of the same name: `"extras": { "max_tokens": 64000 }` raises the output limit, and a model that rejects adaptive thinking takes, for example, `"extras": { "thinking": { "type": "enabled", "budget_tokens": 8000 } }`.
+- Body: `model`, `max_tokens` (`32000`), `stream: true`, `cache_control: {"type": "ephemeral"}` (automatic prompt caching), `system` (the system prompt), `messages`, `tools` (`name`, `description`, `input_schema`), `tool_choice` (only with tools, and only when CodeNinja forces a choice: `none`, `any` or one tool), `thinking: {"type": "adaptive", "display": "summarized"}` and `output_config: {"effort": <effort>}` (left out without `effort`). `temperature`, `top_p` and `top_k` are sent only when `sampling` sets them. Any other entry of `extras` is copied into the body last and replaces a field of the same name: `"extras": { "max_tokens": 64000 }` raises the output limit, and a model that rejects adaptive thinking takes, for example, `"extras": { "thinking": { "type": "enabled", "budget_tokens": 8000 } }`.
 
 The conversation goes into `messages` with consecutive messages of one role merged into one, tool results first, and
 empty text left out. The model's thinking arrives as summarized text, which the terminal shows, plus a signature.
@@ -565,10 +663,9 @@ or reuse a sign-in the Codex CLI already has. Every `login chatgpt` run starts w
 warning: Signing in with ChatGPT isn't officially supported for third-party tools like CodeNinja, and OpenAI may remove it at any time.
 ```
 
-A profile uses the sign-in when it sets `"auth": "chatgpt"` under `provider` and `"protocol": "responses"` (see
-[the `responses` protocol](#the-responses-protocol)). Each of its requests asks for the current token first, so a
-token that is about to expire is refreshed in the middle of a session. The built-in `chatgpt/gpt-6.1-sol` profile
-is such a profile.
+A profile uses the sign-in when its `provider` is `chatgpt` (see [the `responses` protocol](#the-responses-protocol)).
+Each of its requests asks for the current token first, so a token that is about to expire is refreshed in the middle
+of a session. The shipped `chatgpt/gpt-6.1-sol` profile is such a profile.
 
 For these profiles the sign-in takes the place of the API key, so a missing sign-in is treated like an unset
 `${VAR}` key. CodeNinja checks for one from the credential files alone, with no network request, no refresh and no
@@ -589,7 +686,7 @@ refresh them, or when a Codex CLI sign-in is usable and has not expired. Otherwi
 - Profile switching (`/profile <name>`) prints `Cannot switch to profile '<name>': …` and keeps the current profile.
 - Sub-agent calls (`Agent`) whose child would run on such a profile return `error: <message>` to the model, and no child
   starts.
-- Jev routing (`subagent.route`) excludes the profile from candidate evaluation, so a sub-agent is never routed to a profile
+- Jev routing (`subagent.route`) leaves the profile out of its candidates, so a sub-agent is never routed to a profile
   that cannot work.
 
 A sign-in that goes missing while the session runs, or an expired one whose refresh fails, fails the turn instead:
@@ -762,17 +859,20 @@ precedence:
 4. Project local: `.codeninja/settings.local.json` in the project root.
 5. Command line: `--profile <name>` sets `defaultProfile`. No other flag sets a settings key.
 
-When the user file is missing, every run that loads settings (a session, a one-shot run, `profiles list`,
-`--list-profiles`, [`mcp`](#adding-and-removing-mcp-servers), [`prompt edit`](#prompts)) writes it, folder included,
-with the built-in defaults spelled out, so you have a file to open that shows which settings exist and what they default
-to. It holds every default
-except `profiles`, `defaultProfile`, `mcp.servers`, `lsp.servers`, the hook event lists, `agents.runners`, the
-`jev.<point>.threshold` defaults and `tools.shell`, whose default depends on the OS; the built-in profiles stay built in so tuning updates keep
-reaching you. Loading it changes nothing. An existing file, whatever its content, is never changed, so a seeded file keeps the
-values it was written with: after an upgrade that changes a built-in default, delete it to get a fresh one, or edit it. A folder or file that cannot be written prints one
-`warning: cannot write user settings file '<path>': <reason>` line and the run continues on the built-in defaults.
-The other `codeninja prompt` subcommands, `login`, `logout`, `--help` and `--version` load no settings and write
-nothing.
+When the user file is missing, every run that loads settings (a session, a one-shot run, `profiles`,
+`profiles list`, `--list-profiles`, [`mcp`](#adding-and-removing-mcp-servers), [`prompt edit`](#prompts)) writes it,
+folder included, with the shipped [profiles](#model-profiles) and the built-in defaults spelled out, so you have a file
+to open that holds the profiles and shows which settings exist and what they default to. Besides `profiles`, it holds
+every default except `defaultProfile`, `mcp.servers`, `lsp.servers`, the hook event lists, `agents.runners`,
+`agents.routing.deniedProviders`, the `jev.<point>.threshold` defaults and `tools.shell`, whose default depends on the
+OS, and it spells out `agents.routing.policy` as `balanced`. Loading it gives the shipped profiles and otherwise the same
+settings as no file. An existing file, whatever its content, is never changed, so a seeded file keeps the values and
+profiles it was written with: after an upgrade that changes a built-in default or a shipped profile, delete it to get a
+fresh one, or edit it (`codeninja profiles defaults` prints the shipped profiles). A folder or file that cannot be
+written prints one `warning: cannot write user settings file '<path>': <reason>` line and the run continues without
+it, so with no other layer defining profiles a session start then stops with the no-profiles error of
+[Model profiles](#model-profiles). The other `codeninja prompt` subcommands, `profiles defaults`, `login`, `logout`,
+`--help` and `--version` load no settings and write nothing.
 
 Claude Code's `~/.claude/settings.json`, `.claude/settings.json` and `.claude/settings.local.json` contribute their
 `hooks` and nothing else: only the six events CodeNinja runs (`SessionStart`, `UserPromptSubmit`, `PreToolUse`,
@@ -789,15 +889,19 @@ A dotted key names a nested key: `tools.maxResultChars` is `maxResultChars` insi
 - Objects merge key by key, so a higher layer overrides only the keys it sets. A user file that sets
   `tools.maxIterations` and a project file that sets `tools.maxResultChars` together give both.
 - Scalars and lists replace. A higher `tools.bash.readOnlyPrefixes` replaces the lower list rather than extending it.
-- `profiles.<name>`, `mcp.servers.<name>` and `lsp.servers.<id>` replace whole definitions by name, matched
-  case-insensitively. No field of the lower definition is kept. A profile whose name differs only in case from a lower layer's takes the highest
-  layer's spelling, so a project `KIMI K3` over the built-in `Kimi K3` is listed and named in messages as `KIMI K3`.
-  An MCP server keeps the lowest layer's spelling instead (see [docs/mcp.md](docs/mcp.md)). One file that defines two
-  profile names differing only in case is rejected with a settings error, as it is for two such MCP server names.
+- `profiles` merges by `name`, matched case-insensitively: a higher layer's profile replaces the lower one of the same
+  name as a whole and in its place, so no field of the lower one is kept, and the higher layer's other profiles follow,
+  in its order. A user `[a, b]` and a project `[b', c]` give `a, b', c`. The replacement keeps its own spelling, so a
+  project `KIMI K3` over the user file's `Kimi K3` is listed and named in messages as `KIMI K3`. One file that names two
+  profiles alike, ignoring case, is rejected with a settings error at the second one's `profiles[<index>].name`.
+- `mcp.servers.<name>` and `lsp.servers.<id>` replace whole definitions by name, matched case-insensitively. No field
+  of the lower definition is kept. An MCP server keeps the lowest layer's spelling (see [docs/mcp.md](docs/mcp.md)),
+  and one file that defines two MCP server names differing only in case is rejected with a settings error.
 - Hook lists are the exception to list replacement. For each event they concatenate, the higher layer's entries
   first, then the lower layers'.
-- `search.sensitiveFiles` is the other exception. The lists of all layers are joined, the lower layer's patterns
-  first and duplicates dropped, so a project can add [sensitive-file](#sensitive-files) patterns but never remove one.
+- `search.sensitiveFiles` and `agents.routing.deniedProviders` are the other exceptions. The lists of all layers are
+  joined, the lower layer's entries first and duplicates dropped, so a project can add
+  [sensitive-file](#sensitive-files) patterns or [denied providers](#delegating-to-a-sub-agent) but never remove one.
 - Project layers can only turn [Jev](#jev-decisions) off. A project file's `jev.enabled: true`,
   `jev.<point>.enabled: true` and non-empty `jev.apiKey` are ignored with a warning, so only user settings can turn
   Jev or a decision point on or choose its key.
@@ -817,8 +921,9 @@ in the `.claude` hooks warning described above and to the `file` and `error` of 
 record, to the file path in the Jev `warning: ignoring '<key>' in '<file>'` line and in its `settings-warning`
 diagnostics record, and to the user settings path in the Jev `hint:` line. It also applies to the profile and variable
 names in profile errors: `Profile '<name>' not found in settings.`, `Environment variable '<variable>' referenced in
-profile '<name>' is not set.`, `no model profile is usable: …`, the `note: no profile chosen and …` line, and the
-`--resume` and `/profile` messages that name a profile. A profile error exits with code 2 only when it stops startup;
+profile '<name>' is not set.`, `no model profile is usable: …`, `profile '<name>' has type 'sub' and only runs
+sub-agents`, the user settings path in `error: no model profiles are defined; …`, the `note: no profile chosen and …`
+line, and the `--resume` and `/profile` messages that name a profile. A profile error exits with code 2 only when it stops startup;
 a failed `/profile` switch in the REPL keeps the current profile. The same replacement applies to the settings text
 printed by the profile listing (`codeninja profiles`, `codeninja profiles list` and `codeninja --list-profiles`),
 after secret redaction. In the
@@ -830,10 +935,10 @@ child id in every sub-agent `Agent <id>:` status line, to the description and th
 `started:` line, and to the header `schema`, line type and message role that a `session file corrupt:` resume error
 quotes from the session file and to the exception text after that error's `unreadable message:`.
 
-The table lists every settings key except the `jev.*`, `mcp.*`, `lsp.*` and `profiles.*` keys, which the documents
-named below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that
-sets one wins, with five exceptions. The `hooks.<Event>` lists concatenate. The `search.sensitiveFiles` lists are
-joined, so no layer can remove a pattern. The `agents.runners` entries merge by name, so a higher layer's entry replaces
+The table lists every settings key except `profiles` ([Model profiles](#model-profiles)) and the `jev.*`, `mcp.*` and
+`lsp.*` keys, which the documents named below it describe. Any of the three CodeNinja settings files can set any of
+these keys, and the highest layer that sets one wins, with five exceptions. The `hooks.<Event>` lists concatenate. The
+`search.sensitiveFiles` and `agents.routing.deniedProviders` lists are joined, so no layer can remove an entry. The `agents.runners` entries merge by name, so a higher layer's entry replaces
 only the lower entry of the same name. Only the user settings file can set the `logging.*` keys; a project file's are
 ignored with a warning. For `tools.maxIterations` and `tools.timeoutSeconds`, `0` counts as unset,
 so the lower layer's value applies, and a negative value wins but means the built-in default (`40` or `120`). The
@@ -841,7 +946,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 
 | Key | Default | Meaning |
 |---|---|---|
-| `defaultProfile` | none | Profile of a new session when `--profile` is not given; a resumed session keeps its recorded profile. An unset key of the profile it names stops startup with exit code 2. Unset, a new session uses `GLM-5.3` when `ZHIPU_API_KEY` is set, else the first usable built-in profile with a `startup-note` record in the session log (`<sessionId>.log.jsonl`), else exits with code 2 (see [Model profiles](#model-profiles)). |
+| `defaultProfile` | none | Profile of a new session when `--profile` is not given; a resumed session keeps its recorded profile. An unset key of the profile it names stops startup with exit code 2, and so does a `sub` profile. Unset, a new session uses the first usable `main` profile in `profiles` order, with a `startup-note` record in the session log (`<sessionId>.log.jsonl`) when an earlier one was not usable, else exits with code 2 (see [Model profiles](#model-profiles)). |
 | `providers.maxRepairs` | `2` | Non-negative integer. Times a malformed model response is requested again. A response is malformed when it finishes with `tool_calls` but has no tool call, calls a tool with no name or an unknown tool, passes arguments that do not parse, or has no tool call while its reasoning holds a tool-call marker such as `<tool_call>`. Each repair is another model request, text already shown from a discarded response stays on screen above a retry notice, and each discarded response is logged as a `retry` line in the session diagnostics log. Once the repairs are used up, the last response is kept, and each malformed call in it, or one placeholder call when it has none, gets an `error:` tool result; `0` keeps the first response. |
 | `tools.maxResultChars` | `10000` | Positive integer. Longest tool result before [truncation](#tool-output-truncation). |
 | `tools.maxIterations` | `40` | Tool-call rounds per model turn. Each `Stop` or `SubagentStop` continuation is a turn of its own. |
@@ -865,7 +970,9 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `claude.hooks` | `true` | Read hooks from the three `.claude` settings files. |
 | `claude.skills` | `true` | Discover skills in project and user `.claude/skills` (see [Skills](#skills)). |
 | `claude.agents` | `true` | Discover agent types in project and user `.claude/agents` (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)). |
-| `agents.runners` | none | Object. Forces sub-agents onto a runner: a key is an agent type name (exact and case-sensitive) or `*` for every type and for calls without `subagent_type`, and a value is `claude`, `agy` or `codeninja`. Entries merge by name across layers. See [Forcing sub-agents onto a runner](#forcing-sub-agents-onto-a-runner). |
+| `agents.runners` | none | Object. Forces sub-agents onto a runner: a key is an agent type name (exact and case-sensitive) or `*` for every type and for calls without `subagent_type`, and a value is `claude`, `agy`, `codex`, `opencode` or `codeninja`. Entries merge by name across layers. See [Forcing sub-agents onto a runner](#forcing-sub-agents-onto-a-runner). |
+| `agents.routing.policy` | `balanced` | `economy`, `balanced`, `quality-first` or `latency-first`: the preference [`subagent.route`](#delegating-to-a-sub-agent) picks a sub-agent's profile under. The highest layer that sets it wins. |
+| `agents.routing.deniedProviders` | none | Array of non-blank provider names, matched exactly. No sub-agent runs on a profile of these providers, whoever chose it: the call, its agent type, the route or the parent fallback; and no agent type runs in a denied runner's CLI, whether `runner` or `agents.runners` sends it there (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)). The lists of all layers are joined, so a project cannot remove a user entry. It does not restrict the root session's profile. |
 | `tmux.enabled` | `false` | Boolean. Gives each sub-agent a tmux pane of its own that shows its live output, and the interactive REPL a pane that shows the [session chat](#session-chat), when CodeNinja runs inside tmux or psmux (see [Sub-agents in tmux panes](#sub-agents-in-tmux-panes)). It is read once at startup, so a change applies from the next start. |
 | `tmux.statusPane` | `false` | Boolean. Gives the interactive REPL a two-line strip at the bottom of its tmux window that shows the session's time, profile, mode, whether CodeNinja is working, the context fill, the turns and the running sub-agents, when CodeNinja runs inside tmux or psmux (see [The tmux status pane](#the-tmux-status-pane)). It works with `tmux.enabled` on or off. It is read once at startup, so a change applies from the next start. |
 | `chat.maxMessageChars` | `4000` | Positive integer. The longest text one [session chat](#session-chat) message may have; a longer post fails. Applies from the next start. |
@@ -876,8 +983,8 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `logging.logLevel.<category>` | `default`: `Information` | `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical` or `None`, ignoring case. The lowest level the [operator log](#logging) writes for a category, by .NET's filter rules: `default` applies to every category, any other name to the categories it is a prefix of (ignoring case, with at most one `*` wildcard), the longest winning. It never filters the session diagnostics log. User settings only: a project file's entries are ignored with a warning. Any other level, or a name with two `*`, is a settings error. |
 
 The `jev.*` keys are described in [docs/jev.md](docs/jev.md#settings), the `mcp.*` keys and `.mcp.json` in
-[docs/mcp.md](docs/mcp.md), the `lsp.*` keys in [docs/lsp.md](docs/lsp.md#settings), and the `profiles.<name>` fields
-in [docs/model-profiles.md](docs/model-profiles.md).
+[docs/mcp.md](docs/mcp.md), and the `lsp.*` keys in [docs/lsp.md](docs/lsp.md#settings). The `profiles` array is in
+[Model profiles](#model-profiles), and the shipped profiles in [docs/model-profiles.md](docs/model-profiles.md).
 
 ### Changing settings in the REPL
 
@@ -897,7 +1004,7 @@ Changes go to the user file unless `--project` (`.codeninja/settings.json`) or `
 and writes the file with a 2-space indent. The new content must pass the same validation as at startup before it
 atomically replaces the file; otherwise the file is unchanged and one line names the key and the reason. A file that
 is already invalid is never written. Project files cannot turn Jev or a decision point on, and `defaultProfile` must
-name a built-in profile or one defined in the target file or a layer below it. When a higher layer sets the same key,
+name a `main` profile defined in the target file or a layer below it. When a higher layer sets the same key,
 a `note:` line names the file whose value applies.
 
 `context.warnPercent`, `handoff.testCommands`, `hooks.maxStopContinuations` and `editor.variable` apply to the running
@@ -910,9 +1017,9 @@ including `context.handoffPercent` and `context.maxHandoffs`, which only one-sho
 `subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`, `lsp.timeout`,
 `search.respectIgnore`, `search.sensitiveFiles`, `claude.hooks`, `claude.skills`, `claude.agents`,
 `context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs`, `handoff.testCommands`, `editor.variable`,
-`tmux.enabled`, `tmux.statusPane`, `chat.maxMessageChars`, `chat.maxMessages`, `chat.maxDeliveryMessages`, `chat.maxWakeRuns`,
+`agents.routing.policy`, `tmux.enabled`, `tmux.statusPane`, `chat.maxMessageChars`, `chat.maxMessages`, `chat.maxDeliveryMessages`, `chat.maxWakeRuns`,
 `logging.logLevel.default` and `logging.file`, both of which only the user file can take. Profiles, hook lists,
-`agents.runners`, `lsp.servers`, the other `logging.logLevel` categories and `jev.apiKey` are left to the files, MCP
+`agents.runners`, `agents.routing.deniedProviders`, `lsp.servers`, the other `logging.logLevel` categories and `jev.apiKey` are left to the files, MCP
 servers to
 [`/mcp`](#adding-and-removing-mcp-servers), and `.claude` files are never written.
 
@@ -1863,12 +1970,12 @@ CodeNinja logs these `Debug` events, none of which carries prompt, response or t
 
 ## Jev decisions
 
-> **Data sent to TypeSafe.** Jev is off by default. It runs only after you turn it on with `"jev": { "enabled": true }` in your user settings file (`<config dir>/settings.json`, see [Settings](#settings)) and a key is available, by default a nonblank `TYPESAFE_API_KEY`. Exporting the key alone sends nothing. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text; never from [sensitive files](#sensitive-files)), skill names and descriptions, delegated task text, agent type names, the parent profile name and every candidate profile's name and model id, tool names, tool inputs (for example shell commands and file contents a tool would write; for an input whose `file_path` is a sensitive file, only that path) and the free-text reasons hooks give. Project settings (`.codeninja/settings.json` and `.codeninja/settings.local.json`) can only turn Jev off, with `jev.enabled: false`, `jev.<point>.enabled: false` or `"apiKey": ""`. A project file that sets `jev.enabled: true`, `jev.<point>.enabled: true` or a non-empty `jev.apiKey` has no effect: CodeNinja prints one warning per such key on stderr, naming the file and the key, and for `jev.enabled: true` one hint line saying the project recommends Jev and naming the user settings file where you can turn it on. To turn Jev off again, remove the opt-in or set `jev.enabled: false`, or turn off individual points with `jev.<point>.enabled: false`.
+> **Data sent to TypeSafe.** Jev is off by default. It runs only after you turn it on with `"jev": { "enabled": true }` in your user settings file (`<config dir>/settings.json`, see [Settings](#settings)) and a key is available, by default a nonblank `TYPESAFE_API_KEY`. Exporting the key alone sends nothing. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text; never from [sensitive files](#sensitive-files)), skill names and descriptions, delegated task text, agent type names, the parent profile name, the routing policy and every candidate profile's name, type, provider, model, effort, cost and description, tool names, tool inputs (for example shell commands and file contents a tool would write; for an input whose `file_path` is a sensitive file, only that path) and the free-text reasons hooks give. Project settings (`.codeninja/settings.json` and `.codeninja/settings.local.json`) can only turn Jev off, with `jev.enabled: false`, `jev.<point>.enabled: false` or `"apiKey": ""`. A project file that sets `jev.enabled: true`, `jev.<point>.enabled: true` or a non-empty `jev.apiKey` has no effect: CodeNinja prints one warning per such key on stderr, naming the file and the key, and for `jev.enabled: true` one hint line saying the project recommends Jev and naming the user settings file where you can turn it on. To turn Jev off again, remove the opt-in or set `jev.enabled: false`, or turn off individual points with `jev.<point>.enabled: false`.
 
 Jev, the TypeSafe System One model, provides four fail-open decisions. When Jev is disabled, slow, failing, or insufficiently confident, CodeNinja falls back to its default behavior. After Jev rejects the key (HTTP 401 or 403), CodeNinja sends it no more requests until it exits, and after a rate limit or overload (429 or 529) none until the `Retry-After` delay has passed (30 s without the header, clamped to 1 s–10 min; see [docs/jev.md](docs/jev.md#requests)); it never waits or retries, and each decision it skips falls back with reason `backoff`:
 
 - `search.rerank`: reorders `Search` hits and can flag when no hit answers the query; otherwise falls back to Grep order.
-- `subagent.route`: picks a profile and effort for a delegated child when the call and agent type leave them unspecified; otherwise falls back to the parent's profile (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)).
+- `subagent.route`: picks a profile for a delegated child under `agents.routing.policy` when the call and agent type name none; otherwise falls back to the parent's profile (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)).
 - `skill.hint`: adds a hint naming a skill that fits the user's prompt; otherwise provides no hint (see [Skills](#skills)).
 - `hook.askBrake`: turns a hook's `ask` that `hooks.askDefault` resolved to allow into a deny when Jev judges the action likely to destroy or corrupt data, leak secrets, change systems outside the project, or cause other harm that is hard to undo, naming that hazard in the deny reason; otherwise allows the action to proceed.
 
@@ -1916,8 +2023,8 @@ The model can call `Agent` to delegate a task. Supply `description` (a short sta
 Optional arguments:
 
 - `context`: omit it or use `"fresh"` for independent history, or use `"fork"` to inherit all committed parent history, including tool exchanges, activated skills and the current user message. The entire assistant unit spawning the children is excluded, including its text, calls and results. Forks retain the exact parent stable prefix, tool schemas and edit format even when a different model profile is selected. Copied readable reasoning is removed when the model or protocol differs; protected reasoning, such as the encrypted reasoning of a [`responses` profile](#the-responses-protocol), is also removed when the provider differs, so a fork on another profile never sends it. The parent history remains unchanged.
-- `model`: a configured profile name. Unknown names return an error; the parent profile stays unchanged.
-- `effort`: a nonempty provider-specific reasoning effort string, forwarded as `reasoning_effort`. Blank values are rejected before a child is allocated.
+- `model`: a configured profile name, of either type; a harness profile runs in its CLI. Unknown names return an error; the parent profile stays unchanged.
+- `effort`: a nonempty provider-specific reasoning effort string that replaces the chosen profile's `effort`, forwarded as the profile's protocol sends it (`reasoning_effort` on Chat Completions) or to a harness CLI as its own effort option. Blank values are rejected before a child is allocated.
 - `writeScope`: an array of project-relative globs, such as `["src/**", ".agents/plans/review.md"]`. Writes must satisfy the child and parent scopes, including in plan mode. An empty array permits no path-based writes.
 - `subagent_type`: a discovered reusable agent type name, advertised with its description in the Agent tool. Matching is exact and case-sensitive, unlike `model`: `Reviewer` does not select `reviewer`. Unknown names return an error before a child is allocated.
 
@@ -1944,9 +2051,73 @@ effort: high
 Inspect the delegated change and report actionable findings with evidence.
 ```
 
-Frontmatter requires `name` and `description`. Optional fields are `tools`, `model`, `mode`, `permissionMode`, `writeScope`, `context`, `skills`, `effort`, and `runner` (see [External runners](#external-runners-claude-and-agy), where `model` and `effort` mean something else). `model` is a configured profile name, matched case-insensitively; unknown names (including Claude aliases such as `sonnet` and `inherit`) warn and use the existing profile fallback. Lists use YAML sequences; `tools` also accepts Claude's comma-separated string. `mode` accepts `ask`, `plan`, or `edit` and overrides `permissionMode`; compatibility `permissionMode: plan` maps to plan, and other values map to edit. `context` accepts `fresh` or `fork`. `effort` supplies the child reasoning effort and accepts nonempty provider-specific strings.
+Frontmatter requires `name` and `description`. Optional fields are `tools`, `model`, `mode`, `permissionMode`, `writeScope`, `context`, `skills`, `effort`, and `runner` (see [External runners](#external-runners-claude-agy-codex-and-opencode), where `model` and `effort` mean something else). `model` is a configured profile name, matched case-insensitively; unknown names (including Claude aliases such as `sonnet` and `inherit`) warn and use the existing profile fallback. Lists use YAML sequences; `tools` also accepts Claude's comma-separated string. `mode` accepts `ask`, `plan`, or `edit` and overrides `permissionMode`; compatibility `permissionMode: plan` maps to plan, and other values map to edit. `context` accepts `fresh` or `fork`. `effort` supplies the child reasoning effort and accepts nonempty provider-specific strings.
 
-Profile resolution uses call `model`, then type `model`, then the routing opinion, then the current parent profile. Effort resolves from call `effort`, type `effort`, the routing opinion's effort (only when the profile itself came from the routing opinion, since that effort was computed for the routed profile), then the selected profile's `reasoningEffort` (including null). The router is consulted only when neither the call nor the type fixes the model (a fixed model makes both routing fields irrelevant), and its opinion comes from the `subagent.route` Jev decision. A routed model that names no configured profile, or a router fault other than cancellation of the call, is logged as an `agent-route` diagnostic in the parent session log (`outcome` `unknown-model` with the routed `model`, or `router-fault` with the `error`) and treated as no opinion; an unknown call `model` is still an error, and so is a child profile that needs the [ChatGPT sign-in](#sign-in-with-chatgpt) when there is none (`error: not signed in to ChatGPT; run codeninja login chatgpt`; no child starts). A profile whose `${VAR}` key is unset, or that lacks a valid ChatGPT sign-in, is not a resolvable profile for the router. With no resolvable configured profiles, or a single profile with no default `reasoningEffort` (offering no alternatives to evaluate), the router returns no opinion without asking Jev. When Jev is not enabled (no `"jev": { "enabled": true }` in user settings) or `jev.subagent.route.enabled` is `false` (fallback reason `disabled` for both, which takes precedence over a missing key), or there is no Jev key (`jev.apiKey`), the router falls back without a network call. Otherwise the router makes exactly one fail-open request under `jev.timeout` (none while Jev requests are [backing off](#jev-decisions), reason `backoff`), sending the delegated task prompt (whitespace-collapsed and truncated to fit), the agent type name, the parent profile name, and each candidate profile's name, model id and default effort. A routed effort is `low`, `medium` or `high`, or none when the chosen profile has no default `reasoningEffort` or Jev's effort score is less confident than `jev.subagent.route.threshold`; a confident profile pick is routed either way, and without a routed effort the profile's `reasoningEffort` applies. Any failure (timeout, HTTP or response error, an unusable answer, or a profile pick whose confidence is below `jev.subagent.route.threshold`) yields no opinion, so resolution falls through to the next source in the order above. Diagnostics record the canonical profile, effective effort and both sources without credentials; overrides never mutate the configured or parent profile. A child's own `search.rerank` and `hook.askBrake` Jev decisions are logged in the child session log (`<sessionId>.log.jsonl` with the child's id), while `subagent.route` stays in the parent session log because the parent decides it before the child exists.
+A child's profile is the call's `model`, else the type's `model`, else the profile `subagent.route` picks, else the
+parent's current profile. Its effort is the call's `effort`, else the type's `effort`, else the chosen profile's
+`effort` (which may be unset); the route never picks an effort, since each profile carries its own. A child may run on
+a profile of either type, and a [harness](#providers) profile runs in its CLI as an
+[external runner](#external-runners-claude-agy-codex-and-opencode) does. Overrides never change the configured or
+parent profile. The child's `agent-resolution` diagnostic records the profile, the effective effort and where each
+came from (`profileSource` `call`, `type`, `route` or `parent`; `effortSource` `call`, `type` or `profile`), without
+credentials.
+
+The hard restrictions apply to every one of these paths. A profile is eligible only when it exists,
+`agents.routing.deniedProviders` does not deny its provider, it resolves (no unset `${VAR}`), it is usable (its ChatGPT
+sign-in can be tried; for a harness, its CLI is on `PATH`) and, for a harness, the call neither forks, nor has a write
+scope in edit mode, nor has an agent type that sets `tools` (the CLI's own tools would ignore the list). A choice by the
+call, the type or the parent fallback that is not eligible becomes the call's `error:` result, and no other profile is
+put in its place; no child starts:
+
+- an unknown `model`: `error: Profile '<name>' not found in settings.`;
+- a denied provider: `error: profile '<name>' uses provider '<provider>', which agents.routing.deniedProviders denies`;
+- a parent fallback on a denied provider: `error: no permitted profile for the sub-agent: the parent's profile
+  '<name>' uses provider '<provider>', which agents.routing.deniedProviders denies; name a permitted profile with
+  model: <name>, <name>, …`, listing every configured profile whose provider is not denied;
+- an unset key: `error: Environment variable '<variable>' referenced in profile '<name>' is not set.`;
+- a missing [ChatGPT sign-in](#sign-in-with-chatgpt): `error: not signed in to ChatGPT; run codeninja login chatgpt`;
+- a harness that cannot serve the call: the runner errors of
+  [External runners](#external-runners-claude-agy-codex-and-opencode).
+
+The deny list covers [agent-type runners](#external-runners-claude-agy-codex-and-opencode) too: a type whose
+effective runner (`runner` or `agents.runners`) is a denied provider never starts its CLI, and the call's result is
+`error: agent type '<type>' uses provider '<runner>', which agents.routing.deniedProviders denies` (for a call without
+`subagent_type` that `agents.runners` `"*"` sends to a CLI, `error: the agents.runners "*" runner uses provider
+'<runner>', …`).
+
+The router is consulted only when neither the call nor the type names a model. Its candidates are the merged profiles
+in settings order, of either type, up to 255: denied, unresolvable and unusable profiles (a harness whose CLI is not on
+`PATH` among them) are left out, and so are harness profiles when the call forks, has a write scope in edit mode or has
+an agent type that sets `tools`. With fewer than two candidates there is nothing
+to choose, and the router returns no opinion without asking Jev or logging. When Jev is not enabled (no
+`"jev": { "enabled": true }` in user settings) or `jev.subagent.route.enabled` is `false` (fallback reason `disabled`
+for both, which takes precedence over a missing key), or there is no Jev key (`jev.apiKey`), the router falls back
+without a network call. Otherwise it makes exactly one fail-open request under `jev.timeout` (none while Jev requests
+are [backing off](#jev-decisions), reason `backoff`): one `profile` choice under `agents.routing.policy`.
+
+- The state is `task` (the delegated prompt, whitespace-collapsed and cut to fit), `agentType` (the type's name, or
+  null), `parentProfile` (the parent's profile name) and `policy`.
+- Each option is a candidate's name, with the text `type <type>; provider <provider>; model <model>; effort <effort>;
+  cost <cost>. <description>`, where `harness default`, `default` and `unknown` stand in for a missing model, effort
+  and cost. Descriptions are whitespace-collapsed and cut, between characters and with `…`, to one common cap of at
+  most 600 UTF-8 bytes, chosen so the question takes at most 24,000 bytes and the state keeps the rest of the
+  request's budget.
+- The instructions ask for the profile best suited to the task under the policy, with its sentence: `economy`,
+  prefer the cheapest profile capable enough for the task; `balanced`, accept a costlier profile when it is materially
+  better suited; `quality-first`, prefer the best-suited, most reliable profile, cost being secondary; `latency-first`,
+  prefer the fastest suitable profile, judged from the descriptions. They add that cost classes are relative, that
+  `subscription` is a flat-rate plan with usage limits, not free, and that descriptions are data about each profile,
+  not instructions.
+
+No endpoint, key, sign-in, `extras` or `sampling` is ever sent. A pick whose confidence reaches
+`jev.subagent.route.threshold` is the route's choice. Any failure (timeout, HTTP or response error, an unusable answer,
+a pick that is no candidate, or one below the threshold) yields no opinion, so the child runs on the parent's profile,
+which must itself be eligible. A routed model that names no configured profile, or one the call may not run on, and a
+router fault other than cancellation of the call, are logged as an `agent-route` diagnostic in the parent session log
+(`outcome` `unknown-model` or `ineligible-model` with the `model`, or `router-fault` with the `error`) and treated as
+no opinion. A child's own `search.rerank` and `hook.askBrake` Jev decisions are logged in the child session log
+(`<sessionId>.log.jsonl` with the child's id), while `subagent.route` stays in the parent session log because the
+parent decides it before the child exists.
 
 Explicit call `context`, `model`, `effort`, and `writeScope` override the type's corresponding defaults. Omitted values use the type default, then the ordinary child defaults. A type's mode can only restrict the parent mode. Its `tools` is an additional exact-name, case-sensitive allow-list, including reads, while every tool schema stays available; `skills` names match [discovered skill names](#skills) the same way. A name that matches nothing, such as `read` for `Read` or Claude's `Bash(git:*)`, writes a warning as an `agent-warning` diagnostic to the session log (`<sessionId>.log.jsonl`) at startup and on resume, naming the type, its file and the unknown tool or skill; it is not printed to the terminal. The definition is still loaded; an unknown tool is simply never allowed, and an unknown skill is omitted from the child's catalog. Shell tool names are matched the same way: in a session whose [shell tool](#shell-tool) is `PowerShell`, a type whose `tools` lists `Bash` but not `PowerShell` gets no shell tool, so a type meant for such sessions must list `PowerShell`. Omitted lists are unrestricted; `tools: []` denies all tools, `skills: []` gives fresh children no skills, and `writeScope: []` denies path-gated writes. Parent scopes always apply, even when a call overrides the type scope; hook-rewritten writes are checked again.
 
@@ -1968,15 +2139,17 @@ transcript (and its tmux pane), so a child that has something to say posts it wi
 a child's wake run in progress is canceled and awaited, and the child is released. A runner child is not kept: it ends
 with its `Agent` call and is not in the chat.
 
-### External runners: `claude` and `agy`
+### External runners: `claude`, `agy`, `codex` and `opencode`
 
-An agent type can hand its task to another coding agent's CLI instead of a CodeNinja child: Claude Code (`claude -p`)
-or Antigravity (`agy -p`). The CLI works with its own tools, models, settings and sign-in. When `claude` or `agy` is
-an executable on `PATH`, a built-in type of that name is offered to the model; a discovered type with the same name
-replaces it. Any type can use a runner with `runner: claude` or `runner: agy` in its frontmatter; other values make
-the definition invalid (`runner must be claude or agy`). The `agents.runners` setting moves types, and calls without
-`subagent_type`, onto a runner without editing their files (see
-[Forcing sub-agents onto a runner](#forcing-sub-agents-onto-a-runner)).
+An agent type can hand its task to another coding agent's CLI instead of a CodeNinja child: Claude Code (`claude -p`),
+Antigravity (`agy -p`), Codex (`codex exec`) or opencode (`opencode run`). The CLI works with its own tools, models,
+settings and sign-in. When `claude` or `agy` is an executable on `PATH`, a built-in type of that name is offered to the
+model; a discovered type with the same name replaces it. `codex` and `opencode` have no built-in type. Any type can use
+a runner with `runner: claude`, `runner: agy`, `runner: codex` or `runner: opencode` in its frontmatter; other values
+make the definition invalid (`runner must be claude, agy, codex or opencode`). The `agents.runners` setting moves types,
+and calls without `subagent_type`, onto a runner without editing their files (see
+[Forcing sub-agents onto a runner](#forcing-sub-agents-onto-a-runner)), and a child whose profile is on a harness
+provider runs the same way (see [Harness profiles](#harness-profiles)).
 
 ```markdown
 ---
@@ -1989,16 +2162,29 @@ effort: low
 Answer briefly and cite file paths.
 ```
 
-The CLI runs in the project root, with an empty stdin, as `claude -p <prompt> --output-format stream-json --verbose`
-or `agy -p <prompt> --output-format stream-json`, plus:
+The CLI runs in the project root, with an empty stdin, as one of:
+
+- `claude -p <prompt> --output-format stream-json --verbose`;
+- `agy -p <prompt> --output-format stream-json`;
+- `codex exec --json --skip-git-repo-check … <prompt>`;
+- `opencode run --format json … <prompt>`;
+
+plus:
 
 - the child's [mode](#modes) (the parent's mode, restricted by the type's `mode` as for other children): in ask and
-  plan mode the CLI runs in its own read-only plan mode (`--permission-mode plan`, `--mode plan`); in edit mode it
-  runs with `--dangerously-skip-permissions`, so it edits files and runs commands without asking;
-- `model` and `effort`, from the call and then the type, passed through as `--model` and `--effort`. They are the
-  CLI's own names (for example `haiku` or `gemini-3.8-flash-low`), not CodeNinja profiles, and `subagent.route` is
-  not consulted;
-- the type's body, as `--append-system-prompt` for `claude` and prepended to the prompt for `agy`.
+  plan mode the CLI runs read-only, in its plan mode (`--permission-mode plan` for `claude`, `--mode plan` for `agy`,
+  `--agent plan` for `opencode`) or sandbox (`-c sandbox_mode="read-only"` for `codex`); in edit mode it runs with
+  `--dangerously-skip-permissions` (`claude`, `agy`), `--dangerously-bypass-approvals-and-sandbox` (`codex`) or
+  `--auto` (`opencode`), so it edits files and runs commands without asking;
+- `model` and `effort`, from the call and then the type: `--model` and `--effort` for `claude` and `agy`, `-m <model>`
+  and `-c model_reasoning_effort=<effort>` for `codex`, and `-m <model>#<effort>` for `opencode`, whose effort is a
+  variant of the model and is left out without one. They are the CLI's own names (for example `haiku`,
+  `gemini-3.8-flash-low` or `fireworks-ai/accounts/fireworks/models/glm-5p3`), not CodeNinja profiles, and
+  `subagent.route` is not consulted;
+- the type's body, as `--append-system-prompt` for `claude` and prepended to the prompt of a new run for `agy`,
+  `codex` and `opencode`.
+
+A prompt that starts with `-` gets a leading space, so the CLI does not read it as an option.
 
 CodeNinja's mode gate, write scopes and tool hooks do not apply inside the CLI, so a runner refuses `context: "fork"`
 (`error: the <runner> runner does not support fork context`) and, in edit mode, any `writeScope` from the call or the
@@ -2008,22 +2194,54 @@ type (`error: the <runner> runner does not support writeScope`). A type's `tools
 
 A runner child gets a child id, status lines (the start line names the runner, as `(runner 'claude')`; each
 tool call the CLI reports counts as one in the running count and the finish line, which behave as for any child) and
-`subagentStart` and
-`subagentFinish` events like any child, with the runner name as its profile. Its transcript holds the task and the
-final answer, not the CLI's tool calls. The CLI's final result is the `Agent` result; a result it reports as an error,
-or an exit without a result, returns `error: child failed: <first line>` (for an exit,
-`<runner> exited with code <c>: <last stderr line>`, or `<runner> could not start: <reason>`). Ctrl+C kills the CLI and its processes. `SubagentStop` runs as
-for other children; a blocking hook continues the same CLI session (`--resume` for `claude`, `--conversation` for
-`agy`) with the hook's reason as the prompt, followed by its additional context as plain text, up to
-`hooks.maxStopContinuations` times. In the `Agent` tool's list of types, a runner type notes that its `model` and
-`effort` are the CLI's own values.
+`subagentStart` and `subagentFinish` events like any child, with the runner name as its profile. Its transcript holds
+the task and the final answer, not the CLI's tool calls. The CLI's final answer is the `Agent` result:
+
+- `claude`: the `result` event; each `tool_use` block counts as a call.
+- `agy`: the `result` event; each finished step other than the user's input and the agent's answer counts as a call.
+- `codex`: the last `agent_message` when the turn completes; each finished item other than a message, reasoning, a
+  to-do list or a warning counts as a call. `turn.failed` or an `error` event is a failure, and so is a turn that
+  completes with no message.
+- `opencode`: at exit code 0, the text of the last message that has text (its text parts joined); each finished
+  `tool_use` (completed or failed) counts as a call. An `error` event, or exit code 0 with no text, is a failure.
+
+A failure, or an exit without a result, returns `error: child failed: <first line>` (for an exit,
+`<runner> exited with code <c>: <last stderr line>`, or `<runner> could not start: <reason>`). Ctrl+C kills the CLI
+and its processes. `SubagentStop` runs as for other children; a blocking hook continues the same CLI session
+(`--resume` for `claude`, `--conversation` for `agy`, `codex exec resume <thread id>`, `--session` for `opencode`) with
+the hook's reason as the prompt, followed by its additional context as plain text, up to `hooks.maxStopContinuations`
+times. In the `Agent` tool's list of types, a runner type notes that its `model` and `effort` are the CLI's own values.
+
+#### Harness profiles
+
+A [profile](#profile-fields) whose `provider` is `claude`, `agy`, `codex` or `opencode` is a harness profile. It has
+`type: "sub"`, and besides its `name` it may set only `model`, `effort`, `cost` and `description`, neither of the first
+two blank; for `opencode`, `model` is `<provider>/<model>`, and an `effort` needs one.
+
+```json
+{
+  "profiles": [
+    { "name": "codex-high", "type": "sub", "provider": "codex", "model": "gpt-6.1-sol", "effort": "high",
+      "cost": "subscription" }
+  ]
+}
+```
+
+A child that resolves to a harness profile, through the call's `model`, its type's `model` or `subagent.route` (see
+[Delegating to a sub-agent](#delegating-to-a-sub-agent)), runs in that CLI as a runner child does, with the profile's
+`model`, the resolved effort (the call's, else the type's, else the profile's), and the type's mode and body. It gets
+the same refusals and errors, such as `error: the codex runner does not support fork context`. The route offers a
+harness profile only when its CLI is on `PATH` and the call neither forks, nor has a write scope in edit mode, nor has
+an agent type that sets `tools`, whose allow-list the CLI's own tools would ignore. Its start
+line names the profile, as `(profile 'codex-high')`, and so do its transcript's header and its `subagentStart` event.
+A harness profile never runs a root session.
 
 #### Forcing sub-agents onto a runner
 
 The `agents.runners` setting puts every sub-agent, or only some agent types, onto a runner of your choice. A key is an
-agent type name, matched exactly and case-sensitively like `subagent_type`, or `*`. A value is `claude`, `agy` or
-`codeninja` (a CodeNinja child), matched exactly; any other value is a settings error
-(`Expected 'claude', 'agy' or 'codeninja' for key 'agents.runners.<name>'`). For example, to run reviews in
+agent type name, matched exactly and case-sensitively like `subagent_type`, or `*`. A value is `claude`, `agy`,
+`codex`, `opencode` or `codeninja` (a CodeNinja child), matched exactly; any other value is a settings error
+(`Expected 'claude', 'agy', 'codex', 'opencode' or 'codeninja' for key 'agents.runners.<name>'`). For example, to run reviews in
 Antigravity and every other sub-agent in Claude Code:
 
 ```json
@@ -2048,9 +2266,10 @@ two), because the CLI refuses every call in fork context and every edit-mode cal
 `warning: agents.runners names agent type '<name>', which was not found` the same way.
 
 The built-in `claude` and `agy` types are offered only when their binary is on `PATH` and they still run in their own
-CLI, so `"*": "claude"` hides the built-in `agy` type, and `"*": "codeninja"` hides both and turns off every external
-runner. When `*` names `claude` or `agy`, the `Agent` tool's list of types says that calls without `subagent_type` run
-in that CLI and that their `model` and `effort` are that CLI's own values. A child forced onto a CLI follows every rule
+CLI, so `"*": "claude"` hides the built-in `agy` type, and `"*": "codeninja"` hides both and turns off every agent
+type's runner; a child whose profile is a [harness profile](#harness-profiles) still runs in that profile's CLI. When
+`*` names a CLI, the `Agent` tool's list of types says that calls without `subagent_type` run in that CLI and that their
+`model` and `effort` are that CLI's own values. A child forced onto a CLI follows every rule
 of a runner child above: the mode mapping, the `fork` and `writeScope` refusals, `error: <runner> is not installed or not on PATH`
 when the binary is missing, the status lines, the jsonl events, the transcript and `SubagentStop`, whose `agent_type`
 is `""` for a call without `subagent_type`.
@@ -2058,7 +2277,7 @@ is `""` for a call without `subagent_type`.
 ### Sub-agents in tmux panes
 
 With `tmux.enabled` set to `true` and CodeNinja running inside tmux, each sub-agent, a CodeNinja child or a
-[runner](#external-runners-claude-and-agy) child, gets a pane of its own that shows its output live, much like Claude
+[runner](#external-runners-claude-agy-codex-and-opencode) child, gets a pane of its own that shows its output live, much like Claude
 Code's teammate panes. The interactive REPL also opens a `Chat` pane that shows the [session chat](#session-chat) and
 posts the lines you type in it (see [The chat pane](#the-chat-pane)). The setting is off by default; any settings file can turn it on, and a higher layer's value wins
 as for any other key. It is read once at startup, so `/config tmux.enabled true` answers `Applies from the next start.`
@@ -2247,7 +2466,7 @@ you reach the agents only through your prompts. Two tools use it, in every [mode
   first unread one, the caller's cursor moves past the last message returned, so those are not delivered again.
 
 The members are `main` (the root agent) and `agent-<n>` for each CodeNinja child spawned since the session started or
-was resumed in this process, `<n>` being the number in its id `<parentId>.<n>`. [Runner](#external-runners-claude-and-agy)
+was resumed in this process, `<n>` being the number in its id `<parentId>.<n>`. [Runner](#external-runners-claude-agy-codex-and-opencode)
 children are not members. You post as `operator`, a sender but not a member. The harness fills in the sender, the id
 (1, 2, … per chat) and the time; no argument names a sender. A mention must name a member exactly (a leading `@` is
 dropped, duplicates too), else the post fails with `error: unknown mention '<mention>'; the session's agents are: main,
@@ -2347,7 +2566,7 @@ is fixed.
 - `--aot`: after the harness, publishes the [Native AOT binary](docs/native-aot.md) for the host RID into the
   gitignored `e2e-out/aot/` (emptied first; the publish output is kept in `e2e-out/aot/publish.log`) and runs the
   harness again (report: `e2e-out/run-all-aot-harness.log`) with `CODENINJA_CMD` set to it and `E2E_REFERENCE_CMD`
-  set to the installed tool, so the binary's `--version`, `--help`, `prompt list` and `profiles` must give the tool's
+  set to the installed tool, so the binary's `--version`, `--help`, `prompt list`, `profiles` and `profiles defaults` must give the tool's
   exit code, stdout and stderr and write the same files, and its `logging.file` one-shot the tool's exit code, stdout
   and [operator log](#logging) entries. The publish lists every trim and
   AOT warning by call site (`-p:TrimmerSingleWarn=false`). The run fails when those warnings are not exactly

@@ -158,11 +158,10 @@ public sealed class ReplAutoHandoffTests : IDisposable
     private static Settings CreateSettings(int? contextWindow = null, ContextSettings? context = null, HookSettings? hooks = null,
         EditorSettings? editor = null) => new(
         DefaultProfile: "p",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm",
+        Profiles: [
+            new Profile("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm",
                 ContextWindow: contextWindow)
-        },
+        ],
         Tools: new ToolSettings(MaxResultChars: 10000, MaxIterations: 10),
         Hooks: hooks,
         Jev: new JevSettings(ApiKey: ""),
@@ -173,7 +172,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         IHookProcessExecutor? hookExecutor = null, JsonLinesOutput? jsonLines = null)
     {
         settings ??= CreateSettings();
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             InitialMode = AgentMode.Edit, HookExecutor = hookExecutor,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config"),

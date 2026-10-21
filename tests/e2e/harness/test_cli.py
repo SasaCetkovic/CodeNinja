@@ -123,11 +123,26 @@ class CliBasicsTests(IsolatedCliTestCase):
         self.assertRegex(proc.stdout, r"(?m)^NAME\s+SOURCE\s+USER COPY$")
         self.assertRegex(proc.stdout, r"(?m)^default\s")
 
-    def test_profiles_lists_the_built_in_profiles(self):
+    def test_profiles_lists_the_shipped_profiles_seeded_into_the_user_file(self):
         proc = self.run_basic("profiles")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("Available model profiles:", proc.stdout)
         self.assertRegex(proc.stdout, r"(?m)^\s+- fireworks/deepseek-v4\.1-flash:$")
+        # The shipped profiles are data: the first run wrote them into the new user settings file.
+        with open(os.path.join(self.root, "config", "codeninja", "settings.json"), encoding="utf-8") as f:
+            seeded = json.load(f)
+        self.assertEqual(seeded["profiles"][0]["name"], "GLM-5.3")
+        self.assertIn("fireworks/deepseek-v4.1-flash", [p["name"] for p in seeded["profiles"]])
+
+    def test_profiles_defaults_prints_the_shipped_profiles(self):
+        proc = self.run_basic("profiles", "defaults")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith('{\n  "profiles": [\n'), proc.stdout[:80])
+        profiles = json.loads(proc.stdout)["profiles"]
+        self.assertEqual(len(profiles), 13)
+        self.assertEqual(profiles[0]["name"], "GLM-5.3")
+        # It reads no settings, so it writes no user settings file either.
+        self.assertFalse(os.path.exists(os.path.join(self.root, "config", "codeninja", "settings.json")))
 
     def test_help_lists_the_options_and_commands(self):
         proc = self.run_basic("--help")

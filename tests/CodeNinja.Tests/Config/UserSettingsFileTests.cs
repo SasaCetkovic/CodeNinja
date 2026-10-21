@@ -4,9 +4,9 @@ using CodeNinja.Config;
 namespace CodeNinja.Tests.Config;
 
 /// <summary>
-/// <see cref="UserSettingsFile.Seed"/> against a temp XDG folder: a missing file is seeded, an existing one is never
-/// touched, a seed that cannot be written warns once and leaves no temporary file, and the seeded file loads like no file
-/// at all. Every test passes its own <c>xdgConfigHomeOverride</c>, so
+/// <see cref="UserSettingsFile.Seed"/> against a temp XDG folder: a missing file is seeded with the shipped profiles, an
+/// existing one is never touched, a seed that cannot be written warns once and leaves no temporary file, and the seeded
+/// file loads like no file at all plus the shipped profiles. Every test passes its own <c>xdgConfigHomeOverride</c>, so
 /// none touches the developer's real user file.
 /// </summary>
 public class UserSettingsFileTests : IDisposable
@@ -39,6 +39,11 @@ public class UserSettingsFileTests : IDisposable
             Assert.Equal(["enabled", "statusPane"], tmux.EnumerateObject().Select(p => p.Name));
             Assert.Equal(JsonValueKind.False, tmux.GetProperty("enabled").ValueKind);
             Assert.Equal(JsonValueKind.False, tmux.GetProperty("statusPane").ValueKind);
+            // The routing policy is spelled out too, and nothing else of agents: "agents": { "routing": { "policy": "balanced" } }.
+            var agents = doc.RootElement.GetProperty("agents");
+            Assert.Equal(["routing"], agents.EnumerateObject().Select(p => p.Name));
+            Assert.Equal(["policy"], agents.GetProperty("routing").EnumerateObject().Select(p => p.Name));
+            Assert.Equal("balanced", agents.GetProperty("routing").GetProperty("policy").GetString());
         }
         Assert.Equal(string.Empty, stderr.ToString());
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(SettingsPath)!, ".*.tmp"));
@@ -93,13 +98,14 @@ public class UserSettingsFileTests : IDisposable
         Assert.Contains(SettingsPath, warning);
     }
 
-    // The seeded file holds the built-in defaults with the constant-backed ones (tools.bash.*, tools.powershell.*, providers.maxRepairs,
-    // context.warnPercent, context.handoffPercent, context.maxHandoffs, handoff.testCommands, mcp.connectTimeout,
-    // lsp.timeout, jev.enabled, editor.variable, tmux.enabled, tmux.statusPane, chat.*) spelled out; the in-memory default tree leaves those null and every consumer falls back to the same
-    // constant. So the loaded tree equals the no-user-file tree with exactly those constants filled in, and nothing
-    // else differs.
+    // The seeded file holds the shipped profiles and the built-in defaults with the constant-backed ones (tools.bash.*,
+    // tools.powershell.*, providers.maxRepairs, context.warnPercent, context.handoffPercent, context.maxHandoffs,
+    // handoff.testCommands, mcp.connectTimeout, lsp.timeout, jev.enabled, editor.variable, tmux.enabled, tmux.statusPane,
+    // chat.*, agents.routing.policy) spelled out; the in-memory default tree leaves those null and every consumer falls
+    // back to the same constant. So the loaded tree equals the no-user-file tree with the shipped profiles added and
+    // exactly those constants filled in, and nothing else differs.
     [Fact]
-    public void Load_WithSeededUserFile_EqualsLoadWithoutOne()
+    public void Load_WithSeededUserFile_EqualsLoadWithoutOne_PlusTheShippedProfiles()
     {
         string project = Path.Combine(_root, "project");
         Directory.CreateDirectory(project);
@@ -111,8 +117,10 @@ public class UserSettingsFileTests : IDisposable
         var seeded = SinkLoggers.UnloggedSettings.Load(project, xdgConfigHomeOverride: ConfigHome, userHomeOverride: _root);
         var bare = SinkLoggers.UnloggedSettings.Load(project, xdgConfigHomeOverride: emptyConfigHome, userHomeOverride: _root);
 
+        Assert.Null(bare.Profiles);
         var expected = bare with
         {
+            Profiles = [.. DefaultProfiles.Load()],
             Providers = new ProvidersSettings(MaxRepairs: ProvidersSettings.DefaultMaxRepairs),
             Tools = bare.Tools! with
             {
@@ -137,14 +145,18 @@ public class UserSettingsFileTests : IDisposable
                 MaxMessageChars: ChatSettings.DefaultMaxMessageChars,
                 MaxMessages: ChatSettings.DefaultMaxMessages,
                 MaxDeliveryMessages: ChatSettings.DefaultMaxDeliveryMessages,
-                MaxWakeRuns: ChatSettings.DefaultMaxWakeRuns)
+                MaxWakeRuns: ChatSettings.DefaultMaxWakeRuns),
+            Agents = new AgentsSettings(Routing: new RoutingSettings(Policy: RoutingSettings.DefaultPolicy))
         };
         Assert.Equal(JsonSerializer.Serialize(expected, TestJson.Options), JsonSerializer.Serialize(seeded, TestJson.Options));
         Assert.Equal(string.Empty, stderr.ToString());
 
-        // The file alone passes strict validation, choosing no profile and leaving the shell to the platform.
+        // The file alone passes strict validation, holding the 13 shipped profiles in order (GLM-5.3 first), choosing no
+        // profile and leaving the shell to the platform.
         var file = SettingsLoader.LoadAndValidateSettingsFile(SettingsPath);
-        Assert.Null(file.Profiles);
+        Assert.Equal(DefaultProfiles.Load().Select(p => p.Name), file.Profiles!.Select(p => p.Name));
+        Assert.Equal(13, file.Profiles!.Count);
+        Assert.Equal("GLM-5.3", file.Profiles![0].Name);
         Assert.Null(file.DefaultProfile);
         Assert.Null(file.Tools!.Shell);
     }

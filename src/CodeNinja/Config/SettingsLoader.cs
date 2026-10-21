@@ -59,7 +59,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         TextWriter? stderr = null)
     {
         // 1. Built-in defaults
-        var settings = BuiltInProfiles.GetDefaultSettings();
+        var settings = DefaultSettings.Get();
 
         // 2. Discover CodeNinja layers
         var userConfigPath = ResolveUserConfigPath(xdgConfigHomeOverride, userHomeOverride);
@@ -563,8 +563,21 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
     private static SettingsFile ReadSettingsFile(string filePath, bool keepRaw)
     {
-        var jsonText = File.ReadAllText(filePath);
+        return ParseSettingsText(filePath, File.ReadAllText(filePath), keepRaw);
+    }
 
+    /// <summary>
+    ///     Validates and reads settings text as <see cref="LoadAndValidateSettingsFile" /> does a file's;
+    ///     <paramref name="label" /> names the text in errors as a file path does.
+    /// </summary>
+    /// <exception cref="SettingsValidationException">The text is not valid settings.</exception>
+    internal static Settings ParseSettingsText(string label, string jsonText)
+    {
+        return ParseSettingsText(label, jsonText, keepRaw: false).Settings;
+    }
+
+    private static SettingsFile ParseSettingsText(string filePath, string jsonText, bool keepRaw)
+    {
         // One UTF-8 copy serves both the validating parse and the deserializer, so the deserializer's error positions
         // stay those of the whole text.
         var utf8 = Encoding.UTF8.GetBytes(jsonText);
@@ -820,8 +833,27 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     ///     exactly; an entry's key is <c>agents.runners.&lt;name&gt;</c>. Names are not checked here, since agent types are
     ///     discovered later.
     /// </summary>
+    /// <summary>
+    ///     <c>agents.routing</c>: <c>policy</c>, one of <see cref="RoutingSettings.Policies" /> matched exactly, and
+    ///     <c>deniedProviders</c>, provider names. A denied name need not be a known provider, since a custom one is any name.
+    /// </summary>
+    private static readonly FrozenDictionary<string, Rule> _routingRules = Rules(new()
+    {
+        {
+            "policy", (f, k, v) =>
+            {
+                if (v.ValueKind != JsonValueKind.String || !RoutingSettings.Policies.Contains(ReadString(f, k, v)))
+                {
+                    throw new SettingsValidationException(f, k, $"Expected {QuotedChoices(RoutingSettings.Policies)} for key '{k}'");
+                }
+            }
+        },
+        { "deniedproviders", _nonEmptyStrings }
+    });
+
     private static readonly FrozenDictionary<string, Rule> _agentsRules = Rules(new()
     {
+        { "routing", Object(_routingRules) },
         {
             "runners", (f, k, v) =>
             {
@@ -1014,24 +1046,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "subagentstop", _hookEvent }
     });
 
-    private static readonly FrozenDictionary<string, Rule> _providerRules = Rules(new()
-    {
-        { "endpoint", _stringValue },
-        { "apikey", _stringValue },
-        {
-            "auth", (f, k, v) =>
-            {
-                CheckValueKind(f, k, v, JsonValueKind.String);
-                var auth = ReadString(f, k, v);
-
-                if (auth != ProviderSettings.ChatGptAuth)
-                {
-                    throw new SettingsValidationException(f, k, $"'{auth}' is not supported; auth must be '{ProviderSettings.ChatGptAuth}'");
-                }
-            }
-        }
-    });
-
     private static readonly FrozenDictionary<string, Rule> _samplingRules = Rules(new()
     {
         { "temperature", _numberValue },
@@ -1039,24 +1053,35 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "topk", _numberValue }
     });
 
+    /// <summary>
+    ///     The keys of one <c>profiles</c> element. The keys of the old object form fail with a hint: <c>modelId</c>,
+    ///     <c>reasoningEffort</c> and an object <c>provider</c>. The rules that span keys are <see cref="CheckProfileElement" />'s.
+    /// </summary>
     private static readonly FrozenDictionary<string, Rule> _profileRules = Rules(new()
     {
-        { "modelid", _stringValue },
-        { "reasoningeffort", _stringValue },
-        { "promptvariant", _stringValue },
-        { "apikey", _stringValue },
+        { "name", _stringValue },
+        { "type", OneOf(Profile.Types) },
         {
-            "editformat", (f, k, v) =>
+            "provider", (f, k, v) =>
             {
-                CheckValueKind(f, k, v, JsonValueKind.String);
-                var editFormat = ReadString(f, k, v);
-
-                if (editFormat != EditFormats.SearchReplace)
+                if (v.ValueKind == JsonValueKind.Object)
                 {
-                    throw new SettingsValidationException(f, k, $"'{editFormat}' is not supported; editFormat must be '{EditFormats.SearchReplace}'");
+                    throw new SettingsValidationException(
+                        f,
+                        k,
+                        "'provider' is now a provider name such as 'fireworks'; move 'endpoint' and 'apiKey' into the profile, " +
+                        $"and 'auth: \"chatgpt\"' is provider '{KnownProviders.ChatGpt}'");
                 }
+
+                CheckValueKind(f, k, v, JsonValueKind.String);
             }
         },
+        { "model", _stringValue },
+        { "effort", _stringValue },
+        { "cost", OneOf(Profile.CostClasses) },
+        { "description", _stringValue },
+        { "endpoint", _stringValue },
+        { "apikey", _stringValue },
         {
             "protocol", (f, k, v) =>
             {
@@ -1071,8 +1096,20 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 }
             }
         },
-        { "provider", Object(_providerRules) },
         { "sampling", Object(_samplingRules) },
+        { "promptvariant", _stringValue },
+        {
+            "editformat", (f, k, v) =>
+            {
+                CheckValueKind(f, k, v, JsonValueKind.String);
+                var editFormat = ReadString(f, k, v);
+
+                if (editFormat != EditFormats.SearchReplace)
+                {
+                    throw new SettingsValidationException(f, k, $"'{editFormat}' is not supported; editFormat must be '{EditFormats.SearchReplace}'");
+                }
+            }
+        },
         {
             "extras", (f, k, v) =>
             {
@@ -1081,8 +1118,19 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             }
         },
         { "contextwindow", PositiveInt(" (tokens)") },
-        { "looplimit", PositiveInt("") }
+        { "looplimit", PositiveInt("") },
+        { "modelid", Renamed("modelId", "model") },
+        { "reasoningeffort", Renamed("reasoningEffort", "effort") }
     });
+
+    /// <summary>
+    ///     The keys of a profile that configure the API request, which a harness profile never makes: it may set only its
+    ///     name, type, provider, model, effort, cost and description. In lowercase, as the rule tables are keyed.
+    /// </summary>
+    private static readonly FrozenSet<string> _requestKeys = new[]
+    {
+        "endpoint", "apikey", "protocol", "sampling", "promptvariant", "editformat", "extras", "contextwindow", "looplimit"
+    }.ToFrozenSet(StringComparer.Ordinal);
 
     private static readonly FrozenDictionary<string, Rule> _providersRules = Rules(new()
     {
@@ -1129,13 +1177,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     private static readonly FrozenDictionary<string, Rule> _rootRules = Rules(new()
     {
         { "defaultprofile", _stringValue },
-        {
-            "profiles", (f, k, v) =>
-            {
-                CheckValueKind(f, k, v, JsonValueKind.Object);
-                ValidateProfilesObject(f, v);
-            }
-        },
+        { "profiles", ValidateProfilesArray },
         { "providers", Section("providers", _providersRules) },
         { "tools", Section("tools", _toolsRules) },
         { "hooks", Section("hooks", _hooksRules) },
@@ -1319,112 +1361,181 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    private static void ValidateProfilesObject(string filePath, JsonElement profilesElement)
+    /// <summary>
+    ///     <c>profiles</c>: an array of profile objects (<see cref="Profile" />), each checked at <c>profiles[&lt;i&gt;]</c>
+    ///     against <see cref="_profileRules" />, then <see cref="CheckProfileElement" />. Names are unique ignoring case within
+    ///     one file; across files a same-named profile is an override. The old object form fails with a pointer to the README.
+    /// </summary>
+    private static void ValidateProfilesArray(string filePath, string key, JsonElement profiles)
     {
-        // Case-only name clashes within one profiles object are rejected (as for mcp.servers): the last one would
-        // otherwise silently win. Across files a case-only match is an override and stays allowed.
-        var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var profileProperty in Properties(filePath, "profiles", profilesElement))
+        if (profiles.ValueKind == JsonValueKind.Object)
         {
-            var profileName = profileProperty.Name;
-            if (OtherSpelling(spellings, profileName) is { } other)
-            {
-                var name = DisplayText.Safe(profileName);
+            throw new SettingsValidationException(
+                filePath,
+                key,
+                "profiles are now an array of objects, each with a 'name' (see 'Model profiles' in README.md; " +
+                "'codeninja profiles defaults' prints the shipped ones)");
+        }
 
+        CheckValueKind(filePath, key, profiles, JsonValueKind.Array);
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var index = 0;
+        foreach (var element in profiles.EnumerateArray())
+        {
+            var elementKey = $"{key}[{index}]";
+            CheckValueKind(filePath, elementKey, element, JsonValueKind.Object);
+            ValidateObject(filePath, elementKey, element, _profileRules);
+            var name = CheckProfileElement(filePath, elementKey, element);
+
+            if (!names.TryAdd(name, elementKey))
+            {
                 throw new SettingsValidationException(
                     filePath,
-                    $"profiles.{name}",
-                    $"Profile name '{name}' differs only in letter case from '{DisplayText.Safe(other)}'");
+                    $"{elementKey}.name",
+                    $"Profile name '{DisplayText.Safe(name)}' is already used by {names[name]} (names are unique ignoring case)");
             }
 
-            if (profileProperty.Value.ValueKind != JsonValueKind.Object)
+            index++;
+        }
+    }
+
+    /// <summary>
+    ///     The rules of one profile element that span its keys, checked once each key is valid; like the deserializer, the
+    ///     last of several same-named keys (ignoring case) is the one that counts. <c>name</c>, <c>type</c> and
+    ///     <c>provider</c> are required and non-blank, and so is <c>model</c> unless the provider is a harness. A provider
+    ///     that is neither built in nor a harness is custom and needs a non-blank <c>endpoint</c>. A harness profile is
+    ///     <c>sub</c>, sets none of <see cref="_requestKeys" />, has no blank <c>model</c> or <c>effort</c>, and for opencode
+    ///     has a <c>model</c> when it has an <c>effort</c>. A
+    ///     <c>chatgpt</c> profile signs in, so it has no <c>apiKey</c>, and its protocol can only be <c>responses</c>.
+    /// </summary>
+    /// <returns>The profile's name.</returns>
+    private static string CheckProfileElement(string filePath, string key, JsonElement element)
+    {
+        var fields = new Dictionary<string, JsonProperty>(StringComparer.Ordinal);
+        foreach (var property in element.EnumerateObject())
+        {
+            fields[property.Name.ToLowerInvariant()] = property;
+        }
+
+        string Required(string name)
+        {
+            if (!fields.TryGetValue(name.ToLowerInvariant(), out var field))
             {
-                throw new SettingsValidationException(filePath, $"profiles.{profileName}", "Profile must be a JSON object");
+                throw new SettingsValidationException(filePath, $"{key}.{name}", $"Missing required key '{key}.{name}'");
             }
 
-            ValidateObject(filePath, $"profiles.{profileName}", profileProperty.Value, _profileRules);
-            ValidateProviderAuth(filePath, profileName, profileProperty.Value);
-        }
-    }
-
-    /// <summary>
-    ///     The rules of <c>provider.auth</c> that span a profile, checked once its fields are valid: the ChatGPT sign-in
-    ///     needs <c>protocol: "responses"</c> and replaces the API key, so the profile sets neither <c>apiKey</c> nor
-    ///     <c>provider.apiKey</c>. A wrong combination fails here, at load, and not in the middle of a turn. Like the
-    ///     deserializer, the last of several same-named keys is the one that counts.
-    /// </summary>
-    private static void ValidateProviderAuth(string filePath, string profileName, JsonElement profile)
-    {
-        var fields = ProfileAuthFields.Read(filePath, profileName, profile);
-
-        if (fields.Provider is not { } provider || LastKeyName(provider, "auth") is not { } authName)
-        {
-            return;
-        }
-
-        var key = $"profiles.{profileName}.{fields.ProviderName}.{authName}";
-
-        if (!string.Equals(fields.Protocol, Profile.ResponsesProtocol, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new SettingsValidationException(
-                filePath,
-                key,
-                $"auth '{ProviderSettings.ChatGptAuth}' needs protocol '{Profile.ResponsesProtocol}' in the same profile");
-        }
-
-        var providerApiKey = LastKeyName(provider, "apikey") is not null;
-        if (fields.HasApiKey || providerApiKey)
-        {
-            throw new SettingsValidationException(
-                filePath,
-                key,
-                $"auth '{ProviderSettings.ChatGptAuth}' replaces the API key; remove '{(providerApiKey ? "provider.apiKey" : "apiKey")}' from the profile");
-        }
-    }
-
-    /// <summary>
-    ///     The name, as written, of the last key of the object <paramref name="element" /> whose lowercase (invariant) name is
-    ///     <paramref name="lowercaseName" />; null when it has none.
-    /// </summary>
-    private static string? LastKeyName(JsonElement element, string lowercaseName)
-    {
-        return element.EnumerateObject().Select(property => property.Name).LastOrDefault(name => name.ToLowerInvariant() == lowercaseName);
-    }
-
-    /// <summary>
-    ///     The keys of a profile that <c>provider.auth</c> depends on, the last of several same-named keys counting: its
-    ///     <c>provider</c> object and that key's name as written, its <c>protocol</c>, and whether it sets <c>apiKey</c>.
-    /// </summary>
-    private sealed record ProfileAuthFields(JsonElement? Provider, string ProviderName, string? Protocol, bool HasApiKey)
-    {
-        public static ProfileAuthFields Read(string filePath, string profileName, JsonElement profile)
-        {
-            JsonElement? provider = null;
-            string? protocol = null;
-            var hasApiKey = false;
-            var providerName = "provider";
-            foreach (var field in profile.EnumerateObject())
+            var text = ReadString(filePath, $"{key}.{field.Name}", field.Value);
+            if (string.IsNullOrWhiteSpace(text))
             {
-                switch (field.Name.ToLowerInvariant())
-                {
-                    case "provider":
-                        provider = field.Value;
-                        providerName = field.Name;
-
-                        break;
-                    case "protocol":
-                        protocol = ReadString(filePath, $"profiles.{profileName}.{field.Name}", field.Value);
-
-                        break;
-                    case "apikey":
-                        hasApiKey = true;
-
-                        break;
-                }
+                throw new SettingsValidationException(filePath, $"{key}.{field.Name}", $"Expected a non-blank string for key '{key}.{field.Name}'");
             }
 
-            return new ProfileAuthFields(provider, providerName, protocol, hasApiKey);
+            return text;
         }
+
+        void NonBlankIfSet(string name)
+        {
+            if (fields.ContainsKey(name.ToLowerInvariant()))
+            {
+                Required(name);
+            }
+        }
+
+        var profileName = Required("name");
+        var type = Required("type");
+        var provider = Required("provider");
+        var providerKey = $"{key}.{fields["provider"].Name}";
+
+        if (KnownProviders.IsHarness(provider))
+        {
+            if (type != Profile.SubType)
+            {
+                throw new SettingsValidationException(
+                    filePath,
+                    $"{key}.{fields["type"].Name}",
+                    $"provider '{provider}' is a harness, which runs only sub-agents; type must be '{Profile.SubType}'");
+            }
+
+            if (fields.Keys.FirstOrDefault(_requestKeys.Contains) is { } lowercaseKey)
+            {
+                var requestKey = fields[lowercaseKey].Name;
+                throw new SettingsValidationException(
+                    filePath,
+                    $"{key}.{requestKey}",
+                    $"'{requestKey}' is not allowed with provider '{provider}', a harness that uses its own settings");
+            }
+
+            // A harness passes its model and effort to its CLI as they are, so a blank one is refused here.
+            NonBlankIfSet("model");
+            NonBlankIfSet("effort");
+
+            if (provider == KnownProviders.Opencode && fields.ContainsKey("effort") && !fields.ContainsKey("model"))
+            {
+                throw new SettingsValidationException(
+                    filePath,
+                    $"{key}.model",
+                    $"Missing required key '{key}.model': provider '{provider}' sends the effort as a variant of the model");
+            }
+
+            return profileName;
+        }
+
+        Required("model");
+
+        if (!KnownProviders.IsKnown(provider))
+        {
+            if (!fields.ContainsKey("endpoint"))
+            {
+                throw new SettingsValidationException(
+                    filePath,
+                    providerKey,
+                    $"Unknown provider '{provider}'; expected {QuotedChoices([.. KnownProviders.Api.Select(p => p.Name), .. KnownProviders.Harnesses])}, " +
+                    "or set 'endpoint' for a custom provider");
+            }
+
+            // A custom provider has no default endpoint to fall back on.
+            Required("endpoint");
+        }
+
+        if (provider == KnownProviders.ChatGpt)
+        {
+            if (fields.TryGetValue("apikey", out var apiKey))
+            {
+                throw new SettingsValidationException(
+                    filePath,
+                    $"{key}.{apiKey.Name}",
+                    $"provider '{provider}' signs in with 'codeninja login chatgpt' instead of an API key; remove '{apiKey.Name}'");
+            }
+
+            if (fields.TryGetValue("protocol", out var protocol) &&
+                !string.Equals(ReadString(filePath, $"{key}.{protocol.Name}", protocol.Value), Profile.ResponsesProtocol, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SettingsValidationException(
+                    filePath,
+                    $"{key}.{protocol.Name}",
+                    $"provider '{provider}' needs protocol '{Profile.ResponsesProtocol}'");
+            }
+        }
+
+        return profileName;
+    }
+
+    /// <summary>A rule for an enumerated string: one of <paramref name="values" />, matched exactly.</summary>
+    private static Rule OneOf(IReadOnlyList<string> values)
+    {
+        return (f, k, v) =>
+        {
+            if (v.ValueKind != JsonValueKind.String || !values.Contains(ReadString(f, k, v)))
+            {
+                throw new SettingsValidationException(f, k, $"Expected {QuotedChoices(values)} for key '{k}'");
+            }
+        };
+    }
+
+    /// <summary>A key of the old profile form: it fails, naming the key that replaced it.</summary>
+    private static Rule Renamed(string oldName, string newName)
+    {
+        return (f, k, _) => throw new SettingsValidationException(f, k, $"'{oldName}' is now '{newName}'");
     }
 
     private static void CheckBooleanValue(string filePath, string key, JsonElement value)
@@ -1526,8 +1637,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
     /// <summary>
     ///     Merges high-precedence settings over low-precedence settings.
-    ///     Objects merge key by key, lists replace, and a profile replaces as a whole by name. Profile names match
-    ///     case-insensitively, and the merged name takes the higher tier's spelling.
+    ///     Objects merge key by key, lists replace, and a profile replaces as a whole by name, in its place (names match
+    ///     case-insensitively, and the merged profile is the higher tier's); profiles new to the higher tier are appended.
     /// </summary>
     public static Settings MergeSettings(Settings lower, Settings higher)
     {
@@ -1535,7 +1646,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return new Settings(
             higher.DefaultProfile ?? lower.DefaultProfile,
 
-            // Profiles: a profile replaces as a whole by name
+            // Profiles: a profile replaces as a whole by name, in place; new names are appended
             MergeProfiles(lower.Profiles, higher.Profiles),
 
             // Every other section is an object that merges key by key, a non-null higher value winning, except where noted.
@@ -1568,22 +1679,13 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             // Handoff: testCommands is a list, so a higher layer's replaces the lower one
             MergeObjects(lower.Handoff, higher.Handoff, (l, h) => new HandoffSettings(h.TestCommands ?? l.TestCommands)),
 
-            // Agents: runners merge entry by entry, names matched ordinally, a higher layer's entry winning
-            MergeObjects(lower.Agents, higher.Agents, (l, h) =>
-            {
-                if (l.Runners == null || h.Runners == null)
-                {
-                    return new AgentsSettings(h.Runners ?? l.Runners);
-                }
-
-                var runners = new Dictionary<string, string>(l.Runners, StringComparer.Ordinal);
-                foreach (var (name, runner) in h.Runners)
-                {
-                    runners[name] = runner;
-                }
-
-                return new AgentsSettings(runners);
-            }),
+            // Agents: runners merge entry by entry, names matched ordinally, a higher layer's entry winning; routing's policy
+            // is a scalar, and its deniedProviders lists are joined like search.sensitiveFiles, so no layer removes an entry
+            MergeObjects(lower.Agents, higher.Agents, (l, h) => new AgentsSettings(
+                MergeRunners(l.Runners, h.Runners),
+                MergeObjects(l.Routing, h.Routing, (lr, hr) => new RoutingSettings(
+                    hr.Policy ?? lr.Policy,
+                    UnionPatterns(lr.DeniedProviders, hr.DeniedProviders))))),
 
             // Lsp: a server entry replaces the lower entry for the same id (ids matched ignoring case), as for MCP servers
             MergeObjects(lower.Lsp, higher.Lsp, (l, h) => new LspSettings(MergeDictionary(l.Servers, h.Servers), h.Timeout ?? l.Timeout)),
@@ -1604,6 +1706,23 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 h.MaxDeliveryMessages ?? l.MaxDeliveryMessages,
                 h.MaxWakeRuns ?? l.MaxWakeRuns))
         );
+    }
+
+    /// <summary><c>agents.runners</c> merged entry by entry, names matched ordinally, a higher layer's entry winning.</summary>
+    private static Dictionary<string, string>? MergeRunners(Dictionary<string, string>? lower, Dictionary<string, string>? higher)
+    {
+        if (lower == null || higher == null)
+        {
+            return higher ?? lower;
+        }
+
+        var runners = new Dictionary<string, string>(lower, StringComparer.Ordinal);
+        foreach (var (name, runner) in higher)
+        {
+            runners[name] = runner;
+        }
+
+        return runners;
     }
 
     /// <summary>The higher layer's object over the lower one: either alone as it is, both through <paramref name="merge" />.</summary>
@@ -1629,32 +1748,28 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return MergeObjects(lower, higher, (l, h) => create(h.Timeout ?? l.Timeout, h.ReadOnlyPrefixes ?? l.ReadOnlyPrefixes));
     }
 
-    private static Dictionary<string, Profile>? MergeProfiles(Dictionary<string, Profile>? lower, Dictionary<string, Profile>? higher)
+    /// <summary>
+    ///     The <c>profiles</c> lists merged by name, ignoring case: a higher layer's profile replaces the same-named lower one
+    ///     whole and in its place, and the names new to the higher layer follow in that layer's order.
+    /// </summary>
+    private static List<Profile>? MergeProfiles(List<Profile>? lower, List<Profile>? higher)
     {
-        if (lower == null && higher == null)
+        if (lower == null || higher == null)
         {
-            return null;
+            return higher ?? lower;
         }
 
-        var result = new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase);
-
-        if (lower != null)
+        var result = new List<Profile>(lower);
+        foreach (var profile in higher)
         {
-            foreach (var (name, profile) in lower)
+            var index = result.FindIndex(p => string.Equals(p.Name, profile.Name, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0)
             {
-                result[name] = profile;
+                result[index] = profile;
             }
-        }
-
-        if (higher != null)
-        {
-            foreach (var (name, profile) in higher)
+            else
             {
-                // Profile replaces as a whole by name. Names match case-insensitively, and the higher tier's
-                // spelling wins: the indexer alone would replace the value but keep the lower tier's key, so the
-                // existing entry is removed first.
-                result.Remove(name);
-                result[name] = profile;
+                result.Add(profile);
             }
         }
 
@@ -1699,8 +1814,9 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     }
 
     /// <summary>
-    ///     <c>search.sensitiveFiles</c> is the exception to list replacement: layers merge by ordinal union, the lower
-    ///     layer's patterns first and duplicates dropped, so no layer can remove a lower layer's pattern.
+    ///     <c>search.sensitiveFiles</c> and <c>agents.routing.deniedProviders</c> are the exceptions to list replacement:
+    ///     layers merge by ordinal union, the lower layer's entries first and duplicates dropped, so no layer can remove a
+    ///     lower layer's entry.
     /// </summary>
     private static IReadOnlyList<string>? UnionPatterns(IReadOnlyList<string>? lower, IReadOnlyList<string>? higher)
     {

@@ -7,14 +7,15 @@ namespace CodeNinja.Cli;
 public partial class Repl
 {
     /// <summary>
-    ///     <c>/profile &lt;name&gt;</c>: builds the new profile, prefix and provider into a <see cref="ProfileSwitch" />,
-    ///     persists the <c>profile</c> (and, if the prefix changed, <c>prefix</c>) event in one append when the session file
-    ///     exists, and only then commits and disposes the replaced provider. Any failure keeps the current profile. A
-    ///     committed switch re-arms the context warning when it puts the fill below <c>context.warnPercent</c>.
+    ///     <c>/profile &lt;name&gt;</c>: builds the new profile, prefix and provider into a <see cref="ProfileSwitch" /> (a
+    ///     <c>sub</c> profile is refused with one error line), persists the <c>profile</c> (and, if the prefix changed,
+    ///     <c>prefix</c>) event in one append when the session file exists, and only then commits and disposes the replaced
+    ///     provider. Any failure keeps the current profile. A committed switch re-arms the context warning when it puts the
+    ///     fill below <c>context.warnPercent</c>.
     /// </summary>
     private void SwitchProfile(string profileName)
     {
-        // The settings key (or the typed text when none matches) names the profile in success and failure.
+        // The settings name (or the typed text when none matches) names the profile in success and failure.
         var canonicalName = CanonicalProfileName(profileName);
         if (PrepareProfileSwitch(canonicalName) is not { } next || !TryRecordProfileSwitch(canonicalName, next, out var recordedPrefix))
         {
@@ -55,6 +56,13 @@ public partial class Repl
     {
         try
         {
+            if (ProfileResolver.Find(_settings, canonicalName) is { IsSub: true })
+            {
+                _terminal.WriteError(ProfileResolver.SubProfileRefusal(canonicalName));
+
+                return null;
+            }
+
             var resolved = ProfileResolver.ResolveProfile(_settings, canonicalName);
 
             if (SignInProblem(resolved) is { } signInProblem)
@@ -77,18 +85,13 @@ public partial class Repl
         }
     }
 
-    /// <summary>The <c>Available profiles:</c> line, then each profile's settings key.</summary>
+    /// <summary>The <c>Available profiles:</c> line, then the name of each profile a session can run on (type <c>main</c>).</summary>
     private void ShowAvailableProfiles()
     {
         _terminal.WriteLine("Available profiles:");
-        if (_settings.Profiles == null)
+        foreach (var profile in (_settings.Profiles ?? []).Where(p => !p.IsSub))
         {
-            return;
-        }
-
-        foreach (var name in _settings.Profiles.Keys)
-        {
-            _terminal.WriteLine($"  - {DisplayText.Safe(name)}");
+            _terminal.WriteLine($"  - {DisplayText.Safe(profile.Name)}");
         }
     }
 

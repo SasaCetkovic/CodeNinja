@@ -8,8 +8,8 @@ namespace CodeNinja.Tests.Config;
 
 /// <summary>
 /// Settings precedence (flags over local over project over user over defaults) and the merge rules between layers:
-/// objects merge key by key by presence, lists replace, a profile replaces as a whole by name, and named maps merge by
-/// name.
+/// objects merge key by key by presence, lists replace (except the joined ones), a profile replaces as a whole by name in
+/// its place, and named maps merge by name.
 /// </summary>
 public class SettingsPrecedenceAndMergeTests
 {
@@ -83,47 +83,28 @@ public class SettingsPrecedenceAndMergeTests
     }
 
     [Fact]
-    public void MergeSettings_ProfileReplacesAsAWholeByName()
+    public void MergeSettings_ProfileReplacesAsAWholeByName_InPlace()
     {
-        // Base settings with GLM-5.3 default
-        var defaults = BuiltInProfiles.GetDefaultSettings();
-        var originalGlm = defaults.Profiles!["GLM-5.3"];
+        var shipped = TestProfiles.ShippedSettings();
+        var originalGlm = shipped.ProfileNamed("GLM-5.3");
         Assert.NotNull(originalGlm.EditFormat);
         Assert.NotNull(originalGlm.PromptVariant);
 
-        // Custom override redefining GLM-5.3 with only modelId and provider
-        var customGlm = new Profile(
-            ModelId: "custom-glm-model",
-            Provider: new ProviderSettings(Endpoint: "https://custom.endpoint/v1", ApiKey: "custom-key"),
-            Protocol: "chat-completions",
-            EditFormat: null, // Note: replaced as a whole, does NOT retain "searchReplace"
-            PromptVariant: null
-        );
+        // A custom override redefining GLM-5.3 with only a model and a custom endpoint.
+        var customGlm = new Profile("GLM-5.3", Provider: "mine", Model: "custom-glm-model", Endpoint: "https://custom.endpoint/v1",
+            ApiKey: "custom-key");
 
-        var higher = new Settings(
-            Profiles: new Dictionary<string, Profile>
-            {
-                ["GLM-5.3"] = customGlm
-            }
-        );
+        var merged = SettingsLoader.MergeSettings(shipped, new Settings(Profiles: [customGlm]));
 
-        var merged = SettingsLoader.MergeSettings(defaults, higher);
-
-        // GLM-5.3 is replaced as a whole
-        var mergedGlm = merged.Profiles!["GLM-5.3"];
-        Assert.Equal("custom-glm-model", mergedGlm.ModelId);
-        Assert.Equal("https://custom.endpoint/v1", mergedGlm.Provider?.Endpoint);
-        Assert.Null(mergedGlm.EditFormat); // Replaced as a whole (AD-13), not merged field by field
-        Assert.Null(mergedGlm.PromptVariant);
-
-        // Other profiles are preserved
-        Assert.True(merged.Profiles.ContainsKey("DeepSeek-V4.1-Flash"));
-        Assert.True(merged.Profiles.ContainsKey("Kimi K3"));
-        Assert.True(merged.Profiles.ContainsKey("Qwen3.8"));
+        // GLM-5.3 is replaced as a whole (AD-13), not merged field by field, and keeps its place.
+        Assert.Same(customGlm, merged.Profiles![0]);
+        Assert.Null(merged.Profiles[0].EditFormat);
+        Assert.Null(merged.Profiles[0].PromptVariant);
+        Assert.Equal(shipped.Profiles!.Select(p => p.Name), merged.Profiles.Select(p => p.Name));
     }
 
-    private static Settings ProfileSettings(params (string Name, string ModelId)[] profiles) =>
-        new(Profiles: profiles.ToDictionary(p => p.Name, p => new Profile(ModelId: p.ModelId)));
+    private static Settings ProfileSettings(params (string Name, string Model)[] profiles) =>
+        new(Profiles: [.. profiles.Select(p => new Profile(p.Name, Provider: "zhipu", Model: p.Model))]);
 
     // DW-177: a case-only override takes the higher tier's spelling as well as its value.
     [Fact]
@@ -134,10 +115,49 @@ public class SettingsPrecedenceAndMergeTests
             ProfileSettings(("KIMI K3", "higher")));
 
         var entry = Assert.Single(merged.Profiles!);
-        Assert.Equal("KIMI K3", entry.Key);
-        Assert.Equal("higher", entry.Value.ModelId);
-        Assert.Equal("higher", merged.Profiles!["kimi k3"].ModelId);
-        Assert.Equal("higher", merged.Profiles["Kimi K3"].ModelId);
+        Assert.Equal("KIMI K3", entry.Name);
+        Assert.Equal("higher", entry.Model);
+        Assert.Equal("higher", merged.ProfileNamed("kimi k3").Model);
+        Assert.Equal("higher", merged.ProfileNamed("Kimi K3").Model);
+    }
+
+    /// <summary>
+    /// The I/O matrix's layers row: user <c>[a, b]</c> and project <c>[b', c]</c> merge to <c>a, b', c</c>, the replaced
+    /// profile in its place and the new one appended in the higher layer's order.
+    /// </summary>
+    [Fact]
+    public void Load_MergesProfileArraysByName_HigherReplacingInPlace_AndAppendingNewNames()
+    {
+        var root = Directory.CreateTempSubdirectory("cn-merge-profiles-").FullName;
+        var project = Path.Combine(root, "project");
+        var xdg = Path.Combine(root, "xdg");
+        Directory.CreateDirectory(Path.Combine(project, ".codeninja"));
+        Directory.CreateDirectory(Path.Combine(xdg, "codeninja"));
+        try
+        {
+            File.WriteAllText(Path.Combine(xdg, "codeninja", "settings.json"), """
+                {"profiles":[
+                  {"name":"a","type":"main","provider":"zhipu","model":"a-model"},
+                  {"name":"b","type":"main","provider":"zhipu","model":"b-user","effort":"high"}
+                ]}
+                """);
+            File.WriteAllText(Path.Combine(project, ".codeninja", "settings.json"), """
+                {"profiles":[
+                  {"name":"B","type":"sub","provider":"deepseek","model":"b-project"},
+                  {"name":"c","type":"main","provider":"moonshot","model":"c-model"}
+                ]}
+                """);
+
+            var merged = SinkLoggers.UnloggedSettings.Load(project, null, xdg, Path.Combine(root, "home"), TextWriter.Null);
+
+            Assert.Equal(["a", "B", "c"], merged.Profiles!.Select(p => p.Name));
+            var replaced = merged.Profiles![1];
+            Assert.Equal(("sub", "deepseek", "b-project", (string?)null), (replaced.Type, replaced.Provider, replaced.Model, replaced.Effort));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     private static readonly JsonSerializerOptions WithoutNulls = new(TestJson.Options) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
@@ -177,6 +197,11 @@ public class SettingsPrecedenceAndMergeTests
         { """{"tools":{"bash":{"timeout":30,"readOnlyPrefixes":["git log","ls"]}}}""", """{"tools":{"bash":{"readOnlyPrefixes":["cat"]}}}""", "tools.bash", """{"timeout":30,"readOnlyPrefixes":["cat"]}""" },
         // Named maps merge entry by entry, agents.runners by exact name, the higher entry winning.
         { """{"agents":{"runners":{"*":"claude","reviewer":"codeninja","explore":"agy"}}}""", """{"agents":{"runners":{"reviewer":"agy","Explore":"claude"}}}""", "agents.runners", """{"*":"claude","reviewer":"agy","explore":"agy","Explore":"claude"}""" },
+        // agents.routing: the policy is a scalar, and the denied providers of every layer are joined, so a project cannot
+        // remove a user entry (the I/O matrix's denied-providers row).
+        { """{"agents":{"routing":{"deniedProviders":["fireworks"]}}}""", """{"agents":{"routing":{"deniedProviders":["anthropic"]}}}""", "agents.routing.deniedProviders", """["fireworks","anthropic"]""" },
+        { """{"agents":{"routing":{"deniedProviders":["fireworks"],"policy":"economy"}}}""", """{"agents":{"routing":{"policy":"quality-first","deniedProviders":[]}}}""", "agents.routing", """{"policy":"quality-first","deniedProviders":["fireworks"]}""" },
+        { """{"agents":{"routing":{"policy":"economy"}}}""", """{"agents":{"runners":{"*":"codex"}}}""", "agents", """{"runners":{"*":"codex"},"routing":{"policy":"economy"}}""" },
         { """{"mcp":{"servers":{"a":{"command":"user"},"b":{"command":"b"}}}}""", """{"mcp":{"servers":{"A":{"url":"http://project"}}}}""", "mcp.servers", """{"a":{"url":"http://project"},"b":{"command":"b"}}""" },
         { """{"lsp":{"timeout":30,"servers":{"go":{"command":"user","args":["-v"]},"rust":{"command":"ra"}}}}""", """{"lsp":{"servers":{"GO":{"command":"project"}}}}""", "lsp", """{"servers":{"go":{"command":"project"},"rust":{"command":"ra"}},"timeout":30}""" },
     };

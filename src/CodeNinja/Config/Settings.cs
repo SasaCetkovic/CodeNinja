@@ -4,13 +4,14 @@ namespace CodeNinja.Config;
 
 /// <summary>
 ///     Root settings record tree for CodeNinja.
-///     Serves as the single source of truth for all components.
+///     Serves as the single source of truth for all components. <c>Profiles</c> is the merged <c>profiles</c> array in
+///     layer order (<see cref="SettingsLoader.MergeSettings" />); names are unique ignoring case.
 /// </summary>
 public record Settings(
     [property: JsonPropertyName("defaultProfile")]
     string? DefaultProfile = null,
     [property: JsonPropertyName("profiles")]
-    Dictionary<string, Profile>? Profiles = null,
+    List<Profile>? Profiles = null,
     [property: JsonPropertyName("providers")]
     ProvidersSettings? Providers = null,
     [property: JsonPropertyName("tools")]

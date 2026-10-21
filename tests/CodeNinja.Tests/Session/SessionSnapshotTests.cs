@@ -10,7 +10,7 @@ public sealed class SessionSnapshotTests
     public async Task ConcurrentReaders_SeeOnlyWholeCommittedPrefixes()
     {
         var session = new CodeNinja.Session.Session("/repo",
-            new Profile(ModelId: "m", Provider: new ProviderSettings("https://x.example.com", "k")));
+            new Profile(Model: "m", Endpoint: "https://x.example.com", ApiKey: "k"));
         using var stop = new CancellationTokenSource();
         var reader = Task.Run(() =>
         {

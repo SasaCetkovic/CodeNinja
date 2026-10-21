@@ -80,10 +80,9 @@ public sealed class ReplAskBrakeTests : IDisposable
     private static Settings Settings(JevSettings? jev = null, string? askDefault = null, string matcher = "Bash",
         SearchSettings? search = null) => new(
         DefaultProfile: "p",
-        Profiles: new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
-        },
+        Profiles: [
+            new("p", Model: "m", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm")
+        ],
         Hooks: new HookSettings(AskDefault: askDefault, PreToolUse: [new(Matcher: matcher, Hooks: [new(Command: "gate")])]),
         Jev: jev ?? new JevSettings(ApiKey: "", Enabled: true),
         Search: search);
@@ -107,7 +106,7 @@ public sealed class ReplAskBrakeTests : IDisposable
     {
         Directory.CreateDirectory(Project);
         var queue = new Queue<Handler>(handlers);
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (queue)

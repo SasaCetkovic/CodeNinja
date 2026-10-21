@@ -32,10 +32,9 @@ public sealed class ReplToolPipelineTests : IDisposable
 
     private static Settings CreateSettings() => new(
         DefaultProfile: "p",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm")
-        },
+        Profiles: [
+            new Profile("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm")
+        ],
         Tools: new ToolSettings(MaxIterations: 7),
         Jev: new JevSettings(ApiKey: ""));
 
@@ -62,7 +61,7 @@ public sealed class ReplToolPipelineTests : IDisposable
             var handler = new CapturingHandler();
             var terminal = new ConsoleTerminal(new StringReader("hi\n/exit\n"), new StringWriter(), new StringWriter());
             var settings = CreateSettings();
-            await using (var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
+            await using (var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), terminal,
                 new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = sessions }))
                 await repl.RunAsync();
             using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));

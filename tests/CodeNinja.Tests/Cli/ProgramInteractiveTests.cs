@@ -26,9 +26,9 @@ public sealed class ProgramInteractiveTests : IDisposable
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), """
         {
             "defaultProfile": "t",
-            "profiles": {
-                "t": { "modelId": "tm", "provider": { "endpoint": "https://t.example.com", "apiKey": "k" } }
-            }
+            "profiles": [
+                {"name": "t", "type": "main", "provider": "custom", "model": "tm", "endpoint": "https://t.example.com", "apiKey": "k"}
+            ]
         }
         """);
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _projectRoot);

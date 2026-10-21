@@ -23,7 +23,7 @@ namespace CodeNinja.Providers;
 /// </summary>
 public sealed class AnthropicMessagesClient : ProtocolChatClient
 {
-    /// <summary>The endpoint of an <c>anthropic</c> profile with no <c>provider.endpoint</c> and no <see cref="BaseUrlVariable" />.</summary>
+    /// <summary>The endpoint of an <c>anthropic</c> profile with no <c>endpoint</c> and no <see cref="BaseUrlVariable" />.</summary>
     public const string DefaultEndpoint = "https://api.anthropic.com";
 
     /// <summary>The variable that replaces <see cref="DefaultEndpoint" /> for an <c>anthropic</c> profile with no endpoint.</summary>
@@ -74,7 +74,7 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
 
     private protected override ValueTask<PreparedRequest> PrepareRequestAsync(byte[] body, CancellationToken cancellationToken)
     {
-        var secret = _profile.ApiKey ?? _profile.Provider?.ApiKey;
+        var secret = _profile.ApiKey;
 
         return ValueTask.FromResult(new PreparedRequest(CreateHttpRequestMessage(body, secret), secret));
     }
@@ -134,9 +134,9 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         // Summarized thinking, so the reasoning stays visible; the models default to omitting it.
         body["thinking"] = new JsonObject { ["type"] = "adaptive", ["display"] = "summarized" };
 
-        if (!string.IsNullOrWhiteSpace(_profile.ReasoningEffort))
+        if (!string.IsNullOrWhiteSpace(_profile.Effort))
         {
-            body["output_config"] = new JsonObject { ["effort"] = _profile.ReasoningEffort };
+            body["output_config"] = new JsonObject { ["effort"] = _profile.Effort };
         }
 
         AddSampling(body, options);

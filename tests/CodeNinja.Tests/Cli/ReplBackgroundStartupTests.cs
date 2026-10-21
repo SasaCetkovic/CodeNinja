@@ -106,11 +106,10 @@ public sealed class ReplBackgroundStartupTests : IDisposable
 
     private static Settings CreateSettings() => new(
         DefaultProfile: "first",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["first"] = new(ModelId: "first", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm"),
-            ["second"] = new(ModelId: "second", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm")
-        },
+        Profiles: [
+            new("first", Model: "first", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm"),
+            new("second", Model: "second", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm")
+        ],
         Tools: new ToolSettings(MaxIterations: 10),
         Jev: new JevSettings(ApiKey: ""));
 
@@ -120,7 +119,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
     {
         var settings = CreateSettings();
         var terminal = new ConsoleTerminal(input, stdout ?? _stdout, stderr ?? _stderr, width: 200);
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["first"], terminal,
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("first"), terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
             ProfileName = "first", InitialMode = AgentMode.Edit, RepoMapFactory = factory,
             UserHomeOverride = Home, XdgConfigHomeOverride = Path.Combine(_root, "config"), BackgroundLoad = backgroundLoad,

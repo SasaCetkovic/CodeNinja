@@ -8,22 +8,63 @@ using Microsoft.Extensions.Logging;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     Sub-agents run by an external CLI (<c>claude -p</c> or <c>agy -p</c>) for agent types with a <c>runner</c>. The CLI
-///     uses its own tools, models and sign-in; CodeNinja keeps the child id and transcript, the status lines, the jsonl
-///     events and <c>SubagentStop</c>. Such a child is one-shot: it is no member of the session chat, and its file is
-///     released when its run ends.
+///     Sub-agents run by an external CLI (<c>claude -p</c>, <c>agy -p</c>, <c>codex exec</c> or <c>opencode run</c>), for
+///     agent types with a <c>runner</c> and for children that resolve to a harness profile. The CLI uses its own tools,
+///     models and sign-in; CodeNinja keeps the child id and transcript, the status lines, the jsonl events and
+///     <c>SubagentStop</c>. Such a child is one-shot: it is no member of the session chat, and its file is released when its
+///     run ends.
 /// </summary>
 public partial class Repl
 {
     private readonly Func<string, string?> _resolveExecutable;
 
     /// <summary>
-    ///     Runs <paramref name="call" /> in <paramref name="type" />'s external CLI, after checking what the CLI cannot do (a
-    ///     fork, an enforced write scope) and that it is installed; a rejected call's result is an <c>error:</c> line.
+    ///     Runs <paramref name="call" /> in <paramref name="type" />'s external CLI, with the call's or the type's model and
+    ///     effort passed through as the CLI's own values (<see cref="RunRunnerChildAsync" />). A runner that
+    ///     <c>agents.routing.deniedProviders</c> denies, as a harness provider, is refused with an <c>error:</c> line.
     /// </summary>
     private async Task<string> RunExternalChildAsync(AgentTypeDefinition type, AIFunctionArguments arguments, ChildCall call, CancellationToken cancellationToken)
     {
         var runner = type.Runner!;
+
+        if (RoutingSettings.IsDenied(_settings, runner))
+        {
+            var subject = type.Name.Length == 0 ? "the agents.runners \"*\" runner" : $"agent type '{DisplayText.Safe(type.Name)}'";
+
+            return $"error: {subject} uses provider '{runner}', which agents.routing.deniedProviders denies";
+        }
+
+        return await RunRunnerChildAsync(
+            new RunnerChild(runner, type, call.Model ?? type.Model, call.Effort ?? type.Effort, runner, $"runner '{runner}'"),
+            arguments,
+            call,
+            cancellationToken);
+    }
+
+    /// <summary>
+    ///     Runs <paramref name="call" /> in the CLI of its resolved harness profile (the profile's <c>provider</c>), with the
+    ///     profile's model and the resolved effort; the child's header and <c>subagentStart</c> name the profile.
+    /// </summary>
+    private Task<string> RunHarnessChildAsync(ChildProfileResolution resolution, AIFunctionArguments arguments, ChildCall call, CancellationToken cancellationToken)
+    {
+        var profile = resolution.Profile;
+        var name = resolution.ProfileName;
+
+        return RunRunnerChildAsync(
+            new RunnerChild(profile.Provider!, call.Type, profile.Model, profile.Effort, name, $"profile '{DisplayText.Safe(name)}'", resolution),
+            arguments,
+            call,
+            cancellationToken);
+    }
+
+    /// <summary>
+    ///     Runs <paramref name="call" /> in <paramref name="child" />'s CLI, after checking what the CLI cannot do (a fork, an
+    ///     enforced write scope) and that it is installed; a rejected call's result is an <c>error:</c> line.
+    /// </summary>
+    private async Task<string> RunRunnerChildAsync(RunnerChild child, AIFunctionArguments arguments, ChildCall call, CancellationToken cancellationToken)
+    {
+        var runner = child.Runner;
+        var type = child.Type;
 
         if (call.Fork)
         {
@@ -31,7 +72,7 @@ public partial class Repl
         }
 
         var mode = ChildMode(type);
-        var hasScope = type.WriteScope is not null || arguments.ContainsKey("writeScope");
+        var hasScope = type?.WriteScope is not null || arguments.ContainsKey("writeScope");
 
         // The CLI's own tools bypass the mode gate, so a scope could not be enforced.
         if (hasScope && mode == AgentMode.Edit)
@@ -46,28 +87,33 @@ public partial class Repl
             return $"error: {runner} is not installed or not on PATH";
         }
 
-        var model = call.Model ?? type.Model;
+        var model = child.Model;
 
         if (model is not null && string.IsNullOrWhiteSpace(model))
         {
             return "error: Agent model must be nonempty";
         }
 
-        var effort = call.Effort ?? type.Effort;
+        var effort = child.Effort;
         cancellationToken.ThrowIfCancellationRequested();
 
         var start = new ChildStart(
             Parent: Session,
             ParentStore: _store,
-            ProfileOrRunner: runner,
+            ProfileOrRunner: child.Label,
             Profile: CurrentProfile,
             Parts: _prefixParts,
             RepoMap: null,
             History: [],
             Mode: mode,
-            AgentType: type.Name);
+            AgentType: type?.Name ?? "");
 
         using var childScope = BeginChild(start, cancellationToken);
+        if (child.Resolution is { } resolution)
+        {
+            _logger.AgentResolved(resolution.ProfileName, effort, resolution.ProfileSource, resolution.EffortSource);
+        }
+
         _logger.AgentRunnerStarted(runner, executable, mode.ToWire(), model, effort);
         var request = new ExternalRunRequest(
             runner,
@@ -77,9 +123,9 @@ public partial class Repl
             _projectRoot,
             model,
             effort,
-            string.IsNullOrWhiteSpace(type.Body) ? null : type.Body.Trim());
+            string.IsNullOrWhiteSpace(type?.Body) ? null : type.Body.Trim());
 
-        var label = new ChildRunLabel(call.Description, call.Prompt, $"started: {DisplayText.Safe(call.Description)} (runner '{runner}')", runner, childScope.SpawnCallId);
+        var label = new ChildRunLabel(call.Description, call.Prompt, $"started: {DisplayText.Safe(call.Description)} ({child.Started})", child.Label, childScope.SpawnCallId);
 
         return await RunChildScopeAsync(childScope, label, () => RunExternalTurnsAsync(request, childScope, cancellationToken), null, cancellationToken);
     }
@@ -154,4 +200,18 @@ public partial class Repl
 
         return reason;
     }
+
+    /// <summary>
+    ///     A child an external CLI runs: the runner, the agent type (its mode, scope and body; null for none), the model and
+    ///     effort passed to the CLI, the profile or runner its header and <c>subagentStart</c> name (<paramref name="Label" />),
+    ///     the text its start line names it by, and, for a harness profile, its resolution.
+    /// </summary>
+    private sealed record RunnerChild(
+        string Runner,
+        AgentTypeDefinition? Type,
+        string? Model,
+        string? Effort,
+        string Label,
+        string Started,
+        ChildProfileResolution? Resolution = null);
 }

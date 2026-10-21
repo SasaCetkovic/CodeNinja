@@ -155,7 +155,7 @@ public sealed class JsonLinesOutputTests
         public void Dispose() { }
     }
 
-    private static readonly Profile TestProfile = new(ModelId: "m", Provider: new ProviderSettings("https://example.com", "k"));
+    private static readonly Profile TestProfile = new(Model: "m", Endpoint: "https://example.com", ApiKey: "k");
 
     private static ChatResponseUpdate CallsUpdate(params string[] ids) => new()
     {

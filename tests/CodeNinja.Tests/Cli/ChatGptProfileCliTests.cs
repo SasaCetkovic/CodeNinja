@@ -49,20 +49,15 @@ public sealed class ChatGptProfileCliTests : IDisposable
 
     /// <summary>
     /// Project settings with a key-signed <c>mock</c> profile and a stdio MCP server whose start leaves
-    /// <see cref="Marker"/> behind. The ChatGPT profile is the built-in one.
+    /// <see cref="Marker"/> behind. The ChatGPT profile is the shipped one, which the first run seeds into the user settings file.
     /// </summary>
     private void WriteSettings(string? defaultProfile = null)
     {
         var settings = new Dictionary<string, object>
         {
-            ["profiles"] = new Dictionary<string, object>
+            ["profiles"] = new object[]
             {
-                ["mock"] = new
-                {
-                    modelId = "mock-model",
-                    provider = new { endpoint = "https://mock.example.com", apiKey = "mock-key" },
-                    promptVariant = "glm"
-                }
+                new { name = "mock", type = "main", provider = "custom", model = "mock-model", endpoint = "https://mock.example.com", apiKey = "mock-key", promptVariant = "glm" }
             },
             ["mcp"] = new
             {
@@ -75,7 +70,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
     }
 
     private async Task<ProgramHarness.Result> RunAsync(string[] args, IReadOnlyList<string>? typedLines = null) =>
-        await ProgramHarness.RunAsync(args, typedLines, profile => new CapturingClient(profile.ModelId ?? "", _requests), userRoot: UserRoot);
+        await ProgramHarness.RunAsync(args, typedLines, profile => new CapturingClient(profile.Model ?? "", _requests), userRoot: UserRoot);
 
     /// <summary>The default sign-in runs on the real clock, so seeded expiries are relative to now.</summary>
     private void SeedOwn(bool expired = false) =>

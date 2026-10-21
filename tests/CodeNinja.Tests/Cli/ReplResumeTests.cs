@@ -90,11 +90,10 @@ public sealed class ReplResumeTests : IDisposable
 
     private static Settings CreateSettings() => new(
         DefaultProfile: "ds",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["ds"] = new Profile(ModelId: "deepseek-flash", Provider: new ProviderSettings("https://api.deepseek.com/v1", "k"), PromptVariant: "deepseek"),
-            ["other"] = new Profile(ModelId: "other-model", Provider: new ProviderSettings("https://q.example.com", "k"), PromptVariant: "deepseek")
-        },
+        Profiles: [
+            new Profile("ds", Model: "deepseek-flash", Endpoint: "https://api.deepseek.com/v1", ApiKey: "k", PromptVariant: "deepseek"),
+            new Profile("other", Model: "other-model", Endpoint: "https://q.example.com", ApiKey: "k", PromptVariant: "deepseek")
+        ],
         Tools: new ToolSettings(MaxIterations: 5));
 
     /// <summary>
@@ -110,10 +109,10 @@ public sealed class ReplResumeTests : IDisposable
             case "factory":
                 return (settings, "other", "factory boom");
             case "variant":
-                settings.Profiles!["bad"] = settings.Profiles["ds"] with { PromptVariant = "nosuch" };
+                settings.Profiles!.Add(settings.ProfileNamed("ds") with { Name = "bad", PromptVariant = "nosuch" });
                 return (settings, "bad", "nosuch");
             case "env":
-                settings.Profiles!["envp"] = settings.Profiles["ds"] with { ApiKey = "${" + unset + "}" };
+                settings.Profiles!.Add(settings.ProfileNamed("ds") with { Name = "envp", ApiKey = "${" + unset + "}" });
                 return (settings, "envp", unset);
             default:
                 return (settings, "nope", "nope");
@@ -124,7 +123,7 @@ public sealed class ReplResumeTests : IDisposable
         string? sessionFolder = null)
     {
         var settings = CreateSettings();
-        return await TestRepl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
+        return await TestRepl.CreateAsync(_projectRoot, settings, settings.ProfileNamed("ds"),
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
             SessionFolder = sessionFolder ?? _sessionFolder,
@@ -170,7 +169,7 @@ public sealed class ReplResumeTests : IDisposable
     {
         settings ??= CreateSettings();
         int calls = 0;
-        return await TestRepl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
+        return await TestRepl.CreateAsync(_projectRoot, settings, settings.ProfileNamed("ds"),
             new ConsoleTerminal(new StringReader(input), new StringWriter(), stderr ?? new StringWriter()),
             new ReplOptions { SessionFolder = _sessionFolder,
             ProfileName = "ds",
@@ -499,7 +498,7 @@ public sealed class ReplResumeTests : IDisposable
         var handler = new ScriptedHandler([ReadCall("call_r1", file)], [Content("alpha")]);
         var settings = CreateSettings();
         var stderr = new StringWriter();
-        await using (var repl = await TestRepl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
+        await using (var repl = await TestRepl.CreateAsync(_projectRoot, settings, settings.ProfileNamed("ds"),
             new ConsoleTerminal(new StringReader("read again\n/exit\n"), new StringWriter(), stderr),
             new ReplOptions { SessionFolder = _sessionFolder, ProfileName = "ds",
             SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler) }))

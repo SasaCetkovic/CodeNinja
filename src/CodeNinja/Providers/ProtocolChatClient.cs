@@ -40,7 +40,7 @@ public abstract class ProtocolChatClient : IChatClient
         Profile = profile ?? throw new ArgumentNullException(nameof(profile));
         Provider = ProtocolClientSupport.ResolveProvider(profile, provider);
         _originProvider = ProtocolClientSupport.ResolveOriginProvider(profile, Provider);
-        ModelId = profile.ModelId ?? "default";
+        ModelId = profile.Model ?? "default";
         Protocol = ProtocolClientSupport.ProtocolOf(profile);
         _maxRetries = maxRetries >= 0 ? maxRetries : 3;
         _initialBackoff = initialBackoff ?? TimeSpan.FromMilliseconds(50);

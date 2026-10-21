@@ -16,7 +16,7 @@ public sealed record ChatGptSignInStatus(
 ///     The one source of ChatGPT credentials. <see cref="GetAccessAsync" /> returns CodeNinja's own sign-in
 ///     when there is one, refreshing it shortly before it expires, and otherwise a usable Codex CLI sign-in, which it only
 ///     ever reads: on expiry it reads the Codex file again in case Codex refreshed it. <see cref="ResponsesClient" /> signs
-///     every request of a <c>provider.auth: "chatgpt"</c> profile with it.
+///     every request of a <c>provider: "chatgpt"</c> profile with it.
 /// </summary>
 public sealed class ChatGptSignIn
 {

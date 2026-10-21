@@ -4,14 +4,23 @@ namespace CodeNinja.Config;
 
 /// <summary>
 ///     The profile a new session starts with when none is chosen (no <c>--profile</c> and no <c>defaultProfile</c> in any
-///     settings file): <see cref="BuiltInProfiles.DefaultName" /> when it is usable, else the first usable of
-///     <see cref="BuiltInProfiles.StartCandidates" /> with a note that says why. Each candidate is taken from the merged
-///     settings, so a file that replaces a built-in profile is honoured. Usable means it resolves without an unset
-///     <c>${VAR}</c> and its ChatGPT sign-in, if it needs one, is usable. Nothing is sent to decide it.
+///     settings file): the first usable <c>main</c> profile in the merged <c>profiles</c> order, with a note that says why
+///     when an earlier one was not usable. Usable means it resolves without an unset <c>${VAR}</c> and its ChatGPT
+///     sign-in, if it needs one, is usable. Nothing is sent to decide it.
 /// </summary>
 public static class StartProfileChooser
 {
     private const string _SignInNeed = "codeninja login chatgpt";
+
+    /// <summary>
+    ///     The line of a session start when no settings layer defines a profile: it names the user settings file at
+    ///     <paramref name="userSettingsPath" /> and the command that prints the shipped profiles.
+    /// </summary>
+    public static string NoProfilesError(string userSettingsPath)
+    {
+        return $"error: no model profiles are defined; add a \"profiles\" array to {DisplayText.Safe(userSettingsPath)} " +
+               "('codeninja profiles defaults' prints the shipped ones)";
+    }
 
     /// <param name="settings">The merged settings.</param>
     /// <param name="hasSignIn">
@@ -28,18 +37,18 @@ public static class StartProfileChooser
 
         var needs = new List<string>();
         string? reason = null;
-        foreach (var candidate in BuiltInProfiles.StartCandidates)
+        foreach (var candidate in settings.Profiles ?? [])
         {
-            if (settings.Profiles == null || !settings.Profiles.ContainsKey(candidate))
+            if (candidate.IsSub)
             {
                 continue;
             }
 
-            var name = ProfileResolver.CanonicalProfileName(settings, candidate);
+            var name = candidate.Name;
             string need;
             try
             {
-                var resolved = ProfileResolver.ResolveProfile(settings, name);
+                var resolved = ProfileResolver.ResolveProfile(candidate, name);
                 if (hasSignIn(resolved))
                 {
                     error = null;
@@ -61,7 +70,9 @@ public static class StartProfileChooser
         }
 
         choice = null;
-        error = $"no model profile is usable: {string.Join("; ", needs)}; set one, or choose a profile with --profile or defaultProfile";
+        error = needs.Count == 0
+            ? $"no model profile is usable: no profile has type '{Profile.MainType}'; add one, or choose a profile with --profile or defaultProfile"
+            : $"no model profile is usable: {string.Join("; ", needs)}; set one, or choose a profile with --profile or defaultProfile";
 
         return false;
     }
@@ -75,6 +86,6 @@ public static class StartProfileChooser
         return reason == null ? null : $"note: no profile chosen and {reason}; using '{DisplayText.Safe(name)}'";
     }
 
-    /// <summary>The chosen profile: its settings key, the resolved profile and the note for the session log (null for the default).</summary>
+    /// <summary>The chosen profile: its settings name, the resolved profile and the note for the session log (null for the first).</summary>
     public sealed record Choice(string Name, Profile Profile, string? Note);
 }

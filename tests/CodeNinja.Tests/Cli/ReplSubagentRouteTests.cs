@@ -47,20 +47,19 @@ public sealed class ReplSubagentRouteTests : IDisposable
 
     private static Settings Settings(JevSettings jev) => new(
         DefaultProfile: "parent",
-        Profiles: new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["parent"] = new(ModelId: "parent-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm",
-                ReasoningEffort: "high"),
-            ["cheap"] = new(ModelId: "cheap-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm",
-                ReasoningEffort: "medium")
-        },
+        Profiles: [
+            new("parent", Model: "parent-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm",
+                Effort: "high"),
+            new("cheap", Type: "sub", Model: "cheap-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm",
+                Effort: "low", Cost: "economy")
+        ],
         Jev: jev);
 
     private async Task<Repl> CreateAsync(Settings settings, Handler parent, Handler child, IDecisionEngine jevClient, IChildRouter? router = null)
     {
         Directory.CreateDirectory(Project);
         var handlers = new Queue<Handler>([parent, child]);
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["parent"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("parent"), new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (handlers)
@@ -79,13 +78,12 @@ public sealed class ReplSubagentRouteTests : IDisposable
             .ToList();
     }
 
-    /// <summary>A Jev client answering the route questions confidently: the <c>cheap</c> profile at a low effort.</summary>
-    private static RecordingDecisionEngine CheapRoute()
+    /// <summary>A Jev client answering the route question confidently with <paramref name="profile" />.</summary>
+    private static RecordingDecisionEngine CheapRoute(string profile = "cheap")
     {
         var answers = new Dictionary<string, DecisionAnswer>(StringComparer.Ordinal)
         {
-            ["profile"] = new("choice", Choice: "cheap", Confidence: 0.9),
-            ["effort"] = new("score", Score: 0.14, Confidence: 0.8)
+            ["profile"] = new("choice", Choice: profile, Confidence: 0.9)
         };
         using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, TestJson.Options));
         return RecordingDecisionEngine.Answering(new DecisionResult("jev-1.13.0", answers, raw.RootElement.Clone()));
@@ -111,14 +109,14 @@ public sealed class ReplSubagentRouteTests : IDisposable
         Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
         Assert.Equal("disabled", jev.GetProperty("fallbackReason").GetString());
         // The fallback is an empty opinion (docs/jev.md).
-        Assert.Equal("""{"model":null,"effort":null}""", jev.GetProperty("chosen").GetRawText());
+        Assert.Equal("""{"model":null}""", jev.GetProperty("chosen").GetRawText());
 
         var resolution = Assert.Single(Events("agent-resolution", child: 1));
         Assert.Equal("parent", resolution.GetProperty("profileSource").GetString());
     }
 
     [Fact]
-    public async Task JevRouter_ConfidentAnswer_RoutesChildProfileAndEffort()
+    public async Task JevRouter_ConfidentAnswer_RoutesTheChildToTheProfile_WithTheProfilesEffort()
     {
         var client = CheapRoute();
         var parent = new Handler(Spawn(), Text("parent done"));
@@ -132,6 +130,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
         {
             Assert.Equal("fix the typo in README", doc.RootElement.GetProperty("task").GetString());
             Assert.Equal("parent", doc.RootElement.GetProperty("parentProfile").GetString());
+            Assert.Equal("balanced", doc.RootElement.GetProperty("policy").GetString());
         }
 
         var request = Assert.Single(child.Requests);
@@ -142,15 +141,128 @@ public sealed class ReplSubagentRouteTests : IDisposable
         Assert.Equal("cheap", resolution.GetProperty("profile").GetString());
         Assert.Equal("low", resolution.GetProperty("effort").GetString());
         Assert.Equal("route", resolution.GetProperty("profileSource").GetString());
-        Assert.Equal("route", resolution.GetProperty("effortSource").GetString());
+        Assert.Equal("profile", resolution.GetProperty("effortSource").GetString());
 
         var jev = Assert.Single(Events("jev"));
         Assert.Equal("subagent.route", jev.GetProperty("point").GetString());
         Assert.False(jev.GetProperty("fallbackUsed").GetBoolean());
-        // The decision's confidence is the profile pick's; the effort came along because its own score was confident.
         Assert.Equal(0.9, jev.GetProperty("confidence").GetDouble());
-        Assert.Equal("cheap", jev.GetProperty("chosen").GetProperty("model").GetString());
-        Assert.Equal("low", jev.GetProperty("chosen").GetProperty("effort").GetString());
+        Assert.Equal("""{"model":"cheap"}""", jev.GetProperty("chosen").GetRawText());
+    }
+
+    /// <summary>
+    /// The acceptance scenario: <c>fast</c> (sub, economy) and <c>smart</c> (main, premium, a description) with Jev on and a
+    /// fake engine that picks <c>fast</c>. The options name both with their decision data, the state holds the policy, no
+    /// key or endpoint appears anywhere in the request, and the child runs on <c>fast</c> with <c>fast</c>'s effort.
+    /// </summary>
+    [Fact]
+    public async Task AnOpenEndedChild_IsRoutedByPolicyOverTheProfilesDecisionData_AndRunsOnThePick()
+    {
+        var settings = new Settings(
+            DefaultProfile: "smart",
+            Profiles: [
+                new("smart", Provider: "test", Model: "smart-model", Endpoint: "https://smart.example.com/v1", ApiKey: "smart-secret",
+                    PromptVariant: "glm", Effort: "high", Cost: "premium", Description: "Careful reasoning for hard, open-ended work."),
+                new("fast", Type: "sub", Provider: "test", Model: "fast-model", Endpoint: "https://fast.example.com/v1", ApiKey: "fast-secret",
+                    PromptVariant: "glm", Effort: "low", Cost: "economy")
+            ],
+            Agents: new AgentsSettings(Routing: new RoutingSettings(RoutingSettings.Economy)),
+            Jev: new JevSettings(ApiKey: "", Enabled: true));
+        var engine = CheapRoute("fast");
+        var parent = new Handler(Spawn(), Text("parent done"));
+        var child = new Handler(Text("child done"));
+        Directory.CreateDirectory(Project);
+        var handlers = new Queue<Handler>([parent, child]);
+        await using (var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("smart"),
+                         new OneShotTerminal(new StringWriter(), new StringWriter()),
+                         new ReplOptions { SessionClientFactory = (profile, ids) =>
+                         {
+                             lock (handlers)
+                                 return new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
+                         },
+                         SessionFolder = Sessions, ProfileName = "smart", UserHomeOverride = Home, DecisionEngine = engine }))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
+        }
+
+        var (state, questions) = Assert.Single(engine.Requests);
+        var choice = Assert.IsType<ChoiceQuestion>(Assert.Single(questions));
+        Assert.Equal("type main; provider test; model smart-model; effort high; cost premium. Careful reasoning for hard, open-ended work.",
+            choice.Options["smart"]);
+        Assert.Equal("type sub; provider test; model fast-model; effort low; cost economy.", choice.Options["fast"]);
+        Assert.Contains("under the policy `economy`", choice.Instructions);
+        using (var doc = JsonDocument.Parse(state))
+        {
+            Assert.Equal("economy", doc.RootElement.GetProperty("policy").GetString());
+        }
+
+        string wire = state + JsonSerializer.Serialize(questions.Select(q => new { q.Id, q.Instructions, Options = ((ChoiceQuestion)q).Options }), TestJson.Options);
+        foreach (string secret in new[] { "smart-secret", "fast-secret", "example.com", "endpoint", "apiKey" })
+        {
+            Assert.DoesNotContain(secret, wire);
+        }
+
+        var request = Assert.Single(child.Requests);
+        Assert.Equal("fast-model", request.GetProperty("model").GetString());
+        Assert.Equal("low", request.GetProperty("reasoning_effort").GetString());
+    }
+
+    /// <summary>
+    /// The acceptance scenario for denied providers: the user denies <c>fireworks</c> and the project's deny list omits it.
+    /// A call naming a fireworks profile, and a route fallback to a fireworks parent, both end in their <c>error:</c> line,
+    /// and no request reaches that provider.
+    /// </summary>
+    [Theory]
+    [InlineData("call")]
+    [InlineData("fallback")]
+    public async Task AUserDeniedProvider_StaysDenied_ForExplicitAndFallbackChoices(string path)
+    {
+        var xdg = Path.Combine(_root, "xdg");
+        Directory.CreateDirectory(Path.Combine(xdg, "codeninja"));
+        Directory.CreateDirectory(Path.Combine(Project, ".codeninja"));
+        File.WriteAllText(Path.Combine(xdg, "codeninja", "settings.json"), """
+            {"agents":{"routing":{"deniedProviders":["fireworks"]}},
+             "profiles":[
+               {"name":"fw","type":"main","provider":"fireworks","model":"accounts/fireworks/models/glm-5p3","apiKey":"k","promptVariant":"glm"},
+               {"name":"ok","type":"main","provider":"zhipu","model":"glm-5.3","apiKey":"k","promptVariant":"glm"}
+             ]}
+            """);
+        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), """
+            {"agents":{"routing":{"deniedProviders":["anthropic"]}}}
+            """);
+        var settings = SinkLoggers.UnloggedSettings.Load(Project, null, xdg, Home, TextWriter.Null) with { Jev = new JevSettings(ApiKey: "") };
+        Assert.Equal(["fireworks", "anthropic"], settings.Agents!.Routing!.DeniedProviders!);
+
+        string arguments = path == "call"
+            ? JsonSerializer.Serialize(new { description = "d", prompt = "p", model = "fw" }, TestJson.Options)
+            : JsonSerializer.Serialize(new { description = "d", prompt = "p" }, TestJson.Options);
+        string spawn = JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[]
+        {
+            new { index = 0, id = "spawn", type = "function", function = new { name = "Agent", arguments } }
+        } } } } }, TestJson.Options);
+        var parent = new Handler(spawn, Text("parent done"));
+        string parentName = path == "call" ? "ok" : "fw";
+        var created = new List<string?>();
+        await using (var repl = await TestRepl.CreateAsync(Project, settings, ProfileResolver.ResolveProfile(settings, parentName),
+                         new OneShotTerminal(new StringWriter(), new StringWriter()),
+                         new ReplOptions { SessionClientFactory = (profile, ids) =>
+                         {
+                             lock (created) created.Add(profile.Model);
+                             return new ChatCompletionsClient(new HttpClient(parent), profile, sessionCallIds: ids, disposeHttpClient: true);
+                         },
+                         SessionFolder = Sessions, ProfileName = parentName, UserHomeOverride = Home }))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
+        }
+
+        // The parent's two requests only; no child client was made.
+        Assert.Equal(2, parent.Requests.Count);
+        Assert.Single(created);
+        var result = parent.Requests[1].GetProperty("messages").EnumerateArray().Last().GetProperty("content").GetString();
+        Assert.Equal(path == "call"
+            ? "error: profile 'fw' uses provider 'fireworks', which agents.routing.deniedProviders denies"
+            : "error: no permitted profile for the sub-agent: the parent's profile 'fw' uses provider 'fireworks', which " +
+              "agents.routing.deniedProviders denies; name a permitted profile with model: ok", result);
     }
 
     /// <summary>A router that throws <paramref name="fault"/>, or else answers <paramref name="opinion"/>.</summary>
@@ -167,7 +279,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
     {
         var router = outcome == "router-fault"
             ? new FixedRouter(new ChildRouteOpinion(), new InvalidOperationException("router broke"))
-            : new FixedRouter(new ChildRouteOpinion(Model: "missing", Effort: "low"));
+            : new FixedRouter(new ChildRouteOpinion(Model: "missing"));
         var parent = new Handler(Spawn(), Text("parent done"));
         var child = new Handler(Text("child done"));
         await using var repl = await CreateAsync(Settings(new JevSettings()), parent, child, CheapRoute(), router);

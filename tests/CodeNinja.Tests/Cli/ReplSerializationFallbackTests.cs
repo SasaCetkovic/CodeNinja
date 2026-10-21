@@ -20,17 +20,16 @@ public sealed class ReplSerializationFallbackTests : IDisposable
 
     private static Settings Settings() => new(
         DefaultProfile: "p",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["p"] = new(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"))
-        },
+        Profiles: [
+            new("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k")
+        ],
         Jev: new JevSettings(ApiKey: ""));
 
     private Task<Repl> CreateAsync(TextReader input, Func<IChatClient>? client = null)
     {
         Directory.CreateDirectory(Project);
         var settings = Settings();
-        return TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new ConsoleTerminal(input, new StringWriter(), new StringWriter()),
+        return TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), new ConsoleTerminal(input, new StringWriter(), new StringWriter()),
             new ReplOptions
             {
                 ClientFactory = _ => client?.Invoke() ?? new OpaqueCallThenAnswer(),

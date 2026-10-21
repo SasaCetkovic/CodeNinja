@@ -196,8 +196,9 @@ public partial class Repl : IAsyncDisposable
             ? services.Decisions.Create(engine, _settings.Jev)
             : services.Decisions.Create(_settings);
 
-        // A profile that needs a ChatGPT sign-in nobody made is no route candidate, like one whose ${VAR} is unset.
-        _childRouter = options.ChildRouter ?? new DecisionChildRouter(_decisions, _settings, p => SignInProblem(p) is null);
+        // A profile that needs a ChatGPT sign-in nobody made, or a harness whose CLI is not on PATH, is no route candidate,
+        // like one whose ${VAR} is unset.
+        _childRouter = options.ChildRouter ?? new DecisionChildRouter(_decisions, _settings, IsUsableChildProfile);
         _skillHinter = new SkillHinter(_decisions);
         _sensitiveFiles = SensitiveFiles.FromSettings(_projectRoot, _settings);
         _askBrake = new AskBrake(_decisions, _sensitiveFiles);
@@ -386,7 +387,7 @@ public partial class Repl : IAsyncDisposable
 
     /// <summary>
     ///     Why <paramref name="profile" /> cannot be used for want of a ChatGPT sign-in: null when it does not sign its
-    ///     requests with one (<c>provider.auth: "chatgpt"</c>), or when <paramref name="signIn" /> can be tried
+    ///     requests with one (<c>provider: "chatgpt"</c>), or when <paramref name="signIn" /> can be tried
     ///     (<see cref="ChatGptSignIn.FindProblem" />). It reads the credential files and nothing else: no network, no
     ///     refresh, no write. A missing sign-in is treated wherever an unset <c>${VAR}</c> key is.
     /// </summary>
@@ -414,10 +415,10 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     /// <param name="handler">The HTTP handler (disposed with the client); a default handler when null.</param>
     /// <param name="chatGptSignIn">
-    ///     The sign-in a <c>provider.auth: "chatgpt"</c> profile signs its requests with, required for such a profile.
+    ///     The sign-in a <c>provider: "chatgpt"</c> profile signs its requests with, required for such a profile.
     ///     Other profiles never use it.
     /// </param>
-    /// <exception cref="ArgumentNullException">A <c>provider.auth: "chatgpt"</c> profile and no <paramref name="chatGptSignIn" />.</exception>
+    /// <exception cref="ArgumentNullException">A <c>provider: "chatgpt"</c> profile and no <paramref name="chatGptSignIn" />.</exception>
     public static IChatClient CreateDefaultClient(Profile profile, ISet<string> sessionCallIds, HttpMessageHandler? handler = null, ChatGptSignIn? chatGptSignIn = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
@@ -666,7 +667,7 @@ public partial class Repl : IAsyncDisposable
 
         // Handoffs written by unattended runs come first.
         ShowUnreviewedHandoffs();
-        _terminal.WriteLine($"CodeNinja v{BuildInfo.Version} interactive session started ({DisplayText.Safe(CurrentProfile.ModelId ?? string.Empty)}). Type /help for commands, Ctrl+C or /exit to quit.");
+        _terminal.WriteLine($"CodeNinja v{BuildInfo.Version} interactive session started ({DisplayText.Safe(CurrentProfile.Model ?? string.Empty)}). Type /help for commands, Ctrl+C or /exit to quit.");
         _terminal.WriteLine();
 
         await EnsureSessionStartAsync("startup", cancellationToken);
@@ -1460,7 +1461,7 @@ public partial class Repl : IAsyncDisposable
         Action<ProviderCallRecord>? onProviderCall = null)
     {
         var provider = _clientFactory(profile, callIds)
-                       ?? throw new InvalidOperationException($"The client factory returned no client for profile '{profile.ModelId}'.");
+                       ?? throw new InvalidOperationException($"The client factory returned no client for profile '{profile.Model}'.");
 
         try
         {
@@ -1750,18 +1751,12 @@ public partial class Repl : IAsyncDisposable
 
     private string FindProfileName(Profile profile)
     {
-        if (_settings.Profiles != null)
+        if (!string.IsNullOrEmpty(profile.Name) && ProfileResolver.Find(_settings, profile.Name) is { } named)
         {
-            foreach (var (name, candidate) in _settings.Profiles)
-            {
-                if (ReferenceEquals(candidate, profile) || candidate.Equals(profile))
-                {
-                    return name;
-                }
-            }
+            return named.Name;
         }
 
-        return _settings.DefaultProfile ?? profile.ModelId ?? "default";
+        return _settings.DefaultProfile ?? profile.Model ?? "default";
     }
 
     /// <summary>

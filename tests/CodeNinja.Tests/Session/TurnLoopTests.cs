@@ -15,8 +15,8 @@ namespace CodeNinja.Tests.Session;
 public class TurnLoopTests
 {
     private readonly Profile _dummyProfile = new(
-        ModelId: "test-model",
-        Provider: new ProviderSettings("https://example.com", "key"),
+        Model: "test-model",
+        Endpoint: "https://example.com", ApiKey: "key",
         Protocol: "chat-completions",
         PromptVariant: "glm"
     );

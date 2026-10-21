@@ -39,7 +39,7 @@ codeninja -p "Read README.md and tell me its first heading" --output-format json
 | `toolCall` | `id`, `name`, `input` (the arguments object the call ran with, after any `PreToolUse` hook's `updatedInput`; for a call that never ran, the arguments the transcript records for it), `agentId` for a child | When a call starts. A call that never started still gets one, just before its `toolResult`. |
 | `toolResult` | `id`, `outcome` (`succeeded`, `failed`, `blockedByGate`, `blockedByHook`, `stoppedRepeated` or `notExecuted`), `result` (the text the model received), `agentId` for a child | When a call ends, on every path, and for a call that never ran when its round is saved. |
 | `assistant` | `text` (possibly empty), `reasoning` (null when the response had no reasoning text) | Once per committed root model response. |
-| `subagentStart` | `agentId`, `parentCallId` (the id of the parent's `Agent` call; `null` for a wake run), `description`, `profile` (`claude` or `agy` for an [external runner](../README.md#external-runners-claude-and-agy)), and for a wake run `wokenBy` (the id of the [session chat](../README.md#session-chat) message that woke it) | When a child starts a run: its `Agent` run, or a wake run. |
+| `subagentStart` | `agentId`, `parentCallId` (the id of the parent's `Agent` call; `null` for a wake run), `description`, `profile` (the profile's settings name for a CodeNinja child and for a child on a [harness profile](../README.md#harness-profiles); the runner name, such as `claude` or `codex`, for an agent type's [external runner](../README.md#external-runners-claude-agy-codex-and-opencode)), and for a wake run `wokenBy` (the id of the [session chat](../README.md#session-chat) message that woke it) | When a child starts a run: its `Agent` run, or a wake run. |
 | `subagentFinish` | `agentId`, `outcome` (`completed`, `canceled` or `failed`), `toolCalls` (the calls handed to a tool in that run; `notExecuted` calls are not counted) | When a child's run that started ends. |
 | `usage` | `model`, `outcome` (`ok` or `error`), `finishReason`, `inputTokens`, `cachedInputTokens`, `outputTokens`, `reasoningTokens`, `agentId` for a child | Once per provider request, including failed requests and repair attempts. |
 | `result` | `text` (the final answer text mode prints: the text of the last committed response; possibly empty) | Last, when the run succeeds. |
@@ -113,9 +113,9 @@ the stream as the `result` of the parent's `Agent` call.
   it. When the provider's last response streams nothing after the tool results, no new `assistant` is written, and
   `result` repeats the text of the last response that was committed, the one whose calls just ran.
 - For a sub-agent: the parent's `toolCall` for `Agent`, then `subagentStart`, the child's `usage`, `toolCall` and
-  `toolResult` events, `subagentFinish`, and then the parent's `toolResult` for `Agent`. An external runner child has
-  no `usage`, `toolCall` or `toolResult` events of its own; its `subagentFinish` counts the tool calls the CLI
-  reported. An `Agent` call that fails before the child starts (an unknown type or an unusable profile, for example)
+  `toolResult` events, `subagentFinish`, and then the parent's `toolResult` for `Agent`. An external runner child,
+  an agent type's runner or a harness profile's, has no `usage`, `toolCall` or `toolResult` events of its own; its
+  `subagentFinish` counts the tool calls the CLI reported. An `Agent` call that fails before the child starts (an unknown type or an unusable profile, for example)
   writes no `subagentStart`.
 - A CodeNinja child stays alive after its `Agent` call, and a mention in the session chat can wake it for another run.
   A wake run writes `subagentStart` with `parentCallId` `null` and `wokenBy`, then the child's `usage`, `toolCall` and

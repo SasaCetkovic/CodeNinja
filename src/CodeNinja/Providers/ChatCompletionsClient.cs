@@ -32,9 +32,9 @@ public class ChatCompletionsClient : ProtocolChatClient
         _profile = profile;
 
         Uri? endpointUri = null;
-        if (!string.IsNullOrWhiteSpace(profile.Provider?.Endpoint))
+        if (!string.IsNullOrWhiteSpace(profile.Endpoint))
         {
-            Uri.TryCreate(profile.Provider.Endpoint, UriKind.Absolute, out endpointUri);
+            Uri.TryCreate(profile.Endpoint, UriKind.Absolute, out endpointUri);
         }
 
         Metadata = new ChatClientMetadata(Provider, endpointUri, ModelId);
@@ -63,7 +63,7 @@ public class ChatCompletionsClient : ProtocolChatClient
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
         // Authorization header
-        var apiKey = _profile.ApiKey ?? _profile.Provider?.ApiKey;
+        var apiKey = _profile.ApiKey;
         if (!string.IsNullOrWhiteSpace(apiKey))
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
@@ -147,9 +147,9 @@ public class ChatCompletionsClient : ProtocolChatClient
         }
 
         // Reasoning effort
-        if (!string.IsNullOrWhiteSpace(_profile.ReasoningEffort))
+        if (!string.IsNullOrWhiteSpace(_profile.Effort))
         {
-            payload["reasoning_effort"] = _profile.ReasoningEffort;
+            payload["reasoning_effort"] = _profile.Effort;
         }
     }
 
@@ -415,7 +415,7 @@ public class ChatCompletionsClient : ProtocolChatClient
 
     private Uri GetRequestUri()
     {
-        var endpoint = _profile.Provider?.Endpoint;
+        var endpoint = _profile.Endpoint;
         if (!string.IsNullOrWhiteSpace(endpoint))
         {
             var trimmed = endpoint.Trim().TrimEnd('/');

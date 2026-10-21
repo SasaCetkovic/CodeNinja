@@ -133,7 +133,7 @@ public sealed class ToolInvokerTests : IDisposable
 
         var settings = new ToolSettings(TimeoutSeconds: 1);
         var client = FunctionInvocation.Wrap(model, settings, new ToolInvoker(_sessionFolder, "sess-1", settings, new DisplayReadBudget(), NullLogger<ToolInvoker>.Instance));
-        var session = new CodeNinja.Session.Session("/tmp/repo", new Profile(ModelId: "m"));
+        var session = new CodeNinja.Session.Session("/tmp/repo", new Profile(Model: "m"));
         var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter());
 
         var result = await new TurnLoop(session, client, terminal, tools).RunTurnAsync("go", new ChatMessage(ChatRole.System, "sys"));

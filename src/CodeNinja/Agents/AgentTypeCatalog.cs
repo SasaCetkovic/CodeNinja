@@ -7,7 +7,8 @@ namespace CodeNinja.Agents;
 
 /// <summary>A frozen reusable agent definition. Null lists are unrestricted; empty lists allow nothing.</summary>
 /// <param name="Runner">
-///     An external CLI (<see cref="ExternalRunner.Claude" /> or <see cref="ExternalRunner.Agy" />) that
+///     An external CLI (<see cref="ExternalRunner.Claude" />, <see cref="ExternalRunner.Agy" />,
+///     <see cref="ExternalRunner.Codex" /> or <see cref="ExternalRunner.Opencode" />) that
 ///     runs this type instead of a child session; its <see cref="Model" /> and <see cref="Effort" /> are passed to the CLI
 ///     verbatim, and <see cref="Tools" /> and <see cref="Skills" /> are ignored. It is the effective runner, after
 ///     <c>agents.runners</c>.
@@ -335,7 +336,7 @@ public sealed class AgentTypeCatalog
     /// <summary>The configured profile name that <paramref name="model" /> names, ignoring case; null (with a warning) when none does.</summary>
     private static string? CanonicalProfile(string model, Settings? settings, string path, Action<string>? warning)
     {
-        var canonical = settings?.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, model, StringComparison.OrdinalIgnoreCase));
+        var canonical = settings is null ? null : ProfileResolver.Find(settings, model)?.Name;
         if (canonical is null)
         {
             Warn(warning, path, $"unknown model profile '{model}'; ignoring model default");
@@ -386,7 +387,7 @@ public sealed class AgentTypeCatalog
 
             if (Runner is not null && !ExternalRunner.IsKnown(Runner))
             {
-                throw new FormatException($"runner must be {ExternalRunner.Claude} or {ExternalRunner.Agy}");
+                throw new FormatException($"runner must be {ExternalRunner.Claude}, {ExternalRunner.Agy}, {ExternalRunner.Codex} or {ExternalRunner.Opencode}");
             }
 
             Tools = List("tools", commaList: true);

@@ -70,12 +70,11 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
     /// <summary>A key-signed parent, plus the built-in ChatGPT profile under its own name.</summary>
     private static Settings Settings() => new(
         DefaultProfile: "parent",
-        Profiles: new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["parent"] = new(ModelId: "parent-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm",
-                ReasoningEffort: "high"),
-            [ChatGpt] = BuiltInProfiles.GetDefaultSettings().Profiles![ChatGpt]
-        },
+        Profiles: [
+            new("parent", Model: "parent-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm",
+                Effort: "high"),
+            TestProfiles.Shipped(ChatGpt)
+        ],
         Jev: new JevSettings(ApiKey: ""));
 
     public enum Seed { None, Own, OwnExpired, Codex, CodexExpired }
@@ -101,7 +100,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
     private async Task<Repl> CreateAsync(Handler handler, ChatGptSignIn signIn, ITerminal? terminal = null, string profile = "parent")
     {
         var settings = Settings();
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles![profile],
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed(profile),
             terminal ?? new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (p, ids) => new ChatCompletionsClient(new HttpClient(handler, disposeHandler: false), p,
                 sessionCallIds: ids, disposeHttpClient: true),

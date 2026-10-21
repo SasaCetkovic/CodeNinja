@@ -140,13 +140,12 @@ public sealed class ReplClearTests : IDisposable
     /// </summary>
     private static Settings CreateSettings(HookSettings? hooks = null, int? window = null, int? warnPercent = null) => new(
         DefaultProfile: "p",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm",
+        Profiles: [
+            new Profile("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm",
                 ContextWindow: window),
-            ["q"] = new Profile(ModelId: "qm", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "deepseek",
+            new Profile("q", Model: "qm", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "deepseek",
                 ContextWindow: window)
-        },
+        ],
         Tools: new ToolSettings(MaxIterations: 10),
         Hooks: hooks,
         Jev: new JevSettings(ApiKey: ""),
@@ -161,7 +160,7 @@ public sealed class ReplClearTests : IDisposable
     {
         settings ??= CreateSettings(hooks);
         var terminal = new ConsoleTerminal(input ?? new StringReader(""), _stdout, _stderr, width: 200, readKey: readKey);
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), terminal,
             new ReplOptions { ClientFactory = clientFactory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)), SessionFolder = Sessions,
             ProfileName = "p", InitialMode = mode, HookExecutor = hookExecutor,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });

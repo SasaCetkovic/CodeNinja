@@ -53,10 +53,9 @@ public sealed class ReplSkillHintTests : IDisposable
 
     private static Settings Settings(JevSettings? jev = null, HookSettings? hooks = null) => new(
         DefaultProfile: "p",
-        Profiles: new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
-        },
+        Profiles: [
+            new("p", Model: "m", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm")
+        ],
         Hooks: hooks,
         Jev: jev ?? new JevSettings(ApiKey: "", Enabled: true));
 
@@ -74,7 +73,7 @@ public sealed class ReplSkillHintTests : IDisposable
     {
         Directory.CreateDirectory(Project);
         settings ??= Settings();
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
             SessionFolder = Sessions(name), ProfileName = "p", HookExecutor = hooks,
             UserHomeOverride = Home, XdgConfigHomeOverride = Xdg, DecisionEngine = jev });

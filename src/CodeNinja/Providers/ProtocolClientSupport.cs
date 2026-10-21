@@ -89,7 +89,7 @@ internal static class ProtocolClientSupport
     }
 
     /// <summary>
-    ///     The endpoint requests of <paramref name="profile" /> go to: <c>provider.endpoint</c> as written, except that a blank
+    ///     The endpoint requests of <paramref name="profile" /> go to: its <c>endpoint</c> as resolved, except that a blank
     ///     one on an <c>anthropic</c> profile is the default Anthropic provider, the trimmed
     ///     <see cref="AnthropicMessagesClient.BaseUrlVariable" /> when it is non-blank, else
     ///     <see cref="AnthropicMessagesClient.DefaultEndpoint" />. The variable is read for <c>anthropic</c> profiles only.
@@ -97,7 +97,7 @@ internal static class ProtocolClientSupport
     public static string? EffectiveEndpoint(Profile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
-        var endpoint = profile.Provider?.Endpoint;
+        var endpoint = profile.Endpoint;
         if (!string.IsNullOrWhiteSpace(endpoint) || !IsAnthropic(profile))
         {
             return endpoint;
@@ -108,12 +108,12 @@ internal static class ProtocolClientSupport
         return string.IsNullOrWhiteSpace(baseUrl) ? AnthropicMessagesClient.DefaultEndpoint : baseUrl.Trim();
     }
 
-    /// <summary>Whether <paramref name="profile" /> signs its requests with the ChatGPT sign-in (<c>provider.auth: "chatgpt"</c>).</summary>
+    /// <summary>Whether <paramref name="profile" /> signs its requests with the ChatGPT sign-in (<c>provider: "chatgpt"</c>).</summary>
     public static bool UsesChatGptSignIn(Profile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
-        return string.Equals(profile.Provider?.Auth, ProviderSettings.ChatGptAuth, StringComparison.Ordinal);
+        return KnownProviders.FindApi(profile.Provider)?.UsesChatGptSignIn == true;
     }
 
     /// <summary>
@@ -125,7 +125,7 @@ internal static class ProtocolClientSupport
         ArgumentNullException.ThrowIfNull(profile);
         var provider = ResolveOriginProvider(profile, ResolveProvider(profile, null));
 
-        return Origin(provider, profile.ModelId ?? "default", ProtocolOf(profile));
+        return Origin(provider, profile.Model ?? "default", ProtocolOf(profile));
     }
 
     public static string Origin(string originProvider, string modelId, string protocol)

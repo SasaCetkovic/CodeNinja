@@ -108,10 +108,9 @@ public sealed class ReplHookLifecycleTests : IDisposable
 
     private static Settings CreateSettingsWithHooks(HookSettings hookSettings) => new(
         DefaultProfile: "p",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm")
-        },
+        Profiles: [
+            new Profile("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm")
+        ],
         Hooks: hookSettings,
         Tools: new ToolSettings(MaxIterations: 5)
     );
@@ -153,7 +152,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         return await TestRepl.CreateAsync(
             _projectRoot,
             settings,
-            settings.Profiles!["p"],
+            settings.ProfileNamed("p"),
             new ConsoleTerminal(new StringReader(input), new StringWriter(), stderr ?? new StringWriter()),
             Options(handler, hookExecutor, mode));
     }
@@ -162,7 +161,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         StringWriter stdout, StringWriter stderr)
     {
         var settings = CreateSettingsWithHooks(hooks);
-        return await TestRepl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], new OneShotTerminal(stdout, stderr),
+        return await TestRepl.CreateAsync(_projectRoot, settings, settings.ProfileNamed("p"), new OneShotTerminal(stdout, stderr),
             Options(handler, hookExecutor));
     }
 

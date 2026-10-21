@@ -76,17 +76,16 @@ public sealed class ReplToolActivityTests : IDisposable
 
     private static Settings CreateSettings() => new(
         DefaultProfile: "p",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm")
-        },
+        Profiles: [
+            new Profile("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm")
+        ],
         Tools: new ToolSettings(MaxIterations: 10),
         Jev: new JevSettings(ApiKey: ""));
 
     private async Task<Repl> CreateReplAsync(ScriptedHandler handler, ITerminal terminal)
     {
         var settings = CreateSettings();
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions {
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), terminal, new ReplOptions {
             ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
             ProfileName = "p", InitialMode = AgentMode.Edit,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });

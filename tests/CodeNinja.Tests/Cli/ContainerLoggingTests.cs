@@ -30,12 +30,9 @@ public sealed class ContainerLoggingTests : IDisposable
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), """
         {
             "defaultProfile": "mock",
-            "profiles": {
-                "mock": {
-                    "modelId": "mock-model",
-                    "provider": { "endpoint": "https://mock.example.com", "apiKey": "mock-key" }
-                }
-            }
+            "profiles": [
+                {"name": "mock", "type": "main", "provider": "custom", "model": "mock-model", "endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+            ]
         }
         """);
 
@@ -174,12 +171,9 @@ public sealed class ContainerLoggingTests : IDisposable
         {
             "defaultProfile": "mock",
             "logging": { "file": {{JsonSerializer.Serialize(file, TestJson.Options)}} },
-            "profiles": {
-                "mock": {
-                    "modelId": "mock-model",
-                    "provider": { "endpoint": "https://mock.example.com", "apiKey": "mock-key" }
-                }
-            }
+            "profiles": [
+                {"name": "mock", "type": "main", "provider": "custom", "model": "mock-model", "endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+            ]
         }
         """);
 
@@ -205,12 +199,9 @@ public sealed class ContainerLoggingTests : IDisposable
         {
             "defaultProfile": "mock",
             "logging": { "logLevel": { "default": "None" } },
-            "profiles": {
-                "mock": {
-                    "modelId": "mock-model",
-                    "provider": { "endpoint": "https://mock.example.com", "apiKey": "mock-key" }
-                }
-            }
+            "profiles": [
+                {"name": "mock", "type": "main", "provider": "custom", "model": "mock-model", "endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+            ]
         }
         """);
         var userRoot = UserRoot("project-level", """{ "logging": { "file": "~/cn.log" } }""");
@@ -272,12 +263,9 @@ public sealed class ContainerLoggingTests : IDisposable
         {
             "defaultProfile": "mock",
             "jev": { "enabled": true },
-            "profiles": {
-                "mock": {
-                    "modelId": "mock-model",
-                    "provider": { "endpoint": "https://mock.example.com", "apiKey": "mock-key" }
-                }
-            }
+            "profiles": [
+                {"name": "mock", "type": "main", "provider": "custom", "model": "mock-model", "endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+            ]
         }
         """);
         var recorder = new RecordingLoggerProvider();

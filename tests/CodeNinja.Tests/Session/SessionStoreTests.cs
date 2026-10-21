@@ -67,7 +67,7 @@ public sealed class SessionStoreTests : IDisposable
         using (var store = NewStore())
         {
             // Nothing is written before the first commit, and restored units are never written again.
-            var session = new CodeNinja.Session.Session("/repo", new CodeNinja.Config.Profile(ModelId: "m"), store: store);
+            var session = new CodeNinja.Session.Session("/repo", new CodeNinja.Config.Profile(Model: "m"), store: store);
             session.Restore([new UserExchangeUnit(new ChatMessage(ChatRole.User, "restored"))]);
             Assert.False(File.Exists(store.FilePath));
             Assert.False(store.IsCreated);

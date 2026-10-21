@@ -76,9 +76,9 @@ public class CommandLineTests
         File.WriteAllText(Path.Combine(project, ".codeninja", "settings.json"), """
             {
                 "defaultProfile": "mock",
-                "profiles": {
-                    "mock": { "modelId": "mock-model", "provider": { "endpoint": "https://mock.example.com", "apiKey": "mock-key" } }
-                }
+                "profiles": [
+                    {"name": "mock", "type": "main", "provider": "custom", "model": "mock-model", "endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+                ]
             }
             """);
         return project;

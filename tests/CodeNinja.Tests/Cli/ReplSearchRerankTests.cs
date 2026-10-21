@@ -50,11 +50,10 @@ public sealed class ReplSearchRerankTests : IDisposable
     /// <summary>Two profiles, so a parent's <c>Agent</c> call makes its <c>subagent.route</c> decision before the child exists.</summary>
     private static Settings CreateSettings(JevSettings jev, SearchSettings? search = null) => new(
         DefaultProfile: "p",
-        Profiles: new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm"),
-            ["q"] = new(ModelId: "m2", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
-        },
+        Profiles: [
+            new("p", Model: "m", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm"),
+            new("q", Model: "m2", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm")
+        ],
         Search: search,
         Jev: jev);
 
@@ -64,7 +63,7 @@ public sealed class ReplSearchRerankTests : IDisposable
     private async Task<Repl> CreateAsync(Settings settings, IDecisionEngine? jev, params Handler[] handlers)
     {
         var queue = new Queue<Handler>(handlers);
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (queue)

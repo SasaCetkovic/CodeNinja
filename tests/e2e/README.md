@@ -51,8 +51,10 @@ docker run --rm codeninja-e2e sh -c 'rg --version && git --version && bash --ver
 
 Pass API keys with `-e`, mount an output folder with `-v`, and give the harness a settings file with the profile to
 use (it is copied to the isolated user settings, `$XDG_CONFIG_HOME/codeninja/settings.json`; `${VAR}` references are
-expanded from the container environment). The settings file is copied into `<out>/home`, so reference keys as
-`${VAR}` (e.g. `"apiKey": "${FIREWORKS_API_KEY}"`) rather than writing literal keys into it. Jev runs only when that
+expanded from the container environment). The copy is the user settings file, so CodeNinja does not seed the shipped
+profiles next to it: its `profiles` array must hold every profile the run uses, sub-agents' included
+(`codeninja profiles defaults` prints the shipped ones). The settings file is copied into `<out>/home`, so reference
+keys as `${VAR}` (e.g. `"apiKey": "${FIREWORKS_API_KEY}"`) rather than writing literal keys into it. Jev runs only when that
 file also sets `"jev": { "enabled": true }`; passing `TYPESAFE_API_KEY` alone sends nothing to Jev:
 
 ```sh
@@ -103,7 +105,7 @@ else `<real home>/.nuget/packages`) so builds inside the scenario reuse the pack
 `CODENINJA_PROJECT_ROOT` and the git repository overrides (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
 `GIT_OBJECT_DIRECTORY`, `GIT_COMMON_DIR`) are removed so nothing can target the host project. `CODEX_HOME` is removed
 too: CodeNinja prefers it over `~/.codex`, so a host value would let a scenario reuse the host's Codex CLI sign-in.
-Other variables, including API keys and `ANTHROPIC_BASE_URL` (which redirects the built-in Claude profiles), are
+Other variables, including API keys and `ANTHROPIC_BASE_URL` (which redirects the shipped Claude profiles), are
 passed through.
 
 `--state-home DIR` is the one exception to the isolation: `XDG_STATE_HOME` is then `DIR`, an existing folder, while
@@ -117,7 +119,7 @@ the option).
 
 ### A run with a ChatGPT sign-in
 
-The built-in `chatgpt/gpt-6.1-sol` profile has no API key: it needs a ChatGPT sign-in, which lives in the state
+The shipped `chatgpt/gpt-6.1-sol` profile has no API key: it needs a ChatGPT sign-in, which lives in the state
 folder (`$XDG_STATE_HOME/codeninja/auth.json`). An isolated scenario has an empty state folder, so CodeNinja would
 exit with code 2 (`Cannot use profile 'chatgpt/gpt-6.1-sol': not signed in to ChatGPT; run codeninja login chatgpt`).
 Sign in first, into a folder that outlives the container, with `XDG_STATE_HOME` set to it
@@ -205,8 +207,9 @@ one provider request and no unparseable diagnostics line, and a clean resume. It
 requests, repairs, retry rate and cache-hit rate) and the failure reasons, and exits 0 only when every run passes.
 The checks and the latest four-model report are in [docs/success-signal.md](../../docs/success-signal.md).
 
-The four Fireworks runs plus the verifier, in the container (no settings file is needed: the `fireworks/*` profiles
-are built in; `TYPESAFE_API_KEY` is not passed, so Jev cannot route the review child to another model):
+The four Fireworks runs plus the verifier, in the container (no settings file is needed: the `fireworks/*` profiles are
+shipped, and the first run seeds them into the isolated user settings file; `TYPESAFE_API_KEY` is not passed, so Jev
+cannot route the review child to another model):
 
 ```sh
 OUT=e2e-out/$(date +%Y%m%d-%H%M%S); mkdir -p "$OUT"   # a fresh folder per invocation
@@ -245,7 +248,8 @@ answers HTTP 500 once the script is exhausted. They cover the MCP server, the ho
 must pass on it), the verifier's matrix on synthetic run folders (`test_success_signal.py`) and the failure rows
 (no plan offer, a hanging turn, a process that exits immediately), and `--state-home`: a full `run` on a state
 folder that already holds a dummy `auth.json` and an older session folder, neither of which may reach `--out`.
-`test_cli.py` runs `codeninja` directly in isolated folders: `--version`, `--help`, `prompt list` and `profiles`, a
+`test_cli.py` runs `codeninja` directly in isolated folders: `--version`, `--help`, `prompt list`, `profiles` (the
+shipped profiles seeded into the isolated user settings file) and `profiles defaults`, a
 one-shot `Write` of broken `.py` and `.cs` files whose next request must carry the syntax-check report, with the repo
 map in the first request's system prompt, and the operator log (`OperatorLogTests`,
 [README.md, Logging](../../README.md#logging)): a one-shot `Read` with the isolated user settings naming a
@@ -253,7 +257,7 @@ map in the first request's system prompt, and the operator log (`OperatorLogTest
 the file `0600`, write one JSON object per line with the nine documented fields, hold a `provider` and a
 `tool-call-finished` entry carrying the session id of the run's `<sessionId>.log.jsonl`, and print the same stdout and
 exit code as the same run without the setting, which writes no file. With `E2E_REFERENCE_CMD` set to a second command
-(split with shlex, like `CODENINJA_CMD`), each of the four CLI basics also runs it, in fresh isolated folders of its
+(split with shlex, like `CODENINJA_CMD`), each of the five CLI basics also runs it, in fresh isolated folders of its
 own, and requires the same exit code, stdout and stderr and the same files, by relative path and contents, written
 under `HOME` and the XDG folders (each run's folder path is masked first), and the operator log test requires the same
 exit code and stdout and the same logged entries (level, category and event, in order); unset, nothing is compared.

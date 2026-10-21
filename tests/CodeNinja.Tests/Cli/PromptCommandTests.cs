@@ -54,14 +54,18 @@ public sealed class PromptCommandTests : IDisposable
     {
         var profile = new Dictionary<string, object>
         {
-            ["modelId"] = "mock-model",
-            ["provider"] = new { endpoint = "https://mock.example.com", apiKey = "mock-key" }
+            ["name"] = "mock",
+            ["type"] = "main",
+            ["provider"] = "custom",
+            ["model"] = "mock-model",
+            ["endpoint"] = "https://mock.example.com",
+            ["apiKey"] = "mock-key"
         };
         if (promptVariant != null) profile["promptVariant"] = promptVariant;
         var settings = new Dictionary<string, object>
         {
             ["defaultProfile"] = "mock",
-            ["profiles"] = new Dictionary<string, object> { ["mock"] = profile }
+            ["profiles"] = new[] { profile }
         };
         if (marker != null)
         {

@@ -24,13 +24,13 @@ Runs from the repository root and stops at the first failing step:
            output goes to e2e-out/aot/publish.log), then run the harness again (report: e2e-out/run-all-aot-harness.log)
            with CODENINJA_CMD set to the native binary and, when the tool step ran, E2E_REFERENCE_CMD set to the tool,
            so test_cli.py requires the same exit code, stdout, stderr and written files from both for --version,
-           --help, prompt list and profiles, and the same exit code, stdout and operator log entries for its
-           logging.file one-shot (with --no-tool, a note says nothing is compared). Fails unless the IL warnings are
-           exactly TreeSitter's known IL3050 and IL2091 on MarshalArrayItem, on any other warning in the publish log
-           (CS, NETSDK, MSB or NU: the publish builds Release without -warnaserror), when the output holds a managed
-           CodeNinja.dll or CodeNinja.runtimeconfig.json or no executable CodeNinja, or on any skipped test (only with
-           --aot; needs a C toolchain, clang or gcc, to link, and on Linux objcopy or llvm-objcopy to strip the
-           symbols; see docs/native-aot.md)
+           --help, prompt list, profiles and profiles defaults, and the same exit code, stdout and operator log
+           entries for its logging.file one-shot (with --no-tool, a note says nothing is compared). Fails unless the
+           IL warnings are exactly TreeSitter's known IL3050 and IL2091 on MarshalArrayItem, on any other warning in
+           the publish log (CS, NETSDK, MSB or NU: the publish builds Release without -warnaserror), when the output
+           holds a managed CodeNinja.dll or CodeNinja.runtimeconfig.json or no executable CodeNinja, or on any skipped
+           test (only with --aot; needs a C toolchain, clang or gcc, to link, and on Linux objcopy or llvm-objcopy
+           to strip the symbols; see docs/native-aot.md)
   docker   docker build -f tests/e2e/Dockerfile -t codeninja-e2e .   (only with --docker; this image build
            also runs the fixture's tests, tests/e2e/fixture/TextStats.slnx)
 

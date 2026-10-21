@@ -39,10 +39,9 @@ public sealed class ReplTmuxTests : IDisposable
     public void Dispose() => Directory.Delete(_root, true);
 
     private static Settings Settings(bool? tmux = true, bool? statusPane = null) => new(
-        DefaultProfile: "parent", Profiles: new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["parent"] = new(ModelId: "parent-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm"),
-        },
+        DefaultProfile: "parent", Profiles: [
+            new("parent", Model: "parent-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm")
+        ],
         // Hermetic: the default router is Jev; an empty key keeps it offline even when TYPESAFE_API_KEY is set.
         Jev: new JevSettings(ApiKey: ""),
         Tmux: tmux is null && statusPane is null ? null : new TmuxSettings(tmux, statusPane));
@@ -61,7 +60,7 @@ public sealed class ReplTmuxTests : IDisposable
     {
         settings ??= Settings();
         var queue = new Queue<Handler>(handlers);
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["parent"],
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("parent"),
             terminal ?? new OneShotTerminal(_stdout, _stderr),
             new ReplOptions
             {
@@ -821,7 +820,7 @@ public sealed class ReplTmuxTests : IDisposable
         round + "\n\ndata: " + JsonSerializer.Serialize(new { choices = Array.Empty<object>(), usage = new { prompt_tokens = promptTokens, completion_tokens = 3, total_tokens = promptTokens + 3 } }, TestJson.Options);
 
     private static Settings WithWindow(Settings settings, int window) =>
-        settings with { Profiles = new(StringComparer.OrdinalIgnoreCase) { ["parent"] = settings.Profiles!["parent"] with { ContextWindow = window } } };
+        settings with { Profiles = [ (settings.ProfileNamed("parent") with { ContextWindow = window }) with { Name = "parent" } ] };
 
     [Fact]
     public async Task StatusPaneOnly_OpensAFullWidthStrip_NoChatPane_AChildGetsNoPane_AndDisposeKillsItAndDeletesItsFile()
@@ -1059,11 +1058,10 @@ public sealed class ReplTmuxTests : IDisposable
         var settings = Settings(tmux: null, statusPane: true);
         settings = settings with
         {
-            Profiles = new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["parent"] = settings.Profiles!["parent"],
-                ["second"] = new(ModelId: "second-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm", ContextWindow: 64_000)
-            }
+            Profiles = [
+                settings.ProfileNamed("parent") with { Name = "parent" },
+                new("second", Model: "second-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm", ContextWindow: 64_000)
+            ]
         };
         using var input = new GatedInput("/profile second");
         using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);

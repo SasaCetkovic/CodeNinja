@@ -64,8 +64,8 @@ Building needs:
 - on any skipped harness test.
 
 When the tool step ran too (no `--no-tool`), the step sets `E2E_REFERENCE_CMD` to the installed tool, and the
-harness's `CliBasicsTests` (`tests/e2e/harness/test_cli.py`) then run `--version`, `--help`, `prompt list` and
-`profiles` with both, each in fresh isolated folders of its own, and require the same exit code, stdout and stderr and
+harness's `CliBasicsTests` (`tests/e2e/harness/test_cli.py`) then run `--version`, `--help`, `prompt list`,
+`profiles` and `profiles defaults` with both, each in fresh isolated folders of its own, and require the same exit code, stdout and stderr and
 the same files, by relative path and contents, written under `HOME` and the XDG folders; `OperatorLogTests` runs its
 `logging.file` one-shot with both and requires the same exit code and stdout and the same logged entries (level,
 category and event, in order). With `--no-tool` there is no

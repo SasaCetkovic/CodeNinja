@@ -61,7 +61,7 @@ public sealed class ProtocolClientSharedTests
     private static ChatCompletionsClient Client(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
     {
         return new ChatCompletionsClient(new HttpClient(new Handler(send)),
-            new Profile(ModelId: "m", Provider: new("https://api.deepseek.com/v1")), initialBackoff: TimeSpan.Zero,
+            new Profile(Model: "m", Endpoint: "https://api.deepseek.com/v1"), initialBackoff: TimeSpan.Zero,
             disposeHttpClient: true);
     }
 

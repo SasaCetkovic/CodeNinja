@@ -25,17 +25,16 @@ public sealed class ReplMcpTests : IDisposable
     private string Sessions => Path.Combine(_root, "sessions");
     public void Dispose() => Directory.Delete(_root, true);
     private static Settings Settings(Dictionary<string, McpServerSettings> servers) => new(
-        DefaultProfile: "first", Profiles: new()
-        {
-            ["first"] = new(ModelId: "first", Provider: new("https://example.invalid/v1", "key"), PromptVariant: "deepseek"),
-            ["second"] = new(ModelId: "second", Provider: new("https://example.invalid/v1", "key"), PromptVariant: "glm")
-        }, Mcp: new(servers, ConnectTimeout: 1));
+        DefaultProfile: "first", Profiles: [
+            new("first", Model: "first", Endpoint: "https://example.invalid/v1", ApiKey: "key", PromptVariant: "deepseek"),
+            new("second", Model: "second", Endpoint: "https://example.invalid/v1", ApiKey: "key", PromptVariant: "glm")
+        ], Mcp: new(servers, ConnectTimeout: 1));
     private async Task<Repl> CreateAsync(Settings settings, Handler handler, string input = "", StringWriter? errors = null,
         StringWriter? output = null, bool defer = false, Func<Profile, IChatClient>? factory = null,
         AgentMode mode = AgentMode.Ask, IHookProcessExecutor? executor = null, CancellationToken cancellationToken = default)
     {
         Directory.CreateDirectory(Project);
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["first"],
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("first"),
             new ConsoleTerminal(new StringReader(input), output ?? new StringWriter(), errors ?? new StringWriter()),
             new ReplOptions { ClientFactory = factory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
             SessionFolder = Sessions, ProfileName = "first", DeferRepoMap = defer,

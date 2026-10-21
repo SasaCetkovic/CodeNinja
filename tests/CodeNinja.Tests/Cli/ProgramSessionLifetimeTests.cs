@@ -36,9 +36,9 @@ public sealed class ProgramSessionLifetimeTests : IDisposable
         File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), """
         {
             "defaultProfile": "t",
-            "profiles": {
-                "t": { "modelId": "tm", "provider": { "endpoint": "https://t.example.com", "apiKey": "k" } }
-            }
+            "profiles": [
+                {"name": "t", "type": "main", "provider": "custom", "model": "tm", "endpoint": "https://t.example.com", "apiKey": "k"}
+            ]
         }
         """);
         File.WriteAllText(Path.Combine(Project, ".mcp.json"), JsonSerializer.Serialize(new

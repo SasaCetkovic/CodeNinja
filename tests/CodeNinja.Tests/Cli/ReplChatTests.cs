@@ -43,10 +43,9 @@ public sealed class ReplChatTests : IDisposable
     private const string Reject = "REJECT";
 
     private static Settings Settings(int maxWakeRuns = 10, bool? tmux = null, ChatSettings? chat = null, HookSettings? hooks = null) => new(
-        DefaultProfile: "parent", Profiles: new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["parent"] = new(ModelId: "parent-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
-        },
+        DefaultProfile: "parent", Profiles: [
+            new("parent", Model: "parent-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm")
+        ],
         // Hermetic: the default router is Jev; an empty key keeps it offline even when TYPESAFE_API_KEY is set.
         Jev: new JevSettings(ApiKey: ""),
         Tmux: tmux is null ? null : new TmuxSettings(tmux),
@@ -58,7 +57,7 @@ public sealed class ReplChatTests : IDisposable
     {
         settings ??= Settings();
         var queue = new Queue<Handler>(handlers);
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["parent"],
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("parent"),
             terminal ?? new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines),
             new ReplOptions
             {

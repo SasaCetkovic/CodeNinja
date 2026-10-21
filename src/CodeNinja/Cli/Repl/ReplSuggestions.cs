@@ -282,17 +282,17 @@ public sealed class ReplSuggestions : ISuggestionSource
         };
     }
 
-    /// <summary>Every profile in settings order: its model id, or what it needs to be usable.</summary>
+    /// <summary>Every <c>main</c> profile in settings order: its model id, or what it needs to be usable.</summary>
     private IReadOnlyList<Suggestion> ProfileItems()
     {
         var items = new List<Suggestion>();
-        foreach (var name in _settings.Profiles?.Keys ?? Enumerable.Empty<string>())
+        foreach (var name in (_settings.Profiles ?? []).Where(p => !p.IsSub).Select(p => p.Name))
         {
             string description;
             try
             {
                 var profile = ProfileResolver.ResolveProfile(_settings, name);
-                description = _hasSignIn(profile) ? profile.ModelId ?? string.Empty : "needs " + _SignInNeed;
+                description = _hasSignIn(profile) ? profile.Model ?? string.Empty : "needs " + _SignInNeed;
             }
             catch (UnsetEnvironmentVariableException ex)
             {

@@ -21,12 +21,12 @@ public sealed class ResponsesClientTests
     private static readonly ChatMessage[] Go = [new(ChatRole.User, "go")];
 
     private static Profile ChatGptProfile() =>
-        new(ModelId: "gpt-fixture", Provider: new ProviderSettings(null, Auth: ProviderSettings.ChatGptAuth), Protocol: "responses",
-            ReasoningEffort: "medium");
+        new(Model: "gpt-fixture", Provider: "chatgpt", Protocol: "responses",
+            Effort: "medium");
 
     private static Profile ApiKeyProfile() =>
-        new(ModelId: "gpt-fixture", Provider: new ProviderSettings("https://api.example.com/v1", ApiKey), Protocol: "responses",
-            ReasoningEffort: "medium");
+        new(Model: "gpt-fixture", Endpoint: "https://api.example.com/v1", ApiKey: ApiKey, Protocol: "responses",
+            Effort: "medium");
 
     /// <summary>A sign-in that hands out <c>Token</c>, <c>Token-2</c>, … and counts how often it is asked.</summary>
     private sealed class FakeSignIn

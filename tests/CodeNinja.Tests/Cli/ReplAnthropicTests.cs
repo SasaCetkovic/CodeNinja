@@ -36,18 +36,17 @@ public sealed class ReplAnthropicTests : IDisposable
 
     private static Settings CreateSettings() => new(
         DefaultProfile: "claude",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["claude"] = new(ModelId: "claude-fixture", Provider: new ProviderSettings(Endpoint, ApiKey),
-                Protocol: "anthropic", ReasoningEffort: "high", PromptVariant: "claude")
-        },
+        Profiles: [
+            new("claude", Model: "claude-fixture", Endpoint: Endpoint, ApiKey: ApiKey,
+                Protocol: "anthropic", Effort: "high", PromptVariant: "claude")
+        ],
         Tools: new ToolSettings(MaxIterations: 6),
         Jev: new JevSettings(ApiKey: ""));
 
     private async Task<Repl> CreateReplAsync(ResponsesHandler handler, string input, StringWriter stdout, StringWriter stderr)
     {
         var settings = CreateSettings();
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["claude"],
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("claude"),
             new ConsoleTerminal(new StringReader(input), stdout, stderr),
             new ReplOptions { SessionFolder = Sessions, ProfileName = "claude",
             SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler),

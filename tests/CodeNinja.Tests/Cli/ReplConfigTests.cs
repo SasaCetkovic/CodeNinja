@@ -67,15 +67,14 @@ public sealed class ReplConfigTests : IDisposable
     {
         var settings = new Settings(
             DefaultProfile: "p",
-            Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["p"] = new(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm",
+            Profiles: [
+                new("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm",
                     ContextWindow: 100_000)
-            },
+            ],
             Tools: new ToolSettings(MaxIterations: 10),
             Jev: new JevSettings(ApiKey: ""));
         var handler = new Handler(promptTokens);
-        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"],
+        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"),
             new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 200),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             InitialMode = AgentMode.Ask, UserHomeOverride = Home, XdgConfigHomeOverride = Xdg });

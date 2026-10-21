@@ -261,7 +261,7 @@ public partial class Repl
         if (string.IsNullOrEmpty(profileArg))
         {
             _terminal.WriteLine("Usage: /profile <name>");
-            _terminal.WriteLine($"Current profile: {DisplayText.Safe(CurrentProfileName)} ({DisplayText.Safe(CurrentProfile.ModelId ?? string.Empty)})");
+            _terminal.WriteLine($"Current profile: {DisplayText.Safe(CurrentProfileName)} ({DisplayText.Safe(CurrentProfile.Model ?? string.Empty)})");
 
             return _continue;
         }

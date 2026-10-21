@@ -32,17 +32,16 @@ public sealed class ReplSkillCatalogTests : IDisposable
 
     private static Settings Settings() => new(
         DefaultProfile: "first",
-        Profiles: new Dictionary<string, Profile>
-        {
-            ["first"] = new(ModelId: "first", Provider: new("https://example.com/v1", "key"), PromptVariant: "deepseek"),
-            ["second"] = new(ModelId: "second", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
-        }, Claude: new(Skills: true));
+        Profiles: [
+            new("first", Model: "first", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "deepseek"),
+            new("second", Model: "second", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm")
+        ], Claude: new(Skills: true));
 
     private async Task<Repl> CreateAsync(Handler handler, string input = "", StringWriter? errors = null, RepoMapSnapshot? map = null)
     {
         Directory.CreateDirectory(Project);
         var settings = Settings();
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["first"],
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("first"),
             new ConsoleTerminal(new StringReader(input), new StringWriter(), errors ?? new StringWriter()),
             new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
             SessionFolder = Sessions, ProfileName = "first", InitialMode = AgentMode.Edit,

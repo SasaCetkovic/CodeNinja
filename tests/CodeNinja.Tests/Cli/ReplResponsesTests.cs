@@ -43,19 +43,18 @@ public sealed class ReplResponsesTests : IDisposable
 
     private static Settings CreateSettings(JevSettings? jev = null, HookSettings? hooks = null) => new(
         DefaultProfile: "sub",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["sub"] = Subscription("gpt-fixture"),
-            ["other-model"] = Subscription("gpt-other"),
-            ["other-protocol"] = new Profile(ModelId: "gpt-fixture", Provider: new ProviderSettings("https://chatgpt.com/backend-api/codex", "sk-fixture-key"),
+        Profiles: [
+            Subscription("gpt-fixture") with { Name = "sub" },
+            Subscription("gpt-other") with { Name = "other-model" },
+            new Profile("other-protocol", Model: "gpt-fixture", Endpoint: "https://chatgpt.com/backend-api/codex", ApiKey: "sk-fixture-key",
                 PromptVariant: "glm")
-        },
+        ],
         Tools: new ToolSettings(MaxIterations: 6),
         Hooks: hooks,
         Jev: jev ?? new JevSettings(ApiKey: ""));
 
-    private static Profile Subscription(string model) => new(ModelId: model,
-        Provider: new ProviderSettings(Auth: ProviderSettings.ChatGptAuth), Protocol: "responses", ReasoningEffort: "medium",
+    private static Profile Subscription(string model) => new(Model: model,
+        Provider: "chatgpt", Protocol: "responses", Effort: "medium",
         PromptVariant: "glm");
 
     /// <summary>A sign-in over this test's own folders; its OAuth client has no network, and the clock never moves.</summary>
@@ -74,7 +73,7 @@ public sealed class ReplResponsesTests : IDisposable
     {
         settings ??= CreateSettings();
         var signIn = SignIn();
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["sub"],
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("sub"),
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             new ReplOptions { SessionFolder = Sessions, ProfileName = "sub", HookExecutor = hooks,
             SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler, signIn),

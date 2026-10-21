@@ -53,7 +53,7 @@ on a malformed token value), they and the protocol-error count are unknown: the 
   "Do not commit or push", and `scenario.py` recorded `first_session_lines`.
 - Environment: Host environment (not containerized): Linux aarch64 (OrbStack VM), .NET SDK 10.0.112, ripgrep 15.1.0,
   git 2.53.0, Python 3.14.
-- Provider: Fireworks, with the four built-in profiles `fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`,
+- Provider: Fireworks, with the four shipped profiles `fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`,
   `fireworks/kimi-k3` and `fireworks/qwen3.8`. `TYPESAFE_API_KEY` was removed from the environment, so Jev could not
   route the review child to another model.
 - Budget: One run per model, then one re-run per model after a fix to the scenario's plan answer (see "First

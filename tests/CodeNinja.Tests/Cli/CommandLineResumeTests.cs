@@ -40,11 +40,13 @@ public sealed class CommandLineResumeTests : IDisposable
     /// <summary>Project settings with the profile <c>t</c> and, as the default, <paramref name="defaultProfile"/>.</summary>
     private void WriteSettings(string defaultProfile)
     {
-        var profiles = new Dictionary<string, object>
-        {
-            ["t"] = new { modelId = "tm", provider = new { endpoint = "https://t.example.com", apiKey = "k" } },
-            [defaultProfile] = new { modelId = "dm", provider = new { endpoint = "https://d.example.com", apiKey = "k" } }
-        };
+        var profiles = new[]
+            {
+                new { name = "t", type = "main", provider = "custom", model = "tm", endpoint = "https://t.example.com", apiKey = "k" },
+                new { name = defaultProfile, type = "main", provider = "custom", model = "dm", endpoint = "https://d.example.com", apiKey = "k" }
+            }
+            // A later profile of the same name replaced the earlier one in the object form; names are unique in an array.
+            .GroupBy(p => p.name).Select(g => g.Last()).ToArray();
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"),
             JsonSerializer.Serialize(new { defaultProfile, profiles }, TestJson.Options));
     }

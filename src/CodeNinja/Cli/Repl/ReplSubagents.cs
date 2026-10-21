@@ -47,8 +47,9 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     Consults the router as advisory input only: a router fault other than cancellation of this call, or a routed
-    ///     model naming no configured profile, is logged to the parent diagnostics and treated as no opinion.
+    ///     Consults the router as advisory input only: a router fault other than cancellation of this call, a routed model
+    ///     naming no configured profile, or one the call may not run on (<see cref="IsEligibleRoutePick" />), is logged to the
+    ///     parent diagnostics and treated as no opinion, so the parent fallback applies.
     /// </summary>
     private async Task<ChildRouteOpinion> RouteChildAsync(ChildRouteRequest request, CancellationToken cancellationToken)
     {
@@ -64,10 +65,21 @@ public partial class Repl
             return new ChildRouteOpinion();
         }
 
-        if (route.Model is not null && _settings.Profiles?.Keys.Any(k =>
-                string.Equals(k, route.Model, StringComparison.OrdinalIgnoreCase)) != true)
+        if (route.Model is null)
+        {
+            return route;
+        }
+
+        if (ProfileResolver.Find(_settings, route.Model) is not { } picked)
         {
             _logger.AgentRouteUnknownModel("unknown-model", route.Model);
+
+            return new ChildRouteOpinion();
+        }
+
+        if (!IsEligibleRoutePick(picked, request))
+        {
+            _logger.AgentRouteUnknownModel("ineligible-model", picked.Name);
 
             return new ChildRouteOpinion();
         }
@@ -76,9 +88,40 @@ public partial class Repl
     }
 
     /// <summary>
+    ///     Whether a routed <paramref name="profile" /> is one the call may run on, as <c>subagent.route</c>'s candidates
+    ///     are: its provider is not denied, it suits the call (a harness neither forks, nor enforces a write scope in edit
+    ///     mode, nor serves a type that sets <c>tools</c>), it resolves and it is usable (<see cref="IsUsableChildProfile" />).
+    /// </summary>
+    private bool IsEligibleRoutePick(Profile profile, ChildRouteRequest request)
+    {
+        if (RoutingSettings.IsDenied(_settings, profile.Provider) || (profile.IsHarness && request.RulesOutHarness))
+        {
+            return false;
+        }
+
+        try
+        {
+            return IsUsableChildProfile(ProfileResolver.ResolveProfile(profile, profile.Name));
+        }
+        catch (UnsetEnvironmentVariableException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    ///     Whether a resolved profile can run a child right now: its ChatGPT sign-in, if it needs one, can be tried, and a
+    ///     harness profile's CLI is on PATH. It reads credential files and PATH only.
+    /// </summary>
+    private bool IsUsableChildProfile(Profile profile)
+    {
+        return profile.IsHarness ? _resolveExecutable(profile.Provider!) is not null : SignInProblem(profile) is null;
+    }
+
+    /// <summary>
     ///     The <c>Agent</c> tool: checks the call, hands a type with a <c>runner</c> to its external CLI, and otherwise
-    ///     resolves the child's profile and write scope and runs a CodeNinja child. A rejected call's result is an
-    ///     <c>error:</c> line.
+    ///     resolves the child's profile: a harness profile runs in its CLI, any other with its write scope as a CodeNinja
+    ///     child. A rejected call's result is an <c>error:</c> line, and so is a profile the routing restrictions forbid.
     /// </summary>
     private async Task<string> RunChildAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
@@ -100,14 +143,21 @@ public partial class Repl
         // Capture only committed history, before yielding. The entire active spawn unit is absent,
         // so sibling forks receive the same history even while their calls run concurrently.
         var parent = CaptureChildParent(call);
+        var scopedEdit = ChildMode(call.Type) == AgentMode.Edit && (call.Type?.WriteScope is not null || arguments.ContainsKey("writeScope"));
         ChildProfileResolution resolution;
         try
         {
-            resolution = await ResolveChildProfileAsync(call, parent, cancellationToken);
+            resolution = await ResolveChildProfileAsync(call, parent, scopedEdit, cancellationToken);
         }
-        catch (Exception ex) when (ex is KeyNotFoundException or UnsetEnvironmentVariableException)
+        catch (Exception ex) when (ex is KeyNotFoundException or UnsetEnvironmentVariableException or ProfileNotPermittedException)
         {
             return "error: " + ex.Message;
+        }
+
+        // A harness profile's child runs in its CLI, with the runner checks of an agent type's runner.
+        if (resolution.Profile.IsHarness)
+        {
+            return await RunHarnessChildAsync(resolution, arguments, call, cancellationToken);
         }
 
         // A profile without its ChatGPT sign-in is refused like one whose ${VAR} is unset: no child starts.
@@ -248,12 +298,15 @@ public partial class Repl
 
     /// <summary>
     ///     The child's profile and effort from the call, its type, the router and the parent. A call- or type-fixed model
-    ///     makes the resolver ignore both route fields, so the router is not asked then.
+    ///     makes the resolver ignore the route, so the router is not asked then. <paramref name="scopedEdit" /> (a write
+    ///     scope in edit mode), a fork and a type's <c>tools</c> list keep harness profiles out of the route's candidates.
     /// </summary>
-    private async Task<ChildProfileResolution> ResolveChildProfileAsync(ChildCall call, ChildParent parent, CancellationToken cancellationToken)
+    private async Task<ChildProfileResolution> ResolveChildProfileAsync(ChildCall call, ChildParent parent, bool scopedEdit, CancellationToken cancellationToken)
     {
         var route = (call.Model ?? call.Type?.Model) is null
-            ? await RouteChildAsync(new ChildRouteRequest(call.Prompt, call.Type?.Name, parent.ProfileName), cancellationToken)
+            ? await RouteChildAsync(
+                new ChildRouteRequest(call.Prompt, call.Type?.Name, parent.ProfileName, call.Fork, scopedEdit, call.Type?.Tools is not null),
+                cancellationToken)
             : new ChildRouteOpinion();
 
         return ChildProfileResolver.Resolve(_settings, parent.ProfileName, parent.Profile, call.Model, call.Effort, call.Type, route);
@@ -324,7 +377,7 @@ public partial class Repl
         LiveChild? live = null;
         try
         {
-            _logger.AgentResolved(profileName, profile.ReasoningEffort, plan.Resolution.ProfileSource, plan.Resolution.EffortSource);
+            _logger.AgentResolved(profileName, profile.Effort, plan.Resolution.ProfileSource, plan.Resolution.EffortSource);
             run = BuildChildRun(plan, childScope, ChatAgentId(childScope.Child.SessionId), chat.Room);
             live = JoinChat(chat, run, profileName);
             var label = new ChildRunLabel(

@@ -29,11 +29,10 @@ public sealed class ReplSkillActivationTests : IDisposable
         IHookProcessExecutor? executor = null, HookSettings? hooks = null, bool defer = false)
     {
         Directory.CreateDirectory(Project);
-        var settings = new Settings(DefaultProfile: "test", Profiles: new Dictionary<string, Profile>
-        {
-            ["test"] = new(ModelId: "test", Provider: new("https://example.com/v1", "key"))
-        }, Tools: new(MaxResultChars: max), Hooks: hooks);
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["test"],
+        var settings = new Settings(DefaultProfile: "test", Profiles: [
+            new("test", Model: "test", Endpoint: "https://example.com/v1", ApiKey: "key")
+        ], Tools: new(MaxResultChars: max), Hooks: hooks);
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("test"),
             new ConsoleTerminal(new StringReader(""), new StringWriter(), errors ?? new StringWriter()),
             new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
             SessionFolder = Sessions, HookExecutor = executor, DeferRepoMap = defer,

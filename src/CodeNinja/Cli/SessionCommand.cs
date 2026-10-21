@@ -18,7 +18,7 @@ internal sealed class SessionCommand(
     ILogger<SessionCommand> logger)
 {
     /// <summary>
-    /// The ChatGPT sign-in of a new session, and its start check: a profile with <c>provider.auth: "chatgpt"</c>
+    /// The ChatGPT sign-in of a new session, and its start check: a profile with <c>provider: "chatgpt"</c>
     /// and no sign-in to try is a prerequisite error like an unset <c>${VAR}</c> key, so the caller exits 2 before any
     /// MCP server starts and before any request. The check reads the credential files only. <paramref name="signIn"/>
     /// is the one object the REPL then uses; it stays null for a profile that needs no sign-in.
@@ -40,16 +40,24 @@ internal sealed class SessionCommand(
 
     /// <summary>
     /// The profile a new session starts with. A chosen one (<c>--profile</c> or <c>defaultProfile</c>) resolves as it
-    /// always has, so an unset <c>${VAR}</c> still throws. Otherwise <see cref="StartProfileChooser"/> picks the first
-    /// usable built-in profile; its note stays off the terminal and is logged as a <c>startup-note</c> record in the
-    /// session action's log scope, whose context the REPL drains into the new session's diagnostics log. When none is
-    /// usable, its one line goes to stderr.
+    /// always has, so an unset <c>${VAR}</c> still throws, and a <c>sub</c> one is refused with one stderr line.
+    /// Otherwise <see cref="StartProfileChooser"/> picks the first usable <c>main</c> profile; its note stays off the
+    /// terminal and is logged as a <c>startup-note</c> record in the session action's log scope, whose context the REPL
+    /// drains into the new session's diagnostics log. When none is usable, its one line goes to stderr.
     /// </summary>
-    /// <returns>False when no built-in profile is usable; the caller exits 2.</returns>
+    /// <returns>False when the chosen profile is a <c>sub</c> one or no profile is usable; the caller exits 2.</returns>
     private bool TryGetStartProfile(CliRequest request, Settings settings, ref string profileName, out Profile profile)
     {
         if (request.ProfileName != null || settings.DefaultProfile != null)
         {
+            // Checked before the profile resolves, so a sub profile is refused for that even when its ${VAR} is unset.
+            if (ProfileResolver.Find(settings, profileName) is { IsSub: true })
+            {
+                streams.Error.WriteLine(ProfileResolver.SubProfileRefusal(profileName));
+                profile = new Profile();
+                return false;
+            }
+
             profile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
             return true;
         }
@@ -117,10 +125,11 @@ internal sealed class SessionCommand(
         var prompts = PromptCommand.Open(request.ProjectRoot, streams.Error);
 
         var settings = request.Settings;
-        // Use the settings key, so a differently cased defaultProfile is named as configured in errors.
-        // With no profile chosen, a resume holds the default name as a placeholder until it binds the session's own,
-        // and a new session picks one in TryGetStartProfile.
-        var profileName = ProfileResolver.CanonicalProfileName(settings, request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.DefaultName);
+        // Use the settings name, so a differently cased defaultProfile is named as configured in errors.
+        // With no profile chosen, a resume holds the first main profile's name as a placeholder until it binds the
+        // session's own, and a new session picks one in TryGetStartProfile.
+        var placeholder = settings.Profiles?.FirstOrDefault(p => !p.IsSub)?.Name ?? string.Empty;
+        var profileName = ProfileResolver.CanonicalProfileName(settings, request.ProfileName ?? settings.DefaultProfile ?? placeholder);
         var start = new SessionStart(request, prompts, profileName);
 
         var prompt = request.Prompt;
@@ -174,7 +183,7 @@ internal sealed class SessionCommand(
     {
         var (request, prompts, profileName) = start;
         var resumeProfile = request.Profile
-                            ?? request.Settings.Profiles?.GetValueOrDefault(profileName)
+                            ?? ProfileResolver.Find(request.Settings, profileName)
                             ?? new Profile();
         var jsonLines = JsonLinesFor(request);
         using var terminal = terminals.CreateOneShot(jsonLines);
@@ -291,7 +300,7 @@ internal sealed class SessionCommand(
         // Resume validation runs before the REPL (and even without one) so that its errors exit 2.
         // Until the resumed session is bound, the REPL holds a placeholder profile; Resume picks the real one.
         var initialProfile = request.Profile
-                             ?? request.Settings.Profiles?.GetValueOrDefault(profileName)
+                             ?? ProfileResolver.Find(request.Settings, profileName)
                              ?? new Profile();
         var resumeTerminal = terminals.CreateInteractive();
         using var resumeTerminalScope = resumeTerminal as IDisposable;

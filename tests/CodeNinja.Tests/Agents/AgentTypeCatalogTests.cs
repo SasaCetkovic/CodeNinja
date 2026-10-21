@@ -76,7 +76,7 @@ public sealed class AgentTypeCatalogTests : IDisposable
         Write(Native, "empty", Agent("empty", "permissionMode: default\ntools: []\nwriteScope: []\nskills: []\n"));
         Write(Native, "absent", Agent("absent", "permissionMode: plan\n"));
         string unknown = Write(Native, "unknown", Agent("unknown", "model: sonnet\n"));
-        var settings = new Settings(Profiles: new() { ["fast"] = new() });
+        var settings = new Settings(Profiles: [ new("fast") ]);
         var warnings = new List<string>();
 
         var catalog = Discover(warnings, settings);
@@ -165,7 +165,7 @@ public sealed class AgentTypeCatalogTests : IDisposable
         Write(Native, "forked", Agent("forked", "context: fork\n"));
         var map = runners.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(pair => pair.Split('='))
             .ToDictionary(pair => pair[0], pair => pair[1]);
-        var settings = new Settings(Profiles: new() { ["child"] = new() }, Agents: new AgentsSettings(map));
+        var settings = new Settings(Profiles: [ new("child") ], Agents: new AgentsSettings(map));
         var warnings = new List<string>();
 
         var catalog = Discover(warnings, settings, BothRunners);
@@ -178,5 +178,32 @@ public sealed class AgentTypeCatalogTests : IDisposable
         Assert.Equal(explore.Runner is null ? "child" : null, explore.Model);
         Assert.Equal(explore.Runner is null ? "high" : null, explore.Effort);
         Assert.Equal(catalog.Find("fast")!.Runner == "claude" ? "haiku" : null, catalog.Find("fast")!.Model);
+    }
+
+    /// <summary>
+    /// codex and opencode are runners too: in frontmatter and as <c>agents.runners</c> values. They get no built-in type,
+    /// and any other runner name leaves the file out with a warning naming the four.
+    /// </summary>
+    [Fact]
+    public void CodexAndOpencode_AreRunnersInFrontmatterAndAgentsRunners_WithoutBuiltInTypes()
+    {
+        Write(Native, "cx", Agent("cx", "runner: codex\nmodel: gpt-x\neffort: high\n"));
+        Write(Native, "oc", Agent("oc", "runner: opencode\n"));
+        Write(Native, "plain", Agent("plain"));
+        string bad = Write(Native, "bad", Agent("bad", "runner: gemini\n"));
+        var warnings = new List<string>();
+
+        var catalog = Discover(warnings, resolveExecutable: BothRunners);
+
+        Assert.Equal("agy=agy claude=claude cx=codex oc=opencode plain reviewer",
+            string.Join(' ', catalog.Entries.Select(e => e.Runner is null ? e.Name : e.Name + "=" + e.Runner)));
+        Assert.Equal(("gpt-x", "high"), (catalog.Find("cx")!.Model, catalog.Find("cx")!.Effort));
+        Assert.Contains(bad, Assert.Single(warnings));
+        Assert.Contains("runner must be claude, agy, codex or opencode", warnings[0]);
+
+        var forced = Discover(settings: new Settings(Agents: new AgentsSettings(new Dictionary<string, string>
+            { ["plain"] = "codex", ["*"] = "opencode" })), resolveExecutable: BothRunners);
+        Assert.Equal("codex", forced.Find("plain")!.Runner);
+        Assert.Equal("opencode", forced.DefaultRunner);
     }
 }

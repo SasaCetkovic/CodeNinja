@@ -24,15 +24,14 @@ public sealed class ReplLogContextTests : IDisposable
         Directory.CreateDirectory(Project);
         var settings = new Settings(
             DefaultProfile: "p",
-            Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["p"] = new(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"))
-            },
+            Profiles: [
+                new("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k")
+            ],
             Jev: new JevSettings(ApiKey: ""));
         using var context = new SessionLogContext();
         context.Write("startup-note", new System.Text.Json.Nodes.JsonObject { ["message"] = "before" });
 
-        await using (var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        await using (var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), new OneShotTerminal(new StringWriter(), new StringWriter()),
                          new ReplOptions
                          {
                              LogContext = context,

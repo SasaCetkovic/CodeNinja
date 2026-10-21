@@ -27,7 +27,7 @@ public class ProgramPrerequisiteDispatchTests
             projectRoot = Directory.CreateTempSubdirectory("cn-prereq-project-").FullName;
             Directory.CreateDirectory(Path.Combine(projectRoot, ".codeninja"));
             File.WriteAllText(Path.Combine(projectRoot, ".codeninja", "settings.json"),
-                """{"profiles":{"prereq-project-only":{"modelId":"prereq-project-model"}}}""");
+                """{"profiles":[{"name":"prereq-project-only","type":"main","provider":"custom","model":"prereq-project-model","endpoint":"http://127.0.0.1:9/v1"}]}""");
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", projectRoot);
             return await ProgramHarness.RunAsync(args, configureServices: services =>
                 services.AddTransient(_ => new EnvironmentChecker(new AllMissingProcessRunner())));

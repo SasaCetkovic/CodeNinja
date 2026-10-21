@@ -53,10 +53,9 @@ public sealed class ReplMcpCommandTests : IDisposable
 
     private static Settings CreateSettings() => new(
         DefaultProfile: "p",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["p"] = new(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm")
-        },
+        Profiles: [
+            new("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm")
+        ],
         Tools: new ToolSettings(MaxIterations: 10),
         Jev: new JevSettings(ApiKey: ""));
 
@@ -64,7 +63,7 @@ public sealed class ReplMcpCommandTests : IDisposable
     {
         var handler = new Handler();
         var settings = CreateSettings();
-        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"],
+        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"),
             new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 400),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             UserHomeOverride = Home, XdgConfigHomeOverride = Xdg });

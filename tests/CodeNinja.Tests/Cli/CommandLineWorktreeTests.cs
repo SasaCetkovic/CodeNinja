@@ -31,12 +31,9 @@ public sealed class CommandLineWorktreeTests : IDisposable
         File.WriteAllText(Path.Combine(repo, ".codeninja", "settings.json"), """
         {
             "defaultProfile": "mock",
-            "profiles": {
-                "mock": {
-                    "modelId": "mock-model",
-                    "provider": { "endpoint": "https://mock.example.com", "apiKey": "mock-key" }
-                }
-            }
+            "profiles": [
+                {"name": "mock", "type": "main", "provider": "custom", "model": "mock-model", "endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+            ]
         }
         """);
         File.WriteAllText(Path.Combine(repo, ".gitignore"), ".codeninja/settings.local.json\n");

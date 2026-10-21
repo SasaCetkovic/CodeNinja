@@ -118,16 +118,27 @@ internal sealed partial class CommandLineBuilder
         return rootCommand;
     }
 
-    /// <summary><c>codeninja profiles [list]</c>.</summary>
+    /// <summary>
+    ///     <c>codeninja profiles [list]</c>, and <c>codeninja profiles defaults</c>, which prints the shipped profiles as a
+    ///     settings fragment and reads no settings.
+    /// </summary>
     private Command BuildProfilesCommand()
     {
         var profilesCommand = new Command("profiles", "List and manage model profiles");
         var listSubCommand = new Command("list", "List available model profiles");
+        var defaultsSubCommand = new Command("defaults", "Print the shipped model profiles as a settings \"profiles\" array");
 
         profilesCommand.SetAction((_, cancellationToken) => ListProfilesAsync(cancellationToken));
         listSubCommand.SetAction((_, cancellationToken) => ListProfilesAsync(cancellationToken));
+        defaultsSubCommand.SetAction(_ =>
+        {
+            _streams.Out.Write(DefaultProfiles.Json());
+
+            return 0;
+        });
 
         profilesCommand.Add(listSubCommand);
+        profilesCommand.Add(defaultsSubCommand);
 
         return profilesCommand;
     }
@@ -206,11 +217,26 @@ internal sealed partial class CommandLineBuilder
         UserSettingsFile.Seed(_streams.Error);
         var settings = LoadSettings(sessionRoot, cliOverrides);
 
+        // Profiles are data in the settings files only: a user file without them, and no other layer with any, runs nothing.
+        if (settings.Profiles is not { Count: > 0 })
+        {
+            await _streams.Error.WriteLineAsync(StartProfileChooser.NoProfilesError(SettingsLoader.ResolveUserConfigPath()));
+
+            return 2;
+        }
+
         Profile? resolvedProfile = null;
         if (!string.IsNullOrEmpty(profileName))
         {
-            // Use the settings key, so errors and CliRequest.ProfileName name the profile as configured.
+            // Use the settings name, so errors and CliRequest.ProfileName name the profile as configured.
             profileName = ProfileResolver.CanonicalProfileName(settings, profileName);
+            if (ProfileResolver.Find(settings, profileName) is { IsSub: true })
+            {
+                await _streams.Error.WriteLineAsync(ProfileResolver.SubProfileRefusal(profileName));
+
+                return 2;
+            }
+
             resolvedProfile = ProfileResolver.ResolveProfile(settings, profileName);
         }
 
@@ -267,7 +293,7 @@ internal sealed partial class CommandLineBuilder
         var projectRoot = await _projectRoots.ResolveProjectRootAsync(null, cancellationToken);
         UserSettingsFile.Seed(_streams.Error);
         var settings = LoadSettings(projectRoot, null);
-        PrintProfiles(settings, _streams.Out);
+        PrintProfiles(settings, _streams.Out, SettingsLoader.ResolveUserConfigPath());
     }
 
     /// <summary>
@@ -341,44 +367,58 @@ internal sealed partial class CommandLineBuilder
         return false;
     }
 
-    private static void PrintProfiles(Settings settings, TextWriter stdout)
+    /// <summary>
+    ///     The listing of the merged profiles; with none, a note and the hint of the start error, which names
+    ///     <paramref name="userSettingsPath" />.
+    /// </summary>
+    private static void PrintProfiles(Settings settings, TextWriter stdout, string userSettingsPath)
     {
         stdout.WriteLine("Available model profiles:");
         if (settings.Profiles == null || settings.Profiles.Count == 0)
         {
             stdout.WriteLine("  (No profiles configured)");
+            stdout.WriteLine(StartProfileChooser.NoProfilesError(userSettingsPath)["error: ".Length..]);
             return;
         }
 
-        // Group by model id or name to avoid duplicate alias lines in summary
-        var seenModelIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (name, profile) in settings.Profiles)
+        foreach (var profile in settings.Profiles)
         {
-            var key = profile.ModelId ?? name;
-
-            if (!seenModelIds.Add(key))
-            {
-                continue;
-            }
-
-            PrintProfile(name, profile, stdout);
+            PrintProfile(ProfileResolver.WithProviderDefaults(profile), stdout);
         }
     }
 
     /// <summary>
-    ///     One profile of the listing: its name, then a line for each value it sets. A value the profile does not set
-    ///     (null) gets no line rather than a label with nothing after it.
+    ///     One profile of the listing, with its provider's defaults filled in and no <c>${VAR}</c> expanded: its name, then a
+    ///     line for each value it sets. A value the profile does not set (null) gets no line rather than a label with nothing
+    ///     after it.
     /// </summary>
-    private static void PrintProfile(string name, Profile profile, TextWriter stdout)
+    private static void PrintProfile(Profile profile, TextWriter stdout)
     {
-        WriteLabelled(stdout, $"  - {name}:");
+        WriteLabelled(stdout, $"  - {profile.Name}:");
+        WriteLabelled(stdout, $"      Type: {profile.Type}");
+        WriteLabelled(stdout, $"      Provider: {profile.Provider}");
 
-        if (profile.ModelId is { } modelId)
+        if (profile.Model is { } model)
         {
-            WriteLabelled(stdout, $"      Model ID: {modelId}");
+            WriteLabelled(stdout, $"      Model: {model}");
         }
 
-        PrintProvider(profile, stdout);
+        if (profile.Effort is { } effort)
+        {
+            WriteLabelled(stdout, $"      Effort: {effort}");
+        }
+
+        if (profile.Cost is { } cost)
+        {
+            WriteLabelled(stdout, $"      Cost: {cost}");
+        }
+
+        if (profile.Description is { } description)
+        {
+            WriteLabelled(stdout, $"      Description: {DisplayText.OneLine(description)}");
+        }
+
+        PrintEndpoint(profile, stdout);
 
         if (profile.Protocol is { } protocol)
         {
@@ -394,29 +434,24 @@ internal sealed partial class CommandLineBuilder
         PrintRunSettings(profile, stdout);
     }
 
-    /// <summary>The provider lines of a profile: its endpoint, its API key (redacted) and its sign-in.</summary>
-    private static void PrintProvider(Profile profile, TextWriter stdout)
+    /// <summary>The endpoint lines of a profile: its endpoint, its API key (redacted) and the sign-in it needs.</summary>
+    private static void PrintEndpoint(Profile profile, TextWriter stdout)
     {
-        if (profile.Provider?.Endpoint is { } endpoint)
+        if (profile.Endpoint is { } endpoint)
         {
-            WriteLabelled(stdout, $"      Provider Endpoint: {endpoint}");
+            WriteLabelled(stdout, $"      Endpoint: {endpoint}");
         }
 
-        // A profile with no key, such as every chatgpt-auth profile, gets no line either.
-        if ((profile.Provider?.ApiKey ?? profile.ApiKey) is string apiKey)
+        // A profile with no key, such as every chatgpt profile, gets no line either.
+        if (profile.ApiKey is { } apiKey)
         {
-            WriteLabelled(stdout, $"      Provider ApiKey: {RedactSecret(apiKey)}");
+            WriteLabelled(stdout, $"      API Key: {RedactSecret(apiKey)}");
         }
 
-        if (profile.Provider?.Auth is { } auth)
+        // The listing reads no credentials: the line says what the profile needs, not whether it is there.
+        if (KnownProviders.FindApi(profile.Provider)?.UsesChatGptSignIn == true)
         {
-            WriteLabelled(stdout, $"      Provider Auth: {auth}");
-
-            // The listing reads no credentials: the line says what the profile needs, not whether it is there.
-            if (auth == ProviderSettings.ChatGptAuth)
-            {
-                stdout.WriteLine("      Needs: codeninja login chatgpt");
-            }
+            stdout.WriteLine("      Needs: codeninja login chatgpt");
         }
     }
 
@@ -443,16 +478,11 @@ internal sealed partial class CommandLineBuilder
     }
 
     /// <summary>
-    ///     The lines of a profile's reasoning effort, prompt variant, edit format, context window, loop limit and extras
-    ///     (secret-bearing values redacted).
+    ///     The lines of a profile's prompt variant, edit format, context window, loop limit and extras (secret-bearing values
+    ///     redacted).
     /// </summary>
     private static void PrintRunSettings(Profile profile, TextWriter stdout)
     {
-        if (profile.ReasoningEffort is { } reasoningEffort)
-        {
-            WriteLabelled(stdout, $"      Reasoning Effort: {reasoningEffort}");
-        }
-
         if (profile.PromptVariant is { } promptVariant)
         {
             WriteLabelled(stdout, $"      Prompt Variant: {promptVariant}");

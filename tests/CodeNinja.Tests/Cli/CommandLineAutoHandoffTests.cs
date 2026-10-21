@@ -60,14 +60,18 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         if (maxHandoffs is int max) context["maxHandoffs"] = max;
         var profile = new Dictionary<string, object>
         {
-            ["modelId"] = "mock-model",
-            ["provider"] = new { endpoint = "https://mock.example.com", apiKey = "mock-key" }
+            ["name"] = "mock",
+            ["type"] = "main",
+            ["provider"] = "custom",
+            ["model"] = "mock-model",
+            ["endpoint"] = "https://mock.example.com",
+            ["apiKey"] = "mock-key"
         };
         if (contextWindow is int window) profile["contextWindow"] = window;
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), JsonSerializer.Serialize(new
         {
             defaultProfile = "mock",
-            profiles = new Dictionary<string, object> { ["mock"] = profile },
+            profiles = new[] { profile },
             context
         }, TestJson.Options));
     }

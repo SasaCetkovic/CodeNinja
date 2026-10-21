@@ -24,7 +24,7 @@ public sealed class AnthropicMessagesClientTests
     private static readonly ChatMessage[] Go = [new(ChatRole.User, "go")];
 
     private static Profile ClaudeProfile() =>
-        new(ModelId: "claude-fixture", Provider: new ProviderSettings(Endpoint, ApiKey), Protocol: "anthropic", ReasoningEffort: "high");
+        new(Model: "claude-fixture", Endpoint: Endpoint, ApiKey: ApiKey, Protocol: "anthropic", Effort: "high");
 
     private static AnthropicMessagesClient Client(ResponsesHandler handler, TimeSpan? initialBackoff = null) =>
         new(new HttpClient(handler), ClaudeProfile(), initialBackoff: initialBackoff ?? TimeSpan.Zero, disposeHttpClient: true);

@@ -113,7 +113,10 @@ public static partial class DiagnosticEvents
     [LoggerMessage(EventId = 19, EventName = "agent-route", Level = LogLevel.Warning, Message = "route {outcome}: {error}")]
     public static partial void AgentRouterFault(this ILogger logger, string outcome, string error);
 
-    /// <summary><c>agent-route</c>: the routed model names no configured profile, so the child has no route opinion.</summary>
+    /// <summary>
+    ///     <c>agent-route</c>: the routed model names no configured profile (<c>unknown-model</c>) or one the call may not run
+    ///     on (<c>ineligible-model</c>), so the child has no route opinion.
+    /// </summary>
     [LoggerMessage(EventId = 20, EventName = "agent-route", Level = LogLevel.Warning, Message = "route {outcome}: {model}")]
     public static partial void AgentRouteUnknownModel(this ILogger logger, string outcome, string model);
 

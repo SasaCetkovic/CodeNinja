@@ -33,11 +33,10 @@ public sealed class ReplSubagentTests : IDisposable
     public void Dispose() => Directory.Delete(_root, true);
 
     private static Settings Settings(int max = 10000, HookSettings? hooks = null) => new(
-        DefaultProfile: "parent", Profiles: new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["parent"] = new(ModelId: "parent-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm"),
-            ["child"] = new(ModelId: "child-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "qwen")
-        }, Tools: new(MaxResultChars: max), Hooks: hooks,
+        DefaultProfile: "parent", Profiles: [
+            new("parent", Model: "parent-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm"),
+            new("child", Model: "child-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "qwen")
+        ], Tools: new(MaxResultChars: max), Hooks: hooks,
         // Hermetic: the default router is Jev; an empty key keeps it offline even when TYPESAFE_API_KEY is set.
         Jev: new JevSettings(ApiKey: ""));
 
@@ -50,7 +49,7 @@ public sealed class ReplSubagentTests : IDisposable
         settings ??= Settings();
         var handlers = new Queue<Handler>(new[] { parent }.Concat(children));
         ITerminal terminal = terminalOverride ?? new OneShotTerminal(_stdout, _stderr) { ReasoningVisible = true };
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["parent"], terminal,
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("parent"), terminal,
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (handlers)
@@ -442,7 +441,7 @@ public sealed class ReplSubagentTests : IDisposable
         // The "broken" profile names no shipped prompt variant; the "gone" type runs claude, which is not installed.
         WriteAgentType("gone", "runner: claude\n");
         var settings = Settings();
-        settings.Profiles!["broken"] = settings.Profiles["child"] with { PromptVariant = "nosuch" };
+        settings.Profiles!.Add(settings.ProfileNamed("child") with { Name = "broken", PromptVariant = "nosuch" });
         var parent = new Handler(Call("Agent", JsonDocument.Parse(arguments).RootElement, "spawn"));
         await using var repl = await CreateAsync(parent, [], AgentMode.Edit, settings,
             resolveExecutable: OperatingSystem.IsWindows() ? null : FakeRunner("agy", AgyAnswer));
@@ -1042,10 +1041,9 @@ public sealed class ReplSubagentTests : IDisposable
     {
         if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         string path = Path.Combine(_root, "fake-" + runner);
-        File.WriteAllText(path, "#!/usr/bin/env bash\n" +
+        TestScripts.WriteExecutable(path, "#!/usr/bin/env bash\n" +
             $"{{ echo \"--- $(pwd)\"; printf '%s\\n' \"$@\"; }} >> '{_root}/runs.log'\n" +
             "RESUMED=0; for a in \"$@\"; do [ \"$a\" = --resume ] || [ \"$a\" = --conversation ] && RESUMED=1; done\n" + body + "\n");
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return name => name == runner ? path : null;
     }
 

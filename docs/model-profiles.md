@@ -1,35 +1,40 @@
 # Model profiles
 
-CodeNinja ships built-in profiles for four open-weight models (GLM-5.3, DeepSeek-V4.1-Flash, Kimi K3 and Qwen3.8),
-one profile for a ChatGPT subscription, `chatgpt/gpt-6.1-sol`, which has
-[its own section](#the-chatgpt-subscription-profile) and is not yet verified against the live service, and four Claude
-profiles on Anthropic's API, which have [their own section](#the-claude-profiles) too. A profile is a
-model plus a provider, because serving stacks differ in what they accept. Each of the four models has a vendor
-(first-party) profile and a Fireworks profile. The model-level
-tuning (sampling, `reasoningEffort`, prompt variant, `editFormat`) is defined once per model and both of its profiles
-use it. The endpoint, key, model id, extras and context window are set per profile. This sharing holds for the built-in definitions
-only. A settings override of, for example, `GLM-5.3` replaces that profile alone; `fireworks/glm-5.3` keeps the
-built-in tuning unless it is overridden too.
+CodeNinja ships profiles for four open-weight models (GLM-5.3, DeepSeek-V4.1-Flash, Kimi K3 and Qwen3.8), one profile
+for a ChatGPT subscription, `chatgpt/gpt-6.1-sol`, which has [its own section](#the-chatgpt-subscription-profile) and
+is not yet verified against the live service, and four Claude profiles on Anthropic's API, which have
+[their own section](#the-claude-profiles) too. A profile is a model plus a provider, because serving stacks differ in
+what they accept. Each of the four models has a vendor (first-party) profile and a Fireworks profile, and both use the
+same model-level tuning (sampling, `effort`, prompt variant, `editFormat`). The model id, extras and context window are
+set per profile, and the endpoint and key come from the profile's `provider` (README,
+[Providers](../README.md#providers)).
 
-Pick a profile with `--profile <name>` or `defaultProfile`. `codeninja profiles` lists them. A settings file that
-defines a profile with the same name replaces the built-in one as a whole.
+The shipped profiles are data: `src/CodeNinja/Config/DefaultProfiles.json`, embedded in CodeNinja, holds them as one
+`profiles` array. The first run that loads settings writes that array into a new user settings file, and
+`codeninja profiles defaults` prints it. From then on the user file's profiles are the ones CodeNinja uses: an existing
+file is never changed, so a later release's tuning reaches it only when you copy it from `profiles defaults`. Each
+profile stands alone: editing `GLM-5.3` changes that profile only, and `fireworks/glm-5.3` keeps its own tuning.
 
-Every built-in profile is optional: the API key in its `${VAR}` (or, for `chatgpt/gpt-6.1-sol`, the ChatGPT sign-in)
-is needed only when that profile is used. With no profile chosen (no `--profile` and no `defaultProfile` in any
-settings file), a new session uses `GLM-5.3`, the default, when `ZHIPU_API_KEY` is set. Otherwise it uses the first
-usable profile of `GLM-5.3`, `DeepSeek-V4.1-Flash`, `Kimi K3`, `Qwen3.8`, `fireworks/glm-5.3`,
-`fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8`, `chatgpt/gpt-6.1-sol`, `Claude Opus 5.5`,
-`Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5`, in that order,
-and writes `note: no profile chosen and <VAR> is not set for 'GLM-5.3'; using '<profile>'` as the `message` field of
-a `startup-note` record in the session diagnostics log (`<sessionId>.log.jsonl`), not to the terminal (or
-`there is no usable ChatGPT sign-in for 'GLM-5.3'` in place of `<VAR> is not set for 'GLM-5.3'` when a settings file
-replaces `GLM-5.3` with a `provider.auth: "chatgpt"` profile and there is no sign-in). Usable means every `${VAR}` the
-profile references is set and, for a `provider.auth: "chatgpt"` profile, there is a ChatGPT sign-in to try; it is
-decided from the environment and the credential files, without a request. Each candidate is taken from the merged
-settings, so a replaced built-in profile is judged by its replacement, and aliases are not candidates.
-When none is usable, CodeNinja exits with code 2 after one `no model profile is usable:` line that names what each
-profile needs. A profile chosen with `--profile` or `defaultProfile` is used as it is: an unset key stops startup with
-exit code 2 and never falls back.
+Pick a profile with `--profile <name>` or `defaultProfile`. `codeninja profiles` lists them. A profile in a higher
+settings layer with the same name replaces the lower one as a whole, in its place. Names match ignoring case; the
+aliases of earlier versions (`deepseek-flash`, `kimi-k3` and the Claude model ids) are gone.
+
+Every shipped profile is optional: the API key in its provider's `${VAR}` (or, for `chatgpt/gpt-6.1-sol`, the ChatGPT
+sign-in) is needed only when that profile is used. With no profile chosen (no `--profile` and no `defaultProfile` in
+any settings file), a new session uses the first usable `main` profile in the merged `profiles` order. With the shipped
+profiles that is `GLM-5.3` when `ZHIPU_API_KEY` is set, else the first usable of `DeepSeek-V4.1-Flash`, `Kimi K3`,
+`Qwen3.8`, `fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8`,
+`chatgpt/gpt-6.1-sol`, `Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5`, in that
+order, and CodeNinja writes `note: no profile chosen and <VAR> is not set for 'GLM-5.3'; using '<profile>'` as the
+`message` field of a `startup-note` record in the session diagnostics log (`<sessionId>.log.jsonl`), not to the
+terminal (or `there is no usable ChatGPT sign-in for '<profile>'` in place of `<VAR> is not set for '<profile>'` when
+the first profile is a `chatgpt` profile and there is no sign-in). Usable means every `${VAR}` the profile references
+is set and, for a `chatgpt` profile, there is a ChatGPT sign-in to try; it is decided from the environment and the
+credential files, without a request. `sub` profiles are never candidates: they run only sub-agents. When none is
+usable, CodeNinja exits with code 2 after one `no model profile is usable:` line that names what each profile needs. A
+profile chosen with `--profile` or `defaultProfile` is used as it is: an unset key stops startup with exit code 2 and
+never falls back. With no profiles in any settings layer, nothing starts (`error: no model profiles are defined; …`,
+exit code 2; README, [Model profiles](../README.md#model-profiles)).
 
 A profile holds the fields of one model on one provider. Settings outside `profiles` apply to every profile. One
 example is `codeIntel.repoMapTokens`, the size of the repository map in tokens by CodeNinja's estimate (default `4096`,
@@ -39,9 +44,9 @@ a warning (default `60`), and `context.handoffPercent`, the fill above which a o
 
 ## Profiles
 
-Model-level tuning, shared by both profiles of a model:
+Model-level tuning, the same in both profiles of a model:
 
-| Model | Sampling | `reasoningEffort` | Prompt variant | `editFormat` |
+| Model | Sampling | `effort` | Prompt variant | `editFormat` |
 |---|---|---|---|---|
 | GLM-5.3 | temperature 1.0 | `high` | `glm` | `searchReplace` (`Edit`) |
 | DeepSeek-V4.1-Flash | temperature 1.0 | `high` | `deepseek` | `searchReplace` (`Edit`) |
@@ -50,7 +55,9 @@ Model-level tuning, shared by both profiles of a model:
 | Claude Opus 5.5, Claude Fable 5.1, Claude Sonnet 5.5, Claude Haiku 5.5 (one profile each) | none | `high` | `claude` | `searchReplace` (`Edit`) |
 
 Every model also sets `loopLimit: 3`, like the ChatGPT profile: the fourth identical tool call in a row within a turn
-is not run (README, [Model profiles](../README.md#model-profiles)).
+is not run (README, [Model profiles](../README.md#model-profiles)). Every shipped profile is `type: "main"`; only
+`chatgpt/gpt-6.1-sol` sets a `cost` (`subscription`), and none sets a `description`, since no cost class or capability
+claim was measured for the others.
 
 A settings profile without a `promptVariant`, or with a blank one, uses the `default` variant
 (`src/CodeNinja/Prompts/default.md`), written for a model that has no prompt of its own. It has the shared rules plus
@@ -64,22 +71,41 @@ A sub-agent's type prompt follows the variant in the same system message, so the
 `-p "Read a.txt and tell me the word in it"` in a temporary project: exit 0, one `Read` call and the word, and the
 session header's `variant` hash is that of the `default` text.
 
-Provider-level settings:
+Provider-level settings. The endpoint and key are the provider's defaults (README,
+[Providers](../README.md#providers)); no shipped profile sets its own:
 
-| Profile | Model id | Endpoint | API key | Extras | Context window |
-|---|---|---|---|---|---|
-| `GLM-5.3` (alias `glm-5.3`) | `glm-5.3` | `https://open.bigmodel.cn/api/paas/v4/` | `${ZHIPU_API_KEY}` | `preserve_thinking: true` | `1000000` |
-| `DeepSeek-V4.1-Flash` (aliases `deepseek-v4.1-flash`, `deepseek-flash`) | `deepseek-flash` | `https://api.deepseek.com/v1` | `${DEEPSEEK_API_KEY}` | `preserve_thinking: true` | `1000000` |
-| `Kimi K3` (alias `kimi-k3`) | `kimi-k3` | `https://api.moonshot.cn/v1` | `${MOONSHOT_API_KEY}` | `preserve_thinking: true` | `1048576` |
-| `Qwen3.8` (alias `qwen3.8`) | `qwen3.8` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `${DASHSCOPE_API_KEY}` | `preserve_thinking: true`, `top_k: 20` | `1000000` |
-| `fireworks/glm-5.3` | `accounts/fireworks/models/glm-5p3` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none | `1048576` |
-| `fireworks/deepseek-v4.1-flash` | `accounts/fireworks/models/deepseek-v4p1-flash` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none | `1048576` |
-| `fireworks/kimi-k3` | `accounts/fireworks/models/kimi-k3` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none | `1048576` |
-| `fireworks/qwen3.8` | `accounts/fireworks/models/qwen3p8-2p4t-a95b` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | `top_k: 20` | `262144` |
-| `Claude Opus 5.5` (alias `claude-opus-5-5`) | `claude-opus-5-5` | none: `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none | `1000000` |
-| `Claude Fable 5.1` (alias `claude-fable-5-1`) | `claude-fable-5-1` | none: `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none | `1000000` |
-| `Claude Sonnet 5.5` (alias `claude-sonnet-5-5`) | `claude-sonnet-5-5` | none: `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none | `1000000` |
-| `Claude Haiku 5.5` (alias `claude-haiku-5-5`) | `claude-haiku-5-5` | none: `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none | `1000000` |
+| Profile | `provider` | `model` | Endpoint | API key | Extras | Context window |
+|---|---|---|---|---|---|---|
+| `GLM-5.3` | `zhipu` | `glm-5.3` | `https://open.bigmodel.cn/api/paas/v4/` | `${ZHIPU_API_KEY}` | `preserve_thinking: true` | `1000000` |
+| `DeepSeek-V4.1-Flash` | `deepseek` | `deepseek-flash` | `https://api.deepseek.com/v1` | `${DEEPSEEK_API_KEY}` | `preserve_thinking: true` | `1000000` |
+| `Kimi K3` | `moonshot` | `kimi-k3` | `https://api.moonshot.cn/v1` | `${MOONSHOT_API_KEY}` | `preserve_thinking: true` | `1048576` |
+| `Qwen3.8` | `dashscope` | `qwen3.8` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `${DASHSCOPE_API_KEY}` | `preserve_thinking: true`, `top_k: 20` | `1000000` |
+| `fireworks/glm-5.3` | `fireworks` | `accounts/fireworks/models/glm-5p3` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none | `1048576` |
+| `fireworks/deepseek-v4.1-flash` | `fireworks` | `accounts/fireworks/models/deepseek-v4p1-flash` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none | `1048576` |
+| `fireworks/kimi-k3` | `fireworks` | `accounts/fireworks/models/kimi-k3` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none | `1048576` |
+| `fireworks/qwen3.8` | `fireworks` | `accounts/fireworks/models/qwen3p8-2p4t-a95b` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | `top_k: 20` | `262144` |
+| `Claude Opus 5.5` | `anthropic` | `claude-opus-5-5` | none: `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none | `1000000` |
+| `Claude Fable 5.1` | `anthropic` | `claude-fable-5-1` | none: `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none | `1000000` |
+| `Claude Sonnet 5.5` | `anthropic` | `claude-sonnet-5-5` | none: `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none | `1000000` |
+| `Claude Haiku 5.5` | `anthropic` | `claude-haiku-5-5` | none: `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none | `1000000` |
+
+As written in `DefaultProfiles.json`, the first one reads:
+
+```json
+{
+  "name": "GLM-5.3",
+  "type": "main",
+  "provider": "zhipu",
+  "model": "glm-5.3",
+  "effort": "high",
+  "sampling": { "temperature": 1 },
+  "promptVariant": "glm",
+  "editFormat": "searchReplace",
+  "extras": { "preserve_thinking": true },
+  "contextWindow": 1000000,
+  "loopLimit": 3
+}
+```
 
 The context window is the profile's `contextWindow`: the model's window in tokens on that provider, a positive
 integer. It is never sent; only `/context`, the context meter, its `context.warnPercent` warning and a one-shot run's
@@ -92,29 +118,30 @@ or model API, checked on 2026-10-04:
 |---|---|
 | `GLM-5.3` | Zhipu's GLM-5.3 documentation: "1M". |
 | `DeepSeek-V4.1-Flash` | DeepSeek's pricing page, `deepseek-flash`: "1M". |
-| `Kimi K3` | `context_length` of `kimi-k3` in `GET /v1/models` on `api.moonshot.ai`. Unverified on `api.moonshot.cn`, the built-in endpoint, which the available key cannot reach. |
+| `Kimi K3` | `context_length` of `kimi-k3` in `GET /v1/models` on `api.moonshot.ai`. Unverified on `api.moonshot.cn`, the shipped endpoint, which the available key cannot reach. |
 | `Qwen3.8` | Model Studio's list of Qwen3.8 models: "1M". |
 | `fireworks/*` | `contextLength` of each model in the Fireworks model API (`GET /v1/accounts/fireworks/models/<model>`). |
 | `Claude *` | `max_input_tokens` of each model in Anthropic's Models API (`GET /v1/models`), checked on 2026-10-08: 1000000 for all four. |
 
 Where a provider gives the window as "1M", the value is 1,000,000, the lower of its two readings (1,048,576 is the
-other), so the meter warns, and a one-shot run hands off, slightly early rather than late. A settings profile replaces
-the built-in one as a whole, so an override without `contextWindow` has no window: `/context` and the meter show counts
-without percentages, and one-shot runs never hand off by fill.
+other), so the meter warns, and a one-shot run hands off, slightly early rather than late. A profile without
+`contextWindow`, such as a replacement that leaves it out, has no window: `/context` and the meter show counts without
+percentages, and one-shot runs never hand off by fill.
 
 A profile whose `${VAR}` does not resolve is never offered as a sub-agent route candidate, so the Fireworks profiles
-stay out of the way when `FIREWORKS_API_KEY` is unset, and the Claude profiles when `ANTHROPIC_API_KEY` is. A start with no profile chosen skips it in the same way (see
-above). The same holds for a profile with `provider.auth: "chatgpt"`
-when there is no ChatGPT sign-in to try: `chatgpt/gpt-6.1-sol` is a candidate only after `codeninja login chatgpt`,
-or with a Codex CLI sign-in that has not expired.
+stay out of the way when `FIREWORKS_API_KEY` is unset, and the Claude profiles when `ANTHROPIC_API_KEY` is. A start with
+no profile chosen skips it in the same way (see above). The same holds for a `chatgpt` profile when there is no ChatGPT
+sign-in to try: `chatgpt/gpt-6.1-sol` is a candidate only after `codeninja login chatgpt`, or with a Codex CLI sign-in
+that has not expired. A profile on a provider in `agents.routing.deniedProviders` is never a sub-agent's profile
+(README, [Delegating to a sub-agent](../README.md#delegating-to-a-sub-agent)).
 
 The Chat Completions client also reads one flag from `extras`: `streamUsage: false` stops it from sending
 `stream_options: {"include_usage": true}`, for a provider that rejects that field. Flags the client reads are never
-forwarded into the request body. No built-in profile sets it, but whether the vendor profiles need it is not known.
+forwarded into the request body. No shipped profile sets it, but whether the vendor profiles need it is not known.
 `stream_options.include_usage`, DeepSeek's `reasoning_effort: "high"` and replayed `reasoning_content` are verified
 only on Fireworks, Together and Moonshot's `api.moonshot.ai` (see [Provider findings](#provider-findings)). They are
 unverified on the Zhipu (`GLM-5.3`, the default), DeepSeek (`DeepSeek-V4.1-Flash`) and DashScope (`Qwen3.8`) vendor
-endpoints, because no keys for them exist, and on `api.moonshot.cn`, the built-in `Kimi K3` endpoint, which was not
+endpoints, because no keys for them exist, and on `api.moonshot.cn`, the shipped `Kimi K3` endpoint, which was not
 probed. With no keys for the Zhipu, DeepSeek and DashScope endpoints, everything else their profiles send is
 unverified there too: `preserve_thinking` (every vendor profile), `reasoning_effort: "high"` (sent by every vendor
 profile, not only DeepSeek's) and Qwen3.8's `top_k`. A provider that rejects one of them fails every request that
@@ -125,9 +152,9 @@ workaround.
 ## The ChatGPT subscription profile
 
 `chatgpt/gpt-6.1-sol` runs on a ChatGPT subscription: no API key, the Responses protocol, and requests signed with the
-ChatGPT sign-in (`codeninja login chatgpt`, see [Sign in with ChatGPT](../README.md#sign-in-with-chatgpt)). It has no
-alias, and the default stays `GLM-5.3`: a start with no profile chosen uses this profile only when it is the first
-usable one, that is when no API key of the other built-in profiles is set.
+ChatGPT sign-in (`codeninja login chatgpt`, see [Sign in with ChatGPT](../README.md#sign-in-with-chatgpt)). The first
+shipped profile stays `GLM-5.3`: a start with no profile chosen uses this one only when it is the first usable one, that
+is when no API key of the shipped profiles before it is set.
 
 **This profile is unverified against the live service.** The test environment has no ChatGPT subscription and no
 OpenAI credential, so the profile, the sign-in and the Responses client's ChatGPT path have run only against recorded
@@ -139,13 +166,15 @@ exchanges and recorded streams; the client has run live only with an API key on 
 
 | Field | Value |
 |---|---|
-| Name | `chatgpt/gpt-6.1-sol` (no alias) |
-| `modelId` | `gpt-6.1-sol` |
-| `provider.endpoint` | `https://chatgpt.com/backend-api/codex` (requests go to `<endpoint>/responses`) |
-| `provider.auth` | `chatgpt` (no `apiKey`) |
-| `protocol` | `responses` |
+| `name` | `chatgpt/gpt-6.1-sol` |
+| `type` | `main` |
+| `provider` | `chatgpt`: the ChatGPT sign-in, no `apiKey` |
+| `model` | `gpt-6.1-sol` |
+| `cost` | `subscription` |
+| endpoint | the provider's, `https://chatgpt.com/backend-api/codex` (requests go to `<endpoint>/responses`) |
+| protocol | the provider's, `responses` |
 | `sampling` | none: no `temperature` and no `top_p` is sent |
-| `reasoningEffort` | `low` |
+| `effort` | `high` |
 | `promptVariant` | `openai` |
 | `editFormat` | `searchReplace` (`Edit`) |
 | `extras` | none |
@@ -155,9 +184,9 @@ exchanges and recorded streams; the client has run live only with an API key on 
 `loopLimit` is an optional profile field, a positive integer (anything else is a settings error), printed by
 `codeninja profiles` as `Loop Limit: <n>`. Once the model has made the same tool call `loopLimit` times in a row, each
 further identical call is not run and its result tells the model to change approach (README,
-[Model profiles](../README.md#model-profiles)). Every built-in profile sets it to `3`.
+[Model profiles](../README.md#model-profiles)). Every shipped profile sets it to `3`.
 
-`codeninja profiles` prints `Needs: codeninja login chatgpt` directly after the profile's `Provider Auth` line. The
+`codeninja profiles` prints `Needs: codeninja login chatgpt` for the profile, after its `Endpoint` line. The
 listing reads no credentials, so the line is there whether or not you are signed in. Using the profile without a
 sign-in exits with code 2 at session start; the README's
 [Sign in with ChatGPT](../README.md#sign-in-with-chatgpt) section lists every place the check applies.
@@ -171,7 +200,8 @@ that file, `gpt-6.1-sol`:
 - has `priority: 1`, the lowest number in the catalog, which makes it Codex's default model;
 - is available in every ChatGPT plan the catalog lists (`available_in_plans`);
 - has `context_window: 272000`, which is the profile's `contextWindow`;
-- has `default_reasoning_level: "low"`, which is the profile's `reasoningEffort`.
+- has a `default_reasoning_level`, which this document recorded as `"low"`; the profile's `effort` is `high`, set by a
+  later change, not from the catalog and not measured.
 
 Codex sends no `temperature` or `top_p`, so the profile has no `sampling`. The endpoint is the one the Codex CLI uses
 with a ChatGPT sign-in.
@@ -192,7 +222,7 @@ All aspects are unverified, including:
 - Request shape: Codex drives `gpt-6.1-sol` using its "Responses Lite" format (`use_responses_lite: true`, tools and instructions sent as `input` items, header `x-openai-internal-codex-responses-lite: true`, and `parallel_tool_calls: false`). CodeNinja does not send that shape; it uses the standard Responses layout described in the README (`instructions` and `tools` as top-level fields, `parallel_tool_calls: true`, and no custom header). Whether the subscription endpoint accepts this standard shape for `gpt-6.1-sol` is unknown and will be verified in the operator run.
 - Catalog configuration: In the same commit, the Codex entry specifies `default_reasoning_summary: "none"` (CodeNinja sends `reasoning.summary: "auto"`), `default_verbosity: "low"` (CodeNinja sends no verbosity), `prefer_websockets: true` (CodeNinja streams over HTTP), and `minimal_client_version: "0.153.0"` (CodeNinja sends `originator: codex_cli_rs` and `User-Agent: codeninja/<version>`). Whether any of these causes request rejection or modified behavior is unknown.
 - Containerized sign-in: The device-code sign-in flow (`codeninja login chatgpt --device`) has not been executed against the live issuer, in the container or elsewhere.
-- Profile values: `reasoningEffort: "low"`, no sampling, `contextWindow: 272000`, and `loopLimit: 3` were taken from the Codex catalog or design requirements, not measured in a CodeNinja run. The context window reflects the catalog value rather than a reported endpoint limit.
+- Profile values: no sampling and `contextWindow: 272000` were taken from the Codex catalog, and `loopLimit: 3` from the design requirements; `effort: "high"` was set by a later change, not from the catalog. None was measured in a CodeNinja run. The context window reflects the catalog value rather than a reported endpoint limit.
 - Tool usage, encrypted reasoning replay, token tracking, and resume: Tested only against recorded streams for this model.
 
 ### The live run (prepared)
@@ -248,7 +278,7 @@ What to read first when it does not pass:
 
 These items are defined in profile data or prompt files and do not require code changes:
 
-- Sampling and reasoning effort (`sampling` and `reasoningEffort`), based on what the endpoint accepts and how the model behaves.
+- Sampling and reasoning effort (`sampling` and `effort`), based on what the endpoint accepts and how the model behaves.
 - Loop limit (`loopLimit`), default `3`; increase this if the model is halted on legitimately repeated calls.
 - Prompt variant (`src/CodeNinja/Prompts/openai.md`), based on model behavior (such as calling tools CodeNinja lacks, failed `Edit` calls, or language drift).
 - Request fields rejected by the endpoint: `parallel_tool_calls`, `reasoning.summary`, `originator`, and `User-Agent` can each be overridden through profile `extras` (body fields by name, headers as `"header:<name>"`).
@@ -264,28 +294,29 @@ No live result exists yet. The operator owes, and records here in place of this 
 1. the device-code sign-in in the container (date, image revision, whether `login status` then shows the sign-in);
 2. whether the subscription endpoint accepts CodeNinja's standard Responses request shape for `gpt-6.1-sol`;
 3. the `success_signal.py` and `diagnostics_summary.py` output of the run above (zero protocol errors, the resume);
-4. what was adjusted from it: sampling, `reasoningEffort`, `loopLimit` and `openai.md`.
+4. what was adjusted from it: sampling, `effort`, `loopLimit` and `openai.md`.
 
 ## The Claude profiles
 
 `Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5` run on Anthropic's Messages API
 through CodeNinja's own client (`protocol: "anthropic"`; the README's
-[`anthropic` protocol](../README.md#the-anthropic-protocol) section lists what it sends). Each model id is also an
-alias of its profile. They come after `chatgpt/gpt-6.1-sol` in the start order, so a start with no profile chosen uses
-`Claude Opus 5.5` only when no profile before it is usable: no other built-in key is set and there is no ChatGPT
-sign-in.
+[`anthropic` protocol](../README.md#the-anthropic-protocol) section lists what it sends). They come after
+`chatgpt/gpt-6.1-sol` in the shipped order, so a start with no profile chosen uses `Claude Opus 5.5` only when no
+profile before it is usable: no other shipped profile's key is set and there is no ChatGPT sign-in.
 
 ### Fields
 
 | Field | Value |
 |---|---|
-| Names | `Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5`, `Claude Haiku 5.5` (aliases: their model ids) |
-| `modelId` | `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-haiku-5-5` |
-| `provider.endpoint` | none: `ANTHROPIC_BASE_URL` when it is set, else `https://api.anthropic.com` (requests go to `<endpoint>/v1/messages`) |
-| `provider.apiKey` | `${ANTHROPIC_API_KEY}` (sent as `x-api-key`) |
-| `protocol` | `anthropic` |
+| `name` | `Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5`, `Claude Haiku 5.5` |
+| `type` | `main` |
+| `provider` | `anthropic` |
+| `model` | `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-haiku-5-5` |
+| endpoint | none, as the provider has none: `ANTHROPIC_BASE_URL` when it is set, else `https://api.anthropic.com` (requests go to `<endpoint>/v1/messages`) |
+| key | the provider's, `${ANTHROPIC_API_KEY}` (sent as `x-api-key`) |
+| protocol | the provider's, `anthropic` |
 | `sampling` | none: no `temperature`, `top_p` or `top_k` is sent |
-| `reasoningEffort` | `high` (sent as `output_config.effort`) |
+| `effort` | `high` (sent as `output_config.effort`) |
 | `promptVariant` | `claude` |
 | `editFormat` | `searchReplace` (`Edit`) |
 | `extras` | none |
@@ -353,7 +384,7 @@ Planning probes (2026-10-02, raw Chat Completions, one tool round trip per model
   HTTP 400 "invalid top_p: only 0.95 is allowed for this model" for top_p 1.0. With top_p 0.95 it streams fine: it
   accepts `stream_options.include_usage` and `preserve_thinking`, and a tool round trip that replays
   `reasoning_content` returns 200. Fireworks `kimi-k3` also accepts top_p 0.95 (a probe returned 200 with a tool call).
-- The Moonshot key used for that probe authenticates on `api.moonshot.ai` but not on `api.moonshot.cn`, the built-in
+- The Moonshot key used for that probe authenticates on `api.moonshot.ai` but not on `api.moonshot.cn`, the shipped
   `Kimi K3` endpoint. International keys need an endpoint override in settings.
 
 Harness runs on Fireworks (below): eight sessions with 128 model requests between them. None failed, and none was
@@ -371,7 +402,7 @@ entry and its tool result, while `tools` does not list `InvalidToolCall`. A stri
 an undeclared tool.
 
 Method: every body was CodeNinja's own serialization, not hand-built JSON. For each target, `codeninja --prompt` ran
-in a throwaway repository against the offline `fake_provider.py`. It used a capture profile that copies the built-in
+in a throwaway repository against the offline `fake_provider.py`. It used a capture profile that copies the shipped
 profile field for field and changes only the endpoint and key. The fake provider answered three times with reasoning
 plus a call to the unknown tool `read_file`. With the default `providers.maxRepairs` of 2, the third attempt was
 rewritten to `InvalidToolCall`, and the fourth request carried the replay. That request held the assistant message
@@ -385,13 +416,13 @@ the bytes differ from CodeNinja's), and its stream was read to `[DONE]`:
 - `fireworks/deepseek-v4.1-flash`: accepted (HTTP 200, `finish_reason` `tool_calls`, 3280 prompt tokens).
 - `fireworks/kimi-k3`: accepted (HTTP 200, `finish_reason` `tool_calls`, 2882 prompt tokens).
 - `fireworks/qwen3.8`: accepted (HTTP 200, `finish_reason` `tool_calls`, 3346 prompt tokens).
-- Moonshot `kimi-k3` (the built-in `Kimi K3` profile): accepted (HTTP 200, `finish_reason` `tool_calls`, 2879 prompt
-  tokens). The probe used `https://api.moonshot.ai/v1`, not the built-in `api.moonshot.cn`, because the available
+- Moonshot `kimi-k3` (the shipped `Kimi K3` profile): accepted (HTTP 200, `finish_reason` `tool_calls`, 2879 prompt
+  tokens). The probe used `https://api.moonshot.ai/v1`, not the shipped `api.moonshot.cn`, because the available
   key authenticates only on `api.moonshot.ai`.
 
 No request needed a resend, and every response ended with a tool call (`finish_reason` `tool_calls`). Both Fireworks
 (all four models) and Moonshot's `api.moonshot.ai` endpoint accept the replay, and the reserved-tool rule needs no
-change for them. The built-in `Kimi K3` endpoint `api.moonshot.cn` was not probed, so it stays unverified for this
+change for them. The shipped `Kimi K3` endpoint `api.moonshot.cn` was not probed, so it stays unverified for this
 replay. The Zhipu (`GLM-5.3`), DeepSeek (`DeepSeek-V4.1-Flash`) and DashScope (`Qwen3.8`) vendor endpoints also stay
 unverified, because no keys for them exist.
 
@@ -503,7 +534,7 @@ profile.
 ## Tuning decisions
 
 - Sampling: Vendor recommendations for every model, with one adjustment: Kimi K3's top_p moved from 1.0 to 0.95 because Moonshot allows only 0.95 for `kimi-k3`. The Fireworks harness runs above used 1.0. Otherwise the runs showed no degenerate output, retries, or language drift. Fireworks accepted `top_k` for Qwen3.8. These observations rest on one or two runs per model.
-- Reasoning effort: `high` for all four models. DeepSeek moved from `medium` to `high` because the model template accepts only low/high/xhigh/max (Together rejects `medium`).
+- Reasoning effort: `high` for all four models. DeepSeek moved from `medium` to `high` because the model template accepts only low/high/xhigh/max (Together rejects `medium`). Effort is a profile field: `subagent.route` picks a profile, never an effort, so no router offers DeepSeek a `medium` it rejects; a second effort for a model is a second profile.
 - Prompt variants: Rewritten as concise, strict rules (15 lines each initially). They instruct models to act through tools rather than guessing, call only listed tools with exact argument names, prefer `Search`/`Grep`/`Glob`/`Symbols` over `Bash` to find code, read before calling `Edit`, keep `old_string` exact and unique, emit a call whenever announced, and avoid retrying failed or blocked calls unchanged. They also enforce responding and writing comments in the user's language (English by default). Specific per-model directives:
   - GLM: Keep reasoning and responses in English unless the user writes in another language; never drift into Chinese unprompted.
   - DeepSeek: Remain brief between tool calls.

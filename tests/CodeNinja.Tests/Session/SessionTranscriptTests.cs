@@ -10,7 +10,7 @@ public class SessionTranscriptTests
     public void ForkSnapshot_ReturnsIsolatedDeepCopyOfCommittedMessages()
     {
         var session = new CodeNinja.Session.Session("/tmp/repo", new Profile(
-            ModelId: "test-model", Provider: new ProviderSettings("https://example.com", "key"), Protocol: "chat-completions"));
+            Model: "test-model", Endpoint: "https://example.com", ApiKey: "key", Protocol: "chat-completions"));
         var userMsg = new ChatMessage(ChatRole.User, "Initial question")
         {
             MessageId = "user-id", AuthorName = "user-author", CreatedAt = DateTimeOffset.Parse("2026-10-01T12:34:56Z")

@@ -62,13 +62,9 @@ public sealed partial class RepoMapBudgetCliTests : IDisposable
         var settings = new Dictionary<string, object>
         {
             ["defaultProfile"] = "mock",
-            ["profiles"] = new Dictionary<string, object>
+            ["profiles"] = new[]
             {
-                ["mock"] = new
-                {
-                    modelId = "mock-model",
-                    provider = new { endpoint = "https://mock.example.com", apiKey = "mock-key" }
-                }
+                new { name = "mock", type = "main", provider = "custom", model = "mock-model", endpoint = "https://mock.example.com", apiKey = "mock-key" }
             },
             ["codeIntel"] = new { repoMapTokens }
         };

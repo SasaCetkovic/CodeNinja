@@ -198,19 +198,26 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     The profile a resume switches to: <paramref name="profileOverride" />, else the recorded one, by its settings key.
-    ///     Null after printing why it cannot be used: it is not configured, cannot be resolved or lacks its sign-in.
+    ///     The profile a resume switches to: <paramref name="profileOverride" />, else the recorded one, by its settings name.
+    ///     Null after printing why it cannot be used: it is not configured, has type <c>sub</c>, cannot be resolved or lacks
+    ///     its sign-in.
     /// </summary>
     private ResumeTarget? ResolveResumeProfile(string recordedName, string? profileOverride)
     {
         var requestedName = profileOverride ?? recordedName;
-        if (_settings.Profiles == null || !_settings.Profiles.ContainsKey(requestedName))
+        if (ProfileResolver.Find(_settings, requestedName) is not { } configured)
         {
-            _terminal.WriteError($"profile '{DisplayText.Safe(requestedName)}' not found; available profiles: {string.Join(", ", (_settings.Profiles?.Keys ?? Enumerable.Empty<string>()).Select(DisplayText.Safe))}");
+            _terminal.WriteError($"profile '{DisplayText.Safe(requestedName)}' not found; available profiles: {string.Join(", ", (_settings.Profiles ?? []).Where(p => !p.IsSub).Select(p => DisplayText.Safe(p.Name)))}");
             return null;
         }
 
-        var chosenName = CanonicalProfileName(requestedName);
+        var chosenName = configured.Name;
+        if (configured.IsSub)
+        {
+            _terminal.WriteError(ProfileResolver.SubProfileRefusal(chosenName));
+            return null;
+        }
+
         Profile profile;
         try
         {

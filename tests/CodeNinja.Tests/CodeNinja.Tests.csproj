@@ -23,6 +23,8 @@
     <None Update="Providers/ChatGpt/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Providers/Fixtures/responses/*.sse" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Providers/Fixtures/anthropic/*.sse" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Agents/Fixtures/codex/*.jsonl" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Agents/Fixtures/opencode/*.jsonl" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -166,11 +166,10 @@ public sealed class LineEditorTests : IDisposable
     private ISuggestionSource Suggestions()
     {
         string project = Directory.CreateDirectory(Path.Combine(_root, "project")).FullName;
-        var settings = new Settings(Profiles: new Dictionary<string, Profile>
-        {
-            ["alpha"] = new(ModelId: "alpha-model"),
-            ["beta"] = new(ModelId: "beta-model")
-        });
+        var settings = new Settings(Profiles: [
+            new("alpha", Model: "alpha-model"),
+            new("beta", Model: "beta-model")
+        ]);
         return new ListedSuggestions(new ReplSuggestions(project, settings, () => SkillCatalog.Empty, _ => true,
             Path.Combine(_root, "sessions"), () => null, new SensitiveFiles(project),
             _ => Task.FromResult(new List<string>

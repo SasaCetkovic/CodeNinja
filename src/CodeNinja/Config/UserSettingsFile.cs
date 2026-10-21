@@ -1,31 +1,26 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace CodeNinja.Config;
 
 /// <summary>
-///     Writes the user settings file (<see cref="SettingsLoader.ResolveUserConfigPath" />) with the built-in defaults when
-///     it is missing, so a new user has a file that shows which settings exist and what they default to. It runs before
-///     every <see cref="SettingsLoader.Load" /> of a CLI run that loads settings, and never inside <c>Load</c> itself.
+///     Writes the user settings file (<see cref="SettingsLoader.ResolveUserConfigPath" />) with the shipped profiles and the
+///     built-in defaults when it is missing, so a new user has a file that holds the profiles and shows which settings exist
+///     and what they default to. It runs before every <see cref="SettingsLoader.Load" /> of a CLI run that loads settings,
+///     and never inside <c>Load</c> itself.
 ///     The file is create-only: an existing file, valid or not, is never read or changed, and the write is atomic (a
-///     temporary file in the target folder, published only while the target is still absent). It lists every default
-///     except <c>profiles</c>, <c>defaultProfile</c>, <c>mcp.servers</c>, <c>lsp.servers</c>, the hook event lists,
-///     <c>agents.runners</c> and <c>tools.shell</c> (whose default depends on the OS), with the constant-backed values
-///     (<c>tools.bash.*</c>, <c>tools.powershell.*</c>, <c>providers.maxRepairs</c>, <c>context.warnPercent</c>,
-///     <c>handoff.testCommands</c>, <c>mcp.connectTimeout</c>, <c>lsp.timeout</c>, <c>editor.variable</c>, <c>tmux.enabled</c>,
-///     <c>tmux.statusPane</c>, <c>chat.*</c>) spelled out, so loading it over the defaults changes no behaviour. Built-in profiles stay built in so tuning updates keep
-///     reaching the user.
+///     temporary file in the target folder, published only while the target is still absent). It holds the shipped
+///     profiles (<see cref="DefaultProfiles" />) as <c>profiles</c>, and every default except <c>defaultProfile</c>,
+///     <c>mcp.servers</c>, <c>lsp.servers</c>, the hook event lists, <c>agents.runners</c>,
+///     <c>agents.routing.deniedProviders</c> and <c>tools.shell</c> (whose default depends on the OS), with the
+///     constant-backed values (<c>tools.bash.*</c>, <c>tools.powershell.*</c>, <c>providers.maxRepairs</c>,
+///     <c>context.warnPercent</c>, <c>handoff.testCommands</c>, <c>mcp.connectTimeout</c>, <c>lsp.timeout</c>,
+///     <c>editor.variable</c>, <c>tmux.enabled</c>, <c>tmux.statusPane</c>, <c>chat.*</c>, <c>agents.routing.policy</c>)
+///     spelled out, so loading it over the defaults adds the profiles and changes nothing else. The profiles are the user's
+///     from then on: a later release's shipped tuning reaches an existing file only through
+///     <c>codeninja profiles defaults</c>.
 /// </summary>
 public static class UserSettingsFile
 {
-    private static readonly JsonSerializerOptions _writeOptions = new()
-    {
-        TypeInfoResolver = SettingsJsonContext.Resolver,
-        WriteIndented = true,
-        IndentSize = 2,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
-
     /// <summary>
     ///     Writes the default user settings file when none exists. It never throws for a file-system failure: a folder or
     ///     file that cannot be written prints one <c>warning: cannot write user settings file '&lt;path&gt;': &lt;reason&gt;</c> line to
@@ -59,17 +54,17 @@ public static class UserSettingsFile
 
     /// <summary>
     ///     The text of the default user settings file: camelCase JSON, 2-space indent, trailing newline. It is the
-    ///     built-in default tree (<see cref="BuiltInProfiles.GetDefaultSettings" />) without <c>profiles</c>, with the
-    ///     constant-backed defaults made explicit, and passes <see cref="SettingsLoader.LoadAndValidateSettingsFile" />.
-    ///     Secrets appear only as <c>${ENV}</c> references, as the defaults hold them.
+    ///     built-in default tree (<see cref="DefaultSettings.Get" />) with the shipped profiles and the constant-backed
+    ///     defaults made explicit, and passes <see cref="SettingsLoader.LoadAndValidateSettingsFile" />. Secrets appear only
+    ///     as <c>${ENV}</c> references, as the shipped profiles' providers hold them.
     /// </summary>
-    private static string DefaultContent()
+    internal static string DefaultContent()
     {
-        var defaults = BuiltInProfiles.GetDefaultSettings();
+        var defaults = DefaultSettings.Get();
         var settings = defaults with
         {
             DefaultProfile = null,
-            Profiles = null,
+            Profiles = [.. DefaultProfiles.Load()],
             Providers = new ProvidersSettings(ProvidersSettings.DefaultMaxRepairs),
             Tools = (defaults.Tools ?? new ToolSettings()) with
             {
@@ -93,6 +88,7 @@ public static class UserSettingsFile
                 ContextSettings.DefaultMaxHandoffs),
             Handoff = new HandoffSettings(HandoffSettings.DefaultTestCommands),
             Editor = new EditorSettings(EditorSettings.DefaultVariable),
+            Agents = new AgentsSettings(Routing: new RoutingSettings(RoutingSettings.DefaultPolicy)),
             Tmux = new TmuxSettings(false, false),
             Chat = new ChatSettings(
                 ChatSettings.DefaultMaxMessageChars,
@@ -101,7 +97,7 @@ public static class UserSettingsFile
                 ChatSettings.DefaultMaxWakeRuns)
         };
 
-        return JsonSerializer.Serialize(settings, _writeOptions.TypeInfo<Settings>()) + "\n";
+        return JsonSerializer.Serialize(settings, DefaultProfiles.WriteOptions.TypeInfo<Settings>()) + "\n";
     }
 
     /// <summary>

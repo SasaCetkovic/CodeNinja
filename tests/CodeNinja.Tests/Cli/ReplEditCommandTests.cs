@@ -59,9 +59,9 @@ public sealed class ReplEditCommandTests : IDisposable
         File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), $$"""
         {
             "defaultProfile": "t",
-            "profiles": {
-                "t": { "modelId": "tm", "provider": { "endpoint": "https://t.example.com", "apiKey": "k" } }
-            }{{editor}}
+            "profiles": [
+                {"name": "t", "type": "main", "provider": "custom", "model": "tm", "endpoint": "https://t.example.com", "apiKey": "k"}
+            ]{{editor}}
         }
         """);
     }
@@ -238,15 +238,14 @@ public sealed class ReplEditCommandTests : IDisposable
         string release = Path.Combine(_root, "release");
         Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh",
             $"printf 'not sent' > \"$1\"; : > '{started}'; while [ ! -f '{release}' ]; do sleep 0.05; done; exit 130"));
-        var settings = new Settings(DefaultProfile: "t", Profiles: new Dictionary<string, Profile>
-        {
-            ["t"] = new(ModelId: "tm", Provider: new ProviderSettings("https://t.example.com", "k"))
-        });
+        var settings = new Settings(DefaultProfile: "t", Profiles: [
+            new("t", Model: "tm", Endpoint: "https://t.example.com", ApiKey: "k")
+        ]);
         var exits = new List<int>();
         var stderr = new StringWriter();
         var terminal = new ConsoleTerminal(new StringReader(""), new StringWriter(), stderr, onExit: exits.Add, width: 80,
             readKey: Keys(CtrlG));
-        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["t"], terminal, new ReplOptions { ClientFactory = _ => _client,
+        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("t"), terminal, new ReplOptions { ClientFactory = _ => _client,
             SessionFolder = Path.Combine(_root, "sessions"), ProfileName = "t",
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
 

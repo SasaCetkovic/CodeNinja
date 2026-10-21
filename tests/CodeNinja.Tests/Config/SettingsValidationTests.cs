@@ -41,7 +41,10 @@ public class SettingsValidationTests
     [InlineData("""{ "handoff": { "testCommands": [""] } }""", "handoff.testCommands")]
     // Not one of the allowed values, also as an entry of a named map.
     [InlineData("""{ "hooks": { "askDefault": "block" } }""", "hooks.askDefault")]
-    [InlineData("""{ "agents": { "runners": { "reviewer": "claude", "*": "codex" } } }""", "agents.runners.*")]
+    [InlineData("""{ "agents": { "runners": { "reviewer": "claude", "*": "gemini" } } }""", "agents.runners.*")]
+    [InlineData("""{ "agents": { "routing": { "policy": "cheapest" } } }""", "agents.routing.policy")]
+    [InlineData("""{ "agents": { "routing": { "deniedProviders": [""] } } }""", "agents.routing.deniedProviders")]
+    [InlineData("""{ "agents": { "routing": { "ceiling": 1 } } }""", "agents.routing.ceiling")]
     [InlineData("""{ "editor": { "variable": "visual" } }""", "editor.variable")]
     [InlineData("""{ "tmux": { "enabled": "yes" } }""", "tmux.enabled")]
     [InlineData("""{ "tmux": { "statusPane": 1 } }""", "tmux.statusPane")]
@@ -66,8 +69,8 @@ public class SettingsValidationTests
     [InlineData("""{ "lsp": { "servers": { "go": { "command": "a" }, "Go": { "command": "b" } } } }""", "lsp.servers.Go")]
     [InlineData("""{ "lsp": { "timeout": 0 } }""", "lsp.timeout")]
     // A combination of profile keys that cannot work: the ChatGPT sign-in needs the Responses protocol.
-    [InlineData("""{ "profiles": { "sub": { "protocol": "chat-completions", "provider": { "auth": "chatgpt" } } } }""",
-        "profiles.sub.provider.auth")]
+    [InlineData("""{ "profiles": [ { "name": "sub", "type": "main", "provider": "chatgpt", "model": "m", "protocol": "chat-completions" } ] }""",
+        "profiles[0].protocol")]
     public void LoadAndValidateSettingsFile_EachErrorClass_ThrowsNamingFileAndKey(string json, string expectedKey)
     {
         string tempFile = Path.GetTempFileName();
@@ -85,6 +88,86 @@ public class SettingsValidationTests
         {
             File.Delete(tempFile);
         }
+    }
+
+    /// <summary>
+    /// The I/O matrix's invalid-element row: each broken <c>profiles</c> element fails naming the file and
+    /// <c>profiles[&lt;i&gt;].&lt;key&gt;</c>, and the keys of the old object form get a hint.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "type": "main", "provider": "zhipu", "model": "m" }""", "profiles[1].name", "Missing required key 'profiles[1].name'")]
+    [InlineData("""{ "name": " ", "type": "main", "provider": "zhipu", "model": "m" }""", "profiles[1].name", "non-blank")]
+    [InlineData("""{ "name": "x", "provider": "zhipu", "model": "m" }""", "profiles[1].type", "Missing required key")]
+    [InlineData("""{ "name": "x", "type": "Main", "provider": "zhipu", "model": "m" }""", "profiles[1].type", "Expected 'main' or 'sub'")]
+    [InlineData("""{ "name": "x", "type": "main", "model": "m" }""", "profiles[1].provider", "Missing required key")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu" }""", "profiles[1].model", "Missing required key")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "acme", "model": "m" }""", "profiles[1].provider",
+        "Unknown provider 'acme'; expected 'zhipu', 'deepseek', 'moonshot', 'dashscope', 'fireworks', 'anthropic', 'chatgpt', 'claude', 'agy', 'codex' or 'opencode', or set 'endpoint' for a custom provider")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "codex" }""", "profiles[1].type", "type must be 'sub'")]
+    [InlineData("""{ "name": "x", "type": "sub", "provider": "claude", "endpoint": "https://e" }""", "profiles[1].endpoint", "not allowed")]
+    [InlineData("""{ "name": "x", "type": "sub", "provider": "agy", "model": "m", "loopLimit": 3 }""", "profiles[1].loopLimit", "not allowed")]
+    [InlineData("""{ "name": "x", "type": "sub", "provider": "opencode", "effort": "high" }""", "profiles[1].model", "variant")]
+    [InlineData("""{ "name": "x", "type": "sub", "provider": "codex", "model": " " }""", "profiles[1].model", "non-blank")]
+    [InlineData("""{ "name": "x", "type": "sub", "provider": "claude", "effort": "" }""", "profiles[1].effort", "non-blank")]
+    [InlineData("""{ "name": "x", "type": "sub", "provider": "opencode", "model": "", "effort": "high" }""", "profiles[1].model", "non-blank")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "acme", "model": "m", "endpoint": " " }""", "profiles[1].endpoint", "non-blank")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "chatgpt", "model": "m", "apiKey": "k" }""", "profiles[1].apiKey", "codeninja login chatgpt")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "chatgpt", "model": "m", "protocol": "anthropic" }""", "profiles[1].protocol", "needs protocol 'responses'")]
+    [InlineData("""{ "name": "A", "type": "main", "provider": "zhipu", "model": "m" }""", "profiles[1].name", "already used by profiles[0]")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu", "model": "m", "cost": "cheap" }""", "profiles[1].cost",
+        "Expected 'subscription', 'economy', 'standard' or 'premium'")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu", "modelId": "m" }""", "profiles[1].modelId", "'modelId' is now 'model'")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu", "model": "m", "reasoningEffort": "high" }""", "profiles[1].reasoningEffort",
+        "'reasoningEffort' is now 'effort'")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": { "endpoint": "https://e" }, "model": "m" }""", "profiles[1].provider",
+        "'provider' is now a provider name")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu", "model": "m", "protocol": "grpc" }""", "profiles[1].protocol", "not supported")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu", "model": "m", "mode": "edit" }""", "profiles[1].mode", "Unknown key 'mode'")]
+    [InlineData("""[]""", "profiles[1]", "Expected Object value")]
+    public void AnInvalidProfileElement_FailsNamingItsIndexedKey(string element, string key, string reason)
+    {
+        var ex = Assert.Throws<SettingsValidationException>(() =>
+            LoadFile($$"""{ "profiles": [ { "name": "a", "type": "main", "provider": "zhipu", "model": "m" }, {{element}} ] }"""));
+
+        Assert.Equal(key, ex.Key);
+        Assert.Contains(reason, ex.Reason);
+    }
+
+    /// <summary>The I/O matrix's old-object-form row: the message says profiles are an array of named objects and points to the README.</summary>
+    [Fact]
+    public void TheOldObjectForm_FailsAtProfiles_PointingToTheReadme()
+    {
+        var ex = Assert.Throws<SettingsValidationException>(() =>
+            LoadFile("""{ "profiles": { "x": { "modelId": "m", "provider": { "endpoint": "https://e" } } } }"""));
+
+        Assert.Equal("profiles", ex.Key);
+        Assert.Equal("profiles are now an array of objects, each with a 'name' (see 'Model profiles' in README.md; " +
+                     "'codeninja profiles defaults' prints the shipped ones)", ex.Reason);
+    }
+
+    [Fact]
+    public void ValidProfileElements_Load_InFileOrder_WithEveryKey()
+    {
+        var settings = LoadFile("""
+            { "profiles": [
+              { "name": "fast", "type": "sub", "provider": "deepseek", "model": "deepseek-flash", "effort": "high", "cost": "economy",
+                "description": "Quick edits." },
+              { "name": "mine", "type": "main", "provider": "acme", "endpoint": "https://acme.example/v1", "apiKey": "${ACME_KEY}",
+                "model": "acme-1", "protocol": "Responses", "sampling": { "temperature": 0.5 }, "promptVariant": "glm",
+                "editFormat": "searchReplace", "extras": { "top_k": 5 }, "contextWindow": 1000, "loopLimit": 2 },
+              { "name": "cx", "type": "sub", "provider": "codex" },
+              { "name": "oc", "type": "sub", "provider": "opencode", "model": "fireworks-ai/x", "effort": "high" },
+              { "name": "sol", "type": "main", "provider": "chatgpt", "model": "gpt", "protocol": "responses" }
+            ] }
+            """);
+
+        Assert.Equal(["fast", "mine", "cx", "oc", "sol"], settings.Profiles!.Select(p => p.Name));
+        Assert.Equal(new Profile("fast", "sub", "deepseek", "deepseek-flash", "high", "economy", "Quick edits."), settings.Profiles![0]);
+        var mine = settings.Profiles![1];
+        Assert.Equal(("acme", "https://acme.example/v1", "${ACME_KEY}", "Responses", 1000, 2),
+            (mine.Provider, mine.Endpoint, mine.ApiKey, mine.Protocol, mine.ContextWindow, mine.LoopLimit));
+        Assert.True(settings.Profiles[2].IsHarness);
+        Assert.True(settings.Profiles[2].IsSub);
     }
 
     [Fact]

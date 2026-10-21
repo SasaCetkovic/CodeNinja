@@ -85,16 +85,15 @@ public sealed class ReplLoopStopTests : IDisposable
     private string[] ReadCall(string id) => [ToolCall(id, "Read", new { file_path = FilePath })];
 
     private static Profile TestProfile(int? loopLimit) =>
-        new(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm", LoopLimit: loopLimit);
+        new(Model: "m", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm", LoopLimit: loopLimit);
 
     private static Settings CreateSettings() => new(
         DefaultProfile: "p",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["p"] = TestProfile(3),
-            ["q"] = TestProfile(2),
-            ["none"] = TestProfile(null)
-        },
+        Profiles: [
+            TestProfile(3) with { Name = "p" },
+            TestProfile(2) with { Name = "q" },
+            TestProfile(null) with { Name = "none" }
+        ],
         Tools: new ToolSettings(MaxIterations: 10),
         // Hermetic: an empty key keeps the default Jev router offline even when TYPESAFE_API_KEY is set.
         Jev: new JevSettings(ApiKey: ""));
@@ -102,7 +101,7 @@ public sealed class ReplLoopStopTests : IDisposable
     private async Task<Repl> CreateReplAsync(ScriptedHandler handler, string input)
     {
         var settings = CreateSettings();
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 200),
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 200),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
             ProfileName = "p", InitialMode = AgentMode.Ask,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
@@ -192,7 +191,7 @@ public sealed class ReplLoopStopTests : IDisposable
             [Content("parent done")]);
         var child = new ScriptedHandler(ReadCall("k1"), ReadCall("k2"), ReadCall("k3"), [Content("child done")]);
         var handlers = new Queue<ScriptedHandler>([parent, child]);
-        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["none"], new OneShotTerminal(_stdout, _stderr),
+        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("none"), new OneShotTerminal(_stdout, _stderr),
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (handlers) return new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);

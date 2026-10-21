@@ -38,12 +38,9 @@ public sealed class ReplRepoMapTests : IDisposable
         File.WriteAllText(Path.Combine(_project, ".codeninja", "settings.json"), """
         {
             "defaultProfile": "mock",
-            "profiles": {
-                "mock": {
-                    "modelId": "mock-model",
-                    "provider": { "endpoint": "https://example.com/v1", "apiKey": "mock-key" }
-                }
-            }
+            "profiles": [
+                {"name": "mock", "type": "main", "provider": "custom", "model": "mock-model", "endpoint": "https://example.com/v1", "apiKey": "mock-key"}
+            ]
         }
         """);
         _userConfig = new HermeticUserConfig(_root);
@@ -65,17 +62,16 @@ public sealed class ReplRepoMapTests : IDisposable
 
     private static Settings Settings(int budget = 4096) => new(
         DefaultProfile: "first",
-        Profiles: new Dictionary<string, Profile>
-        {
-            ["first"] = new(ModelId: "first", Provider: new("https://example.com/v1", "key"), PromptVariant: "deepseek"),
-            ["second"] = new(ModelId: "second", Provider: new("https://example.com/v1", "key"), PromptVariant: "deepseek")
-        }, CodeIntel: new(budget));
+        Profiles: [
+            new("first", Model: "first", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "deepseek"),
+            new("second", Model: "second", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "deepseek")
+        ], CodeIntel: new(budget));
 
     private async Task<Repl> CreateAsync(Handler handler, string input = "", Settings? settings = null, StringWriter? errors = null,
         bool defer = false, Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory = null)
     {
         settings ??= Settings();
-        return await TestRepl.CreateAsync(_project, settings, settings.Profiles!["first"],
+        return await TestRepl.CreateAsync(_project, settings, settings.ProfileNamed("first"),
             new ConsoleTerminal(new StringReader(input), new StringWriter(), errors ?? new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
             SessionFolder = _sessions, ProfileName = "first", InitialMode = AgentMode.Edit,

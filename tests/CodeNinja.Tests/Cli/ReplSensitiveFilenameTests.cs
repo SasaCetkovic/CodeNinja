@@ -70,12 +70,11 @@ public sealed class ReplSensitiveFilenameTests : IDisposable
         var (tool, args, kept) = Case(name);
         var settings = new Settings(
             DefaultProfile: "p",
-            Profiles: new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
-            });
+            Profiles: [
+                new("p", Model: "m", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm")
+            ]);
         var handler = new Handler(Call(tool, args), Text("done"));
-        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
                 disposeHttpClient: true),
             SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home });

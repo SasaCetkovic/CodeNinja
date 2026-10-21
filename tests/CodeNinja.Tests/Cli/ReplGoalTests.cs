@@ -177,11 +177,10 @@ public sealed class ReplGoalTests : IDisposable
 
     private static Settings CreateSettings(HookSettings? hooks = null, int? contextWindow = null, ContextSettings? context = null) => new(
         DefaultProfile: "p",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm",
+        Profiles: [
+            new Profile("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm",
                 ContextWindow: contextWindow)
-        },
+        ],
         Tools: new ToolSettings(MaxResultChars: 10000, MaxIterations: 10),
         Hooks: hooks,
         Jev: new JevSettings(ApiKey: ""),
@@ -207,7 +206,7 @@ public sealed class ReplGoalTests : IDisposable
         settings ??= CreateSettings();
         var terminal = new ConsoleTerminal(input, _stdout, sharedOutput ? _stdout : _stderr, width: 200);
         terminalCreated?.Invoke(terminal);
-        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal, Options(handler, mode, hookExecutor));
+        return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), terminal, Options(handler, mode, hookExecutor));
     }
 
     /// <summary>A one-shot run's REPL over <see cref="_stdout"/> and <see cref="_stderr"/>, with the jsonl stream when asked.</summary>
@@ -217,7 +216,7 @@ public sealed class ReplGoalTests : IDisposable
         settings ??= CreateSettings();
         var jsonLines = jsonl ? new JsonLinesOutput(_stdout) : null;
         var terminal = new OneShotTerminal(_stdout, _stderr, onExit: _ => throw new InvalidOperationException("exited"), jsonLines: jsonLines);
-        var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
+        var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), terminal,
             Options(handler, AgentMode.Edit, hookExecutor, jsonLines));
         return (repl, terminal);
     }

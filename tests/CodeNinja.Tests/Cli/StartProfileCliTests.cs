@@ -7,9 +7,10 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tests.Cli;
 
 /// <summary>
-/// The profile a new session starts with when none is chosen, through <see cref="Program.Main"/>: <c>GLM-5.3</c> when
-/// its key is set, else the first usable built-in profile with a note in the session log only, else exit 2 with one
-/// line that says what each needs. A chosen profile keeps its unset-variable error. Every built-in key variable is
+/// The profile a new session starts with when none is chosen, through <see cref="Program.Main"/>: the first run seeds the
+/// shipped profiles into the (empty) user settings file, and the start takes <c>GLM-5.3</c> when its key is set, else the
+/// first usable <c>main</c> profile in settings order with a note in the session log only, else exit 2 with one line
+/// that says what each needs. A chosen profile keeps its unset-variable error. Every shipped provider key variable is
 /// unset for each test and put back afterwards; a test sets fixture values only. The provider is a fake client and the
 /// user folders are isolated (<see cref="ProgramHarness"/>), so no request leaves the process and no real sign-in is
 /// read.
@@ -115,7 +116,7 @@ public sealed class StartProfileCliTests : IDisposable
         public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages,
             ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            lock (requests) requests.Add((profile.ModelId, profile.Provider?.ApiKey ?? profile.ApiKey));
+            lock (requests) requests.Add((profile.Model, profile.ApiKey));
             await Task.Yield();
             yield return new ChatResponseUpdate(ChatRole.Assistant, "OK");
         }
@@ -190,7 +191,51 @@ public sealed class StartProfileCliTests : IDisposable
         Assert.False(File.Exists(Marker));
     }
 
-    // A chosen profile never falls back, even when another built-in profile is usable.
+    /// <summary>The user settings file the harness's isolated user folder holds; a test that writes it replaces the seeded one.</summary>
+    private void WriteUserProfiles(string profiles)
+    {
+        string path = Path.Combine(UserRoot, "config", "codeninja", "settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, $$"""{ "profiles": [ {{profiles}} ] }""");
+    }
+
+    private const string UsableSub =
+        """{ "name": "s", "type": "sub", "provider": "acme", "endpoint": "https://s.example.com", "apiKey": "k", "model": "s-model" }""";
+
+    // A start with no profile chosen skips sub profiles, however usable: they are not candidates, so no note says why.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NoProfileChosen_SkipsSubProfiles_AndStartsOnTheFirstUsableMainOne(bool interactive)
+    {
+        WriteUserProfiles(UsableSub + """, { "name": "m", "type": "main", "provider": "acme", "endpoint": "https://m.example.com", "apiKey": "k", "model": "m-model" }""");
+
+        var result = await RunAsync(interactive);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("m-model", Assert.Single(_requests).Model);
+        Assert.Equal("m", RecordedProfile());
+        Assert.Empty(StartupNotes());
+    }
+
+    // With only sub profiles there is no candidate at all: one line says so, and nothing starts.
+    [Fact]
+    public async Task NoProfileChosen_OnlySubProfiles_Exits2_SayingNoProfileHasTypeMain()
+    {
+        WriteUserProfiles(UsableSub);
+
+        var result = await RunAsync(interactive: false);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal(
+            "no model profile is usable: no profile has type 'main'; add one, or choose a profile with --profile or defaultProfile",
+            Assert.Single(Lines(result.Stderr)));
+        Assert.Empty(_requests);
+        Assert.Empty(FolderFiles());
+        Assert.False(File.Exists(Marker));
+    }
+
+    // A chosen profile never falls back, even when another shipped profile is usable.
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

@@ -20,7 +20,7 @@ public class ChatCompletionsClientTests
 
     private static readonly ChatMessage[] Go = [new(ChatRole.User, "go")];
 
-    private static Profile DeepSeekProfile() => new(ModelId: "deepseek-flash", Provider: new ProviderSettings(DeepSeek));
+    private static Profile DeepSeekProfile() => new(Model: "deepseek-flash", Endpoint: DeepSeek);
 
     private static ChatCompletionsClient Client(ResponsesHandler handler, Profile? profile = null, ISet<string>? sessionCallIds = null) =>
         new(new HttpClient(handler), profile ?? DeepSeekProfile(), initialBackoff: TimeSpan.Zero, sessionCallIds: sessionCallIds,
@@ -61,7 +61,7 @@ public class ChatCompletionsClientTests
     public async Task Origin_StampsEveryUpdateAndTheAggregatedMessage_WithoutChangingTheProviderClassification(string endpoint,
         string provider)
     {
-        var profile = new Profile(ModelId: "model", Provider: new ProviderSettings(endpoint));
+        var profile = new Profile(Model: "model", Endpoint: endpoint);
 
         async Task<string> StampOf(Profile p)
         {
@@ -84,8 +84,8 @@ public class ChatCompletionsClientTests
         else
         {
             // Each custom endpoint is its own origin, whatever its trailing slash.
-            Assert.NotEqual(stamp, await StampOf(profile with { Provider = new ProviderSettings("https://custom-two.example/v1") }));
-            Assert.Equal(stamp, await StampOf(profile with { Provider = new ProviderSettings(endpoint + "/") }));
+            Assert.NotEqual(stamp, await StampOf(profile with { Endpoint = "https://custom-two.example/v1" }));
+            Assert.Equal(stamp, await StampOf(profile with { Endpoint = endpoint + "/" }));
         }
     }
 
@@ -351,13 +351,13 @@ public class ChatCompletionsClientTests
     // ---- Request ----
 
     [Fact]
-    public async Task AC5_ProfileExtrasAndReasoningEffort_AppearOnWire_AndProvenanceStamped()
+    public async Task AC5_ProfileExtrasAndEffort_AppearOnWire_AndProvenanceStamped()
     {
         var profile = new Profile(
-            ModelId: "qwen3.8",
-            Provider: new ProviderSettings(Endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+            Model: "qwen3.8",
+            Endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1",
             Protocol: "chat-completions",
-            ReasoningEffort: "high",
+            Effort: "high",
             Extras: new Dictionary<string, object?>
             {
                 ["top_k"] = 20,
@@ -499,7 +499,7 @@ public class ChatCompletionsClientTests
         var handler = ResponsesHandler.Streams(Answer(Content("ok")));
         var http = new HttpClient(handler);
         if (baseAddress is not null) http.BaseAddress = new Uri(baseAddress);
-        using var client = new ChatCompletionsClient(http, new Profile(ModelId: "m", Provider: new ProviderSettings(endpoint)),
+        using var client = new ChatCompletionsClient(http, new Profile(Model: "m", Endpoint: endpoint),
             disposeHttpClient: true);
 
         await Collect(client);

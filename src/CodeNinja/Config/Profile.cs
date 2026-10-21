@@ -3,44 +3,64 @@ using System.Text.Json.Serialization;
 namespace CodeNinja.Config;
 
 /// <summary>
-///     Model profile definition. <c>ContextWindow</c> (<c>contextWindow</c>) is the model's context window in
-///     tokens, a positive integer; it is display-only (<c>/context</c>, the context meter and its warning) and never sent.
-///     Null means the profile has none, so fills are shown without percentages. A settings profile replaces a built-in one
-///     as a whole, so an override without <c>contextWindow</c> has none.
-///     <c>Protocol</c> is one of <see cref="Protocols" />, matched ignoring case and not trimmed:
-///     <see cref="ChatCompletionsProtocol" /> selects the Chat Completions client, <see cref="ResponsesProtocol" /> the
-///     Responses protocol client and <see cref="AnthropicProtocol" /> the Anthropic Messages client. A missing, empty or
-///     whitespace-only value means <see cref="ChatCompletionsProtocol" />; any other value fails at settings load.
-///     <c>provider.auth: "chatgpt"</c> (<see cref="ProviderSettings.ChatGptAuth" />) signs each request with the ChatGPT
-///     sign-in instead of an API key; it needs <c>protocol: "responses"</c> and no <c>apiKey</c>.
+///     One element of the <c>profiles</c> array. <c>Name</c> is unique ignoring case within a settings file, and lookups
+///     ignore case. <c>Type</c> is <see cref="MainType" /> (any session) or <see cref="SubType" /> (sub-agents only).
+///     <c>Provider</c> names a built-in API provider or harness CLI (<see cref="KnownProviders" />), or a custom provider
+///     whose <c>Endpoint</c> the profile sets. <c>Model</c> is the wire model id (a harness's own model, <c>provider/model</c>
+///     for opencode); <c>Effort</c> is sent as the provider's reasoning effort. <c>Cost</c> is one of
+///     <see cref="CostClasses" />, and <c>Cost</c> and <c>Description</c> are decision data for <c>subagent.route</c>, never
+///     sent to a provider; null means unknown.
+///     <c>Endpoint</c>, <c>ApiKey</c> and <c>Protocol</c> override the provider's defaults, which
+///     <see cref="ProfileResolver" /> fills in when they are null. <c>Protocol</c> is one of <see cref="Protocols" />, matched
+///     ignoring case and not trimmed; a blank one means <see cref="ChatCompletionsProtocol" />.
+///     <c>ContextWindow</c> (<c>contextWindow</c>) is the model's context window in tokens, a positive integer; it is
+///     display-only (<c>/context</c>, the context meter and its warning) and never sent. Null means the profile has none, so
+///     fills are shown without percentages. A higher settings layer's profile replaces a same-named lower one as a whole,
+///     so an override without <c>contextWindow</c> has none.
 ///     <c>LoopLimit</c> (<c>loopLimit</c>) is a positive integer: once the model has made the same tool call (same tool, same
 ///     arguments) that many times in a row within one turn, each further identical call is not run and its result tells the
 ///     model to change approach. Null means calls are never stopped.
 /// </summary>
 public record Profile(
-    [property: JsonPropertyName("modelId")]
-    string? ModelId = null,
+    [property: JsonPropertyName("name")]
+    string Name = "",
+    [property: JsonPropertyName("type")]
+    string Type = Profile.MainType,
     [property: JsonPropertyName("provider")]
-    ProviderSettings? Provider = null,
+    string? Provider = null,
+    [property: JsonPropertyName("model")]
+    string? Model = null,
+    [property: JsonPropertyName("effort")]
+    string? Effort = null,
+    [property: JsonPropertyName("cost")]
+    string? Cost = null,
+    [property: JsonPropertyName("description")]
+    string? Description = null,
+    [property: JsonPropertyName("endpoint")]
+    string? Endpoint = null,
+    [property: JsonPropertyName("apiKey")]
+    string? ApiKey = null,
     [property: JsonPropertyName("protocol")]
-    string Protocol = Profile.ChatCompletionsProtocol,
+    string? Protocol = null,
     [property: JsonPropertyName("sampling")]
     SamplingSettings? Sampling = null,
-    [property: JsonPropertyName("reasoningEffort")]
-    string? ReasoningEffort = null,
     [property: JsonPropertyName("promptVariant")]
     string? PromptVariant = null,
     [property: JsonPropertyName("editFormat")]
     string? EditFormat = null,
     [property: JsonPropertyName("extras")]
     Dictionary<string, object?>? Extras = null,
-    [property: JsonPropertyName("apiKey")]
-    string? ApiKey = null,
     [property: JsonPropertyName("contextWindow")]
     int? ContextWindow = null,
     [property: JsonPropertyName("loopLimit")]
     int? LoopLimit = null)
 {
+    /// <summary>The <c>type</c> of a profile any session may run on.</summary>
+    public const string MainType = "main";
+
+    /// <summary>The <c>type</c> of a profile only sub-agents run on; every harness profile has it.</summary>
+    public const string SubType = "sub";
+
     /// <summary>
     ///     The <c>protocol</c> value that selects the Chat Completions client, and the protocol of a profile whose
     ///     <c>protocol</c> is missing or blank; it is matched ignoring case.
@@ -53,22 +73,29 @@ public record Profile(
     /// <summary>The <c>protocol</c> value that selects the Anthropic Messages client; it is matched ignoring case.</summary>
     public const string AnthropicProtocol = "anthropic";
 
+    /// <summary>The <c>type</c> values, matched exactly.</summary>
+    public static readonly IReadOnlyList<string> Types = [MainType, SubType];
+
+    /// <summary>
+    ///     The <c>cost</c> classes, matched exactly. They are relative; <c>subscription</c> is a flat-rate plan with usage
+    ///     limits, not free.
+    /// </summary>
+    public static readonly IReadOnlyList<string> CostClasses = ["subscription", "economy", "standard", "premium"];
+
     /// <summary>
     ///     The <c>protocol</c> values a settings file accepts besides a blank one, matched ignoring case. The settings
     ///     validator and its error message read this list, so a new protocol is one value here, one client class and its
     ///     branch in <c>Repl.CreateDefaultClient</c>.
     /// </summary>
     public static readonly IReadOnlyList<string> Protocols = [ChatCompletionsProtocol, ResponsesProtocol, AnthropicProtocol];
-}
 
-/// <summary>
-///     Provider settings: the endpoint, the apiKey reference and <c>Auth</c> (<c>provider.auth</c>), the sign-in method
-///     that replaces the API key. Its only value is <see cref="ChatGptAuth" />.
-/// </summary>
-public record ProviderSettings([property: JsonPropertyName("endpoint")] string? Endpoint = null, [property: JsonPropertyName("apiKey")] string? ApiKey = null, [property: JsonPropertyName("auth")] string? Auth = null)
-{
-    /// <summary>The <c>provider.auth</c> value for the ChatGPT sign-in (<c>codeninja login chatgpt</c>).</summary>
-    public const string ChatGptAuth = "chatgpt";
+    /// <summary>Whether the profile only runs sub-agents (<c>type: "sub"</c>).</summary>
+    [JsonIgnore]
+    public bool IsSub => Type == SubType;
+
+    /// <summary>Whether a harness CLI runs the profile's child (<see cref="KnownProviders.Harnesses" />).</summary>
+    [JsonIgnore]
+    public bool IsHarness => KnownProviders.IsHarness(Provider);
 }
 
 /// <summary>

@@ -86,11 +86,15 @@ class FakeProvider:
         with open(path, "w", encoding="utf-8") as f:
             json.dump({
                 "defaultProfile": "fake",
-                "profiles": {"fake": {
-                    "modelId": "fake-model",
-                    "provider": {"endpoint": f"http://127.0.0.1:{self.port}/v1", "apiKey": "fake-key"},
+                "profiles": [{
+                    "name": "fake",
+                    "type": "main",
+                    "provider": "fake",
+                    "model": "fake-model",
+                    "endpoint": f"http://127.0.0.1:{self.port}/v1",
+                    "apiKey": "fake-key",
                     "promptVariant": "glm",
-                }},
+                }],
             }, f)
         return path
 

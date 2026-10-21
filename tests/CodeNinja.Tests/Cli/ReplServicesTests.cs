@@ -32,11 +32,10 @@ public sealed class ReplServicesTests : IDisposable
 
     private static Settings Settings() => new(
         DefaultProfile: "plain",
-        Profiles: new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["plain"] = new(ModelId: "plain-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm"),
-            [ChatGpt] = BuiltInProfiles.GetDefaultSettings().Profiles![ChatGpt]
-        },
+        Profiles: [
+            new("plain", Model: "plain-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm"),
+            TestProfiles.Shipped(ChatGpt)
+        ],
         Jev: new JevSettings(ApiKey: ""));
 
     private ChatGptSignIn SignIn() => new(new ChatGptCredentialStore(Path.Combine(_root, "state", "auth.json")),
@@ -49,7 +48,7 @@ public sealed class ReplServicesTests : IDisposable
         overrides(services);
         _provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
         var settings = Settings();
-        return await _provider.GetRequiredService<ReplFactory>().CreateAsync(Project, settings, settings.Profiles![profile],
+        return await _provider.GetRequiredService<ReplFactory>().CreateAsync(Project, settings, settings.ProfileNamed(profile),
             new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions
             {
@@ -70,7 +69,7 @@ public sealed class ReplServicesTests : IDisposable
         await using (await CreateAsync(services => services.AddSingleton<IChatClientFactory>(factory), profile, signIn))
         {
             var (created, passed) = Assert.Single(factory.Calls);
-            Assert.Equal(Settings().Profiles![profile].ModelId, created.ModelId);
+            Assert.Equal(Settings().ProfileNamed(profile).Model, created.Model);
             if (signs) Assert.Same(signIn, passed);
             else Assert.Null(passed);
         }
@@ -96,7 +95,7 @@ public sealed class ReplServicesTests : IDisposable
     [Fact]
     public void CreateDefaultClient_RequiresASignIn_ForAChatGptProfile()
     {
-        var profile = Settings().Profiles![ChatGpt];
+        var profile = Settings().ProfileNamed(ChatGpt);
 
         var failure = Assert.Throws<ArgumentNullException>(() =>
             Repl.CreateDefaultClient(profile, new HashSet<string>(StringComparer.Ordinal)));

@@ -55,7 +55,7 @@ public class PromptAssemblerTests
             var prompts = new PromptLibrary(Path.Combine(root, "user-prompts"), Path.Combine(project, ".codeninja", "prompts"));
             Directory.CreateDirectory(Path.Combine(root, "user-prompts"));
             File.WriteAllText(Path.Combine(root, "user-prompts", "deepseek.md"), "VARIANT TEXT");
-            var profile = new Profile(ModelId: "deepseek-flash", PromptVariant: "deepseek");
+            var profile = new Profile(Model: "deepseek-flash", PromptVariant: "deepseek");
             string Text() => PromptAssembler.BuildStablePrefix(PromptAssembler.BuildPrefixParts(project, profile, home, prompts: prompts)).Text;
 
             // Only CLAUDE.md: it is loaded.
@@ -95,7 +95,7 @@ public class PromptAssemblerTests
             Directory.CreateDirectory(project);
             Directory.CreateDirectory(user);
             var prompts = new PromptLibrary(user, Path.Combine(project, ".codeninja", "prompts"));
-            var glm = new Profile(ModelId: "m", PromptVariant: "glm");
+            var glm = new Profile(Model: "m", PromptVariant: "glm");
             string shipped = PromptAssembler.ResolveVariant(glm);
 
             Assert.NotEmpty(shipped);
@@ -142,7 +142,7 @@ public class PromptAssemblerTests
     [MemberData(nameof(ShippedNames))]
     public void ShippedPromptVariants_NameOnlyRealTools(string variant)
     {
-        string text = PromptAssembler.ResolveVariant(new Profile(ModelId: "m", PromptVariant: variant));
+        string text = PromptAssembler.ResolveVariant(new Profile(Model: "m", PromptVariant: variant));
 
         // Every backticked tool-like name (PascalCase identifier, or an mcp__ name) must be a real tool.
         var mentioned = System.Text.RegularExpressions.Regex.Matches(text, "`([^`]+)`")
@@ -156,7 +156,7 @@ public class PromptAssemblerTests
             $"Prompt variant '{variant}' mentions unknown tool '{name}'"));
 
         // The built-in set is the real one.
-        var builtIn = CodeNinja.Tools.BuiltInTools.Create(Path.GetTempPath(), BuiltInProfiles.GetDefaultSettings())
+        var builtIn = CodeNinja.Tools.BuiltInTools.Create(Path.GetTempPath(), DefaultSettings.Get())
             .Select(t => t.Name).ToHashSet();
         Assert.Subset(KnownToolNames, builtIn);
         Assert.Subset(builtIn.Concat(["Skill", "Agent"]).ToHashSet(), KnownToolNames);

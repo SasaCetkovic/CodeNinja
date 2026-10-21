@@ -5,7 +5,9 @@ using CodeNinja.Agents;
 namespace CodeNinja.Tests.Agents;
 
 /// <summary>
-/// <see cref="ExternalRunner"/> against fake <c>claude</c>/<c>agy</c> scripts; the real CLIs are never started.
+/// <see cref="ExternalRunner"/> against fake <c>claude</c>/<c>agy</c>/<c>codex</c>/<c>opencode</c> scripts; the real CLIs
+/// are never started. The codex and opencode fakes replay output captured from the real CLIs (one-word prompts, a tool
+/// call, an unknown model), pinned under <c>Agents/Fixtures</c>.
 /// </summary>
 [UnsupportedOSPlatform("windows")]
 public sealed class ExternalRunnerTests : IDisposable
@@ -20,8 +22,7 @@ public sealed class ExternalRunnerTests : IDisposable
     private string Fake(string body)
     {
         string path = Path.Combine(_root, "fake-" + Guid.NewGuid().ToString("N"));
-        File.WriteAllText(path, $"#!/usr/bin/env bash\nprintf '%s\\0' \"$@\" > '{ArgsFile}'\n{body}\n");
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        TestScripts.WriteExecutable(path, $"#!/usr/bin/env bash\nprintf '%s\\0' \"$@\" > '{ArgsFile}'\n{body}\n");
         return path;
     }
 
@@ -120,5 +121,142 @@ public sealed class ExternalRunnerTests : IDisposable
             if (alive) await Task.Delay(100);
         }
         Assert.False(alive);
+    }
+
+    /// <summary>The pinned output of a real <paramref name="runner"/> run: <c>success</c>, <c>tools</c>, <c>failure</c> or <c>resume</c>.</summary>
+    internal static string Fixture(string runner, string kind) =>
+        Path.Combine(AppContext.BaseDirectory, "Agents", "Fixtures", runner, kind + ".jsonl");
+
+    /// <summary>A fake that replays the <paramref name="kind"/> fixture of <paramref name="runner"/> and exits as the real CLI did.</summary>
+    private string Replay(string runner, string kind) => Fake($"cat '{Fixture(runner, kind)}'\nexit {(kind == "failure" ? 1 : 0)}");
+
+    [Theory]
+    [InlineData("codex", false, null, null, null, null, "task",
+        new[] { "exec", "--json", "--skip-git-repo-check", "-c", "sandbox_mode=\"read-only\"", "task" })]
+    [InlineData("codex", true, null, "gpt-x", "high", "BODY", "task",
+        new[] { "exec", "--json", "--skip-git-repo-check", "-m", "gpt-x", "-c", "model_reasoning_effort=high",
+            "--dangerously-bypass-approvals-and-sandbox", "BODY\n\ntask" })]
+    [InlineData("codex", false, "t1", "gpt-x", "low", "BODY", "add tests",
+        new[] { "exec", "resume", "t1", "--json", "--skip-git-repo-check", "-m", "gpt-x", "-c", "model_reasoning_effort=low",
+            "-c", "sandbox_mode=\"read-only\"", "add tests" })]
+    [InlineData("codex", false, null, null, "high", null, "- item",
+        new[] { "exec", "--json", "--skip-git-repo-check", "-c", "model_reasoning_effort=high", "-c", "sandbox_mode=\"read-only\"", " - item" })]
+    [InlineData("opencode", false, null, null, null, null, "task",
+        new[] { "run", "--format", "json", "--agent", "plan", "task" })]
+    [InlineData("opencode", true, null, "fireworks-ai/x", "high", "BODY", "task",
+        new[] { "run", "--format", "json", "-m", "fireworks-ai/x#high", "--auto", "BODY\n\ntask" })]
+    [InlineData("opencode", false, null, "fireworks-ai/x", null, null, "task",
+        new[] { "run", "--format", "json", "-m", "fireworks-ai/x", "--agent", "plan", "task" })]
+    [InlineData("opencode", false, null, null, "high", null, "task",
+        new[] { "run", "--format", "json", "--agent", "plan", "task" })]
+    [InlineData("opencode", true, "ses_1", "fireworks-ai/x", "high", "BODY", "- fix it",
+        new[] { "run", "--format", "json", "--session", "ses_1", "-m", "fireworks-ai/x#high", "--auto", " - fix it" })]
+    public async Task CodexAndOpencodeArguments_MapModesModelEffortBodyAndContinuation(string runner, bool edit, string? resumeId,
+        string? model, string? effort, string? body, string prompt, string[] expected)
+    {
+        var request = Request(runner, Fake("exit 0"), edit, resumeId) with
+            { Model = model, Effort = effort, SystemPrompt = body, Prompt = prompt };
+
+        await ExternalRunner.RunAsync(request, () => { }, CancellationToken.None);
+
+        Assert.Equal(expected, File.ReadAllText(ArgsFile).Split('\0')[..^1]);
+    }
+
+    /// <summary>
+    /// The captured runs: the answer is the last <c>agent_message</c> (codex) or the text of the last message with text
+    /// (opencode); a finished tool item is one call, and codex's earlier <c>item.started</c> is not.
+    /// </summary>
+    [Theory]
+    [InlineData("codex", "success", 0, "Hi! What would you like to work on?", "01a15f6c-a882-79d2-87a6-57720b3320e6")]
+    [InlineData("codex", "tools", 1, "`note.txt` contains:\n\n```text\nhello\n```", "01a15f6c-dc46-7760-b882-d69b8a96b474")]
+    [InlineData("codex", "resume", 0, "Bye!", "01a15f6c-a882-79d2-87a6-57720b3320e6")]
+    [InlineData("opencode", "success", 0,
+        "Hi! I'm in Plan mode, so I can explore and discuss but won't modify any files yet.\n\nWhat would you like to work on?",
+        "ses_ea0927d7dffeLIRWOoFB56RP77")]
+    [InlineData("opencode", "tools", 2,
+        "`note.txt` contains a single line:\n\n```\nhello\n```\n\nIt's at `/tmp/cn-fixtures/work/note.txt`. Nothing else in it. Want me to do something with it?",
+        "ses_ea09261c3ffeHIcr4QGBLHS50x")]
+    [InlineData("opencode", "resume", 0, "Goodbye! Feel free to come back whenever you'd like to plan something. 👋",
+        "ses_ea0927d7dffeLIRWOoFB56RP77")]
+    public async Task CapturedSuccess_CountsFinishedToolItems_AndReturnsTheLastAnswerWithItsSession(string runner, string kind,
+        int toolCalls, string text, string session)
+    {
+        int calls = 0;
+
+        var result = await ExternalRunner.RunAsync(Request(runner, Replay(runner, kind)), () => calls++, CancellationToken.None);
+
+        Assert.Equal(new ExternalRunResult(true, text, session), result);
+        Assert.Equal(toolCalls, calls);
+    }
+
+    /// <summary>
+    /// The captured unknown-model runs: codex's <c>turn.failed</c> message (its warning item is no tool call), and
+    /// opencode's <c>error</c> event, each as one line.
+    /// </summary>
+    [Theory]
+    [InlineData("codex", "The 'no-such-model' model is not supported when using Codex with a ChatGPT account.",
+        "01a15f6d-1588-79a0-9fa6-bd0727552131")]
+    [InlineData("opencode", "Model unavailable: fireworks-ai/no-such-model", "ses_ea0923f51ffeddAKnNSPj3uYLJ")]
+    public async Task CapturedUnknownModel_IsAFailedResult_WithTheCliMessage_AndNoToolCall(string runner, string relayed, string session)
+    {
+        int calls = 0;
+
+        var result = await ExternalRunner.RunAsync(Request(runner, Replay(runner, "failure")), () => calls++, CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(relayed, result.Text);
+        Assert.DoesNotContain("\n", result.Text);
+        Assert.Equal(session, result.SessionId);
+        Assert.Equal(0, calls);
+    }
+
+    /// <summary>The outcomes the captures do not show: a stream that ends without an answer is a failure, never a success.</summary>
+    [Theory]
+    [InlineData("codex", """
+        echo '{"type":"thread.started","thread_id":"t1"}'
+        echo '{"type":"error","message":"stream disconnected before completion"}'
+        exit 1
+        """, "stream disconnected before completion")]
+    [InlineData("codex", """
+        echo '{"type":"thread.started","thread_id":"t1"}'
+        echo '{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"thinking"}}'
+        echo '{"type":"turn.completed","usage":{}}'
+        """, "codex reported")]
+    [InlineData("opencode", """
+        echo '{"type":"step_start","sessionID":"s1","part":{"messageID":"m1","type":"step-start"}}'
+        exit 0
+        """, "opencode reported")]
+    [InlineData("opencode", """
+        echo '{"type":"text","sessionID":"s1","part":{"id":"p1","messageID":"m1","type":"text","text":"partial"}}'
+        echo 'session lost' >&2
+        exit 2
+        """, "opencode exited with code 2: session lost")]
+    public async Task NoAnswer_IsAFailedResult_NotAnException(string runner, string script, string relayed)
+    {
+        var result = await ExternalRunner.RunAsync(Request(runner, Fake(script)), () => { }, CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(relayed, result.Text);
+        Assert.DoesNotContain("\n", result.Text);
+    }
+
+    [Fact]
+    public async Task Opencode_ConcatenatesTheLastMessagesTextParts_AndAPartReportedAgainReplacesItsText()
+    {
+        string script = """
+            echo '{"type":"text","sessionID":"s1","part":{"id":"a","messageID":"m1","type":"text","text":"earlier message"}}'
+            echo '{"type":"tool_use","sessionID":"s1","part":{"messageID":"m1","type":"tool","state":{"status":"error"}}}'
+            echo '{"type":"tool_use","sessionID":"s1","part":{"messageID":"m1","type":"tool","state":{"status":"running"}}}'
+            echo '{"type":"text","sessionID":"s1","part":{"id":"b","messageID":"m2","type":"text","text":"one "}}'
+            echo '{"type":"text","sessionID":"s1","part":{"id":"c","messageID":"m2","type":"text","text":"two"}}'
+            echo '{"type":"text","sessionID":"s1","part":{"id":"b","messageID":"m2","type":"text","text":"ONE "}}'
+            """;
+        int calls = 0;
+
+        var result = await ExternalRunner.RunAsync(Request("opencode", Fake(script)), () => calls++, CancellationToken.None);
+
+        Assert.Equal(new ExternalRunResult(true, "ONE two", "s1"), result);
+        // A failed tool call is a call; one still running is not.
+        Assert.Equal(1, calls);
     }
 }
