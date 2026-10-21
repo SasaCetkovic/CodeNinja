@@ -80,8 +80,8 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.True(result.ExitCode == 0, result.Stderr);
         string[] headers = Lines(result.Stdout).Where(line => line.StartsWith("  - ", StringComparison.Ordinal)).ToArray();
         Assert.Equal("  - GLM-5.3:", headers[0]);
-        Assert.Equal(["  - Claude Haiku 5.5:", "  - user-tier-only:", "  - project-only:"], headers[^3..]);
-        Assert.Equal(15, headers.Length);
+        Assert.Equal(["  - opencode:", "  - user-tier-only:", "  - project-only:"], headers[^3..]);
+        Assert.Equal(19, headers.Length);
         Assert.Contains("      Model: user-tier-model", ProfileBlock(result.Stdout, "  - user-tier-only:"));
         Assert.Contains("      Model: project-model", ProfileBlock(result.Stdout, "  - project-only:"));
     }

@@ -17,6 +17,9 @@ namespace CodeNinja.Cli;
 
 public partial class Repl
 {
+    /// <summary>The most UTF-8 bytes a profile's description takes in the <c>Agent</c> tool's description.</summary>
+    private const int _ProfileDescriptionBytes = 200;
+
     private const string _DefaultSubagentPrompt = "You are a fresh sub-agent working on an independent delegated task. " +
                                                   "You have no parent conversation history. Complete the task using the available tools and return a final answer " +
                                                   "for the parent agent. Respect the supplied mode and write scope. You cannot spawn further sub-agents.";
@@ -25,11 +28,16 @@ public partial class Repl
     private readonly Dictionary<string, long> _childNumbers = new(StringComparer.Ordinal);
     private readonly HashSet<string> _childNumbersToRefresh = new(StringComparer.Ordinal);
 
+    /// <summary>
+    ///     The <c>Agent</c> tool, its description ending with the agent types of <paramref name="catalog" /> and the profiles
+    ///     a call may name with <c>model</c> (<see cref="ProfileCatalogText" />).
+    /// </summary>
     private ToolFunction CreateAgentTool(AgentTypeCatalog catalog)
     {
         return new ToolFunction(
             "Agent",
-            "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; effort is a nonempty provider-specific reasoning effort; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" + catalog.Text,
+            "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; effort is a nonempty provider-specific reasoning effort; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" + catalog.Text +
+            ProfileCatalogText(),
             """
             {"type":"object","properties":{
               "description":{"type":"string","minLength":1},
@@ -44,6 +52,32 @@ public partial class Repl
             ToolAccess.Read,
             RunChildAsync,
             managesOwnTimeout: true);
+    }
+
+    /// <summary>
+    ///     The profiles a sub-agent may name with <c>model</c>, as the route would offer them to a plain fresh call: in
+    ///     settings order, of either type, without a denied or unresolvable one, or a harness whose CLI is not on PATH. The
+    ///     ChatGPT sign-in is not checked here: the tool is built at every start and resume, and a session that never uses a
+    ///     <c>chatgpt</c> profile reads no credential files; a call naming one without a sign-in gets its <c>error:</c>
+    ///     result. Each line is the quoted name and the route's option text (<see cref="ProfileOptionText" />), its
+    ///     description cut to <see cref="_ProfileDescriptionBytes" /> bytes, then one sentence on what a harness profile
+    ///     cannot serve. Empty, so the section is left out, when no profile qualifies.
+    /// </summary>
+    private string ProfileCatalogText()
+    {
+        var candidates = SubagentRoutePoint.Candidates(
+            _settings,
+            new ChildRouteRequest("", null, ""),
+            p => !p.IsHarness || _resolveExecutable(p.Provider!) is not null);
+        if (candidates.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        return "\nAvailable profiles for model\n" +
+               string.Join("\n", candidates.Select(c => $"- {JsonText.Quote(c.Name)}: {ProfileOptionText.Format(c, _ProfileDescriptionBytes)}")) +
+               "\nA harness profile (provider claude, agy, codex or opencode) runs in its own CLI, so it cannot serve a fork, a " +
+               "writeScope in edit mode, or a type that sets tools.";
     }
 
     /// <summary>

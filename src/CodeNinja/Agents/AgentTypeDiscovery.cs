@@ -14,11 +14,10 @@ public sealed class AgentTypeDiscovery(ILogger<AgentTypeDiscovery> logger)
         string projectRoot,
         Settings? settings,
         string? userHomeOverride,
-        Func<string, string?>? resolveExecutable,
         ICollection<string>? deferred = null)
     {
         var warnings = new List<string>();
-        var catalog = AgentTypeCatalog.Discover(projectRoot, settings, userHomeOverride, warnings.Add, resolveExecutable);
+        var catalog = AgentTypeCatalog.Discover(projectRoot, settings, userHomeOverride, warnings.Add);
         Collect(warnings, deferred);
 
         return catalog;

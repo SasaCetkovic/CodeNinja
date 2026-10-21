@@ -8,8 +8,9 @@ using Xunit;
 namespace CodeNinja.Tests.Config;
 
 /// <summary>
-/// The shipped profiles (<see cref="DefaultProfiles" />): the embedded file passes settings validation, and each profile
-/// resolves to exactly the request fields the built-in profiles in code had before they moved to data.
+/// The shipped profiles (<see cref="DefaultProfiles" />): the embedded file passes settings validation, each of the 13
+/// <c>main</c> profiles resolves to exactly the request fields the built-in profiles in code had before they moved to data,
+/// and the four harness <c>sub</c> profiles follow them.
 /// </summary>
 public class DefaultProfilesTests
 {
@@ -63,16 +64,45 @@ public class DefaultProfilesTests
     private static string? Json<T>(T? value) where T : class =>
         value is null || value is Dictionary<string, object?> { Count: 0 } ? null : JsonSerializer.Serialize(value, Options);
 
+    /// <summary>The four harness profiles shipped after the 13 <c>main</c> ones, with the description each carries.</summary>
+    public static readonly IReadOnlyList<(string Name, string Description)> Harnesses =
+    [
+        ("claude", "Claude Code (claude -p) with its own tools, models and sign-in; read-only unless the session is in edit mode."),
+        ("agy", "Antigravity (agy -p) with its own tools, models and sign-in; read-only unless the session is in edit mode."),
+        ("codex", "The Codex CLI (codex exec) with its own tools, models and sign-in; read-only unless the session is in edit mode."),
+        ("opencode", "opencode (opencode run) with its own tools and sign-in, on its configured default model; read-only unless the " +
+                     "session is in edit mode.")
+    ];
+
     [Fact]
     public void TheShippedProfiles_AreTheBuiltInOnes_InOrder_AllMain_WithACostOnlyOnTheSubscription_AndNoDescription()
     {
         var shipped = DefaultProfiles.Load();
+        var main = shipped.Take(Baseline.Count).ToList();
 
-        Assert.Equal(Baseline.Select(b => b.Name), shipped.Select(p => p.Name));
-        Assert.All(shipped, p => Assert.Equal(Profile.MainType, p.Type));
-        Assert.All(shipped, p => Assert.Null(p.Description));
+        Assert.Equal(17, shipped.Count);
+        Assert.Equal(Baseline.Select(b => b.Name), main.Select(p => p.Name));
+        Assert.All(main, p => Assert.Equal(Profile.MainType, p.Type));
+        Assert.All(main, p => Assert.Null(p.Description));
         Assert.Equal(["chatgpt/gpt-6.1-sol"], shipped.Where(p => p.Cost is not null).Select(p => p.Name));
         Assert.Equal("subscription", shipped.Single(p => p.Cost is not null).Cost);
+    }
+
+    /// <summary>
+    /// After the 13 <c>main</c> profiles come the four harness profiles: <c>sub</c>, each on the provider of its name, with
+    /// no model, effort or cost (the CLI's own), and a description of the CLI.
+    /// </summary>
+    [Fact]
+    public void TheShippedHarnessProfiles_FollowTheMainOnes_EachOnItsOwnProvider_WithOnlyADescription()
+    {
+        var harnesses = DefaultProfiles.Load().Skip(Baseline.Count).ToList();
+
+        Assert.Equal(Harnesses, harnesses.Select(p => (p.Name, p.Description!)));
+        Assert.All(harnesses, p =>
+        {
+            Assert.Equal(new Profile(p.Name, Profile.SubType, p.Name, Description: p.Description), p);
+            Assert.True(p.IsHarness);
+        });
     }
 
     [Fact]

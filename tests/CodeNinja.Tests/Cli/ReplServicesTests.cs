@@ -41,13 +41,13 @@ public sealed class ReplServicesTests : IDisposable
     private ChatGptSignIn SignIn() => new(new ChatGptCredentialStore(Path.Combine(_root, "state", "auth.json")),
         Path.Combine(_root, "codex"), new ChatGptOAuth(new HttpClient()));
 
-    private async Task<Repl> CreateAsync(Action<IServiceCollection> overrides, string profile, ChatGptSignIn? signIn = null)
+    private async Task<Repl> CreateAsync(Action<IServiceCollection> overrides, string profile, Settings? settings = null, ChatGptSignIn? signIn = null)
     {
         // No test finds a real claude or agy on PATH; a test that needs a runner registers its own resolver.
         var services = new ServiceCollection().AddCodeNinja().AddTransient<IExecutableResolver, FindsNothing>();
         overrides(services);
         _provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
-        var settings = Settings();
+        settings ??= Settings();
         return await _provider.GetRequiredService<ReplFactory>().CreateAsync(Project, settings, settings.ProfileNamed(profile),
             new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions
@@ -66,7 +66,7 @@ public sealed class ReplServicesTests : IDisposable
         var factory = new RecordingClients();
         var signIn = SignIn();
 
-        await using (await CreateAsync(services => services.AddSingleton<IChatClientFactory>(factory), profile, signIn))
+        await using (await CreateAsync(services => services.AddSingleton<IChatClientFactory>(factory), profile, signIn: signIn))
         {
             var (created, passed) = Assert.Single(factory.Calls);
             Assert.Equal(Settings().ProfileNamed(profile).Model, created.Model);
@@ -75,20 +75,24 @@ public sealed class ReplServicesTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// The injected resolver decides which harness profiles the <c>Agent</c> tool lists: the one whose CLI it finds, not
+    /// the other.
+    /// </summary>
     [Fact]
-    public async Task TheInjectedResolver_DecidesWhichRunnerTypesAreOffered()
+    public async Task TheInjectedResolver_DecidesWhichHarnessProfilesTheAgentToolLists()
     {
         var factory = new RecordingClients();
         await using var repl = await CreateAsync(services =>
         {
             services.AddSingleton<IChatClientFactory>(factory);
             services.AddTransient<IExecutableResolver, FindsClaude>();
-        }, "plain");
+        }, "plain", Settings() with { Profiles = [.. Settings().Profiles!, TestProfiles.Shipped("claude"), TestProfiles.Shipped("agy")] });
 
         Assert.Equal(0, await repl.RunOneShotAsync("hi"));
 
         var agent = Assert.Single(factory.Tools!, t => t.Name == "Agent");
-        Assert.Contains("- \"claude\":", agent.Description, StringComparison.Ordinal);
+        Assert.Contains("- \"claude\": type sub; provider claude;", agent.Description, StringComparison.Ordinal);
         Assert.DoesNotContain("- \"agy\":", agent.Description, StringComparison.Ordinal);
     }
 

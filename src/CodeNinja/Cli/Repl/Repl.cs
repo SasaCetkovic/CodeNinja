@@ -530,7 +530,7 @@ public partial class Repl : IAsyncDisposable
             () => Session?.Transcript ?? [],
             SkillToolFactory.Description(_shellTool));
 
-        _agentCatalog = placeholders ? AgentTypeCatalog.Default : _agentDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, _resolveExecutable);
+        _agentCatalog = placeholders ? AgentTypeCatalog.Default : _agentDiscovery.Discover(_projectRoot, _settings, _userHomeOverride);
         var searchRanker = new DecisionSearchRanker(_decisions, _projectRoot);
         var builtInTools = BuiltInTools.Create(_projectRoot, _settings, CurrentProfile.EditFormat, searchRanker, _symbolIndex, _lspManager);
 
@@ -1717,7 +1717,7 @@ public partial class Repl : IAsyncDisposable
         var skillWarnings = new List<string>();
         var skillCatalog = _skillDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride, skillWarnings);
         var agentWarnings = new List<string>();
-        var agentCatalog = _agentDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, _resolveExecutable, agentWarnings);
+        var agentCatalog = _agentDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, agentWarnings);
         var newTools = PromptAssembler.BuildToolsParameter(tools.Select(t => t.Name == "Agent" ? CreateAgentTool(agentCatalog) : t));
         _agentDiscovery.WarnUnknownReferences(agentCatalog, newTools.Select(t => t.Name), skillCatalog.Entries.Select(s => s.Name), agentWarnings);
         var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text, prompts: _prompts, shellTool: _shellTool);

@@ -60,7 +60,7 @@ public sealed class ReplSubagentTests : IDisposable
                 }
             }, SessionFolder = Sessions, InitialMode = mode, ProfileName = "parent", HookExecutor = executor,
             UserHomeOverride = Home, DeferRepoMap = defer, JsonLines = jsonLines,
-            // Hermetic: no claude/agy built-in types unless a test supplies fake runners.
+            // Hermetic: no harness CLI is found unless a test supplies fake runners.
             ResolveExecutable = resolveExecutable ?? (_ => null),
             RepoMapFactory = async (root, budget, token) => { ++_mapBuilds; _map = await RepoMapHelper.BuildAsync(root, budget, token); return _map; } });
     }
@@ -434,14 +434,16 @@ public sealed class ReplSubagentTests : IDisposable
     [InlineData("""{"description":"d","prompt":"p","model":"broken"}""")]
     [InlineData("""{"description":"d","prompt":"p","effort":" \t "}""")]
     [InlineData("""{"description":"d","prompt":"p","context":"repository root, do not modify files"}""")]
-    [InlineData("""{"description":"d","prompt":"p","subagent_type":"agy","context":"fork"}""")]
+    [InlineData("""{"description":"d","prompt":"p","model":"agy","context":"fork"}""")]
     [InlineData("""{"description":"d","prompt":"p","subagent_type":"gone"}""")]
     public async Task InvalidAgentCallsErrorWithoutStartingAChild(string arguments)
     {
-        // The "broken" profile names no shipped prompt variant; the "gone" type runs claude, which is not installed.
+        // The "broken" profile names no shipped prompt variant; the "gone" type runs claude, which is not installed; the
+        // agy harness profile cannot serve a fork.
         WriteAgentType("gone", "runner: claude\n");
         var settings = Settings();
         settings.Profiles!.Add(settings.ProfileNamed("child") with { Name = "broken", PromptVariant = "nosuch" });
+        settings.Profiles.Add(TestProfiles.Shipped("agy"));
         var parent = new Handler(Call("Agent", JsonDocument.Parse(arguments).RootElement, "spawn"));
         await using var repl = await CreateAsync(parent, [], AgentMode.Edit, settings,
             resolveExecutable: OperatingSystem.IsWindows() ? null : FakeRunner("agy", AgyAnswer));
@@ -1070,22 +1072,24 @@ public sealed class ReplSubagentTests : IDisposable
         .Single(t => t.GetProperty("function").GetProperty("name").GetString() == "Agent")
         .GetProperty("function").GetProperty("description").GetString()!;
 
+    /// <summary>The shipped <c>agy</c> harness profile, named by the call's <c>model</c>, runs agy in edit mode with full autonomy.</summary>
     [Fact]
-    public async Task AgyRunnerInEditMode_RunsInTheProjectWithFullAutonomy_AndRecordsTheChild()
+    public async Task AgyProfileInEditMode_RunsInTheProjectWithFullAutonomy_AndRecordsTheChild()
     {
         if (OperatingSystem.IsWindows()) return;
-        var parent = new Handler(Agent(new { description = "ask agy", prompt = "explain the map", subagent_type = "agy" }));
-        await using var repl = await CreateAsync(parent, [], mode: AgentMode.Edit, resolveExecutable: FakeRunner("agy", AgyAnswer));
+        var parent = new Handler(Agent(new { description = "ask agy", prompt = "explain the map", model = "agy" }));
+        var settings = Settings() with { Profiles = [.. Settings().Profiles!, TestProfiles.Shipped("agy")] };
+        await using var repl = await CreateAsync(parent, [], mode: AgentMode.Edit, settings: settings, resolveExecutable: FakeRunner("agy", AgyAnswer));
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
         Assert.Equal("agy answer", Result(parent.Requests[^1]));
-        Assert.Contains("\"agy\"", AgentDescription(parent.Requests[0]));
+        Assert.Contains("- \"agy\": type sub; provider agy;", AgentDescription(parent.Requests[0]));
         string run = Assert.Single(Runs());
         Assert.StartsWith(Project + "\n-p\nexplain the map\n--output-format\nstream-json\n--dangerously-skip-permissions\n", run);
         Assert.Single(_clients);
         string stderr = _stderr.ToString();
-        Assert.Contains($"Agent {ParentId}.1: started: ask agy (runner 'agy')", stderr);
+        Assert.Contains($"Agent {ParentId}.1: started: ask agy (profile 'agy')", stderr);
         Assert.Contains($"Agent {ParentId}.1: completed (1 tool call)", stderr);
         Assert.Equal("agy", Header(ChildPath()).GetProperty("profile").GetString());
         Assert.Equal(["explain the map", "agy answer"], SessionFiles.Transcript(ChildPath()).Select(m => m.Text));
@@ -1096,7 +1100,8 @@ public sealed class ReplSubagentTests : IDisposable
     {
         if (OperatingSystem.IsWindows()) return;
         var resolve = FakeRunner("claude", ClaudeAnswer);
-        var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "claude", effort = "low", model = "sonnet" }));
+        WriteRunnerType("cl", "claude");
+        var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "cl", effort = "low", model = "sonnet" }));
         await using var repl = await CreateAsync(parent, [], mode: AgentMode.Ask, resolveExecutable: resolve);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -1108,6 +1113,14 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(resolve("claude"), root.GetProperty("executable").GetString());
         Assert.EndsWith(""","kind":"agent-runner","runner":"claude",""", line[..(line.IndexOf(",\"executable\"", StringComparison.Ordinal) + 1)]);
         Assert.EndsWith(""","mode":"ask","model":"sonnet","effort":"low"}""", line);
+    }
+
+    /// <summary>A user-defined agent type <paramref name="name"/> that runs in <paramref name="runner"/>'s CLI.</summary>
+    private void WriteRunnerType(string name, string runner)
+    {
+        Directory.CreateDirectory(Path.Combine(Project, ".agents", "agents"));
+        File.WriteAllText(Path.Combine(Project, ".agents", "agents", name + ".md"),
+            $"---\nname: {name}\ndescription: {name} in {runner}\nrunner: {runner}\n---\n");
     }
 
     [Fact]
@@ -1183,6 +1196,7 @@ public sealed class ReplSubagentTests : IDisposable
             Assert.Equal("claude", payload.GetProperty("agent_type").GetString());
             return HookOutput(++stops == 1 ? "{\"decision\":\"block\",\"reason\":\"add tests\"}" : "{}");
         });
+        WriteRunnerType("claude", "claude");
         var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "claude" }));
         await using var repl = await CreateAsync(parent, [], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])),
             executor: executor, resolveExecutable: FakeRunner("claude", """

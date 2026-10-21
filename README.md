@@ -182,13 +182,16 @@ file replaces `@<text>` with the file's path relative to the project root, in do
 ### Model profiles
 
 A profile is one model on one provider, with its tuning. Profiles are data in the [settings](#settings) files: the
-`profiles` array, whose elements are described [below](#profile-fields). CodeNinja ships thirteen of them: GLM-5.3,
+`profiles` array, whose elements are described [below](#profile-fields). CodeNinja ships seventeen of them: thirteen
+`main` profiles, GLM-5.3,
 DeepSeek-V4.1-Flash, Kimi K3 and Qwen3.8, each on its vendor's API (`GLM-5.3` using `ZHIPU_API_KEY`;
 `DeepSeek-V4.1-Flash` using `DEEPSEEK_API_KEY`; `Kimi K3` using `MOONSHOT_API_KEY`; `Qwen3.8` using
 `DASHSCOPE_API_KEY`) and on Fireworks (`fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`,
 `fireworks/qwen3.8`, using `FIREWORKS_API_KEY`), one ChatGPT subscription profile (`chatgpt/gpt-6.1-sol`), and four
 Claude profiles on Anthropic's API (`Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5`,
-using `ANTHROPIC_API_KEY`; see [below](#the-claude-profiles)). The first run that loads settings writes them into a
+using `ANTHROPIC_API_KEY`; see [below](#the-claude-profiles)), then four `sub` [harness profiles](#harness-profiles),
+`claude`, `agy`, `codex` and `opencode`, each running its CLI with that CLI's own model. The first run that loads
+settings writes them into a
 new user settings file; from then on they are yours to edit, remove or add to, and CodeNinja never changes an existing
 file. `codeninja profiles defaults` prints the shipped profiles as `{"profiles": [ … ]}` with a 2-space indent, the
 same array a new user file gets, without reading or writing any settings, so a later release's tuning can be copied
@@ -307,7 +310,9 @@ custom provider without an endpoint is a settings error. The old keys fail with 
 now 'effort'`, and an object `provider` says that it is now a provider name. The aliases are gone: `deepseek-flash`,
 `kimi-k3` and the Claude model ids (`claude-haiku-5-5` and so on) no longer name a profile, while `glm-5.3`, `qwen3.8`
 and `deepseek-v4.1-flash` still match their profiles, since names ignore case. A session recorded on a removed alias
-resumes with `--profile <name>`.
+resumes with `--profile <name>`. A user file filled from an earlier `codeninja profiles defaults` lacks the four
+[harness profiles](#harness-profiles) (`claude`, `agy`, `codex` and `opencode`), which replaced the built-in `claude`
+and `agy` agent types; `codeninja profiles defaults` prints them, to copy into the file.
 
 #### The Claude profiles
 
@@ -2062,6 +2067,16 @@ parent profile. The child's `agent-resolution` diagnostic records the profile, t
 came from (`profileSource` `call`, `type`, `route` or `parent`; `effortSource` `call`, `type` or `profile`), without
 credentials.
 
+The `Agent` tool's description lists the profiles a call may name with `model`, after its agent types, under
+`Available profiles for model`: the merged profiles in settings order, of either type, without those whose provider
+`agents.routing.deniedProviders` denies, those that do not resolve and harness profiles whose CLI is not on `PATH`. Each
+line is the quoted name and the same text `subagent.route` offers (`type <type>; provider <provider>; model <model>;
+effort <effort>; cost <cost>. <description>`), with the description cut to 200 UTF-8 bytes, and one sentence says that
+a harness profile cannot serve a fork, a write scope in edit mode or a type that sets `tools`. The ChatGPT sign-in is not
+read for the list, so a `chatgpt` profile is listed either way and a call naming it without a sign-in gets its
+`error:` result. When no profile qualifies, the section is left out. The list is built when the session starts and on
+a resume, with the tool.
+
 The hard restrictions apply to every one of these paths. A profile is eligible only when it exists,
 `agents.routing.deniedProviders` does not deny its provider, it resolves (no unset `${VAR}`), it is usable (its ChatGPT
 sign-in can be tried; for a harness, its CLI is on `PATH`) and, for a harness, the call neither forks, nor has a write
@@ -2143,10 +2158,10 @@ with its `Agent` call and is not in the chat.
 
 An agent type can hand its task to another coding agent's CLI instead of a CodeNinja child: Claude Code (`claude -p`),
 Antigravity (`agy -p`), Codex (`codex exec`) or opencode (`opencode run`). The CLI works with its own tools, models,
-settings and sign-in. When `claude` or `agy` is an executable on `PATH`, a built-in type of that name is offered to the
-model; a discovered type with the same name replaces it. `codex` and `opencode` have no built-in type. Any type can use
-a runner with `runner: claude`, `runner: agy`, `runner: codex` or `runner: opencode` in its frontmatter; other values
-make the definition invalid (`runner must be claude, agy, codex or opencode`). The `agents.runners` setting moves types,
+settings and sign-in. No runner type is built in: a call reaches a CLI through the shipped
+[harness profile](#harness-profiles) of the same name, as `model: "codex"`, or through an agent type with a `runner`.
+Any type can use a runner with `runner: claude`, `runner: agy`, `runner: codex` or `runner: opencode` in its
+frontmatter; other values make the definition invalid (`runner must be claude, agy, codex or opencode`). The `agents.runners` setting moves types,
 and calls without `subagent_type`, onto a runner without editing their files (see
 [Forcing sub-agents onto a runner](#forcing-sub-agents-onto-a-runner)), and a child whose profile is on a harness
 provider runs the same way (see [Harness profiles](#harness-profiles)).
@@ -2217,7 +2232,9 @@ times. In the `Agent` tool's list of types, a runner type notes that its `model`
 
 A [profile](#profile-fields) whose `provider` is `claude`, `agy`, `codex` or `opencode` is a harness profile. It has
 `type: "sub"`, and besides its `name` it may set only `model`, `effort`, `cost` and `description`, neither of the first
-two blank; for `opencode`, `model` is `<provider>/<model>`, and an `effort` needs one.
+two blank; for `opencode`, `model` is `<provider>/<model>`, and an `effort` needs one. Four ship with CodeNinja, each
+named after its provider and with no model, effort or cost, so its CLI's own defaults apply: `claude`, `agy`, `codex`
+and `opencode`. An `Agent` call reaches one with `model: "claude"` and so on.
 
 ```json
 {
@@ -2268,9 +2285,8 @@ A type with `context: fork` or a `writeScope` that the setting moves onto a CLI 
 two), because the CLI refuses every call in fork context and every edit-mode call with a write scope. An entry whose name matches no agent type writes
 `warning: agents.runners names agent type '<name>', which was not found` the same way.
 
-The built-in `claude` and `agy` types are offered only when their binary is on `PATH` and they still run in their own
-CLI, so `"*": "claude"` hides the built-in `agy` type, and `"*": "codeninja"` hides both and turns off every agent
-type's runner; a child whose profile is a [harness profile](#harness-profiles) still runs in that profile's CLI. When
+`"*": "codeninja"` turns off every agent type's runner; a child whose profile is a [harness profile](#harness-profiles)
+still runs in that profile's CLI. When
 `*` names a CLI, the `Agent` tool's list of types says that calls without `subagent_type` run in that CLI and that their
 `model` and `effort` are that CLI's own values. A child forced onto a CLI follows every rule
 of a runner child above: the mode mapping, the `fork` and `writeScope` refusals, `error: <runner> is not installed or not on PATH`

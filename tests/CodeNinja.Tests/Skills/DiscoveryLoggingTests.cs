@@ -56,7 +56,7 @@ public sealed class DiscoveryLoggingTests : IDisposable
         var sink = new Sink();
         var discovery = new AgentTypeDiscovery(sink.LoggerFor<AgentTypeDiscovery>());
 
-        var catalog = discovery.Discover(Project, null, Home, _ => null);
+        var catalog = discovery.Discover(Project, null, Home);
         Assert.Equal("agent-warning", Assert.Single(sink.Events).Kind);
 
         var deferred = new List<string>();

@@ -139,8 +139,11 @@ class CliBasicsTests(IsolatedCliTestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(proc.stdout.startswith('{\n  "profiles": [\n'), proc.stdout[:80])
         profiles = json.loads(proc.stdout)["profiles"]
-        self.assertEqual(len(profiles), 13)
+        self.assertEqual(len(profiles), 17)
         self.assertEqual(profiles[0]["name"], "GLM-5.3")
+        # The thirteen main profiles, then the four harness profiles.
+        self.assertEqual([p["name"] for p in profiles[13:]], ["claude", "agy", "codex", "opencode"])
+        self.assertTrue(all(p["type"] == "sub" and p["provider"] == p["name"] for p in profiles[13:]))
         # It reads no settings, so it writes no user settings file either.
         self.assertFalse(os.path.exists(os.path.join(self.root, "config", "codeninja", "settings.json")))
 

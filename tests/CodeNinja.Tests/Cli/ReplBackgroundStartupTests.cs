@@ -115,9 +115,9 @@ public sealed class ReplBackgroundStartupTests : IDisposable
 
     private async Task<Repl> CreateReplAsync(Handler handler, TextReader input, bool backgroundLoad,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory = null,
-        TextWriter? stdout = null, TextWriter? stderr = null, Func<string, string?>? resolveExecutable = null)
+        TextWriter? stdout = null, TextWriter? stderr = null, Func<string, string?>? resolveExecutable = null, Settings? settings = null)
     {
-        var settings = CreateSettings();
+        settings ??= CreateSettings();
         var terminal = new ConsoleTerminal(input, stdout ?? _stdout, stderr ?? _stderr, width: 200);
         return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("first"), terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
@@ -328,8 +328,13 @@ public sealed class ReplBackgroundStartupTests : IDisposable
     public async Task ALoadStepThatThrows_LogsOneStartupLoadFailedLine_AndTheSessionContinuesWithThePlaceholders()
     {
         var handler = new Handler();
+        // The Agent tool's description asks the resolver for the harness profile's CLI: the startup tools ask it first,
+        // then the background load does, which then fails.
+        int asked = 0;
+        var settings = CreateSettings() with { Profiles = [.. CreateSettings().Profiles!, TestProfiles.Shipped("codex")] };
         await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true,
-            resolveExecutable: _ => throw new InvalidOperationException("boom"));
+            resolveExecutable: _ => Interlocked.Increment(ref asked) == 1 ? null : throw new InvalidOperationException("boom"),
+            settings: settings);
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Single(handler.Bodies);

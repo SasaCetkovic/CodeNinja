@@ -189,6 +189,30 @@
       "editFormat": "searchReplace",
       "contextWindow": 1000000,
       "loopLimit": 3
+    },
+    {
+      "name": "claude",
+      "type": "sub",
+      "provider": "claude",
+      "description": "Claude Code (claude -p) with its own tools, models and sign-in; read-only unless the session is in edit mode."
+    },
+    {
+      "name": "agy",
+      "type": "sub",
+      "provider": "agy",
+      "description": "Antigravity (agy -p) with its own tools, models and sign-in; read-only unless the session is in edit mode."
+    },
+    {
+      "name": "codex",
+      "type": "sub",
+      "provider": "codex",
+      "description": "The Codex CLI (codex exec) with its own tools, models and sign-in; read-only unless the session is in edit mode."
+    },
+    {
+      "name": "opencode",
+      "type": "sub",
+      "provider": "opencode",
+      "description": "opencode (opencode run) with its own tools and sign-in, on its configured default model; read-only unless the session is in edit mode."
     }
   ]
 }

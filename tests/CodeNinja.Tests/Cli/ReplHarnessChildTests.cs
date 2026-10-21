@@ -386,6 +386,83 @@ public sealed class ReplHarnessChildTests : IDisposable
         Assert.Single(_clients);
     }
 
+    private static string AgentDescription(JsonElement request) => request.GetProperty("tools").EnumerateArray()
+        .Single(t => t.GetProperty("function").GetProperty("name").GetString() == "Agent")
+        .GetProperty("function").GetProperty("description").GetString()!;
+
+    /// <summary>
+    /// The <c>Agent</c> tool's description lists the profiles a call may name with <c>model</c>, in settings order and of
+    /// either type, each with the route's option text and its description cut to 200 bytes, then what a harness cannot
+    /// serve. A denied, an unresolvable and a not-installed harness profile are left out; a <c>chatgpt</c> profile is
+    /// listed without its sign-in being read. No <c>claude</c> or <c>agy</c> agent type is offered, though both CLIs are
+    /// on PATH.
+    /// </summary>
+    [Fact]
+    public async Task TheAgentTool_ListsTheProfilesACallMayName_WithoutDeniedUnresolvableOrNotInstalledOnes()
+    {
+        string description = string.Concat(Enumerable.Repeat("Codex on the subscription. ", 20));
+        var settings = new Settings(
+            DefaultProfile: "parent",
+            Profiles: [
+                new("parent", Provider: "test", Model: "parent-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm"),
+                new("cheap", Type: "sub", Provider: "test", Model: "cheap-model", Endpoint: "https://example.com/v1", ApiKey: "key",
+                    Effort: "low", Cost: "economy", Description: "Fast for quick edits."),
+                new("fw", Provider: "fireworks", Model: "m", ApiKey: "key"),
+                new("unset", Provider: "test", Model: "m", Endpoint: "https://example.com/v1", ApiKey: "${CN_UNSET_" + Guid.NewGuid().ToString("N") + "}"),
+                new("sol", Provider: "chatgpt", Model: "gpt"),
+                new("cx", Type: "sub", Provider: "codex", Description: description),
+                new("oc", Type: "sub", Provider: "opencode")
+            ],
+            Agents: new AgentsSettings(Routing: new RoutingSettings(DeniedProviders: ["fireworks"])),
+            Jev: new JevSettings(ApiKey: ""));
+        var parent = new Handler(Text("root answer"));
+        var codex = FakeCli("codex", "tools");
+        var claude = FakeCli("claude", "tools");
+        var agy = FakeCli("agy", "tools");
+        await using (var repl = await CreateAsync(parent, settings, name => codex(name) ?? claude(name) ?? agy(name)))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        string text = AgentDescription(parent.Requests[0]);
+        // 200 bytes with the ellipsis: the longest 197-byte prefix (ASCII here), trimmed, then the 3-byte ellipsis.
+        string cut = description.Trim()[..197].TrimEnd() + "…";
+        Assert.EndsWith(
+            "\nAvailable profiles for model\n" +
+            "- \"parent\": type main; provider test; model parent-model; effort default; cost unknown.\n" +
+            "- \"cheap\": type sub; provider test; model cheap-model; effort low; cost economy. Fast for quick edits.\n" +
+            "- \"sol\": type main; provider chatgpt; model gpt; effort default; cost unknown.\n" +
+            $"- \"cx\": type sub; provider codex; model harness default; effort default; cost unknown. {cut}\n" +
+            "A harness profile (provider claude, agy, codex or opencode) runs in its own CLI, so it cannot serve a fork, a writeScope " +
+            "in edit mode, or a type that sets tools.", text);
+        Assert.Contains("Available agent types\n- \"reviewer\":", text);
+        Assert.DoesNotContain("- \"claude\":", text);
+        Assert.DoesNotContain("- \"agy\":", text);
+    }
+
+    /// <summary>With no profile a call may name, the <c>Agent</c> tool's description has no profile section.</summary>
+    [Fact]
+    public async Task TheAgentTool_HasNoProfileSection_WhenNoProfileQualifies()
+    {
+        var settings = new Settings(
+            DefaultProfile: "parent",
+            Profiles: [
+                new("parent", Provider: "fireworks", Model: "parent-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm"),
+                new("cx", Type: "sub", Provider: "codex")
+            ],
+            Agents: new AgentsSettings(Routing: new RoutingSettings(DeniedProviders: ["fireworks"])),
+            Jev: new JevSettings(ApiKey: ""));
+        var parent = new Handler(Text("root answer"));
+        await using (var repl = await CreateAsync(parent, settings, _ => null))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        string text = AgentDescription(parent.Requests[0]);
+        Assert.DoesNotContain("Available profiles for model", text);
+        Assert.DoesNotContain("A harness profile", text);
+    }
+
     /// <summary>A hook executor whose every <c>SubagentStop</c> answer comes from <paramref name="answer"/>.</summary>
     private sealed class StopExecutor(Func<string> answer) : IHookProcessExecutor
     {

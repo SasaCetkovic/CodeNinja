@@ -15,6 +15,14 @@ The shipped profiles are data: `src/CodeNinja/Config/DefaultProfiles.json`, embe
 file is never changed, so a later release's tuning reaches it only when you copy it from `profiles defaults`. Each
 profile stands alone: editing `GLM-5.3` changes that profile only, and `fireworks/glm-5.3` keeps its own tuning.
 
+The array ends with four `sub` harness profiles, after the thirteen `main` ones: `claude`, `agy`, `codex` and
+`opencode`, each on the provider of its name (README, [Harness profiles](../README.md#harness-profiles)). They set no
+`model`, `effort` or `cost`, so each CLI runs with its own default model and effort, and carry only a `description`
+of the CLI (for example `Claude Code (claude -p) with its own tools, models and sign-in; read-only unless the session
+is in edit mode.`). A sub-agent reaches one with the `Agent` call's `model` (`model: "codex"`), the `subagent.route`
+pick, or an agent type's `model`; they replace the built-in `claude` and `agy` agent types of earlier versions. A start
+with no profile chosen never uses them, since they are `sub`. Nothing about them is tuned or measured here.
+
 Pick a profile with `--profile <name>` or `defaultProfile`. `codeninja profiles` lists them. A profile in a higher
 settings layer with the same name replaces the lower one as a whole, in its place. Names match ignoring case; the
 aliases of earlier versions (`deepseek-flash`, `kimi-k3` and the Claude model ids) are gone.

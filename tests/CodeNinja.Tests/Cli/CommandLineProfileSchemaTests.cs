@@ -66,7 +66,7 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
             """);
 
     /// <summary>
-    /// The I/O matrix's new-user row: with an empty user folder, <c>codeninja profiles</c> seeds the user file with the 13
+    /// The I/O matrix's new-user row: with an empty user folder, <c>codeninja profiles</c> seeds the user file with the 17
     /// shipped profiles in order (GLM-5.3 first) and <c>agents.routing.policy</c> <c>balanced</c>, lists them in that
     /// order, and the seeded array is the one <c>codeninja profiles defaults</c> prints.
     /// </summary>
@@ -78,8 +78,9 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
         var listing = await RunAsync("profiles");
 
         Assert.True(listing.ExitCode == 0, listing.Stderr);
-        Assert.Equal(13, shipped.Length);
+        Assert.Equal(17, shipped.Length);
         Assert.Equal("GLM-5.3", shipped[0]);
+        Assert.Equal(["claude", "agy", "codex", "opencode"], shipped[13..]);
         Assert.Equal(shipped.Select(name => $"  - {name}:"),
             Lines(listing.Stdout).Where(line => line.StartsWith("  - ", StringComparison.Ordinal)));
         var seeded = JsonNode.Parse(File.ReadAllText(UserSettings))!;

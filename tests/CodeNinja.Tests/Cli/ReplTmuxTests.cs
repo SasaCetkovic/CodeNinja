@@ -382,16 +382,17 @@ public sealed class ReplTmuxTests : IDisposable
     {
         if (OperatingSystem.IsWindows()) return;
         string runner = Path.Combine(_root, "fake-claude");
-        File.WriteAllText(runner, """
+        TestScripts.WriteExecutable(runner, """
             #!/usr/bin/env bash
             echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{}}]}}'
             echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Grep","input":{}}]}}'
             echo '{"type":"result","subtype":"success","is_error":false,"result":"claude answer\nsecond line","session_id":"s1"}'
             """);
-        File.SetUnixFileMode(runner, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var tmux = new FakeTmux();
-        var parent = new Handler(Agent("ask claude", "explain the map", type: "claude"));
-        await using (var repl = await CreateAsync([parent], tmux, resolveExecutable: name => name == "claude" ? runner : null))
+        // The child runs in claude through the shipped harness profile of that name.
+        var settings = Settings() with { Profiles = [.. Settings().Profiles!, TestProfiles.Shipped("claude")] };
+        var parent = new Handler(Call("Agent", new { description = "ask claude", prompt = "explain the map", model = "claude" }, "spawn"));
+        await using (var repl = await CreateAsync([parent], tmux, settings: settings, resolveExecutable: name => name == "claude" ? runner : null))
         {
             Assert.Equal(0, await repl.RunOneShotAsync("go"));
         }
@@ -400,7 +401,7 @@ public sealed class ReplTmuxTests : IDisposable
         string feed = tmux.Snapshots["%1"];
         Assert.Contains($"Agent {id}: 1 tool call\n{Replace}Agent {id}: 2 tool calls\n", feed);
         Assert.Equal(
-            [$"Agent {id}: started: ask claude (runner 'claude')", "", "explain the map", "", "claude answer", "second line", $"Agent {id}: completed (2 tool calls)"],
+            [$"Agent {id}: started: ask claude (profile 'claude')", "", "explain the map", "", "claude answer", "second line", $"Agent {id}: completed (2 tool calls)"],
             Screen(feed));
         Assert.EndsWith($"{Replace}Agent {id}: completed (2 tool calls)\n", feed);
         Assert.Equal(["select-pane", "-t", "%1", "-T", $"Agent {id}: ask claude"], tmux.Named("select-pane")[0]);

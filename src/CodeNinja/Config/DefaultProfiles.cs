@@ -10,8 +10,9 @@ namespace CodeNinja.Config;
 ///     <c>codeninja profiles defaults</c> prints them. No settings layer reads them otherwise, so a user file without
 ///     <c>profiles</c> has none. The vendor profiles (GLM-5.3, DeepSeek-V4.1-Flash, Kimi K3, Qwen3.8) come first, in the
 ///     order a start without a chosen profile tries them, then the Fireworks profiles of the same models, the ChatGPT
-///     subscription profile and the Claude profiles. Tuning evidence, provider findings and the sources of each
-///     <c>contextWindow</c>: <c>docs/model-profiles.md</c>.
+///     subscription profile and the Claude profiles, all <c>main</c>; last come the <c>sub</c> harness profiles
+///     <c>claude</c>, <c>agy</c>, <c>codex</c> and <c>opencode</c>, each on the provider of its name with the CLI's own
+///     model. Tuning evidence, provider findings and the sources of each <c>contextWindow</c>: <c>docs/model-profiles.md</c>.
 /// </summary>
 public static class DefaultProfiles
 {

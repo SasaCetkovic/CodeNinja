@@ -40,20 +40,6 @@ public sealed class AgentTypeCatalog
         Mode: "ask",
         Context: "fresh");
 
-    private static readonly AgentTypeDefinition[] _runnerTypes =
-    [
-        new(
-            ExternalRunner.Claude,
-            "Delegate the task to Claude Code (claude -p) with its own tools and models; read-only unless the session is in edit mode.",
-            string.Empty,
-            Runner: ExternalRunner.Claude),
-        new(
-            ExternalRunner.Agy,
-            "Delegate the task to Antigravity (agy -p) with its own tools and models; read-only unless the session is in edit mode.",
-            string.Empty,
-            Runner: ExternalRunner.Agy)
-    ];
-
     private AgentTypeCatalog(IEnumerable<AgentTypeDefinition> entries, string? defaultRunner = null)
     {
         Entries = Array.AsReadOnly(entries.OrderBy(e => e.Name, StringComparer.Ordinal).ToArray());
@@ -126,21 +112,16 @@ public sealed class AgentTypeCatalog
         }
     }
 
-    /// <param name="resolveExecutable">
-    ///     Finds a runner's binary; the built-in <c>claude</c> and <c>agy</c> types are added
-    ///     only for a binary it finds. Null finds none, so no built-in runner type is offered.
-    /// </param>
     /// <remarks>
     ///     <c>agents.runners</c> in <paramref name="settings" /> forces types onto a runtime (see <see cref="AgentsSettings" />).
-    ///     A type whose runtime changes loses its <c>model</c> and <c>effort</c>, and a built-in <c>claude</c> or
-    ///     <c>agy</c> type whose runtime would change is not offered.
+    ///     A type whose runtime changes loses its <c>model</c> and <c>effort</c>. No type is built in but the reviewer: an
+    ///     agent CLI is reached through its harness profile (<c>model</c> naming it) or a type with a <c>runner</c>.
     /// </remarks>
     public static AgentTypeCatalog Discover(
         string projectRoot,
         Settings? settings = null,
         string? userHomeOverride = null,
-        Action<string>? warning = null,
-        Func<string, string?>? resolveExecutable = null)
+        Action<string>? warning = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         var home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -178,22 +159,13 @@ public sealed class AgentTypeCatalog
         }
 
         entries.TryAdd(_reviewer.Name, _reviewer);
-        foreach (var runnerType in _runnerTypes)
-        {
-            if (resolveExecutable?.Invoke(runnerType.Runner!) is not null)
-            {
-                entries.TryAdd(runnerType.Name, runnerType);
-            }
-        }
 
         return runners is null ? new AgentTypeCatalog(entries.Values) : ForceBuiltIns(entries, runners, warning);
     }
 
     /// <summary>
-    ///     Applies <c>agents.runners</c> to the built-in types, since discovered types were forced as they were read: the
-    ///     built-in reviewer runs on its forced runtime, and a built-in <c>claude</c> or <c>agy</c> type whose runtime would
-    ///     change is dropped. A name that matches no type is reported; a name that matches a dropped built-in type counts as
-    ///     found and is not reported.
+    ///     Applies <c>agents.runners</c> to the built-in reviewer, since discovered types were forced as they were read: it
+    ///     runs on its forced runtime. A name that matches no type is reported.
     /// </summary>
     private static AgentTypeCatalog ForceBuiltIns(Dictionary<string, AgentTypeDefinition> entries, Dictionary<string, string> runners, Action<string>? warning)
     {
@@ -205,15 +177,6 @@ public sealed class AgentTypeCatalog
         if (ReferenceEquals(entries[_reviewer.Name], _reviewer))
         {
             entries[_reviewer.Name] = _reviewer with { Runner = EffectiveRunner(runners, _reviewer.Name, null) };
-        }
-
-        foreach (var runnerType in _runnerTypes)
-        {
-            if (entries.TryGetValue(runnerType.Name, out var entry) && ReferenceEquals(entry, runnerType) &&
-                EffectiveRunner(runners, runnerType.Name, runnerType.Runner) != runnerType.Runner)
-            {
-                entries.Remove(runnerType.Name);
-            }
         }
 
         return new AgentTypeCatalog(entries.Values, EffectiveRunner(runners, AgentsSettings.AllTypes, null));
