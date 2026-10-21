@@ -368,6 +368,8 @@ public partial class Repl
         PromptRead read;
         try
         {
+            BeginStatusIdle(refreshContext: true);
+
             // The editor asks only while a read can be preempted: the first ask marks it so.
             read = _terminal.ReadPromptLine(() =>
             {
@@ -388,6 +390,7 @@ public partial class Repl
 
             reading.TrySetResult();
             _atPrompt = false;
+            EndStatusIdle();
         }
 
         preempted = read.Preempted;

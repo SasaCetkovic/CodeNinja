@@ -157,6 +157,8 @@ public class SettingsPrecedenceAndMergeTests
         { """{"editor":{"variable":"VISUAL"}}""", """{"editor":{}}""", "editor.variable", "\"VISUAL\"" },
         { """{"tmux":{"enabled":true}}""", """{"tmux":{}}""", "tmux.enabled", "true" },
         { """{"tmux":{"enabled":true}}""", """{"editor":{"variable":"VISUAL"}}""", "tmux.enabled", "true" },
+        { """{"tmux":{"statusPane":true}}""", """{"tmux":{"enabled":true}}""", "tmux", """{"enabled":true,"statusPane":true}""" },
+        { """{"tmux":{"enabled":true}}""", """{"tmux":{"statusPane":true}}""", "tmux", """{"enabled":true,"statusPane":true}""" },
         { """{"chat":{"maxMessages":50,"maxWakeRuns":3}}""", """{"chat":{"maxWakeRuns":0}}""", "chat", """{"maxMessages":50,"maxWakeRuns":0}""" },
         // An explicit false or 0 overrides the lower value.
         { """{"search":{"respectIgnore":true}}""", """{"search":{"respectIgnore":false}}""", "search.respectIgnore", "false" },
@@ -166,6 +168,8 @@ public class SettingsPrecedenceAndMergeTests
         { """{"hooks":{"maxStopContinuations":5}}""", """{"hooks":{"maxStopContinuations":0}}""", "hooks.maxStopContinuations", "0" },
         { """{"tmux":{"enabled":true}}""", """{"tmux":{"enabled":false}}""", "tmux.enabled", "false" },
         { """{"tmux":{"enabled":false}}""", """{"tmux":{"enabled":true}}""", "tmux.enabled", "true" },
+        { """{"tmux":{"statusPane":true}}""", """{"tmux":{"statusPane":false}}""", "tmux.statusPane", "false" },
+        { """{"tmux":{"statusPane":false}}""", """{"tmux":{"statusPane":true}}""", "tmux.statusPane", "true" },
         // A set scalar replaces the lower one.
         { """{"editor":{"variable":"VISUAL"}}""", """{"editor":{"variable":"EDITOR"}}""", "editor.variable", "\"EDITOR\"" },
         // Lists replace the lower list.

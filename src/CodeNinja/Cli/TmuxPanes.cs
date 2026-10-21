@@ -103,26 +103,37 @@ internal sealed record TmuxChatRequest(string FeedPath, string InboxPath);
 internal sealed record TmuxChatOpening(TmuxChatPane? Pane, IReadOnlyList<TmuxFailure> Failures);
 
 /// <summary>
+///     What <see cref="TmuxPanes.OpenStatusAsync" /> opens the status pane with: its status file (in the session folder),
+///     which the REPL rewrites whole with the two status lines.
+/// </summary>
+internal sealed record TmuxStatusRequest(string FilePath);
+
+/// <summary>The status pane <see cref="TmuxPanes.OpenStatusAsync" /> opened, null when none, and the tmux commands that failed.</summary>
+internal sealed record TmuxStatusOpening(TmuxStatusPane? Pane, IReadOnlyList<TmuxFailure> Failures);
+
+/// <summary>
 ///     The outcome of the startup check (<see cref="TmuxPanes.Check" />): the panes, or the <c>startup-note</c> text that
 ///     says which check failed.
 /// </summary>
 internal sealed record TmuxCheck(TmuxPanes? Panes, string? Note);
 
 /// <summary>
-///     The sub-agent tmux panes of one REPL (<c>tmux.enabled</c>): each sub-agent gets a pane split from the window
-///     CodeNinja runs in, running the hidden <c>codeninja tmux-pane &lt;feed&gt; &lt;pid&gt;</c> viewer (<see cref="TmuxPaneCommand" />)
-///     over a feed file that the sub-agent's output is appended to. tmux is driven only with <c>split-window</c>,
-///     <c>select-pane -T</c> and <c>kill-pane</c> (all of which psmux takes too); no server, session or layout is ever
-///     made or changed.
+///     The tmux panes of one REPL: with <c>tmux.enabled</c>, each sub-agent gets a pane split from the window CodeNinja runs
+///     in, running the hidden <c>codeninja tmux-pane &lt;feed&gt; &lt;pid&gt;</c> viewer (<see cref="TmuxPaneCommand" />) over
+///     a feed file that the sub-agent's output is appended to, and the session chat a pane of its own; with
+///     <c>tmux.statusPane</c>, the status pane (<see cref="OpenStatusAsync" />) is a full-width strip at the bottom of the
+///     window. tmux is driven only with <c>split-window</c>, <c>select-pane -T</c> and <c>kill-pane</c> (psmux documents all
+///     of them, but not the status split's <c>-f</c> and <c>-l</c>); no server, session or layout is ever made or changed.
 /// </summary>
 /// <remarks>
 ///     Layout: when no other pane is open, a pane splits the main pane side by side (<c>-h</c>); while another is still
 ///     open, it splits the one opened last, stacked (<c>-v</c>). The session chat's pane (<see cref="OpenChatAsync" />), opened
-///     before the first prompt, is the first pane: while no sub-agent pane is open, the next one stacks under it.
+///     before the first prompt, is the first pane: while no sub-agent pane is open, the next one stacks under it. The status
+///     pane is outside that layout: it is never split and never stacked under.
 ///     Lifetime: opening a pane first closes every finished sub-agent pane, and <see cref="CloseAllAsync" /> closes the
-///     rest; closing runs <c>kill-pane</c>, then deletes the feed. The chat pane is never part of those sweeps: only
-///     <see cref="CloseChatAsync" /> closes it. Opening and closing are serialized by one async lock. Nothing here logs:
-///     failed tmux commands are returned for the caller to log.
+///     rest; closing runs <c>kill-pane</c>, then deletes the feed. The chat and status panes are never part of those sweeps:
+///     only <see cref="CloseChatAsync" /> and <see cref="CloseStatusAsync" /> close them. Opening and closing are serialized
+///     by one async lock. Nothing here logs: failed tmux commands are returned for the caller to log.
 /// </remarks>
 internal sealed class TmuxPanes
 {
@@ -135,6 +146,9 @@ internal sealed class TmuxPanes
 
     // The session chat's pane; null while none is open.
     private TmuxChatPane? _chat;
+
+    // The status pane; null while none is open. Never a split target, and never in _panes.
+    private TmuxStatusPane? _status;
     private readonly string _parentPid;
     private readonly ITmuxRunner _runner;
     private readonly IReadOnlyList<string> _viewer;
@@ -152,10 +166,11 @@ internal sealed class TmuxPanes
     }
 
     /// <summary>
-    ///     Whether sub-agent panes can open, checked once at startup with <c>tmux.enabled</c> on: <c>TMUX</c> is set and not
-    ///     empty, <paramref name="resolveExecutable" /> finds <c>tmux</c>, and <paramref name="processPath" /> (this process's
+    ///     Whether panes can open, checked once at startup with <c>tmux.enabled</c> (<paramref name="agentPanes" />) or
+    ///     <c>tmux.statusPane</c> (<paramref name="statusPane" />) on: <c>TMUX</c> is set and not empty,
+    ///     <paramref name="resolveExecutable" /> finds <c>tmux</c>, and <paramref name="processPath" /> (this process's
     ///     executable) is known. The panes, run by <paramref name="runner" /> or else by that executable, or the note naming
-    ///     the first check that failed.
+    ///     the first check that failed, the keys that are on and what they lose.
     /// </summary>
     /// <param name="environment">Reads <c>TMUX</c> and <c>TMUX_PANE</c> (the main pane).</param>
     /// <param name="entryPath">The entry assembly, which the viewer command line names after a <c>dotnet</c> host.</param>
@@ -164,26 +179,34 @@ internal sealed class TmuxPanes
         Func<string, string?> resolveExecutable,
         string? processPath,
         string? entryPath,
-        ITmuxRunner? runner = null)
+        ITmuxRunner? runner = null,
+        bool agentPanes = true,
+        bool statusPane = false)
     {
         ArgumentNullException.ThrowIfNull(environment);
         ArgumentNullException.ThrowIfNull(resolveExecutable);
 
-        const string noPanes = ", so sub-agents get no panes";
+        var (keys, loss) = (agentPanes, statusPane) switch
+        {
+            (true, true) => ("tmux.enabled and tmux.statusPane are on", "so sub-agents get no panes and no status pane opens"),
+            (false, true) => ("tmux.statusPane is on", "so no status pane opens"),
+            _ => ("tmux.enabled is on", "so sub-agents get no panes")
+        };
+
         if (string.IsNullOrEmpty(environment("TMUX")))
         {
-            return new TmuxCheck(null, "tmux.enabled is on, but CodeNinja is not running inside tmux (TMUX is not set)" + noPanes);
+            return new TmuxCheck(null, $"{keys}, but CodeNinja is not running inside tmux (TMUX is not set), {loss}");
         }
 
         var executable = resolveExecutable("tmux");
         if (string.IsNullOrEmpty(executable))
         {
-            return new TmuxCheck(null, "tmux.enabled is on, but no tmux executable was found on PATH" + noPanes);
+            return new TmuxCheck(null, $"{keys}, but no tmux executable was found on PATH, {loss}");
         }
 
         if (string.IsNullOrEmpty(processPath))
         {
-            return new TmuxCheck(null, "tmux.enabled is on, but the path of CodeNinja's own executable is unknown" + noPanes);
+            return new TmuxCheck(null, $"{keys}, but the path of CodeNinja's own executable is unknown, {loss}");
         }
 
         var panes = new TmuxPanes(runner ?? new TmuxProcessRunner(executable), environment("TMUX_PANE"), ViewerCommand(processPath, entryPath), Environment.ProcessId);
@@ -333,6 +356,69 @@ internal sealed class TmuxPanes
         }
     }
 
+    /// <summary>
+    ///     Opens the status pane: creates the status file (emptying one a killed run left), splits a strip two rows high
+    ///     across the whole window at its bottom (<c>-v -f -l 2</c>, from the main pane), runs the hidden
+    ///     <c>codeninja tmux-status &lt;file&gt; &lt;pid&gt;</c> viewer in it and titles it <c>Status</c>. An open status pane
+    ///     is closed first. A split or title that fails (or a file that cannot be created) opens no pane and leaves no file:
+    ///     a pane the failed title left is killed. Never throws: a cancellation opens no pane.
+    /// </summary>
+    public async Task<TmuxStatusOpening> OpenStatusAsync(TmuxStatusRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var failures = new List<TmuxFailure>();
+        try
+        {
+            await _lock.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return new TmuxStatusOpening(null, failures);
+        }
+
+        try
+        {
+            if (_status is not null && !await CloseStatusPaneAsync(failures, cancellationToken))
+            {
+                return new TmuxStatusOpening(null, failures);
+            }
+
+            return new TmuxStatusOpening(await SplitStatusAsync(request, failures, cancellationToken), failures);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    /// <summary>
+    ///     Closes the status pane, when one is open: its writes stop, <c>kill-pane</c> runs, and the status file and its
+    ///     temporary file are deleted, whether or not the kill succeeded. Returns the commands that failed. Never throws.
+    /// </summary>
+    public async Task<IReadOnlyList<TmuxFailure>> CloseStatusAsync(CancellationToken cancellationToken)
+    {
+        var failures = new List<TmuxFailure>();
+        try
+        {
+            await _lock.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return failures;
+        }
+
+        try
+        {
+            await CloseStatusPaneAsync(failures, cancellationToken);
+
+            return failures;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     /// <summary>The first non-blank line of <paramref name="text" />, trimmed; null when there is none.</summary>
     internal static string? FirstLine(string? text)
     {
@@ -391,6 +477,95 @@ internal sealed class TmuxPanes
         _chat = null;
 
         return true;
+    }
+
+    /// <summary>Closes the status pane, under the lock. False when a cancellation stopped it; the pane stays open.</summary>
+    private async Task<bool> CloseStatusPaneAsync(List<TmuxFailure> failures, CancellationToken cancellationToken)
+    {
+        if (_status is not { } status)
+        {
+            return true;
+        }
+
+        status.Close();
+        var kill = await RunAsync(["kill-pane", "-t", status.Id], cancellationToken);
+        if (kill is null)
+        {
+            return false;
+        }
+
+        if (!kill.Succeeded)
+        {
+            failures.Add(new TmuxFailure("kill-pane", kill.Error ?? "failed"));
+        }
+
+        DeleteFeed(status.FilePath);
+        DeleteFeed(status.TempPath);
+        _status = null;
+
+        return true;
+    }
+
+    /// <summary>
+    ///     Splits the status pane along the bottom of the window and titles it, under the lock; null when the split or the
+    ///     title failed.
+    /// </summary>
+    private async Task<TmuxStatusPane?> SplitStatusAsync(TmuxStatusRequest request, List<TmuxFailure> failures, CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Create, not CreateNew: a killed run can leave a file with this process id, and no other live process has it.
+            using (new FileStream(request.FilePath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            {
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            failures.Add(new TmuxFailure("split-window", $"cannot create {request.FilePath}: {DisplayText.OneLine(ex.Message)}"));
+
+            return null;
+        }
+
+        // -f: the full width of the window, under every pane; -l 2: two rows.
+        List<string> split = ["split-window", "-d", "-v", "-f", "-l", "2"];
+        if (_mainPane is { } target)
+        {
+            split.AddRange(["-t", target]);
+        }
+
+        split.AddRange(["-P", "-F", "#{pane_id} #{pane_width}", "--"]);
+        split.AddRange(_viewer);
+        split.AddRange([TmuxStatusCommand.Name, request.FilePath, _parentPid]);
+
+        var result = await RunAsync(split, cancellationToken);
+        if (result is not { Succeeded: true } || !TryParsePane(result.Output, out var id, out _))
+        {
+            if (result is not null)
+            {
+                failures.Add(new TmuxFailure("split-window", result.Succeeded ? "no pane id in its output" : result.Error ?? "failed"));
+            }
+
+            DeleteFeed(request.FilePath);
+
+            return null;
+        }
+
+        var pane = new TmuxStatusPane(id, request.FilePath);
+        _status = pane;
+        var title = await RunAsync(["select-pane", "-t", id, "-T", "Status"], cancellationToken);
+        if (title is { Succeeded: true })
+        {
+            return pane;
+        }
+
+        // A failed title opens no status pane: the strip it split is closed again. A canceled one is left to the next close.
+        if (title is not null)
+        {
+            failures.Add(new TmuxFailure("select-pane", title.Error ?? "failed"));
+            await CloseStatusPaneAsync(failures, cancellationToken);
+        }
+
+        return null;
     }
 
     /// <summary>Splits the chat pane from the main pane and titles it, under the lock; null when the split failed.</summary>
@@ -616,6 +791,71 @@ internal sealed class TmuxChatPane
             catch (IOException)
             {
             }
+        }
+    }
+}
+
+/// <summary>
+///     The status pane, as CodeNinja writes it: its tmux id and its status file, which each <see cref="Write" /> replaces
+///     whole, through a temporary file moved over it, so the viewer never reads half a frame. A write of the text already
+///     there, a write that fails and a write once the pane is closed are dropped.
+/// </summary>
+internal sealed class TmuxStatusPane
+{
+    private static readonly UTF8Encoding _Utf8 = new(false);
+
+    private readonly Lock _lock = new();
+    private bool _closed;
+
+    // The text the file holds; null before the first write.
+    private string? _written;
+
+    public TmuxStatusPane(string id, string filePath)
+    {
+        Id = id;
+        FilePath = filePath;
+        TempPath = filePath + ".tmp";
+    }
+
+    /// <summary>The pane's tmux id, such as <c>%1</c>.</summary>
+    public string Id { get; }
+
+    /// <summary>The status file the pane's viewer draws.</summary>
+    public string FilePath { get; }
+
+    /// <summary>The temporary file each write goes to before it is moved over <see cref="FilePath" />.</summary>
+    public string TempPath { get; }
+
+    /// <summary>Replaces the status file's text with <paramref name="text" /> when it differs.</summary>
+    public void Write(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        lock (_lock)
+        {
+            if (_closed || text == _written)
+            {
+                return;
+            }
+
+            try
+            {
+                File.WriteAllText(TempPath, text, _Utf8);
+                File.Move(TempPath, FilePath, overwrite: true);
+                _written = text;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Dropped: the next change or tick writes again.
+            }
+        }
+    }
+
+    /// <summary>Stops the writes; anything written after this is dropped.</summary>
+    public void Close()
+    {
+        lock (_lock)
+        {
+            _closed = true;
         }
     }
 }

@@ -42,6 +42,7 @@ public partial class Repl
         // switch only re-arms: it never disarms and prints nothing, and a window-less profile (no percent) leaves the
         // latch as it is.
         RearmContextWarningBelowThreshold();
+        RefreshStatusView();
 
         _terminal.WriteLine($"Switched to profile '{DisplayText.Safe(canonicalName)}' for the next turn.");
     }

@@ -783,7 +783,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "agents", _booleanValue }
     });
 
-    private static readonly FrozenDictionary<string, Rule> _tmuxRules = Rules(new() { { "enabled", _booleanValue } });
+    private static readonly FrozenDictionary<string, Rule> _tmuxRules = Rules(new() { { "enabled", _booleanValue }, { "statuspane", _booleanValue } });
 
     private static readonly FrozenDictionary<string, Rule> _chatRules = Rules(new()
     {
@@ -1594,8 +1594,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             // Editor: variable is a scalar, so a higher layer's replaces the lower one
             MergeObjects(lower.Editor, higher.Editor, (l, h) => new EditorSettings(h.Variable ?? l.Variable)),
 
-            // Tmux: enabled is a scalar, so a higher layer's replaces the lower one
-            MergeObjects(lower.Tmux, higher.Tmux, (l, h) => new TmuxSettings(h.Enabled ?? l.Enabled)),
+            // Tmux: enabled and statusPane are scalars, so a higher layer's replaces the lower one
+            MergeObjects(lower.Tmux, higher.Tmux, (l, h) => new TmuxSettings(h.Enabled ?? l.Enabled, h.StatusPane ?? l.StatusPane)),
 
             // Chat: every key is a scalar, so a higher layer's replaces the lower one
             MergeObjects(lower.Chat, higher.Chat, (l, h) => new ChatSettings(

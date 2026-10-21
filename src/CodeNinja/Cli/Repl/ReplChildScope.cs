@@ -83,6 +83,7 @@ public partial class Repl
         CancellationToken cancellationToken)
     {
         var id = scope.Child.SessionId;
+        BeginStatusAgent();
         try
         {
             scope.Pane = await OpenChildPaneAsync(scope, label.Description, $"Agent {DisplayText.Safe(id)}: {label.Started}", label.Task, cancellationToken);
@@ -107,6 +108,7 @@ public partial class Repl
             }
             finally
             {
+                EndStatusAgent();
                 scope.Pane?.Finish($"Agent {DisplayText.Safe(id)}: {finished}");
                 _logger.ChildFinished(id, scope.Outcome);
                 finish?.Invoke();

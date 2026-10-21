@@ -38,14 +38,14 @@ public sealed class ReplTmuxTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, true);
 
-    private static Settings Settings(bool? tmux = true) => new(
+    private static Settings Settings(bool? tmux = true, bool? statusPane = null) => new(
         DefaultProfile: "parent", Profiles: new(StringComparer.OrdinalIgnoreCase)
         {
             ["parent"] = new(ModelId: "parent-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm"),
         },
         // Hermetic: the default router is Jev; an empty key keeps it offline even when TYPESAFE_API_KEY is set.
         Jev: new JevSettings(ApiKey: ""),
-        Tmux: tmux is null ? null : new TmuxSettings(tmux));
+        Tmux: tmux is null && statusPane is null ? null : new TmuxSettings(tmux, statusPane));
 
     /// <summary>Inside tmux, in pane <c>%0</c>.</summary>
     private static string? InsideTmux(string name) => name switch
@@ -124,8 +124,9 @@ public sealed class ReplTmuxTests : IDisposable
                 if (args[0] != "split-window")
                     return Task.FromResult(TmuxResult.Success());
                 string id = "%" + ++_opened;
-                // The feed follows the viewer's name: tmux-pane <feed> <pid>, or tmux-chat <feed> <inbox> <pid>.
-                _feeds[id] = args[Array.FindIndex(args, a => a is "tmux-pane" or "tmux-chat") + 1];
+                // The feed follows the viewer's name: tmux-pane <feed> <pid>, tmux-chat <feed> <inbox> <pid>, or
+                // tmux-status <file> <pid>.
+                _feeds[id] = args[Array.FindIndex(args, a => a is "tmux-pane" or "tmux-chat" or "tmux-status") + 1];
                 return Task.FromResult(TmuxResult.Success(id + " 100\n"));
             }
         }
@@ -797,12 +798,475 @@ public sealed class ReplTmuxTests : IDisposable
         Assert.Empty(PaneFiles());
     }
 
+    // --- The status pane (tmux.statusPane) ---
+
+    private static string Pid => Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    private string StatusFile(string? sessions = null) => Path.Combine(sessions ?? Sessions, "status-" + Pid + ".pane");
+
+    private static string[] StatusSplit(string file) =>
+    [
+        "split-window", "-d", "-v", "-f", "-l", "2", "-t", "%0", "-P", "-F", "#{pane_id} #{pane_width}", "--",
+        .. TmuxPanes.ViewerCommand(Environment.ProcessPath!, Environment.GetCommandLineArgs()[0]),
+        "tmux-status", file, Pid
+    ];
+
+    /// <summary>The status file as the viewer would read it now; null when there is none.</summary>
+    private string? Status() => File.Exists(StatusFile()) ? ReadShared(StatusFile()) : null;
+
+    /// <summary>A round that answers <paramref name="text"/> and reports <paramref name="promptTokens"/> prompt tokens.</summary>
+    private static string TextWithUsage(string text, long promptTokens) => WithUsage(Text(text), promptTokens);
+
+    /// <summary><paramref name="round"/>, followed by a usage chunk that reports <paramref name="promptTokens"/> prompt tokens.</summary>
+    private static string WithUsage(string round, long promptTokens) =>
+        round + "\n\ndata: " + JsonSerializer.Serialize(new { choices = Array.Empty<object>(), usage = new { prompt_tokens = promptTokens, completion_tokens = 3, total_tokens = promptTokens + 3 } }, TestJson.Options);
+
+    private static Settings WithWindow(Settings settings, int window) =>
+        settings with { Profiles = new(StringComparer.OrdinalIgnoreCase) { ["parent"] = settings.Profiles!["parent"] with { ContextWindow = window } } };
+
+    [Fact]
+    public async Task StatusPaneOnly_OpensAFullWidthStrip_NoChatPane_AChildGetsNoPane_AndDisposeKillsItAndDeletesItsFile()
+    {
+        var tmux = new FakeTmux();
+        var terminal = new ConsoleTerminal(new StringReader("delegate it\n/exit\n"), _stdout, _stderr, width: 200);
+        await using (var repl = await CreateAsync([new Handler(Agent(), Text("first answer")), new Handler(Text("child answer"))], tmux, terminal,
+                         Settings(tmux: null, statusPane: true)))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+            Assert.True(File.Exists(StatusFile()));
+        }
+
+        Assert.Equal(StatusSplit(StatusFile()), tmux.Commands[0]);
+        Assert.Equal(["select-pane", "-t", "%1", "-T", "Status"], tmux.Commands[1]);
+        Assert.Equal(["kill-pane", "-t", "%1"], tmux.Commands[2]);
+        Assert.Equal(3, tmux.Commands.Count);
+        Assert.Contains($"Agent {ParentId()}.1: completed (0 tool calls)", _stderr.ToString());
+
+        // The last frame: /exit was being handled, after one turn and its child.
+        var lines = tmux.Snapshots["%1"].Split('\n');
+        Assert.Equal(3, lines.Length);
+        Assert.Matches(@"^Session \d\d:\d\d:\d\d  ·  Profile parent  ·  Mode ask  ·  Working$", lines[0]);
+        Assert.Matches(@"^Context ~[\d,]+ tokens  ·  Turns 1  ·  Agents 0$", lines[1]);
+        Assert.Equal("", lines[2]);
+        Assert.False(File.Exists(StatusFile()));
+        Assert.False(File.Exists(StatusFile() + ".tmp"));
+        Assert.Empty(PaneFiles());
+        Assert.Empty(LogLines(RootLog(), "tmux"));
+        Assert.Empty(LogLines(RootLog(), "startup-note"));
+    }
+
+    [Fact]
+    public async Task BothOn_TheStatusPaneOpensBeforeTheChatPane_AChildStacksUnderTheChatPane_AndClearReplacesOnlyTheChatPane()
+    {
+        var tmux = new FakeTmux();
+        var parent = new Handler(Agent(), Text("first answer"));
+        var terminal = new ConsoleTerminal(new StringReader("delegate it\n/clear\nhi\n"), _stdout, _stderr, width: 200);
+        await using (var repl = await CreateAsync([parent, new Handler(Text("child answer")), new Handler(Text("after clear"))], tmux, terminal,
+                         Settings(tmux: true, statusPane: true)))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Equal(
+            ["split-window", "select-pane", "split-window", "select-pane", "split-window", "select-pane", "kill-pane", "kill-pane", "split-window", "select-pane", "kill-pane", "kill-pane"],
+            tmux.Commands.Select(c => c[0]));
+        var splits = tmux.Named("split-window");
+        Assert.Equal(StatusSplit(StatusFile()), splits[0]);
+        Assert.Equal(["split-window", "-d", "-h", "-t", "%0"], splits[1][..5]);
+        Assert.Contains("tmux-chat", splits[1]);
+        Assert.Equal(["split-window", "-d", "-v", "-t", "%2"], splits[2][..5]);
+        Assert.Contains("tmux-pane", splits[2]);
+        Assert.Equal(["split-window", "-d", "-h", "-t", "%0"], splits[3][..5]);
+        Assert.Contains("tmux-chat", splits[3]);
+        Assert.Equal(["select-pane", "-t", "%1", "-T", "Status"], tmux.Named("select-pane")[0]);
+
+        // The sweep closes the child's pane, /clear the chat pane; disposal the new chat pane, then the status pane.
+        Assert.Equal(["%3", "%2", "%4", "%1"], tmux.Named("kill-pane").Select(c => c[2]));
+        Assert.Contains("after clear", _stdout.ToString());
+        Assert.Empty(PaneFiles());
+    }
+
+    [Fact]
+    public async Task AtThePrompt_TheStatusShowsIdle_TheEstimatedContext_NoTurnsAndNoAgents()
+    {
+        var tmux = new FakeTmux();
+        using var input = new GatedInput(null);
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([new Handler()], tmux, terminal, Settings(tmux: null, statusPane: true)))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            await input.Reading(1).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.Matches(@"^Session 00:00:0\d  ·  Profile parent  ·  Mode ask  ·  Idle\nContext ~[1-9][\d,]* tokens  ·  Turns 0  ·  Agents 0\n$", Status());
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Null(Status());
+    }
+
+    [Fact]
+    public async Task DuringATurn_TheStatusShowsWorking_TheTurns_AndTheLastReportedContext()
+    {
+        var tmux = new FakeTmux();
+        var atRequest = new List<string?>();
+        var parent = new Handler(TextWithUsage("first answer", 43_210), Text("second answer"))
+        {
+            OnRequestAsync = async _ =>
+            {
+                // The committed prompt is counted at the next redraw: the ticker's, within a second.
+                if (atRequest.Count == 1) await Until(() => Status()?.Contains("Turns 2", StringComparison.Ordinal) == true);
+                atRequest.Add(Status());
+            }
+        };
+        using var input = new GatedInput("first prompt");
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent], tmux, terminal, WithWindow(Settings(tmux: null, statusPane: true), 128_000)))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+
+            // Back at the prompt: the reported fill stands, and no estimate replaces it.
+            Assert.Matches(@"  ·  Idle\nContext 43,210 / 128,000 tokens \(33%\)  ·  Turns 1  ·  Agents 0\n$", Status());
+            input.Give("second prompt");
+            await input.Reading(3).WaitAsync(TimeSpan.FromSeconds(10));
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Equal(2, atRequest.Count);
+        Assert.Matches(@"  ·  Mode ask  ·  Working\nContext ~[\d,]+ / 128,000 tokens \(~\d+%\)  ·  Turns [01]  ·  Agents 0\n$", atRequest[0]);
+        Assert.Matches(@"^Session 00:00:0\d  ·  Profile parent  ·  Mode ask  ·  Working\nContext 43,210 / 128,000 tokens \(33%\)  ·  Turns 2  ·  Agents 0\n$", atRequest[1]);
+    }
+
+    [Fact]
+    public async Task ChildRunning_TheStatusShowsOneAgent_AndNoneOnceItHasFinished()
+    {
+        var tmux = new FakeTmux();
+        string? whileChild = null;
+        var child = new Handler(Text("child answer"))
+        {
+            OnRequestAsync = _ =>
+            {
+                whileChild = Status();
+                return Task.CompletedTask;
+            }
+        };
+        using var input = new GatedInput("delegate it");
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([new Handler(Agent(), Text("done")), child], tmux, terminal, Settings(tmux: null, statusPane: true)))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.Matches(@"  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 0\n$", Status());
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Matches(@"  ·  Working\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 1\n$", whileChild);
+
+        // Status only: the child got no pane.
+        Assert.Equal(["split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
+    }
+
+    [Fact]
+    public async Task ShiftTab_TheStatusShowsTheNewModeBeforeTheLineIsSubmitted()
+    {
+        var tmux = new FakeTmux();
+        var keys = new BlockingCollection<ConsoleKeyInfo>();
+        ConsoleKeyInfo ReadKey() => keys.TryTake(out var key, TimeSpan.FromSeconds(10)) ? key : throw new InvalidOperationException("no key");
+        var terminal = new ConsoleTerminal(new StringReader(""), _stdout, _stderr, onExit: _ => { }, width: 200, readKey: ReadKey, keyAvailable: () => keys.Count > 0);
+        var parent = new Handler();
+        await using (var repl = await CreateAsync([parent], tmux, terminal, Settings(tmux: null, statusPane: true)))
+        {
+            // The prompt read blocks its thread: the REPL runs on one of its own.
+            var running = Task.Run(() => repl.RunAsync());
+            await Until(() => Status()?.Contains("Mode ask  ·  Idle", StringComparison.Ordinal) == true);
+
+            keys.Add(new ConsoleKeyInfo('\t', ConsoleKey.Tab, true, false, false));
+            await Until(() => Status()?.Contains("Mode plan  ·  Idle", StringComparison.Ordinal) == true);
+
+            keys.Add(new ConsoleKeyInfo('\u0004', ConsoleKey.D, false, false, true));
+            Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Empty(SessionFiles.All(Sessions));
+    }
+
+    [Fact]
+    public async Task Clear_RestartsTheClock_AndShowsTheNewSessionsTurnsAndContext()
+    {
+        var tmux = new FakeTmux();
+        // The two turns take long enough for the clock to pass two seconds.
+        var parent = new Handler(TextWithUsage("first answer", 43_210), TextWithUsage("second answer", 50_000))
+        {
+            OnRequestAsync = token => Task.Delay(TimeSpan.FromMilliseconds(1100), token)
+        };
+        using var input = new GatedInput("first prompt");
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        string? beforeClear;
+        string? afterClear;
+        await using (var repl = await CreateAsync([parent, new Handler()], tmux, terminal, Settings(tmux: null, statusPane: true)))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+            input.Give("second prompt");
+            await input.Reading(3).WaitAsync(TimeSpan.FromSeconds(10));
+            beforeClear = Status();
+            input.Give("/clear");
+            await input.Reading(4).WaitAsync(TimeSpan.FromSeconds(10));
+            afterClear = Status();
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Matches(@"^Session 00:00:0[2-9]  ·  .*  ·  Idle\nContext 50,000 tokens  ·  Turns 2  ·  Agents 0\n$", beforeClear);
+        Assert.Matches(@"^Session 00:00:0[01]  ·  Profile parent  ·  Mode ask  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 0  ·  Agents 0\n$", afterClear);
+    }
+
+    [Fact]
+    public async Task MidTurn_ARequestReportingItsTokens_UpdatesTheContextBeforeTheTurnEnds()
+    {
+        var tmux = new FakeTmux();
+        string? atSecondRound = null;
+        int requests = 0;
+        // The first round is a tool call that reports its usage; the second request of the same turn sees the strip.
+        var parent = new Handler(WithUsage(Call("Glob", new { pattern = "*" }, "glob"), 43_210), Text("done"))
+        {
+            OnRequestAsync = _ =>
+            {
+                if (Interlocked.Increment(ref requests) == 2) atSecondRound = Status();
+                return Task.CompletedTask;
+            }
+        };
+        using var input = new GatedInput("look around");
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent], tmux, terminal, Settings(tmux: null, statusPane: true)))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Matches(@"  ·  Mode ask  ·  Working\nContext 43,210 tokens  ·  Turns 1  ·  Agents 0\n$", atSecondRound);
+    }
+
+    [Fact]
+    public async Task ProfileSwitch_TheStatusShowsTheNewProfile_AndItsWindow()
+    {
+        var tmux = new FakeTmux();
+        var settings = Settings(tmux: null, statusPane: true);
+        settings = settings with
+        {
+            Profiles = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["parent"] = settings.Profiles!["parent"],
+                ["second"] = new(ModelId: "second-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm", ContextWindow: 64_000)
+            }
+        };
+        using var input = new GatedInput("/profile second");
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        string? afterSwitch;
+        await using (var repl = await CreateAsync([new Handler(), new Handler()], tmux, terminal, settings))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+            afterSwitch = Status();
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Contains("Switched to profile 'second'", _stdout.ToString());
+        Assert.Matches(@"  ·  Profile second  ·  Mode ask  ·  Idle\nContext ~[\d,]+ / 64,000 tokens \(~\d+%\)  ·  Turns 0  ·  Agents 0\n$", afterSwitch);
+    }
+
+    [Fact]
+    public async Task PlanOffer_TheStatusShowsIdleWhileTheOfferWaits()
+    {
+        var tmux = new FakeTmux();
+        string plan = Path.Combine(Project, ".agents", "plans", "plan.md");
+        var parent = new Handler(Call("Write", new { file_path = plan, content = "# Plan\n" }, "write-plan"), Text("planned"));
+        using var input = new GatedInput("plan it");
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        string? atOffer;
+        await using (var repl = await CreateAsync([parent], tmux, terminal, Settings(tmux: null, statusPane: true), mode: AgentMode.Plan))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+
+            // Read 2 is the plan→edit offer's answer.
+            await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+            atOffer = Status();
+            Assert.Contains("Implement in edit mode?", _stdout.ToString());
+            input.Give("n");
+            await input.Reading(3).WaitAsync(TimeSpan.FromSeconds(10));
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Matches(@"  ·  Mode plan  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 0\n$", atOffer);
+    }
+
+    [Fact]
+    public async Task HandoffOffer_TheStatusShowsIdleWhileTheOfferWaits()
+    {
+        var tmux = new FakeTmux();
+        var parent = new Handler(Text("hello"), Text("### Decisions\nnone"));
+        using var input = new GatedInput("hi");
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        string? atOffer;
+        await using (var repl = await CreateAsync([parent], tmux, terminal, Settings(tmux: null, statusPane: true)))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+            input.Give("/handoff");
+
+            // Read 3 is the fresh-session offer's answer.
+            await input.Reading(3).WaitAsync(TimeSpan.FromSeconds(10));
+            atOffer = Status();
+            Assert.Contains("Start a fresh session from it?", _stdout.ToString());
+            input.Give("n");
+            await input.Reading(4).WaitAsync(TimeSpan.FromSeconds(10));
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Matches(@"  ·  Mode ask  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 2  ·  Agents 0\n$", atOffer);
+    }
+
+    [Fact]
+    public async Task Resume_RestartsTheClock_AndShowsTheResumedSessionsModeAndTurns()
+    {
+        // Recorded in ask mode, with one prompt; this REPL starts in edit mode.
+        string id = await RecordSessionAsync();
+        var tmux = new FakeTmux();
+        using var input = new GatedInput(null);
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        string? beforeResume;
+        string? afterResume;
+        await using (var repl = await CreateAsync([new Handler(), new Handler()], tmux, terminal, Settings(tmux: null, statusPane: true), mode: AgentMode.Edit))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            await input.Reading(1).WaitAsync(TimeSpan.FromSeconds(10));
+
+            // The ticker moves the clock past two seconds.
+            await Until(() => Status()?.StartsWith("Session 00:00:02", StringComparison.Ordinal) == true);
+            beforeResume = Status();
+            input.Give("/resume " + id);
+            await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+            afterResume = Status();
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Matches(@"  ·  Mode edit  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 0  ·  Agents 0\n$", beforeResume);
+        Assert.Matches(@"^Session 00:00:0[01]  ·  Profile parent  ·  Mode ask  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 0\n$", afterResume);
+    }
+
+    [Fact]
+    public async Task StatusSplitFails_LeavesNoStatusFile_LogsOneTmuxRecord_AndTheSessionAnswers()
+    {
+        var tmux = new FakeTmux { Answer = args => args.Contains("tmux-status") ? TmuxResult.Failure("no space for new pane") : null };
+        var terminal = new ConsoleTerminal(new StringReader("hi\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([new Handler(Text("hello back"))], tmux, terminal, Settings(tmux: null, statusPane: true)))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Equal(["split-window"], tmux.Commands.Select(c => c[0]));
+        Assert.False(File.Exists(StatusFile()));
+        Assert.Empty(PaneFiles());
+        var line = Assert.Single(LogLines(RootLog(), "tmux"));
+        Assert.Equal("split-window", line.GetProperty("command").GetString());
+        Assert.Equal("no space for new pane", line.GetProperty("error").GetString());
+        Assert.Contains("hello back", _stdout.ToString());
+    }
+
+    [Fact]
+    public async Task StatusPaneClosedByTheUser_TheKillAtDisposeFails_TheFileIsDeletedAnyway_AndOneTmuxRecord()
+    {
+        var tmux = new FakeTmux { Answer = args => args[0] == "kill-pane" ? TmuxResult.Failure("can't find pane: " + args[2]) : null };
+        var terminal = new ConsoleTerminal(new StringReader("hi\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([new Handler(Text("hello back"))], tmux, terminal, Settings(tmux: null, statusPane: true)))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Equal(["split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
+        Assert.False(File.Exists(StatusFile()));
+        Assert.False(File.Exists(StatusFile() + ".tmp"));
+        var line = Assert.Single(LogLines(RootLog(), "tmux"));
+        Assert.Equal("kill-pane", line.GetProperty("command").GetString());
+        Assert.Equal("can't find pane: %1", line.GetProperty("error").GetString());
+        Assert.Contains("hello back", _stdout.ToString());
+    }
+
+    [Theory]
+    [InlineData(null, "tmux.statusPane is on, but CodeNinja is not running inside tmux (TMUX is not set), so no status pane opens")]
+    [InlineData(true, "tmux.enabled and tmux.statusPane are on, but CodeNinja is not running inside tmux (TMUX is not set), so sub-agents get no panes and no status pane opens")]
+    public async Task NotInsideTmux_StatusPaneOn_RunsNoTmuxCommand_AndLogsOneNoteNamingTheKeys(bool? enabled, string note)
+    {
+        var tmux = new FakeTmux();
+        var terminal = new ConsoleTerminal(new StringReader("hi\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([new Handler(Text("hello back"))], tmux, terminal, Settings(tmux: enabled, statusPane: true), environment: _ => null))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Empty(tmux.Commands);
+        Assert.False(File.Exists(StatusFile()));
+        Assert.Equal(note, Assert.Single(LogLines(RootLog(), "startup-note")).GetProperty("message").GetString());
+        Assert.DoesNotContain("tmux", _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task OneShot_StatusPaneOn_OpensNoStatusPane()
+    {
+        var tmux = new FakeTmux();
+        await using (var repl = await CreateAsync([new Handler(Agent()), new Handler(Text("child answer"))], tmux, settings: Settings(tmux: null, statusPane: true)))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        Assert.Empty(tmux.Commands);
+        Assert.False(File.Exists(StatusFile()));
+        Assert.Equal("root answer" + Environment.NewLine, _stdout.ToString());
+    }
+
+    [Fact]
+    public async Task MainTerminal_IsTheSameWithTheStatusPaneOnAndOff()
+    {
+        // The same interactive session twice, with the status pane off and on; with the ids made equal, the main terminal's
+        // stdout and stderr are byte for byte the same.
+        string Run(string folder) => Path.Combine(_root, folder);
+        var outputs = new List<(string Stdout, string Stderr)>();
+        foreach (var (folder, statusPane) in new[] { ("off", (bool?)null), ("on", true) })
+        {
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var tmux = new FakeTmux();
+            var terminal = new ConsoleTerminal(new StringReader("delegate it\nand now?\n/plan\n/exit\n"), stdout, stderr, onExit: _ => { }, width: 200);
+            await using (var repl = await CreateAsync([new Handler(Agent(), Text("first answer"), Text("second answer")), new Handler(Text("child answer"))],
+                             tmux, terminal, Settings(tmux: null, statusPane: statusPane), sessions: Run(folder)))
+            {
+                Assert.Equal(0, await repl.RunAsync());
+            }
+
+            string id = ParentId(Run(folder));
+            outputs.Add((stdout.ToString().Replace(id, "<id>"), stderr.ToString().Replace(id, "<id>")));
+            Assert.Equal(statusPane is null ? 0 : 3, tmux.Commands.Count);
+        }
+
+        Assert.Equal(outputs[0], outputs[1]);
+        Assert.Contains("second answer", outputs[0].Stdout);
+    }
+
     /// <summary>
-    /// Input that gives its first line at once and each later one only once <see cref="Give"/> supplies it (null for the
-    /// end of input). <see cref="Reading"/> of n completes when read n (counting from 1) begins, which is once the line
-    /// before it has been handled.
+    /// Input that gives its first line at once (unless it is null) and each later one only once <see cref="Give"/>
+    /// supplies it (null for the end of input). <see cref="Reading"/> of n completes when read n (counting from 1) begins,
+    /// which is once the line before it has been handled.
     /// </summary>
-    private sealed class GatedInput(string first) : TextReader
+    private sealed class GatedInput(string? first) : TextReader
     {
         private readonly ConcurrentQueue<string?> _lines = new();
         private readonly SemaphoreSlim _given = new(0);
@@ -822,7 +1286,7 @@ public sealed class ReplTmuxTests : IDisposable
         {
             int read = ++_count;
             _reads[read - 1].TrySetResult();
-            if (read == 1) return first;
+            if (read == 1 && first is not null) return first;
             if (!_given.Wait(TimeSpan.FromSeconds(10))) return null;
             _lines.TryDequeue(out var line);
             return line;

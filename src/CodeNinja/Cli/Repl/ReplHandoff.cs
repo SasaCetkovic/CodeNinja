@@ -251,7 +251,7 @@ public partial class Repl
         while (true)
         {
             _terminal.Write(_HandoffOffer + " ");
-            var answer = _terminal.ReadLine();
+            var answer = ReadOfferLine();
             switch (answer?.Trim().ToLowerInvariant())
             {
                 case null or "n" or "no":
@@ -287,7 +287,19 @@ public partial class Repl
             return false;
         }
 
-        switch (RunEditor(editor, path))
+        // CodeNinja waits for the user while the editor runs, as at the offer.
+        EditorOutcome outcome;
+        BeginStatusIdle();
+        try
+        {
+            outcome = RunEditor(editor, path);
+        }
+        finally
+        {
+            EndStatusIdle();
+        }
+
+        switch (outcome)
         {
             case EditorOutcome.Canceled:
                 return true;

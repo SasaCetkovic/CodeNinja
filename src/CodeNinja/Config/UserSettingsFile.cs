@@ -13,7 +13,7 @@ namespace CodeNinja.Config;
 ///     <c>agents.runners</c> and <c>tools.shell</c> (whose default depends on the OS), with the constant-backed values
 ///     (<c>tools.bash.*</c>, <c>tools.powershell.*</c>, <c>providers.maxRepairs</c>, <c>context.warnPercent</c>,
 ///     <c>handoff.testCommands</c>, <c>mcp.connectTimeout</c>, <c>lsp.timeout</c>, <c>editor.variable</c>, <c>tmux.enabled</c>,
-///     <c>chat.*</c>) spelled out, so loading it over the defaults changes no behaviour. Built-in profiles stay built in so tuning updates keep
+///     <c>tmux.statusPane</c>, <c>chat.*</c>) spelled out, so loading it over the defaults changes no behaviour. Built-in profiles stay built in so tuning updates keep
 ///     reaching the user.
 /// </summary>
 public static class UserSettingsFile
@@ -93,7 +93,7 @@ public static class UserSettingsFile
                 ContextSettings.DefaultMaxHandoffs),
             Handoff = new HandoffSettings(HandoffSettings.DefaultTestCommands),
             Editor = new EditorSettings(EditorSettings.DefaultVariable),
-            Tmux = new TmuxSettings(false),
+            Tmux = new TmuxSettings(false, false),
             Chat = new ChatSettings(
                 ChatSettings.DefaultMaxMessageChars,
                 ChatSettings.DefaultMaxMessages,

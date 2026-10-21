@@ -159,6 +159,137 @@ public sealed class TmuxPaneCommandTests : IDisposable
         Assert.Equal("tmux.enabled is on, but the path of CodeNinja's own executable is unknown, so sub-agents get no panes", check.Note);
     }
 
+    // The note names the keys that are on and what they lose; tmux.enabled alone keeps its text.
+    [Theory]
+    [InlineData(true, false, null, "tmux.enabled is on, but CodeNinja is not running inside tmux (TMUX is not set), so sub-agents get no panes")]
+    [InlineData(false, true, null, "tmux.statusPane is on, but CodeNinja is not running inside tmux (TMUX is not set), so no status pane opens")]
+    [InlineData(true, true, null, "tmux.enabled and tmux.statusPane are on, but CodeNinja is not running inside tmux (TMUX is not set), so sub-agents get no panes and no status pane opens")]
+    [InlineData(false, true, "no-tmux", "tmux.statusPane is on, but no tmux executable was found on PATH, so no status pane opens")]
+    [InlineData(true, true, "no-tmux", "tmux.enabled and tmux.statusPane are on, but no tmux executable was found on PATH, so sub-agents get no panes and no status pane opens")]
+    [InlineData(false, true, "no-path", "tmux.statusPane is on, but the path of CodeNinja's own executable is unknown, so no status pane opens")]
+    [InlineData(true, true, "no-path", "tmux.enabled and tmux.statusPane are on, but the path of CodeNinja's own executable is unknown, so sub-agents get no panes and no status pane opens")]
+    public void Check_FailedCheck_TheNoteNamesTheKeysThatAreOn(bool agentPanes, bool statusPane, string? failing, string note)
+    {
+        var check = TmuxPanes.Check(
+            Environment_(failing is null ? null : "/tmp/tmux-1000/default,1,0"),
+            _ => failing == "no-tmux" ? null : "/usr/bin/tmux",
+            failing == "no-path" ? null : "/usr/local/bin/codeninja",
+            null,
+            agentPanes: agentPanes,
+            statusPane: statusPane);
+
+        Assert.Null(check.Panes);
+        Assert.Equal(note, check.Note);
+    }
+
+    [Fact]
+    public async Task StatusPane_SplitsAFullWidthStripAtTheBottom_TitlesIt_WritesWholeFrames_AndCloseDeletesItsFiles()
+    {
+        var commands = new List<string[]>();
+        var panes = new TmuxPanes(new RecordingRunner(commands), "%3", ["/usr/local/bin/codeninja"], 42);
+        string file = Path.Combine(_root, "status-42.pane");
+
+        var opening = await panes.OpenStatusAsync(new TmuxStatusRequest(file), CancellationToken.None);
+
+        var pane = Assert.IsType<TmuxStatusPane>(opening.Pane);
+        Assert.Empty(opening.Failures);
+        Assert.Equal(
+            ["split-window", "-d", "-v", "-f", "-l", "2", "-t", "%3", "-P", "-F", "#{pane_id} #{pane_width}", "--", "/usr/local/bin/codeninja", "tmux-status", file, "42"],
+            commands[0]);
+        Assert.Equal(["select-pane", "-t", "%9", "-T", "Status"], commands[1]);
+        Assert.Equal("%9", pane.Id);
+        Assert.Equal("", await File.ReadAllTextAsync(file));
+
+        pane.Write("one\ntwo\n");
+        Assert.Equal("one\ntwo\n", await File.ReadAllTextAsync(file));
+        Assert.False(File.Exists(file + ".tmp"));
+
+        // The same text is not written again: a file changed behind its back stays as it is.
+        await File.WriteAllTextAsync(file, "other\n");
+        pane.Write("one\ntwo\n");
+        Assert.Equal("other\n", await File.ReadAllTextAsync(file));
+
+        // Neither a sweep nor a chat close touches it.
+        Assert.Empty(await panes.CloseAllAsync(CancellationToken.None));
+        Assert.Empty(await panes.CloseChatAsync(CancellationToken.None));
+        Assert.Equal(2, commands.Count);
+
+        await File.WriteAllTextAsync(file + ".tmp", "left over");
+        Assert.Empty(await panes.CloseStatusAsync(CancellationToken.None));
+        Assert.Equal(["kill-pane", "-t", "%9"], commands[2]);
+        Assert.False(File.Exists(file));
+        Assert.False(File.Exists(file + ".tmp"));
+
+        // Closed: a write is dropped.
+        pane.Write("late\n");
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
+    public async Task StatusPane_IsNeverASplitTarget_TheFirstChildPaneStillSplitsTheMainPane()
+    {
+        var commands = new List<string[]>();
+        var panes = new TmuxPanes(new RecordingRunner(commands), "%0", ["/usr/local/bin/codeninja"], 42);
+
+        Assert.NotNull((await panes.OpenStatusAsync(new TmuxStatusRequest(Path.Combine(_root, "status-42.pane")), CancellationToken.None)).Pane);
+        var opening = await panes.OpenAsync(new TmuxPaneRequest(FeedPath, "Agent p.1: look", false, _root), CancellationToken.None);
+
+        Assert.NotNull(opening.Pane);
+        Assert.Equal(["split-window", "-d", "-h", "-t", "%0"], commands[2][..5]);
+        await panes.CloseAllAsync(CancellationToken.None);
+        Assert.Equal(["kill-pane", "-t", "%9"], commands[^1]);
+        Assert.Single(commands, c => c[0] == "kill-pane");
+        await panes.CloseStatusAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task StatusPane_SplitFails_OpensNoPane_AndLeavesNoFile()
+    {
+        var commands = new List<string[]>();
+        var panes = new TmuxPanes(new RecordingRunner(commands, split: TmuxResult.Failure("no space for new pane")), "%0", ["/usr/local/bin/codeninja"], 42);
+        string file = Path.Combine(_root, "status-42.pane");
+
+        var opening = await panes.OpenStatusAsync(new TmuxStatusRequest(file), CancellationToken.None);
+
+        Assert.Null(opening.Pane);
+        Assert.Equal([new TmuxFailure("split-window", "no space for new pane")], opening.Failures);
+        Assert.Equal(["split-window"], commands.Select(c => c[0]));
+        Assert.False(File.Exists(file));
+        Assert.Empty(await panes.CloseStatusAsync(CancellationToken.None));
+        Assert.Single(commands);
+    }
+
+    [Fact]
+    public async Task StatusPane_TitleFails_TheStripIsKilled_AndNoPaneOpens()
+    {
+        var commands = new List<string[]>();
+        var panes = new TmuxPanes(new RecordingRunner(commands, title: TmuxResult.Failure("can't set the title")), "%0", ["/usr/local/bin/codeninja"], 42);
+        string file = Path.Combine(_root, "status-42.pane");
+
+        var opening = await panes.OpenStatusAsync(new TmuxStatusRequest(file), CancellationToken.None);
+
+        Assert.Null(opening.Pane);
+        Assert.Equal([new TmuxFailure("select-pane", "can't set the title")], opening.Failures);
+        Assert.Equal(["split-window", "select-pane", "kill-pane"], commands.Select(c => c[0]));
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
+    public async Task StatusPane_FileCannotBeCreated_RunsNoCommand()
+    {
+        var commands = new List<string[]>();
+        var panes = new TmuxPanes(new RecordingRunner(commands), "%0", ["/usr/local/bin/codeninja"], 42);
+        string file = Path.Combine(_root, "missing-folder", "status-42.pane");
+
+        var opening = await panes.OpenStatusAsync(new TmuxStatusRequest(file), CancellationToken.None);
+
+        Assert.Null(opening.Pane);
+        var failure = Assert.Single(opening.Failures);
+        Assert.Equal("split-window", failure.Command);
+        Assert.StartsWith($"cannot create {file}: ", failure.Error);
+        Assert.Empty(commands);
+    }
+
     [Fact]
     public async Task Check_InsideTmuxWithAnExecutable_GivesPanesThatSplitTheMainPane()
     {
@@ -210,12 +341,17 @@ public sealed class TmuxPaneCommandTests : IDisposable
         await panes.CloseAllAsync(CancellationToken.None);
     }
 
-    private sealed class RecordingRunner(List<string[]> commands) : ITmuxRunner
+    private sealed class RecordingRunner(List<string[]> commands, TmuxResult? split = null, TmuxResult? title = null) : ITmuxRunner
     {
         public Task<TmuxResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
         {
             commands.Add(arguments.ToArray());
-            return Task.FromResult(arguments[0] == "split-window" ? TmuxResult.Success("%9 120\n") : TmuxResult.Success());
+            return Task.FromResult(arguments[0] switch
+            {
+                "split-window" => split ?? TmuxResult.Success("%9 120\n"),
+                "select-pane" => title ?? TmuxResult.Success(),
+                _ => TmuxResult.Success()
+            });
         }
     }
 

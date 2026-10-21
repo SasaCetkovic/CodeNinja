@@ -10,24 +10,33 @@ namespace CodeNinja.Cli;
 ///     session; it logs one <c>tmux</c> diagnostic in the log scope current at that moment. A finished child's pane stays
 ///     open until the next pane opens or the REPL gets its next input line; disposing the REPL closes every pane. The
 ///     interactive REPL also shows the session chat in a pane of its own (<c>ReplChat</c>), opened before the first
-///     prompt, replaced at each session switch and closed only at disposal.
+///     prompt, replaced at each session switch and closed only at disposal. The status pane (<c>tmux.statusPane</c>,
+///     <c>ReplStatus</c>) shares the same <see cref="TmuxPanes" /> and startup check, and needs no <c>tmux.enabled</c>.
 /// </summary>
 public partial class Repl
 {
-    // The sub-agent panes; null unless tmux.enabled was on and every check passed at startup.
+    // The sub-agent and chat panes; null unless tmux.enabled was on and every check passed at startup.
     private readonly TmuxPanes? _tmuxPanes;
 
+    // The panes the status pane opens in; null unless tmux.statusPane was on and every check passed at startup. The same
+    // instance as _tmuxPanes when both keys are on.
+    private readonly TmuxPanes? _statusTmux;
+
     /// <summary>
-    ///     The panes, decided once at startup: none while <c>tmux.enabled</c> is not <c>true</c>; with it on, none, and one
-    ///     <c>startup-note</c> naming the check that failed, unless CodeNinja runs inside tmux (<c>TMUX</c>), a <c>tmux</c>
-    ///     executable resolves (on <c>PATH</c> with <c>PATHEXT</c>, so psmux's <c>tmux.exe</c> is found, unless
-    ///     <see cref="ReplOptions.ResolveExecutable" /> is set) and this process's own path is known.
+    ///     The panes, decided once at startup: none while neither <c>tmux.enabled</c> nor <c>tmux.statusPane</c> is
+    ///     <c>true</c>; with either on, none, and one <c>startup-note</c> naming the keys that are on and the check that
+    ///     failed, unless CodeNinja runs inside tmux (<c>TMUX</c>), a <c>tmux</c> executable resolves (on <c>PATH</c> with
+    ///     <c>PATHEXT</c>, so psmux's <c>tmux.exe</c> is found, unless <see cref="ReplOptions.ResolveExecutable" /> is set) and
+    ///     this process's own path is known. One <see cref="TmuxPanes" /> serves both: the sub-agent and chat panes get it
+    ///     only with <c>tmux.enabled</c>, the status pane only with <c>tmux.statusPane</c>.
     /// </summary>
-    private TmuxPanes? CreateTmuxPanes(ReplOptions options)
+    private (TmuxPanes? Panes, TmuxPanes? Status) CreateTmuxPanes(ReplOptions options)
     {
-        if (_settings.Tmux?.Enabled != true)
+        var agentPanes = _settings.Tmux?.Enabled == true;
+        var statusPane = _settings.Tmux?.StatusPane == true;
+        if (!agentPanes && !statusPane)
         {
-            return null;
+            return (null, null);
         }
 
         var check = TmuxPanes.Check(
@@ -35,14 +44,16 @@ public partial class Repl
             options.ResolveExecutable ?? (name => ExecutableSearch.FindOnPath(name, tryPathExtensions: true)),
             Environment.ProcessPath,
             Environment.GetCommandLineArgs().FirstOrDefault(),
-            options.TmuxRunner);
+            options.TmuxRunner,
+            agentPanes,
+            statusPane);
 
         if (check.Note is { } note)
         {
             _logger.StartupNote(note);
         }
 
-        return check.Panes;
+        return (agentPanes ? check.Panes : null, statusPane ? check.Panes : null);
     }
 
     /// <summary>
@@ -96,19 +107,20 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     Closes every pane while the REPL is disposed, the chat pane included, best effort: the session-lifetime token is
-    ///     canceled by then, so the close runs under one of its own, bounded by the tmux commands' own timeouts.
+    ///     Closes every pane while the REPL is disposed, the chat and status panes included, best effort: the
+    ///     session-lifetime token is canceled by then, so the close runs under one of its own, bounded by the tmux commands'
+    ///     own timeouts.
     /// </summary>
     private async Task CloseTmuxPanesAtDisposeAsync()
     {
-        if (_tmuxPanes is null)
+        using var closing = new CancellationTokenSource();
+        if (_tmuxPanes is not null)
         {
-            return;
+            await CloseTmuxPanesAsync(closing.Token);
+            LogTmuxFailures(await _tmuxPanes.CloseChatAsync(closing.Token));
         }
 
-        using var closing = new CancellationTokenSource();
-        await CloseTmuxPanesAsync(closing.Token);
-        LogTmuxFailures(await _tmuxPanes.CloseChatAsync(closing.Token));
+        await CloseStatusPaneAsync(closing.Token);
     }
 
     private void LogTmuxFailures(IReadOnlyList<TmuxFailure> failures)

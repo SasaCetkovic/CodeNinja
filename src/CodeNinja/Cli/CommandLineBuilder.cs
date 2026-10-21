@@ -106,6 +106,9 @@ internal sealed partial class CommandLineBuilder
         // Hidden subcommand: tmux-chat, the viewer and inbox writer of the session chat's tmux pane. It needs no settings or scope.
         rootCommand.Add(TmuxChatCommand.Create(_streams));
 
+        // Hidden subcommand: tmux-status, the viewer of the status pane (tmux.statusPane). It needs no settings or scope.
+        rootCommand.Add(TmuxStatusCommand.Create(_streams));
+
         // The session runs on the SessionCommand of the action's scope.
         rootCommand.SetAction((parseResult, cancellationToken) => _scopes.RunAsync<SessionCommand>(session => CommandFailures.RunAsync(
             () => RunRootAsync(parseResult, options, session, cancellationToken),

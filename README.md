@@ -867,6 +867,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `claude.agents` | `true` | Discover agent types in project and user `.claude/agents` (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)). |
 | `agents.runners` | none | Object. Forces sub-agents onto a runner: a key is an agent type name (exact and case-sensitive) or `*` for every type and for calls without `subagent_type`, and a value is `claude`, `agy` or `codeninja`. Entries merge by name across layers. See [Forcing sub-agents onto a runner](#forcing-sub-agents-onto-a-runner). |
 | `tmux.enabled` | `false` | Boolean. Gives each sub-agent a tmux pane of its own that shows its live output, and the interactive REPL a pane that shows the [session chat](#session-chat), when CodeNinja runs inside tmux or psmux (see [Sub-agents in tmux panes](#sub-agents-in-tmux-panes)). It is read once at startup, so a change applies from the next start. |
+| `tmux.statusPane` | `false` | Boolean. Gives the interactive REPL a two-line strip at the bottom of its tmux window that shows the session's time, profile, mode, whether CodeNinja is working, the context fill, the turns and the running sub-agents, when CodeNinja runs inside tmux or psmux (see [The tmux status pane](#the-tmux-status-pane)). It works with `tmux.enabled` on or off. It is read once at startup, so a change applies from the next start. |
 | `chat.maxMessageChars` | `4000` | Positive integer. The longest text one [session chat](#session-chat) message may have; a longer post fails. Applies from the next start. |
 | `chat.maxMessages` | `500` | Positive integer. The most messages one session's chat stores; a post beyond that fails. Applies from the next start. |
 | `chat.maxDeliveryMessages` | `20` | Positive integer. The most unread chat messages one tool result or user message delivers; the rest wait for the next one. Applies from the next start. |
@@ -909,7 +910,7 @@ including `context.handoffPercent` and `context.maxHandoffs`, which only one-sho
 `subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`, `lsp.timeout`,
 `search.respectIgnore`, `search.sensitiveFiles`, `claude.hooks`, `claude.skills`, `claude.agents`,
 `context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs`, `handoff.testCommands`, `editor.variable`,
-`tmux.enabled`, `chat.maxMessageChars`, `chat.maxMessages`, `chat.maxDeliveryMessages`, `chat.maxWakeRuns`,
+`tmux.enabled`, `tmux.statusPane`, `chat.maxMessageChars`, `chat.maxMessages`, `chat.maxDeliveryMessages`, `chat.maxWakeRuns`,
 `logging.logLevel.default` and `logging.file`, both of which only the user file can take. Profiles, hook lists,
 `agents.runners`, `lsp.servers`, the other `logging.logLevel` categories and `jev.apiKey` are left to the files, MCP
 servers to
@@ -1375,7 +1376,9 @@ That is the fill (rounded down; it can pass 100%), the prompt tokens and the win
 `1.2k`, `54k`, `1M`. When no request has reported prompt tokens yet, the meter shows the estimate instead, as
 `context ~42% · ~54k / 128k (estimate)`. Without a `contextWindow` it shows the count only: `context 54k`, or
 `context ~54k (estimate)`. There is no meter after a slash command, after a prompt that a `UserPromptSubmit` hook
-blocked, after a turn that failed or was canceled, or in one-shot runs.
+blocked, after a turn that failed or was canceled, or in one-shot runs. With
+[`tmux.statusPane`](#the-tmux-status-pane) on, a strip at the bottom of the tmux window shows the same fill at all
+times, with the counts in full.
 
 When the fill reaches `context.warnPercent` (default `60`), a second stderr line follows the meter:
 
@@ -2070,14 +2073,17 @@ tmux), a `tmux` executable is on `PATH`, and CodeNinja knows the path of its own
 (`select-pane -T` came in 2.6, a command of several arguments after `--` in 2.0) and was tested with tmux 3.6. When the
 setting is on but a check fails, CodeNinja runs without panes and prints nothing; one `startup-note` diagnostic in the
 session log names the check, for example `tmux.enabled is on, but CodeNinja is not running inside tmux (TMUX is not
-set), so sub-agents get no panes`.
+set), so sub-agents get no panes`. With [`tmux.statusPane`](#the-tmux-status-pane) on as well, the one note names both
+keys: `tmux.enabled and tmux.statusPane are on, but CodeNinja is not running inside tmux (TMUX is not set), so
+sub-agents get no panes and no status pane opens`.
 
 CodeNinja only splits the window it runs in. It never starts a tmux server or session, never changes the window's layout
 and never moves the focus. The first pane splits CodeNinja's own pane (`TMUX_PANE`, else tmux's current pane) side by
 side; while a pane is still open, the next one, such as the second of two `Agent` calls in one batch, is stacked under
 the pane opened last. In the interactive REPL the chat pane is that first pane, so a sub-agent's pane stacks under it
 while no other sub-agent's pane is open. Each pane is titled `Agent <childId>: <description>`, which tmux shows where `pane-border-status`
-is on. These are the only commands CodeNinja runs, each as an argument list with no shell, under a 5-second timeout:
+is on. These are the only commands CodeNinja runs, each as an argument list with no shell, under a 5-second timeout (the
+[status pane](#the-tmux-status-pane) adds a `split-window` of its own, with the same `select-pane -T` and `kill-pane`):
 
 ```text
 tmux split-window -d -h -t %0 -P -F "#{pane_id} #{pane_width}" -- <codeninja> tmux-pane <session folder>/<childId>.pane <pid>
@@ -2133,6 +2139,97 @@ psmux, a tmux for PowerShell on Windows, takes the same commands: its documentat
 `-h`, `-v`, `-t`, `-P`, `-F` and `--`, `select-pane -T` and `kill-pane -t` as tmux-compatible, and it sets `TMUX` and
 `%N` pane ids as tmux does. So the setting works there too, with no Windows-specific behavior beyond the viewer setting
 its console output to UTF-8. This rests on psmux's documentation; CodeNinja has not been run under psmux.
+
+### The tmux status pane
+
+With `tmux.statusPane` set to `true` and CodeNinja running inside tmux, the interactive REPL opens a thin strip across
+the bottom of its tmux window that shows the session's vital signs on two lines, rewritten in place:
+
+```text
+Session 00:24:18  ·  Profile gpt-6.1-sol  ·  Mode edit  ·  Working
+Context 43,210 / 128,000 tokens (33%)  ·  Turns 12  ·  Agents 2
+```
+
+The setting is off by default, any settings file can turn it on, and it is independent of `tmux.enabled`:
+`tmux.enabled` alone gives the [chat](#the-chat-pane) and [sub-agent](#sub-agents-in-tmux-panes) panes only,
+`tmux.statusPane` alone gives the strip only, with no chat pane and no sub-agent panes, and both give all three. It is
+read once at startup, so `/config tmux.statusPane true` answers `Applies from the next start.`; there is no
+command-line flag.
+
+```json
+{ "tmux": { "statusPane": true } }
+```
+
+The strip opens only in the interactive REPL, never in a one-shot run, and only when the checks of
+[`tmux.enabled`](#sub-agents-in-tmux-panes) hold at startup: `TMUX` is set and not empty, a `tmux` executable is on
+`PATH`, and CodeNinja knows the path of its own executable. When one fails, CodeNinja runs without the strip and
+prints nothing; one `startup-note` diagnostic in the session log names the keys that are on and the check, for example
+`tmux.statusPane is on, but CodeNinja is not running inside tmux (TMUX is not set), so no status pane opens`.
+
+CodeNinja opens the strip once, before the first prompt and before the chat pane: a pane two rows high across the full
+width of the window, at its bottom, titled `Status`, which never takes the focus. Because it spans the whole window, its
+two rows come from every pane above it, your own panes included, unlike a sub-agent pane, which splits only CodeNinja's
+pane. Panes opened later, the chat pane and sub-agent panes, split CodeNinja's own pane or each other above it, never
+the strip, and neither opening nor closing them resizes it. Resizing the window can: a window made smaller can take a
+row from the strip, which then shows only the first line, and on tmux 3.6 a window made larger grows it too (from 50 to
+70 rows takes it from 2 to 12). CodeNinja never resizes a pane, so the strip keeps those extra rows, blank below its two
+lines, until you resize it yourself. The strip adds these commands, run as described for the
+[sub-agent panes](#sub-agents-in-tmux-panes):
+
+```text
+tmux split-window -d -v -f -l 2 -t %0 -P -F "#{pane_id} #{pane_width}" -- <codeninja> tmux-status <session folder>/status-<pid>.pane <pid>
+tmux select-pane -t %1 -T Status
+tmux kill-pane -t %1
+```
+
+The fields, joined by `·`:
+
+- `Session`: how long the current session has run since it started or was resumed in this process, as
+  `<hours>:<minutes>:<seconds>` with at least two digits of hours (`00:24:18`, `123:04:05`). It restarts at every
+  session switch: `/clear`, `/handoff`'s fresh session and `/resume`.
+- `Profile`: the current profile's name, made safe to show as on the main terminal.
+- `Mode`: the mode the next prompt runs in, as the prompt shows it, so Shift+Tab changes it at once.
+- `Working` or `Idle`: `Idle` while CodeNinja waits for your input at its prompt, the plan offer or the handoff offer;
+  `Working` at every other time, including startup, turns, commands, wake runs and waits for sub-agents' wake runs.
+- `Context`: the [context meter](#context)'s fill with the counts in full: the prompt tokens the provider reported for
+  the main session's last request, else CodeNinja's estimate, marked `~`. With a `contextWindow` it reads
+  `43,210 / 128,000 tokens (33%)` or `~43,210 / 128,000 tokens (~33%)` (the share rounded down), without one
+  `43,210 tokens` or `~43,210 tokens`. It changes only when a main-session request reports its prompt tokens, when the
+  prompt is shown (estimated then when no request has reported any) and at a session switch; never while an answer
+  streams, and never with the clock.
+- `Turns`: the user messages in the main session's history, resumed history included: the prompts you typed plus the
+  ones CodeNinja adds, such as `Stop` hook and goal continuations, the plan's implementation turn and wake turns. It
+  restarts with each new session.
+- `Agents`: the sub-agent runs in progress: CodeNinja sub-agents' `Agent` runs and wake runs, and runner sub-agents.
+
+Each change rewrites the strip at once: the prompt or an offer being shown or answered, a mode or profile change, a
+session switch, a main-session request reporting its tokens, a sub-agent run starting or finishing. The clock moves
+every second, and the turns are counted again with it. Nothing of this makes a model call.
+
+The strip stays open through `/clear`, `/handoff` and `/resume`, and closes only when CodeNinja ends (`/exit`, Ctrl+D,
+Ctrl+C at the prompt): `kill-pane` runs, then the status file and its temporary file are deleted. A run that ends
+without closing it (a crash, a kill) can leave a `status-<pid>.pane` file in the [session
+folder](#tool-output-truncation).
+
+CodeNinja writes the two lines, each ending in a line break, to `status-<pid>.pane` in the session folder, only when
+their text changed, and always whole: each write goes to `status-<pid>.pane.tmp`, which is then moved over the file. The
+strip runs the hidden command `codeninja tmux-status <file> <pid>`, with the executable CodeNinja itself runs from, as
+for the sub-agent panes. Every 100 ms it reads the file, and when the text or the pane's size changed it draws the lines
+from the top of the pane, each cut to the pane's width, as many rows as the pane has, without scrolling and with the
+cursor hidden. Text that does not end in a line break is ignored. Once CodeNinja's process `<pid>` is gone it draws the
+file once more and exits with code 0. A file it cannot read when it starts prints `error: cannot read <path>: <reason>`
+to stderr and exits with code 1; a later failed read keeps the lines shown. It reads no input and loads no settings,
+and `--help` does not list it.
+
+A `split-window` or `select-pane` that fails, or a status file that cannot be created, logs one `tmux` diagnostic in
+the session log and opens no strip (a strip whose title failed is killed again); the session runs on. A strip you
+close yourself stays closed, and its `kill-pane` at the end fails, logs a `tmux` diagnostic and still deletes the file.
+The strip changes nothing else: the main terminal, the transcripts, the session files, the requests and every
+diagnostic other than `tmux` and `startup-note` are the same with it on or off.
+
+Under psmux the strip relies on `split-window -f` and `-l`, which the psmux documentation cited
+[above](#sub-agents-in-tmux-panes) does not list. CodeNinja has not been run under psmux; a psmux that rejects them
+fails the split, which logs a `tmux` diagnostic, and the session runs without the strip.
 
 ## Session chat
 

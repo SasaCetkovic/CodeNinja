@@ -687,6 +687,7 @@ public sealed partial class SettingsEditor
             new SettingsKey("handoff.testCommands", Live: true, Json(HandoffSettings.DefaultTestCommands)),
             new SettingsKey("editor.variable", Live: true, Json(EditorSettings.DefaultVariable)),
             new SettingsKey("tmux.enabled", Live: false, Json(false)),
+            new SettingsKey("tmux.statusPane", Live: false, Json(false)),
             new SettingsKey("chat.maxMessageChars", Live: false, Json(ChatSettings.DefaultMaxMessageChars)),
             new SettingsKey("chat.maxMessages", Live: false, Json(ChatSettings.DefaultMaxMessages)),
             new SettingsKey("chat.maxDeliveryMessages", Live: false, Json(ChatSettings.DefaultMaxDeliveryMessages)),

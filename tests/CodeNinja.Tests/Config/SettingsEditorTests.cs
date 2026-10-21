@@ -105,6 +105,27 @@ public sealed class SettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void TmuxStatusPane_IsANonLiveKey_DefaultsToFalse_AndOnlyABooleanIsAccepted()
+    {
+        var row = Row("tmux.statusPane");
+        Assert.Equal("false", row.Key.Default);
+        Assert.Equal(("false", SettingsLayer.Default), (row.Value, row.Source));
+        Assert.False(row.Key.Live);
+
+        var ex = Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.User, "tmux.statusPane", "yes"));
+        Assert.Equal("cannot set tmux.statusPane: Expected boolean value for key 'tmux.statusPane'", ex.Message);
+        Assert.False(File.Exists(UserPath));
+
+        Editor.Set(SettingsLayer.User, "tmux.statusPane", "true");
+
+        var tmux = SettingsLoader.LoadAndValidateSettingsFile(UserPath).Tmux!;
+        Assert.True(tmux.StatusPane);
+        Assert.Null(tmux.Enabled);
+        Assert.Equal(("true", SettingsLayer.User), (Row("tmux.statusPane").Value, Row("tmux.statusPane").Source));
+        Assert.True(Editor.Effective().Tmux!.StatusPane);
+    }
+
+    [Fact]
     public void EditorVariable_IsALiveKey_DefaultsToEDITOR_AndOnlyEDITORAndVISUALAreAccepted()
     {
         var row = Row("editor.variable");

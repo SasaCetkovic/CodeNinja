@@ -218,7 +218,7 @@ public partial class Repl : IAsyncDisposable
         _mcpConnections = options.McpConnections ?? throw new ArgumentException("CreateAsync connects the MCP servers first.", nameof(options));
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _lspManager = new LspManager(_projectRoot, _settings.Lsp);
-        _tmuxPanes = CreateTmuxPanes(options);
+        (_tmuxPanes, _statusTmux) = CreateTmuxPanes(options);
 
         // Both deferred starts construct with placeholders; only the background one fills them in itself.
         var placeholders = options.DeferRepoMap || options.BackgroundLoad;
@@ -341,7 +341,9 @@ public partial class Repl : IAsyncDisposable
         // Before the stores are released: the wake runs end, the chat closes and its children are disposed.
         await CloseChatAtDisposeAsync();
 
-        // Before the store is released; a failed tmux command is logged and changes nothing else.
+        // Before the store is released; a failed tmux command is logged and changes nothing else. The status pane's
+        // ticker stops first, so nothing redraws it while it closes.
+        await StopStatusTickerAsync();
         await CloseTmuxPanesAtDisposeAsync();
         _lifetime.Dispose();
 
@@ -668,6 +670,7 @@ public partial class Repl : IAsyncDisposable
         _terminal.WriteLine();
 
         await EnsureSessionStartAsync("startup", cancellationToken);
+        await OpenStatusPaneAsync(cancellationToken);
         await StartInteractiveChatAsync(cancellationToken);
 
         // The next input when it is not typed: a skill command answered at the plan offer, run once the turn it answered has finished.
@@ -953,6 +956,8 @@ public partial class Repl : IAsyncDisposable
                     _logger.BaselineWarning($"/diff baseline not recorded: {baseline.Text}");
                 }
             }
+
+            RefreshStatusEstimate();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1100,6 +1105,7 @@ public partial class Repl : IAsyncDisposable
     private void RecordRootProviderCall(ProviderCallRecord record)
     {
         _promptTokens.Record(record);
+        RecordStatusTokens();
         JsonLines?.Usage(record);
     }
 
@@ -1279,7 +1285,7 @@ public partial class Repl : IAsyncDisposable
         // The offer is never preempted: a child's wake run ends before it is asked.
         await WaitForChildWakeRunsAsync();
         _terminal.Write(_PlanOffer + " ");
-        var answer = _terminal.ReadLine();
+        var answer = ReadOfferLine();
 
         if (answer?.Trim() is { } command && command.StartsWith('/'))
         {
@@ -1406,6 +1412,7 @@ public partial class Repl : IAsyncDisposable
     private void RequestMode(AgentMode mode)
     {
         Mode = mode;
+        RefreshStatusView();
     }
 
     /// <summary>
@@ -1675,6 +1682,8 @@ public partial class Repl : IAsyncDisposable
         {
             previousProvider.Dispose();
         }
+
+        RestartStatusSession();
     }
 
     private PrefixHashes CurrentPrefixHashes()
