@@ -184,7 +184,8 @@ public class SettingsPrecedenceAndMergeTests
         { """{"search":{"respectIgnore":true}}""", """{"search":{"respectIgnore":false}}""", "search.respectIgnore", "false" },
         { """{"jev":{"preview":true}}""", """{"jev":{"preview":false}}""", "jev.preview", "false" },
         { """{"codeIntel":{"repoMapTokens":2048}}""", """{"codeIntel":{"repoMapTokens":0}}""", "codeIntel.repoMapTokens", "0" },
-        { """{"providers":{"maxRepairs":4}}""", """{"providers":{"maxRepairs":0}}""", "providers.maxRepairs", "0" },
+        { """{"tools":{"maxRepairs":4}}""", """{"tools":{"maxRepairs":0}}""", "tools.maxRepairs", "0" },
+        { """{"tools":{"maxRepairs":4}}""", """{"tools":{"maxIterations":9}}""", "tools.maxRepairs", "4" },
         { """{"hooks":{"maxStopContinuations":5}}""", """{"hooks":{"maxStopContinuations":0}}""", "hooks.maxStopContinuations", "0" },
         { """{"tmux":{"enabled":true}}""", """{"tmux":{"enabled":false}}""", "tmux.enabled", "false" },
         { """{"tmux":{"enabled":false}}""", """{"tmux":{"enabled":true}}""", "tmux.enabled", "true" },
@@ -204,6 +205,11 @@ public class SettingsPrecedenceAndMergeTests
         { """{"agents":{"routing":{"policy":"economy"}}}""", """{"agents":{"runners":{"*":"codex"}}}""", "agents", """{"runners":{"*":"codex"},"routing":{"policy":"economy"}}""" },
         { """{"mcp":{"servers":{"a":{"command":"user"},"b":{"command":"b"}}}}""", """{"mcp":{"servers":{"A":{"url":"http://project"}}}}""", "mcp.servers", """{"a":{"url":"http://project"},"b":{"command":"b"}}""" },
         { """{"lsp":{"timeout":30,"servers":{"go":{"command":"user","args":["-v"]},"rust":{"command":"ra"}}}}""", """{"lsp":{"servers":{"GO":{"command":"project"}}}}""", "lsp", """{"servers":{"go":{"command":"project"},"rust":{"command":"ra"}},"timeout":30}""" },
+        // providers: a definition replaces the lower one of the same name whole, names matched exactly, over the shipped ones.
+        { """{"providers":{"acme":{"endpoint":"https://user","apiKey":"${U}"},"b":{"endpoint":"https://b"}}}""", """{"providers":{"acme":{"endpoint":"https://project"},"Acme":{"protocol":"anthropic"}}}""", "providers.acme", """{"endpoint":"https://project"}""" },
+        { """{"providers":{"acme":{"endpoint":"https://user"}}}""", """{"providers":{"Acme":{"protocol":"anthropic"}}}""", "providers.acme", """{"endpoint":"https://user"}""" },
+        { """{"providers":{"fireworks":{"endpoint":"https://eu.fireworks.example/v1","apiKey":"${FW_EU}"}}}""", """{}""", "providers.fireworks", """{"endpoint":"https://eu.fireworks.example/v1","apiKey":"${FW_EU}"}""" },
+        { """{"providers":{"acme":{"endpoint":"https://user"}}}""", """{"providers":{}}""", "providers.zhipu", """{"endpoint":"https://open.bigmodel.cn/api/paas/v4/","apiKey":"${ZHIPU_API_KEY}","protocol":"chat-completions"}""" },
     };
 
     [Theory]

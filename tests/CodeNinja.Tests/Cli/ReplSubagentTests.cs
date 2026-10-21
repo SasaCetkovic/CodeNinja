@@ -203,7 +203,7 @@ public sealed class ReplSubagentTests : IDisposable
         var child = new Handler(Call("Glob", new { pattern = "*" }, content: "INTERMEDIATE FIRST"),
             Call("Glob", new { pattern = "*" }, id: "unanswered", content: "INTERMEDIATE LAST"));
         var settings = Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])]))
-            with { Tools = new(MaxIterations: 1), Providers = new(MaxRepairs: 0) };
+            with { Tools = new(MaxIterations: 1, MaxRepairs: 0) };
         await using var repl = await CreateAsync(parent, [child], settings: settings, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string result = Result(parent.Requests[^1]);

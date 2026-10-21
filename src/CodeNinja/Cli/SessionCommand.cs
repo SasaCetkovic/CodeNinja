@@ -18,7 +18,7 @@ internal sealed class SessionCommand(
     ILogger<SessionCommand> logger)
 {
     /// <summary>
-    /// The ChatGPT sign-in of a new session, and its start check: a profile with <c>provider: "chatgpt"</c>
+    /// The ChatGPT sign-in of a new session, and its start check: a profile whose provider has <c>auth: "chatgpt"</c>
     /// and no sign-in to try is a prerequisite error like an unset <c>${VAR}</c> key, so the caller exits 2 before any
     /// MCP server starts and before any request. The check reads the credential files only. <paramref name="signIn"/>
     /// is the one object the REPL then uses; it stays null for a profile that needs no sign-in.

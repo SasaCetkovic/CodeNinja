@@ -108,12 +108,15 @@ internal static class ProtocolClientSupport
         return string.IsNullOrWhiteSpace(baseUrl) ? AnthropicMessagesClient.DefaultEndpoint : baseUrl.Trim();
     }
 
-    /// <summary>Whether <paramref name="profile" /> signs its requests with the ChatGPT sign-in (<c>provider: "chatgpt"</c>).</summary>
+    /// <summary>
+    ///     Whether <paramref name="profile" /> signs its requests with the ChatGPT sign-in: its provider definition has
+    ///     <c>auth: "chatgpt"</c> (the resolved profile's <see cref="Profile.Auth" />).
+    /// </summary>
     public static bool UsesChatGptSignIn(Profile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
-        return KnownProviders.FindApi(profile.Provider)?.UsesChatGptSignIn == true;
+        return profile.Auth == ProviderDefinition.ChatGptAuth;
     }
 
     /// <summary>

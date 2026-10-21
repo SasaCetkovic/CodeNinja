@@ -294,8 +294,11 @@ public sealed class ProgramDiffTests : IDisposable
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), """
         {
             "defaultProfile": "t",
+            "providers": {
+                "t": {"endpoint": "https://t.example.com", "apiKey": "k"}
+            },
             "profiles": [
-                {"name": "t", "type": "main", "provider": "custom", "model": "tm", "endpoint": "https://t.example.com", "apiKey": "k"}
+                {"name": "t", "type": "main", "provider": "t", "model": "tm"}
             ]
         }
         """);

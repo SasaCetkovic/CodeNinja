@@ -88,6 +88,9 @@ internal sealed partial class CommandLineBuilder
         // Subcommand: profiles
         rootCommand.Add(BuildProfilesCommand());
 
+        // Subcommand: providers (defaults). It loads no settings.
+        rootCommand.Add(BuildProvidersCommand());
+
         // Subcommand: prompt (list, show, edit, reset). Only edit loads settings, for editor.variable.
         rootCommand.Add(PromptCommand.Create(_scopes));
 
@@ -141,6 +144,27 @@ internal sealed partial class CommandLineBuilder
         profilesCommand.Add(defaultsSubCommand);
 
         return profilesCommand;
+    }
+
+    /// <summary>
+    ///     <c>codeninja providers defaults</c>, which prints the shipped provider definitions as a settings fragment and reads
+    ///     no settings. The group itself has no action, as <c>login</c> has none.
+    /// </summary>
+    private Command BuildProvidersCommand()
+    {
+        var providersCommand = new Command("providers", "Show the provider definitions profiles name");
+        var defaultsSubCommand = new Command("defaults", "Print the shipped provider definitions as a settings \"providers\" map");
+
+        defaultsSubCommand.SetAction(_ =>
+        {
+            _streams.Out.Write(DefaultProviders.Json());
+
+            return 0;
+        });
+
+        providersCommand.Add(defaultsSubCommand);
+
+        return providersCommand;
     }
 
     /// <summary>
@@ -383,7 +407,7 @@ internal sealed partial class CommandLineBuilder
 
         foreach (var profile in settings.Profiles)
         {
-            PrintProfile(ProfileResolver.WithProviderDefaults(profile), stdout);
+            PrintProfile(ProfileResolver.WithProviderDefaults(settings, profile), stdout);
         }
     }
 
@@ -449,7 +473,7 @@ internal sealed partial class CommandLineBuilder
         }
 
         // The listing reads no credentials: the line says what the profile needs, not whether it is there.
-        if (KnownProviders.FindApi(profile.Provider)?.UsesChatGptSignIn == true)
+        if (profile.Auth == ProviderDefinition.ChatGptAuth)
         {
             stdout.WriteLine("      Needs: codeninja login chatgpt");
         }

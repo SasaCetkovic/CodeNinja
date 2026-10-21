@@ -5,14 +5,16 @@ namespace CodeNinja.Config;
 /// <summary>
 ///     One element of the <c>profiles</c> array. <c>Name</c> is unique ignoring case within a settings file, and lookups
 ///     ignore case. <c>Type</c> is <see cref="MainType" /> (any session) or <see cref="SubType" /> (sub-agents only).
-///     <c>Provider</c> names a built-in API provider or harness CLI (<see cref="KnownProviders" />), or a custom provider
-///     whose <c>Endpoint</c> the profile sets. <c>Model</c> is the wire model id (a harness's own model, <c>provider/model</c>
-///     for opencode); <c>Effort</c> is sent as the provider's reasoning effort. <c>Cost</c> is one of
-///     <see cref="CostClasses" />, and <c>Cost</c> and <c>Description</c> are decision data for <c>subagent.route</c>, never
-///     sent to a provider; null means unknown.
-///     <c>Endpoint</c>, <c>ApiKey</c> and <c>Protocol</c> override the provider's defaults, which
-///     <see cref="ProfileResolver" /> fills in when they are null. <c>Protocol</c> is one of <see cref="Protocols" />, matched
-///     ignoring case and not trimmed; a blank one means <see cref="ChatCompletionsProtocol" />.
+///     <c>Provider</c> names a harness CLI (<see cref="HarnessProviders" />) or a provider definition under
+///     <c>providers.&lt;name&gt;</c> (<see cref="ProviderDefinition" />), which must exist once the layers are merged.
+///     <c>Model</c> is the wire model id (a harness's own model, <c>provider/model</c> for opencode); <c>Effort</c> is sent as
+///     the provider's reasoning effort. <c>Cost</c> is one of <see cref="CostClasses" />, and <c>Cost</c> and
+///     <c>Description</c> are decision data for <c>subagent.route</c>, never sent to a provider; null means unknown.
+///     <c>Endpoint</c>, <c>ApiKey</c>, <c>Protocol</c> and <c>Auth</c> are no profile keys: they are runtime values that
+///     <see cref="ProfileResolver" /> fills from the provider definition (a value already set, as in code, is kept), and
+///     they are never read from or written to a settings file. <c>Protocol</c> is one of <see cref="Protocols" />, matched
+///     ignoring case and not trimmed; a blank one means <see cref="ChatCompletionsProtocol" />. <c>Auth</c>
+///     <see cref="ProviderDefinition.ChatGptAuth" /> signs requests with the ChatGPT sign-in instead of a key.
 ///     <c>ContextWindow</c> (<c>contextWindow</c>) is the model's context window in tokens, a positive integer; it is
 ///     display-only (<c>/context</c>, the context meter and its warning) and never sent. Null means the profile has none, so
 ///     fills are shown without percentages. A higher settings layer's profile replaces a same-named lower one as a whole,
@@ -36,11 +38,11 @@ public record Profile(
     string? Cost = null,
     [property: JsonPropertyName("description")]
     string? Description = null,
-    [property: JsonPropertyName("endpoint")]
+    [property: JsonIgnore]
     string? Endpoint = null,
-    [property: JsonPropertyName("apiKey")]
+    [property: JsonIgnore]
     string? ApiKey = null,
-    [property: JsonPropertyName("protocol")]
+    [property: JsonIgnore]
     string? Protocol = null,
     [property: JsonPropertyName("sampling")]
     SamplingSettings? Sampling = null,
@@ -53,7 +55,9 @@ public record Profile(
     [property: JsonPropertyName("contextWindow")]
     int? ContextWindow = null,
     [property: JsonPropertyName("loopLimit")]
-    int? LoopLimit = null)
+    int? LoopLimit = null,
+    [property: JsonIgnore]
+    string? Auth = null)
 {
     /// <summary>The <c>type</c> of a profile any session may run on.</summary>
     public const string MainType = "main";
@@ -93,9 +97,9 @@ public record Profile(
     [JsonIgnore]
     public bool IsSub => Type == SubType;
 
-    /// <summary>Whether a harness CLI runs the profile's child (<see cref="KnownProviders.Harnesses" />).</summary>
+    /// <summary>Whether a harness CLI runs the profile's child (<see cref="HarnessProviders" />).</summary>
     [JsonIgnore]
-    public bool IsHarness => KnownProviders.IsHarness(Provider);
+    public bool IsHarness => HarnessProviders.IsHarness(Provider);
 }
 
 /// <summary>

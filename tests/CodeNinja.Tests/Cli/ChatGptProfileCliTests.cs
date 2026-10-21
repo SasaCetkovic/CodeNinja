@@ -55,9 +55,10 @@ public sealed class ChatGptProfileCliTests : IDisposable
     {
         var settings = new Dictionary<string, object>
         {
+            ["providers"] = new { mock = new { endpoint = "https://mock.example.com", apiKey = "mock-key" } },
             ["profiles"] = new object[]
             {
-                new { name = "mock", type = "main", provider = "custom", model = "mock-model", endpoint = "https://mock.example.com", apiKey = "mock-key", promptVariant = "glm" }
+                new { name = "mock", type = "main", provider = "mock", model = "mock-model", promptVariant = "glm" }
             },
             ["mcp"] = new
             {

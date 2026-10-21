@@ -191,16 +191,19 @@ public sealed class StartProfileCliTests : IDisposable
         Assert.False(File.Exists(Marker));
     }
 
-    /// <summary>The user settings file the harness's isolated user folder holds; a test that writes it replaces the seeded one.</summary>
+    /// <summary>
+    /// The user settings file the harness's isolated user folder holds, with <paramref name="profiles"/> and the provider
+    /// <c>acme</c> they may name; a test that writes it replaces the seeded one.
+    /// </summary>
     private void WriteUserProfiles(string profiles)
     {
         string path = Path.Combine(UserRoot, "config", "codeninja", "settings.json");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, $$"""{ "profiles": [ {{profiles}} ] }""");
+        File.WriteAllText(path, $$"""{ "providers": { "acme": { "endpoint": "https://acme.example.com", "apiKey": "k" } }, "profiles": [ {{profiles}} ] }""");
     }
 
     private const string UsableSub =
-        """{ "name": "s", "type": "sub", "provider": "acme", "endpoint": "https://s.example.com", "apiKey": "k", "model": "s-model" }""";
+        """{ "name": "s", "type": "sub", "provider": "acme", "model": "s-model" }""";
 
     // A start with no profile chosen skips sub profiles, however usable: they are not candidates, so no note says why.
     [Theory]
@@ -208,7 +211,7 @@ public sealed class StartProfileCliTests : IDisposable
     [InlineData(true)]
     public async Task NoProfileChosen_SkipsSubProfiles_AndStartsOnTheFirstUsableMainOne(bool interactive)
     {
-        WriteUserProfiles(UsableSub + """, { "name": "m", "type": "main", "provider": "acme", "endpoint": "https://m.example.com", "apiKey": "k", "model": "m-model" }""");
+        WriteUserProfiles(UsableSub + """, { "name": "m", "type": "main", "provider": "acme", "model": "m-model" }""");
 
         var result = await RunAsync(interactive);
 

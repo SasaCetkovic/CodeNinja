@@ -23,10 +23,10 @@ public record AgentsSettings(
 
     /// <summary>
     ///     The values <c>agents.runners</c> accepts: the external runners <c>claude</c>, <c>agy</c>, <c>codex</c> and
-    ///     <c>opencode</c> (the harness providers, <see cref="KnownProviders.Harnesses" />, since Config may not reference
+    ///     <c>opencode</c> (the harness providers, <see cref="HarnessProviders.Names" />, since Config may not reference
     ///     Agents) and <see cref="CodeNinjaRunner" />.
     /// </summary>
-    public static readonly IReadOnlyList<string> RunnerValues = [.. KnownProviders.Harnesses, CodeNinjaRunner];
+    public static readonly IReadOnlyList<string> RunnerValues = [.. HarnessProviders.Names, CodeNinjaRunner];
 }
 
 /// <summary>

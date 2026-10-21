@@ -53,8 +53,10 @@ Pass API keys with `-e`, mount an output folder with `-v`, and give the harness 
 use (it is copied to the isolated user settings, `$XDG_CONFIG_HOME/codeninja/settings.json`; `${VAR}` references are
 expanded from the container environment). The copy is the user settings file, so CodeNinja does not seed the shipped
 profiles next to it: its `profiles` array must hold every profile the run uses, sub-agents' included
-(`codeninja profiles defaults` prints the shipped ones). The settings file is copied into `<out>/home`, so reference
-keys as `${VAR}` (e.g. `"apiKey": "${FIREWORKS_API_KEY}"`) rather than writing literal keys into it. Jev runs only when that
+(`codeninja profiles defaults` prints the shipped ones). The shipped provider definitions need no copy: they are the
+defaults layer, and a profile names one with `provider`, or one the file defines under `providers.<name>`. The settings
+file is copied into `<out>/home`, so reference keys as `${VAR}` (e.g. `"apiKey": "${FIREWORKS_API_KEY}"` in a provider
+definition) rather than writing literal keys into it. Jev runs only when that
 file also sets `"jev": { "enabled": true }`; passing `TYPESAFE_API_KEY` alone sends nothing to Jev:
 
 ```sh

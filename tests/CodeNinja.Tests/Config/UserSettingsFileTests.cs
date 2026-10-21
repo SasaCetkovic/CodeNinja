@@ -99,7 +99,7 @@ public class UserSettingsFileTests : IDisposable
     }
 
     // The seeded file holds the shipped profiles and the built-in defaults with the constant-backed ones (tools.bash.*,
-    // tools.powershell.*, providers.maxRepairs, context.warnPercent, context.handoffPercent, context.maxHandoffs,
+    // tools.powershell.*, tools.maxRepairs, context.warnPercent, context.handoffPercent, context.maxHandoffs,
     // handoff.testCommands, mcp.connectTimeout, lsp.timeout, jev.enabled, editor.variable, tmux.enabled, tmux.statusPane,
     // chat.*, agents.routing.policy) spelled out; the in-memory default tree leaves those null and every consumer falls
     // back to the same constant. So the loaded tree equals the no-user-file tree with the shipped profiles added and
@@ -121,9 +121,9 @@ public class UserSettingsFileTests : IDisposable
         var expected = bare with
         {
             Profiles = [.. DefaultProfiles.Load()],
-            Providers = new ProvidersSettings(MaxRepairs: ProvidersSettings.DefaultMaxRepairs),
             Tools = bare.Tools! with
             {
+                MaxRepairs = ToolSettings.DefaultMaxRepairs,
                 Bash = new BashToolSettings(
                     Timeout: BashToolSettings.DefaultTimeoutSeconds,
                     ReadOnlyPrefixes: BashToolSettings.DefaultReadOnlyPrefixes),
@@ -159,5 +159,8 @@ public class UserSettingsFileTests : IDisposable
         Assert.Equal("GLM-5.3", file.Profiles![0].Name);
         Assert.Null(file.DefaultProfile);
         Assert.Null(file.Tools!.Shell);
+        // providers stays unwritten: the shipped definitions are the defaults layer, so a seeded file keeps resolving.
+        Assert.Null(file.Providers);
+        Assert.Equal(DefaultProviders.Load().Keys, seeded.Providers!.Keys);
     }
 }

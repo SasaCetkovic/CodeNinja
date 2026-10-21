@@ -12,7 +12,7 @@ namespace CodeNinja.Providers;
 ///     Custom <see cref="IChatClient" /> for the Responses protocol in the Codex request format, selected by
 ///     the profile value <c>protocol: "responses"</c>. It is the single owner of that wire format, verified against the
 ///     openai/codex <c>main</c> source on 2026-10-04 (commit <c>afb436df8b70</c>) and not yet against the live service.
-///     With <c>provider: "chatgpt"</c> every attempt is signed with the ChatGPT sign-in; otherwise with the profile's
+///     With a provider that has <c>auth: "chatgpt"</c> every attempt is signed with the ChatGPT sign-in; otherwise with the profile's
 ///     API key. It keeps the protocol-client contract: text and reasoning stream as updates, tool calls are emitted
 ///     complete at the end of the stream, each attempt has a fresh <c>MessageId</c>, call ids are unique in the session,
 ///     and a request is retried only before its first SSE event. Encrypted reasoning items travel as one opaque JSON array
@@ -48,7 +48,7 @@ public sealed class ResponsesClient : ProtocolChatClient
     /// <param name="profile">The profile; its <c>provider</c> decides how requests are signed.</param>
     /// <param name="access">
     ///     The ChatGPT sign-in (<see cref="ChatGptSignIn.GetAccessAsync" />), asked before every
-    ///     attempt. Required for a profile with <c>provider: "chatgpt"</c> and ignored for any other.
+    ///     attempt. Required for a profile whose provider has <c>auth: "chatgpt"</c> and ignored for any other.
     /// </param>
     /// <param name="maxRetries">Retries of a network error, 429 or 500–504 before the first SSE event.</param>
     /// <param name="initialBackoff">The first retry's wait, doubled for each further one; 50 ms by default.</param>
@@ -69,7 +69,7 @@ public sealed class ResponsesClient : ProtocolChatClient
         if (_chatGptAuth && access == null)
         {
             throw new ArgumentException(
-                $"A profile with provider '{KnownProviders.ChatGpt}' needs the ChatGPT sign-in.",
+                $"A profile whose provider has auth '{ProviderDefinition.ChatGptAuth}' needs the ChatGPT sign-in.",
                 nameof(access));
         }
 

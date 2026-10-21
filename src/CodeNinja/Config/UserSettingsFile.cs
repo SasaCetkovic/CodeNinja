@@ -10,9 +10,10 @@ namespace CodeNinja.Config;
 ///     The file is create-only: an existing file, valid or not, is never read or changed, and the write is atomic (a
 ///     temporary file in the target folder, published only while the target is still absent). It holds the shipped
 ///     profiles (<see cref="DefaultProfiles" />) as <c>profiles</c>, and every default except <c>defaultProfile</c>,
-///     <c>mcp.servers</c>, <c>lsp.servers</c>, the hook event lists, <c>agents.runners</c>,
+///     <c>providers</c> (the shipped definitions stay the defaults layer), <c>mcp.servers</c>, <c>lsp.servers</c>, the hook
+///     event lists, <c>agents.runners</c>,
 ///     <c>agents.routing.deniedProviders</c> and <c>tools.shell</c> (whose default depends on the OS), with the
-///     constant-backed values (<c>tools.bash.*</c>, <c>tools.powershell.*</c>, <c>providers.maxRepairs</c>,
+///     constant-backed values (<c>tools.bash.*</c>, <c>tools.powershell.*</c>, <c>tools.maxRepairs</c>,
 ///     <c>context.warnPercent</c>, <c>handoff.testCommands</c>, <c>mcp.connectTimeout</c>, <c>lsp.timeout</c>,
 ///     <c>editor.variable</c>, <c>tmux.enabled</c>, <c>tmux.statusPane</c>, <c>chat.*</c>, <c>agents.routing.policy</c>)
 ///     spelled out, so loading it over the defaults adds the profiles and changes nothing else. The profiles are the user's
@@ -65,9 +66,12 @@ public static class UserSettingsFile
         {
             DefaultProfile = null,
             Profiles = [.. DefaultProfiles.Load()],
-            Providers = new ProvidersSettings(ProvidersSettings.DefaultMaxRepairs),
+
+            // providers stays unwritten, as lsp.servers does: the shipped definitions are the defaults layer.
+            Providers = null,
             Tools = (defaults.Tools ?? new ToolSettings()) with
             {
+                MaxRepairs = ToolSettings.DefaultMaxRepairs,
                 Bash = new BashToolSettings(
                     BashToolSettings.DefaultTimeoutSeconds,
                     BashToolSettings.DefaultReadOnlyPrefixes),

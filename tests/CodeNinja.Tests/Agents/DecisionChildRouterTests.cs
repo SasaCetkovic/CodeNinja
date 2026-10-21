@@ -161,7 +161,7 @@ public sealed class DecisionChildRouterTests
             new("a", Provider: "test", Model: "model-a", Endpoint: "https://example.com/v1", ApiKey: "key", Effort: "medium"),
             new("fw", Provider: "fireworks", Model: "m", ApiKey: "key"),
             new("b", Provider: "test", Model: "model-b", Endpoint: "https://example.com/v1", ApiKey: "${" + unset + "}"),
-            new("sub", Type: "sub", Provider: "chatgpt", Model: "gpt"),
+            new("sub", Type: "sub", Provider: "chatgpt", Model: "gpt", Auth: "chatgpt"),
             new("cx", Type: "sub", Provider: "codex", Model: "gpt-x", Effort: "high")
         };
         for (int i = 0; i < 300; i++) profiles.Add(new("p" + i, Provider: "test", Model: "m" + i, Endpoint: "https://e"));

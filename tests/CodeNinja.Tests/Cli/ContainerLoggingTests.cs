@@ -30,8 +30,11 @@ public sealed class ContainerLoggingTests : IDisposable
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), """
         {
             "defaultProfile": "mock",
+            "providers": {
+                "mock": {"endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+            },
             "profiles": [
-                {"name": "mock", "type": "main", "provider": "custom", "model": "mock-model", "endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+                {"name": "mock", "type": "main", "provider": "mock", "model": "mock-model"}
             ]
         }
         """);
@@ -171,8 +174,11 @@ public sealed class ContainerLoggingTests : IDisposable
         {
             "defaultProfile": "mock",
             "logging": { "file": {{JsonSerializer.Serialize(file, TestJson.Options)}} },
+            "providers": {
+                "mock": {"endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+            },
             "profiles": [
-                {"name": "mock", "type": "main", "provider": "custom", "model": "mock-model", "endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+                {"name": "mock", "type": "main", "provider": "mock", "model": "mock-model"}
             ]
         }
         """);
@@ -199,8 +205,11 @@ public sealed class ContainerLoggingTests : IDisposable
         {
             "defaultProfile": "mock",
             "logging": { "logLevel": { "default": "None" } },
+            "providers": {
+                "mock": {"endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+            },
             "profiles": [
-                {"name": "mock", "type": "main", "provider": "custom", "model": "mock-model", "endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+                {"name": "mock", "type": "main", "provider": "mock", "model": "mock-model"}
             ]
         }
         """);
@@ -263,8 +272,11 @@ public sealed class ContainerLoggingTests : IDisposable
         {
             "defaultProfile": "mock",
             "jev": { "enabled": true },
+            "providers": {
+                "mock": {"endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+            },
             "profiles": [
-                {"name": "mock", "type": "main", "provider": "custom", "model": "mock-model", "endpoint": "https://mock.example.com", "apiKey": "mock-key"}
+                {"name": "mock", "type": "main", "provider": "mock", "model": "mock-model"}
             ]
         }
         """);

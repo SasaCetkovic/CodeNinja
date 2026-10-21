@@ -94,7 +94,7 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
             Profile resolved;
             try
             {
-                resolved = ProfileResolver.ResolveProfile(profile, profile.Name);
+                resolved = ProfileResolver.ResolveProfile(settings, profile);
             }
             catch (Exception)
             {

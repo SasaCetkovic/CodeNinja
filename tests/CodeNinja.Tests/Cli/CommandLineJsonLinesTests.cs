@@ -50,11 +50,9 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), $$"""
         {
             "defaultProfile": "mock",
+            "providers": { "mock": { "endpoint": "https://mock.example.com", "apiKey": "mock-key" } },
             "profiles": [
-                {
-                    "name": "mock", "type": "main", "provider": "custom", "model": "mock-model",
-                    "endpoint": "https://mock.example.com", "apiKey": "mock-key"{{profileExtra}}
-                }
+                { "name": "mock", "type": "main", "provider": "mock", "model": "mock-model"{{profileExtra}} }
             ]{{extra}}
         }
         """);
@@ -330,7 +328,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     [Theory]
     [InlineData("Write", 1, "", "", "blockedByGate")]
     [InlineData("Read", 2, "", """, "loopLimit": 1""", "stoppedRepeated")]
-    [InlineData("Read", 2, """, "tools": { "maxIterations": 1 }, "providers": { "maxRepairs": 0 }""", "", "notExecuted")]
+    [InlineData("Read", 2, """, "tools": { "maxIterations": 1, "maxRepairs": 0 }""", "", "notExecuted")]
     public async Task ACallThatDoesNotRun_StreamsToolCallThenToolResultWithItsOutcome_Exit0(
         string tool, int calls, string extra, string profileExtra, string outcome)
     {

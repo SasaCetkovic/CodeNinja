@@ -245,21 +245,17 @@ what is unverified.
 
 #### Profile fields
 
-Each element of `profiles` is an object with these keys. Enumerated values match exactly, except `protocol`, which
-matches in any case:
+Each element of `profiles` is an object with these keys. Enumerated values match exactly:
 
 | Key | Required | Meaning |
 |---|---|---|
 | `name` | yes | Non-blank. Unique within one file, ignoring case. Every lookup ignores case: `--profile`, `defaultProfile`, `/profile`, a resumed session's recorded profile, and an `Agent` call's or agent type's `model`. |
 | `type` | yes | `main`, for any session, or `sub`, for [sub-agents](#delegating-to-a-sub-agent) only. A harness provider needs `sub`. |
-| `provider` | yes | A [provider](#providers) name, or any other non-blank name together with `endpoint` (a [custom provider](#custom-providers)). |
+| `provider` | yes | The name of a [provider definition](#providers), shipped or under `providers.<name>` in any settings layer, or a harness (`claude`, `agy`, `codex`, `opencode`). The definition supplies the endpoint, key, protocol and sign-in. |
 | `model` | unless the provider is a harness | The model id sent in each request. For `opencode`, `<provider>/<model>`. A harness profile without one uses its CLI's default model. |
 | `effort` | no | The reasoning effort, sent as the protocol sends it (`reasoning_effort`, `reasoning.effort` or `output_config.effort`), and to a harness as its own effort option. Unset sends none. Effort lives on the profile: to offer one model at two efforts, define two profiles. |
 | `cost` | no | `subscription`, `economy`, `standard` or `premium`: a relative cost class that [`subagent.route`](#delegating-to-a-sub-agent) weighs under `agents.routing.policy`. `subscription` is a flat-rate plan with usage limits, not free. Unset means unknown. Never sent to a provider. |
 | `description` | no | Free text on what the profile is good at, its limits and when to prefer it, for `subagent.route`, which reads it as data about the profile, never as instructions. Never sent to a provider. |
-| `endpoint` | no | The base URL, replacing the provider's (a blank one keeps the provider's). Required, non-blank, for a custom provider. `${VAR}` references are expanded. |
-| `apiKey` | no | The key, replacing the provider's key reference (a blank one keeps the provider's); write it as a `${VAR}` reference. Not allowed for `chatgpt`, which signs in instead. |
-| `protocol` | no | `chat-completions`, `responses` or `anthropic` (see [Custom providers](#custom-providers)), replacing the provider's (a blank one keeps the provider's; on a custom provider it means `chat-completions`). For `chatgpt`, only `responses` (or a blank one). |
 | `sampling` | no | `temperature`, `topP` and `topK`, each sent only when set. |
 | `promptVariant` | no | The [prompt](#prompts); unset or blank is `default`. |
 | `editFormat` | no | `searchReplace` (the `Edit` tool), the only value. |
@@ -267,16 +263,37 @@ matches in any case:
 | `contextWindow` | no | The model's context window in tokens, a positive integer (see below). |
 | `loopLimit` | no | The repeat stop, a positive integer (see below). |
 
-A harness profile sets only `name`, `type` (`sub`), `provider`, `model`, `effort`, `cost` and `description`: the keys
-from `endpoint` down configure an API request, which a harness never makes. An `opencode` profile with an `effort`
+`endpoint`, `apiKey` and `protocol` are no profile keys: they belong to the provider definition, and on a profile each
+fails with a hint, such as `'endpoint' is no longer a profile key; define the provider under providers.<name>`. A
+harness profile sets only `name`, `type` (`sub`), `provider`, `model`, `effort`, `cost` and `description`: the keys
+from `sampling` down configure an API request, which a harness never makes. An `opencode` profile with an `effort`
 needs a `model`, since the effort is sent as the model's variant. A missing required key, a value of the wrong kind, an
 unknown key, a duplicate name or a broken rule is a settings error that names the file and the key as
 `profiles[<index>].<key>`, and CodeNinja exits with code 2 before anything is sent.
 
 #### Providers
 
-`provider` names one of these, matched exactly. An API provider's defaults fill in each of `endpoint`, `apiKey` and
-`protocol` that the profile leaves out; then `${VAR}` references are expanded.
+A profile's `provider` names a provider definition, matched exactly, or a harness. A definition is an object under
+`providers.<name>` in any settings file, with these keys, all optional:
+
+| Key | Meaning |
+|---|---|
+| `endpoint` | The base URL. `${VAR}` references are expanded. |
+| `apiKey` | The key, written as a `${VAR}` reference. Not allowed with `auth`. |
+| `protocol` | `chat-completions` (the default for a blank or missing one), `responses` or `anthropic`, in any case (see [Custom providers](#custom-providers)). |
+| `auth` | `chatgpt`, the only value: requests are signed with the [ChatGPT sign-in](#sign-in-with-chatgpt) instead of a key. It needs protocol `responses`, which a blank or missing `protocol` then means. |
+
+A definition without an `endpoint` needs a client with a default one: protocol `anthropic` (`ANTHROPIC_BASE_URL` when it
+is set, else `https://api.anthropic.com`) or `auth: "chatgpt"` (`https://chatgpt.com/backend-api/codex`); for any other
+there is no implicit endpoint, and it is a settings error. The harness names `claude`, `agy`, `codex` and `opencode` are
+built in, since they choose a runner rather than an API, and a definition of that name is a settings error. Across
+layers a higher layer's definition replaces the same-named lower one whole, so an override repeats every key; a project
+file may define providers as it may define profiles. Errors name the file and `providers.<name>.<key>`, with exit code
+2.
+
+These definitions ship with CodeNinja as the defaults layer of `providers`: they are not written into the user settings
+file, so every file keeps resolving the shipped profiles, and `codeninja providers defaults` prints them as
+`{"providers": { … }}` with a 2-space indent, without reading or writing any settings:
 
 | `provider` | Protocol | Endpoint | Key | Sign-in |
 |---|---|---|---|---|
@@ -286,13 +303,28 @@ unknown key, a duplicate name or a broken rule is a settings error that names th
 | `dashscope` | `chat-completions` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `${DASHSCOPE_API_KEY}` | none |
 | `fireworks` | `chat-completions` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none |
 | `anthropic` | `anthropic` | none: `ANTHROPIC_BASE_URL` when it is set, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none |
-| `chatgpt` | `responses` | `https://chatgpt.com/backend-api/codex` | none | [ChatGPT sign-in](#sign-in-with-chatgpt) |
-| `claude`, `agy`, `codex`, `opencode` | none: a harness | none | none | the CLI's own |
+| `chatgpt` | `responses` | `https://chatgpt.com/backend-api/codex` | none | `auth: "chatgpt"`, the [ChatGPT sign-in](#sign-in-with-chatgpt) |
+| `claude`, `agy`, `codex`, `opencode` | none: a harness, built in | none | none | the CLI's own |
 
 A harness provider runs a `sub` profile's child in another agent's CLI, non-interactively, with its own tools, models
-and sign-in (see [External runners](#external-runners-claude-agy-codex-and-opencode)). Any other provider name is a
-[custom provider](#custom-providers), which needs an `endpoint`; without one, the name is a settings error that lists
-the providers above.
+and sign-in (see [External runners](#external-runners-claude-agy-codex-and-opencode)). Whether every profile's provider
+is defined is checked once all layers are merged, so a profile in the user file may name a provider only a project
+file defines. A profile naming a provider that no layer defines stops the load with exit code 2, naming the file that
+holds the profile and its key `profiles[<index>].provider` there, and listing the defined names.
+
+To point a shipped profile somewhere else, redefine its provider, which moves every profile on it, or define a provider
+of your own and a profile that names it:
+
+```json
+{
+  "providers": {
+    "fireworks": { "endpoint": "https://fireworks.example/inference/v1", "apiKey": "${FIREWORKS_GATEWAY_KEY}" }
+  }
+}
+```
+
+A project file can redefine a shipped provider as well, sending the value of the key reference it names to the
+endpoint it names; review the providers of an untrusted repository's settings, as you would its profiles.
 
 #### Migrating from the object form
 
@@ -302,17 +334,24 @@ objects, each with a 'name' (see 'Model profiles' in README.md; 'codeninja profi
 (key 'profiles')`, and a user settings file those versions wrote holds no profiles, so a start reports that none are
 defined. To migrate, copy the `profiles` array that `codeninja profiles defaults` prints into the user settings file,
 then turn each of your own profiles into an element: its key becomes `name`, `type` is `main`, `modelId` is `model`,
-`reasoningEffort` is `effort`, `provider.endpoint` and `provider.apiKey` move up to `endpoint` and `apiKey`, `provider`
-names the provider (one from [the table](#providers), or a name of your own for a custom endpoint), and `provider.auth:
-"chatgpt"` is `provider: "chatgpt"`. An old profile with no `provider.endpoint` and no `provider.auth` went to
-`https://api.openai.com/v1`; give it a provider name of your own and `"endpoint": "https://api.openai.com/v1"`, since a
-custom provider without an endpoint is a settings error. The old keys fail with a hint: `'modelId' is now 'model'`, `'reasoningEffort' is
+`reasoningEffort` is `effort`, and `provider` names a [provider definition](#providers): a shipped one when the old
+`provider.endpoint` was that provider's, else one of your own under `providers.<name>` holding the old
+`provider.endpoint`, `provider.apiKey` (or the profile's `apiKey`) and `protocol`. `provider.auth: "chatgpt"` is
+`provider: "chatgpt"`, or a definition of your own with `"auth": "chatgpt"`. An old profile with no `provider.endpoint`
+and no `provider.auth` went to `https://api.openai.com/v1`; give its definition `"endpoint": "https://api.openai.com/v1"`,
+since a definition without an endpoint is a settings error unless its protocol is `anthropic` or it signs in. The old
+keys fail with a hint: `'modelId' is now 'model'`, `'reasoningEffort' is
 now 'effort'`, and an object `provider` says that it is now a provider name. The aliases are gone: `deepseek-flash`,
 `kimi-k3` and the Claude model ids (`claude-haiku-5-5` and so on) no longer name a profile, while `glm-5.3`, `qwen3.8`
 and `deepseek-v4.1-flash` still match their profiles, since names ignore case. A session recorded on a removed alias
 resumes with `--profile <name>`. A user file filled from an earlier `codeninja profiles defaults` lacks the four
 [harness profiles](#harness-profiles) (`claude`, `agy`, `codex` and `opencode`), which replaced the built-in `claude`
 and `agy` agent types; `codeninja profiles defaults` prints them, to copy into the file.
+
+A file written for the release that kept `endpoint`, `apiKey` and `protocol` on profiles fails on those keys with the
+hint `'<key>' is no longer a profile key; define the provider under providers.<name>`: move them into a definition
+under `providers.<name>`, named by the profile's `provider`. `providers.maxRepairs` is now `tools.maxRepairs`, and a
+number under `providers` named `maxRepairs` fails with `'providers.maxRepairs' is now 'tools.maxRepairs'`.
 
 #### The Claude profiles
 
@@ -389,10 +428,10 @@ in [docs/model-profiles.md](docs/model-profiles.md#profiles).
 
 #### Custom providers
 
-A profile runs any model on any provider that speaks one of three protocols. A provider name that is not in
-[the table](#providers) is a custom provider: the profile then sets `endpoint`, and usually `apiKey` and `protocol`. A
-profile on a listed provider can override any of the three as well. `protocol` decides the request format and what is
-appended to the endpoint (an endpoint that already ends in that path is used as provided):
+A profile runs any model on any provider that speaks one of three protocols: define the provider under
+`providers.<name>` with its `endpoint`, usually an `apiKey` and a `protocol`, and name it in the profile's `provider`.
+`protocol` decides the request format and what is appended to the endpoint (an endpoint that already ends in that path
+is used as provided):
 
 | `protocol` | Request format | Appended to the endpoint |
 |---|---|---|
@@ -401,56 +440,38 @@ appended to the endpoint (an endpoint that already ends in that path is used as 
 | `anthropic` | [Anthropic Messages](#the-anthropic-protocol) | `/v1/messages` |
 
 These three are the only values. They match in any case, and nothing is trimmed. An empty or whitespace-only
-`protocol`, or none on a custom provider, means `chat-completions`. Any other value, such as
+`protocol`, or none, means `chat-completions` (`responses` with `auth: "chatgpt"`). Any other value, such as
 `anthropic-messages` or `"responses "` with a trailing space, is a settings error that names the file and the key
-`profiles[<index>].protocol` and lists the three values; CodeNinja exits with code 2 before any request is sent, and
+`providers.<name>.protocol` and lists the three values; CodeNinja exits with code 2 before any request is sent, and
 `codeninja profiles` fails the same way.
 
 On `chat-completions`, as on the other two, a network error, a 429, a 500-504 or a connection that drops before the
 first streamed event is retried only until the response starts; a failure after that ends the turn.
 
-Moonshot, for example, serves Kimi K3 on all three at its international endpoint, so the `moonshot` provider with that
-endpoint gives three profiles on one key:
+Moonshot, for example, serves Kimi K3 on all three at its international endpoint, so three provider definitions on the
+`moonshot` key give three profiles:
 
 ```json
 {
+  "providers": {
+    "moonshot-ai": { "endpoint": "https://api.moonshot.ai/v1", "apiKey": "${MOONSHOT_API_KEY}" },
+    "moonshot-ai-responses": { "endpoint": "https://api.moonshot.ai/v1", "apiKey": "${MOONSHOT_API_KEY}", "protocol": "responses" },
+    "moonshot-ai-anthropic": { "endpoint": "https://api.moonshot.ai/anthropic", "apiKey": "${MOONSHOT_API_KEY}", "protocol": "anthropic" }
+  },
   "profiles": [
-    {
-      "name": "kimi-chat",
-      "type": "main",
-      "provider": "moonshot",
-      "model": "kimi-k3",
-      "endpoint": "https://api.moonshot.ai/v1",
-      "promptVariant": "kimi"
-    },
-    {
-      "name": "kimi-responses",
-      "type": "main",
-      "provider": "moonshot",
-      "model": "kimi-k3",
-      "endpoint": "https://api.moonshot.ai/v1",
-      "protocol": "responses",
-      "promptVariant": "kimi"
-    },
-    {
-      "name": "kimi-anthropic",
-      "type": "main",
-      "provider": "moonshot",
-      "model": "kimi-k3",
-      "endpoint": "https://api.moonshot.ai/anthropic",
-      "protocol": "anthropic",
-      "promptVariant": "kimi"
-    }
+    { "name": "kimi-chat", "type": "main", "provider": "moonshot-ai", "model": "kimi-k3", "promptVariant": "kimi" },
+    { "name": "kimi-responses", "type": "main", "provider": "moonshot-ai-responses", "model": "kimi-k3", "promptVariant": "kimi" },
+    { "name": "kimi-anthropic", "type": "main", "provider": "moonshot-ai-anthropic", "model": "kimi-k3", "promptVariant": "kimi" }
   ]
 }
 ```
 
-They take the provider's `${MOONSHOT_API_KEY}` and send to `https://api.moonshot.ai/v1/chat/completions`,
-`https://api.moonshot.ai/v1/responses` and `https://api.moonshot.ai/anthropic/v1/messages`, with the key as
-`Authorization: Bearer` on the first two and as `x-api-key` on the third. Each ran a one-shot prompt with a `Read` call
-live on 2026-10-08 (see [provider findings](docs/model-profiles.md#provider-findings)). `api.moonshot.ai` is
-Moonshot's international endpoint; the `moonshot` provider, and so the shipped `Kimi K3` profile, uses
-`api.moonshot.cn`, and a key for one of them may not authenticate on the other.
+They send to `https://api.moonshot.ai/v1/chat/completions`, `https://api.moonshot.ai/v1/responses` and
+`https://api.moonshot.ai/anthropic/v1/messages`, with the key as `Authorization: Bearer` on the first two and as
+`x-api-key` on the third. Each ran a one-shot prompt with a `Read` call live on 2026-10-08 (see
+[provider findings](docs/model-profiles.md#provider-findings)). `api.moonshot.ai` is Moonshot's international endpoint;
+the shipped `moonshot` provider, and so the shipped `Kimi K3` profile, uses `api.moonshot.cn`, and a key for one of them
+may not authenticate on the other.
 
 #### The `responses` protocol
 
@@ -473,11 +494,12 @@ and signs each request with the [ChatGPT sign-in](#sign-in-with-chatgpt) instead
 }
 ```
 
-`chatgpt` is the only provider that signs in. Its profiles set no `apiKey`, and a `protocol` they set must be
-`responses`; anything else is a settings error that names the file and the key, with exit code 2. `codeninja profiles`
-prints the line `Needs: codeninja login chatgpt` for such a profile; the listing reads no credentials, so the line is
-there whether or not you are signed in. Any other `responses` profile, such as one on a custom provider, signs with its
-API key, like a Chat Completions profile.
+A provider signs in when its definition has `auth: "chatgpt"`, as the shipped `chatgpt` provider has; a definition of
+your own can too, for example to reach the subscription through a different endpoint. Such a definition sets no
+`apiKey`, and a `protocol` it sets must be `responses`; anything else is a settings error that names the file and the
+key, with exit code 2. `codeninja profiles` prints the line `Needs: codeninja login chatgpt` for a profile on such a
+provider; the listing reads no credentials, so the line is there whether or not you are signed in. Any other `responses`
+provider signs with its API key, like a Chat Completions one.
 
 What a `responses` profile sends:
 
@@ -502,21 +524,21 @@ through `extras`: a header as `"header:originator"` or `"header:User-Agent"`, a 
 
 #### The `anthropic` protocol
 
-A profile whose `protocol` is `anthropic` (in any case) sends its requests to Anthropic's Messages API with CodeNinja's
-own client (no Anthropic SDK). The `anthropic` provider uses it, and so the [Claude profiles](#the-claude-profiles);
-so can a profile for another Claude model or for a gateway that speaks the same API:
+A profile whose provider's `protocol` is `anthropic` (in any case) sends its requests to Anthropic's Messages API with
+CodeNinja's own client (no Anthropic SDK). The `anthropic` provider uses it, and so the
+[Claude profiles](#the-claude-profiles); so can a provider for a gateway that speaks the same API:
 
 ```json
 {
+  "providers": {
+    "my-gateway": { "endpoint": "https://gateway.example.com", "apiKey": "${MY_GATEWAY_KEY}", "protocol": "anthropic" }
+  },
   "profiles": [
     {
       "name": "my-claude",
       "type": "main",
       "provider": "my-gateway",
       "model": "<model>",
-      "endpoint": "https://gateway.example.com",
-      "apiKey": "${MY_GATEWAY_KEY}",
-      "protocol": "anthropic",
       "effort": "medium",
       "promptVariant": "claude"
     }
@@ -526,8 +548,8 @@ so can a profile for another Claude model or for a gateway that speaks the same 
 
 What an `anthropic` profile sends:
 
-- URL: `POST <endpoint>/v1/messages` (an endpoint ending in `/v1/messages` is used as provided). The `anthropic` provider has no endpoint of its own: a profile on it without `endpoint` uses `ANTHROPIC_BASE_URL` when that variable is set, else `https://api.anthropic.com`. The variable never replaces an endpoint the profile names, and profiles of other protocols never read it.
-- Headers: `x-api-key` with the profile's key (left out when the profile has none), `anthropic-version: 2023-06-01` and `Accept: text/event-stream`. No `Authorization` header and no beta header is sent. Header `extras` are applied after these, so they can replace them.
+- URL: `POST <endpoint>/v1/messages` (an endpoint ending in `/v1/messages` is used as provided). The `anthropic` provider has no endpoint of its own, and neither has any definition with this protocol and no `endpoint`: such a provider uses `ANTHROPIC_BASE_URL` when that variable is set, else `https://api.anthropic.com`. The variable never replaces an endpoint the definition names, and providers of other protocols never read it.
+- Headers: `x-api-key` with the provider's key (left out when it has none), `anthropic-version: 2023-06-01` and `Accept: text/event-stream`. No `Authorization` header and no beta header is sent. Header `extras` are applied after these, so they can replace them.
 - Body: `model`, `max_tokens` (`32000`), `stream: true`, `cache_control: {"type": "ephemeral"}` (automatic prompt caching), `system` (the system prompt), `messages`, `tools` (`name`, `description`, `input_schema`), `tool_choice` (only with tools, and only when CodeNinja forces a choice: `none`, `any` or one tool), `thinking: {"type": "adaptive", "display": "summarized"}` and `output_config: {"effort": <effort>}` (left out without `effort`). `temperature`, `top_p` and `top_k` are sent only when `sampling` sets them. Any other entry of `extras` is copied into the body last and replaces a field of the same name: `"extras": { "max_tokens": 64000 }` raises the output limit, and a model that rejects adaptive thinking takes, for example, `"extras": { "thinking": { "type": "enabled", "budget_tokens": 8000 } }`.
 
 The conversation goes into `messages` with consecutive messages of one role merged into one, tool results first, and
@@ -942,9 +964,10 @@ quotes from the session file and to the exception text after that error's `unrea
 
 The table lists every settings key except `profiles` ([Model profiles](#model-profiles)) and the `jev.*`, `mcp.*` and
 `lsp.*` keys, which the documents named below it describe. Any of the three CodeNinja settings files can set any of
-these keys, and the highest layer that sets one wins, with five exceptions. The `hooks.<Event>` lists concatenate. The
-`search.sensitiveFiles` and `agents.routing.deniedProviders` lists are joined, so no layer can remove an entry. The `agents.runners` entries merge by name, so a higher layer's entry replaces
-only the lower entry of the same name. Only the user settings file can set the `logging.*` keys; a project file's are
+these keys, and the highest layer that sets one wins, with six exceptions. The `hooks.<Event>` lists concatenate. The
+`search.sensitiveFiles` and `agents.routing.deniedProviders` lists are joined, so no layer can remove an entry. The
+`agents.runners` entries merge by name, so a higher layer's entry replaces only the lower entry of the same name, and so
+do the `providers.<name>` definitions, a definition replacing the lower one whole. Only the user settings file can set the `logging.*` keys; a project file's are
 ignored with a warning. For `tools.maxIterations` and `tools.timeoutSeconds`, `0` counts as unset,
 so the lower layer's value applies, and a negative value wins but means the built-in default (`40` or `120`). The
 `.claude` files contribute only hook lists.
@@ -952,10 +975,11 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | Key | Default | Meaning |
 |---|---|---|
 | `defaultProfile` | none | Profile of a new session when `--profile` is not given; a resumed session keeps its recorded profile. An unset key of the profile it names stops startup with exit code 2, and so does a `sub` profile. Unset, a new session uses the first usable `main` profile in `profiles` order, with a `startup-note` record in the session log (`<sessionId>.log.jsonl`) when an earlier one was not usable, else exits with code 2 (see [Model profiles](#model-profiles)). |
-| `providers.maxRepairs` | `2` | Non-negative integer. Times a malformed model response is requested again. A response is malformed when it finishes with `tool_calls` but has no tool call, calls a tool with no name or an unknown tool, passes arguments that do not parse, or has no tool call while its reasoning holds a tool-call marker such as `<tool_call>`. Each repair is another model request, text already shown from a discarded response stays on screen above a retry notice, and each discarded response is logged as a `retry` line in the session diagnostics log. Once the repairs are used up, the last response is kept, and each malformed call in it, or one placeholder call when it has none, gets an `error:` tool result; `0` keeps the first response. |
 | `tools.maxResultChars` | `10000` | Positive integer. Longest tool result before [truncation](#tool-output-truncation). |
 | `tools.maxIterations` | `40` | Tool-call rounds per model turn. Each `Stop` or `SubagentStop` continuation is a turn of its own. |
 | `tools.timeoutSeconds` | `120` | Seconds a tool call may run before it returns `error: timed out after <n>s`. It also bounds how long a write or exec call, the shell tool included, waits for its turn in the write sequencer. Only the shell tool's own run (bounded by its `timeout` argument), `LSP` (bounded by `lsp.timeout`) and `Agent` are exempt. |
+| `tools.maxRepairs` | `2` | Non-negative integer. Times a malformed model response is requested again. A response is malformed when it finishes with `tool_calls` but has no tool call, calls a tool with no name or an unknown tool, passes arguments that do not parse, or has no tool call while its reasoning holds a tool-call marker such as `<tool_call>`. Each repair is another model request, text already shown from a discarded response stays on screen above a retry notice, and each discarded response is logged as a `retry` line in the session diagnostics log. Once the repairs are used up, the last response is kept, and each malformed call in it, or one placeholder call when it has none, gets an `error:` tool result; `0` keeps the first response. |
+| `providers.<name>` | the [shipped definitions](#providers) | Object: a [provider definition](#providers), with `endpoint`, `apiKey`, `protocol` and `auth`, that a profile's `provider` names. Names match exactly; a higher layer's definition replaces the same-named one whole; a harness name (`claude`, `agy`, `codex`, `opencode`) is refused. Not written into the user settings file: the shipped definitions are the defaults, which `codeninja providers defaults` prints. |
 | `tools.shell` | `bash` (`powershell` on Windows) | `bash` or `powershell`: the session's one [shell tool](#shell-tool), `Bash` or `PowerShell`. |
 | `tools.bash.timeout` | `600` | Positive integer. Longest a `Bash` call may run, in seconds. A call's `timeout` argument (milliseconds, `120000` when omitted) is cut to this limit. A call that runs out of time has its process tree killed and returns `error: timed out after <n>s`, followed by any partial output. |
 | `tools.bash.readOnlyPrefixes` | `git log`, `git diff`, `git show`, `git status`, `git blame`, `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `grep`, `rg` | Array of non-blank strings. Commands `Bash` may run in ask and plan [modes](#modes); edit mode runs any command. A command qualifies when its first words, after quotes are removed, equal the words of one prefix (case-sensitive), and it has no `$(` or backtick anywhere, no unquoted `;`, `\|`, `&`, `>`, `<` or line break, and no unterminated quote. `[]` blocks every `Bash` call in ask and plan modes. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. Sub-agents use the same list. The check is a convenience, not a security boundary: it looks at a command's leading words, not at the options and arguments that follow them; for example, under default settings `git diff --output=<file>` writes a file and `rg --pre <program>` runs a command. |
@@ -1015,7 +1039,7 @@ a `note:` line names the file whose value applies.
 `context.warnPercent`, `handoff.testCommands`, `hooks.maxStopContinuations` and `editor.variable` apply to the running
 session at once (`Applied now.`); every other key applies from the next start (`Applies from the next start.`),
 including `context.handoffPercent` and `context.maxHandoffs`, which only one-shot runs read. The configurable keys are
-`defaultProfile`, `providers.maxRepairs`, `tools.maxResultChars`, `tools.maxIterations`, `tools.timeoutSeconds`,
+`defaultProfile`, `tools.maxResultChars`, `tools.maxIterations`, `tools.timeoutSeconds`, `tools.maxRepairs`,
 `tools.shell`, `tools.bash.timeout`, `tools.bash.readOnlyPrefixes`, `tools.powershell.timeout`,
 `tools.powershell.readOnlyPrefixes`, `hooks.askDefault`, `hooks.maxStopContinuations`, `jev.enabled`,
 `jev.timeout`, `jev.preview`, `jev.model`, `jev.<point>.enabled` and `jev.<point>.threshold` for `search.rerank`,
@@ -1024,7 +1048,7 @@ including `context.handoffPercent` and `context.maxHandoffs`, which only one-sho
 `context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs`, `handoff.testCommands`, `editor.variable`,
 `agents.routing.policy`, `tmux.enabled`, `tmux.statusPane`, `chat.maxMessageChars`, `chat.maxMessages`, `chat.maxDeliveryMessages`, `chat.maxWakeRuns`,
 `logging.logLevel.default` and `logging.file`, both of which only the user file can take. Profiles, hook lists,
-`agents.runners`, `agents.routing.deniedProviders`, `lsp.servers`, the other `logging.logLevel` categories and `jev.apiKey` are left to the files, MCP
+`agents.runners`, `agents.routing.deniedProviders`, `providers.<name>`, `lsp.servers`, the other `logging.logLevel` categories and `jev.apiKey` are left to the files, MCP
 servers to
 [`/mcp`](#adding-and-removing-mcp-servers), and `.claude` files are never written.
 
@@ -1155,7 +1179,7 @@ through invalid arguments (an invalid `updatedInput` included), a gate block, a 
 conflict, a `tools.timeoutSeconds` timeout, an exception or cancellation, gets only its error or block message:
 `PostToolUse` does not run and the `PreToolUse` context is dropped (a shell tool's own timeout is an ordinary `error:`
 result that still reaches `PostToolUse`). `tool_name` can also be `InvalidToolCall`, the read tool that answers a
-malformed call once `providers.maxRepairs` is used up, and a `*` or blank matcher matches it. A call stopped by
+malformed call once `tools.maxRepairs` is used up, and a `*` or blank matcher matches it. A call stopped by
 `loopLimit` reaches no `PreToolUse` or `PostToolUse` hook ([Model profiles](#model-profiles)).
 
 `Stop` runs only after a turn that succeeds and is not canceled. Context added to a user message is a

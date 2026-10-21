@@ -50,7 +50,7 @@ public sealed record SettingsChange(
 ///     as the loader does, and writes camelCase JSON with a 2-space indent and a trailing newline. The new content must pass
 ///     <see cref="SettingsLoader.LoadAndValidateSettingsFile" /> before a temporary file in the target folder is renamed over
 ///     the target, so a failure leaves the file as it was. A target that already fails validation is never written.
-///     <c>profiles</c>, <c>mcp.servers</c>, the hook event lists and <c>jev.apiKey</c> are not in the catalog, and
+///     <c>profiles</c>, <c>providers</c>, <c>mcp.servers</c>, the hook event lists and <c>jev.apiKey</c> are not in the catalog, and
 ///     <c>.claude</c> files are never written. <c>mcp.servers</c> entries are listed, added and removed whole, under the same
 ///     file rules, by the members in <c>SettingsEditorMcp.cs</c> (<c>codeninja mcp</c> and <c>/mcp</c>).
 /// </summary>
@@ -653,10 +653,10 @@ public sealed partial class SettingsEditor
         var keys = new List<SettingsKey>
         {
             new("defaultProfile", Live: false, _None),
-            new("providers.maxRepairs", Live: false, Json(ProvidersSettings.DefaultMaxRepairs)),
             new("tools.maxResultChars", Live: false, Json(ToolSettings.DefaultMaxResultChars)),
             new("tools.maxIterations", Live: false, Json(ToolSettings.DefaultMaxIterations)),
             new("tools.timeoutSeconds", Live: false, Json(ToolSettings.DefaultTimeoutSeconds)),
+            new("tools.maxRepairs", Live: false, Json(ToolSettings.DefaultMaxRepairs)),
             new("tools.shell", Live: false, Json(Shells.PlatformDefault(OperatingSystem.IsWindows()))),
             new("tools.bash.timeout", Live: false, Json(BashToolSettings.DefaultTimeoutSeconds)),
             new("tools.bash.readOnlyPrefixes", Live: false, Json(BashToolSettings.DefaultReadOnlyPrefixes)),

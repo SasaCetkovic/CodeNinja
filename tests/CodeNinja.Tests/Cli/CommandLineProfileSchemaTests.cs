@@ -53,14 +53,18 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
 
     private static string[] Lines(string output) => output.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
 
-    // Project settings with the main profile m, the default, and s of the given type and key.
+    // Project settings with the main profile m, the default, and s of the given type, on a provider with s's key.
     private void WriteProjectSettings(string sType, string? defaultProfile = "m", string sKey = "k") =>
         File.WriteAllText(ProjectSettings, $$"""
             {
                 {{(defaultProfile is null ? "" : $"\"defaultProfile\": \"{defaultProfile}\",")}}
+                "providers": {
+                    "acme": { "endpoint": "https://m.example.com", "apiKey": "k" },
+                    "acme-s": { "endpoint": "https://s.example.com", "apiKey": "{{sKey}}" }
+                },
                 "profiles": [
-                    { "name": "m", "type": "main", "provider": "acme", "endpoint": "https://m.example.com", "apiKey": "k", "model": "m-model" },
-                    { "name": "s", "type": "{{sType}}", "provider": "acme", "endpoint": "https://s.example.com", "apiKey": "{{sKey}}", "model": "s-model" }
+                    { "name": "m", "type": "main", "provider": "acme", "model": "m-model" },
+                    { "name": "s", "type": "{{sType}}", "provider": "acme-s", "model": "s-model" }
                 ]
             }
             """);
@@ -121,6 +125,31 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
     }
 
     /// <summary>
+    /// <c>codeninja providers defaults</c> prints <c>{"providers":{…}}</c> 2-space indented from the embedded file and reads
+    /// no settings, like <c>profiles defaults</c>: invalid files change nothing, and a missing user file is not seeded.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ProvidersDefaults_PrintsTheShippedDefinitions_AndReadsNoSettings(bool invalidFiles)
+    {
+        if (invalidFiles)
+        {
+            WriteUserSettings("{ not json");
+            File.WriteAllText(ProjectSettings, """{ "providers": { "maxRepairs": 2 } }""");
+        }
+
+        var result = await RunAsync("providers", "defaults");
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Equal("", result.Stderr);
+        Assert.StartsWith("{\n  \"providers\": {\n    \"zhipu\": {\n", result.Stdout);
+        Assert.EndsWith("\n  }\n}\n", result.Stdout);
+        Assert.Equal(DefaultProviders.Json(), result.Stdout);
+        Assert.Equal(invalidFiles, File.Exists(UserSettings));
+    }
+
+    /// <summary>
     /// The I/O matrix's no-profiles row: an existing user file without <c>profiles</c>, and no other layer with any, starts
     /// nothing; the one line names the user file and the defaults command, and the file is left as it is.
     /// </summary>
@@ -170,11 +199,13 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
     /// <summary>The I/O matrix's invalid-element row at the CLI: exit 2 naming the file and <c>profiles[&lt;i&gt;].&lt;key&gt;</c>.</summary>
     [Theory]
     [InlineData("""{ "name": "cx", "type": "main", "provider": "codex" }""", "profiles[1].type")]
-    [InlineData("""{ "name": "x", "type": "main", "provider": "acme", "model": "m" }""", "profiles[1].provider")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "nowhere", "model": "m" }""", "profiles[1].provider")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "acme", "model": "m", "endpoint": "https://e" }""", "profiles[1].endpoint")]
     public async Task AnInvalidElement_Exits2_NamingItsIndexedKey(string element, string key)
     {
         File.WriteAllText(ProjectSettings, $$"""
-            { "profiles": [ { "name": "m", "type": "main", "provider": "acme", "endpoint": "https://m.example.com", "model": "m" }, {{element}} ] }
+            { "providers": { "acme": { "endpoint": "https://m.example.com" } },
+              "profiles": [ { "name": "m", "type": "main", "provider": "acme", "model": "m" }, {{element}} ] }
             """);
 
         var result = await RunAsync("-p", "hi");
@@ -183,6 +214,45 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
         string line = Assert.Single(Lines(result.Stderr), l => l.Length > 0);
         Assert.Contains(ProjectSettings, line);
         Assert.EndsWith($"(key '{key}')", line);
+        Assert.Empty(_requests);
+    }
+
+    /// <summary>
+    /// Providers are checked once the layers are merged: a user-file profile may name a provider only the project defines,
+    /// and a profile naming a provider no layer defines fails naming the file that holds it and its own index there, with
+    /// the defined names.
+    /// </summary>
+    [Fact]
+    public async Task AProfilesProvider_IsCheckedAfterTheMerge_NamingTheFileAndIndexThatDefineTheProfile()
+    {
+        WriteUserSettings("""
+            { "profiles": [
+              { "name": "u", "type": "main", "provider": "project-only", "model": "u-model" },
+              { "name": "cx", "type": "sub", "provider": "codex" }
+            ] }
+            """);
+        File.WriteAllText(ProjectSettings, """{ "providers": { "project-only": { "endpoint": "https://p.example.com", "apiKey": "k" } } }""");
+
+        var listing = await RunAsync("profiles");
+
+        Assert.True(listing.ExitCode == 0, listing.Stderr);
+        Assert.Contains("      Endpoint: https://p.example.com", Lines(listing.Stdout));
+
+        WriteUserSettings("""
+            { "profiles": [
+              { "name": "u", "type": "main", "provider": "project-only", "model": "u-model" },
+              { "name": "lost", "type": "main", "provider": "nowhere", "model": "m" }
+            ] }
+            """);
+
+        var result = await RunAsync("-p", "hi");
+
+        Assert.Equal(2, result.ExitCode);
+        string line = Assert.Single(Lines(result.Stderr), l => l.Length > 0);
+        Assert.Contains(UserSettings, line);
+        Assert.EndsWith("(key 'profiles[1].provider')", line);
+        Assert.Contains("Unknown provider 'nowhere'; the defined providers are 'zhipu', 'deepseek', 'moonshot', 'dashscope', " +
+                        "'fireworks', 'anthropic', 'chatgpt', 'project-only', and the harnesses 'claude', 'agy', 'codex' or 'opencode'", line);
         Assert.Empty(_requests);
     }
 

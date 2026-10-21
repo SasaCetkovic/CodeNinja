@@ -6,8 +6,10 @@ is not yet verified against the live service, and four Claude profiles on Anthro
 [their own section](#the-claude-profiles) too. A profile is a model plus a provider, because serving stacks differ in
 what they accept. Each of the four models has a vendor (first-party) profile and a Fireworks profile, and both use the
 same model-level tuning (sampling, `effort`, prompt variant, `editFormat`). The model id, extras and context window are
-set per profile, and the endpoint and key come from the profile's `provider` (README,
-[Providers](../README.md#providers)).
+set per profile, and the endpoint, key and protocol come from the provider definition the profile's `provider` names
+(README, [Providers](../README.md#providers)): the shipped definitions live in
+`src/CodeNinja/Config/DefaultProviders.json`, the defaults layer of `providers`, which `codeninja providers defaults`
+prints and which is never written into the user settings file.
 
 The shipped profiles are data: `src/CodeNinja/Config/DefaultProfiles.json`, embedded in CodeNinja, holds them as one
 `profiles` array. The first run that loads settings writes that array into a new user settings file, and
@@ -79,8 +81,9 @@ A sub-agent's type prompt follows the variant in the same system message, so the
 `-p "Read a.txt and tell me the word in it"` in a temporary project: exit 0, one `Read` call and the word, and the
 session header's `variant` hash is that of the `default` text.
 
-Provider-level settings. The endpoint and key are the provider's defaults (README,
-[Providers](../README.md#providers)); no shipped profile sets its own:
+Provider-level settings. The endpoint and key come from the shipped provider definition the profile names (README,
+[Providers](../README.md#providers)); a profile cannot set its own, and a settings layer's definition of the same name
+replaces the shipped one for every profile on it:
 
 | Profile | `provider` | `model` | Endpoint | API key | Extras | Context window |
 |---|---|---|---|---|---|---|
@@ -176,7 +179,7 @@ exchanges and recorded streams; the client has run live only with an API key on 
 |---|---|
 | `name` | `chatgpt/gpt-6.1-sol` |
 | `type` | `main` |
-| `provider` | `chatgpt`: the ChatGPT sign-in, no `apiKey` |
+| `provider` | `chatgpt`, whose definition has `auth: "chatgpt"`: the ChatGPT sign-in, no `apiKey` |
 | `model` | `gpt-6.1-sol` |
 | `cost` | `subscription` |
 | endpoint | the provider's, `https://chatgpt.com/backend-api/codex` (requests go to `<endpoint>/responses`) |
@@ -393,7 +396,8 @@ Planning probes (2026-10-02, raw Chat Completions, one tool round trip per model
   accepts `stream_options.include_usage` and `preserve_thinking`, and a tool round trip that replays
   `reasoning_content` returns 200. Fireworks `kimi-k3` also accepts top_p 0.95 (a probe returned 200 with a tool call).
 - The Moonshot key used for that probe authenticates on `api.moonshot.ai` but not on `api.moonshot.cn`, the shipped
-  `Kimi K3` endpoint. International keys need an endpoint override in settings.
+  `Kimi K3` endpoint. International keys need a provider definition of their own in settings (see README,
+  [Custom providers](../README.md#custom-providers)).
 
 Harness runs on Fireworks (below): eight sessions with 128 model requests between them. None failed, and none was
 re-requested by the repair decorator. Every assistant turn's reasoning was stored and replayed on the next request,
@@ -412,7 +416,7 @@ an undeclared tool.
 Method: every body was CodeNinja's own serialization, not hand-built JSON. For each target, `codeninja --prompt` ran
 in a throwaway repository against the offline `fake_provider.py`. It used a capture profile that copies the shipped
 profile field for field and changes only the endpoint and key. The fake provider answered three times with reasoning
-plus a call to the unknown tool `read_file`. With the default `providers.maxRepairs` of 2, the third attempt was
+plus a call to the unknown tool `read_file`. With the default `tools.maxRepairs` of 2, the third attempt was
 rewritten to `InvalidToolCall`, and the fourth request carried the replay. That request held the assistant message
 with `reasoning_content`, `content: null` and the `InvalidToolCall` call (`{"name":"read_file","raw":…}`), the
 `role: tool` result `error: unknown tool 'read_file'; available tools: …` and the session's ten tools. The probe
@@ -435,8 +439,8 @@ replay. The Zhipu (`GLM-5.3`), DeepSeek (`DeepSeek-V4.1-Flash`) and DashScope (`
 unverified, because no keys for them exist.
 
 Protocol check on Moonshot (2026-10-08, the built `CodeNinja.dll` of the change that made `protocol` a closed choice).
-Moonshot's `api.moonshot.ai` serves `kimi-k3` on all three protocols, so the three settings profiles of
-[Custom providers](../README.md#custom-providers) ran the same one-shot prompt, `-p "Read a.txt and tell me the word
+Moonshot's `api.moonshot.ai` serves `kimi-k3` on all three protocols, so three settings profiles, which
+[Custom providers](../README.md#custom-providers) now writes as three provider definitions, ran the same one-shot prompt, `-p "Read a.txt and tell me the word
 in it"`, in a temporary git project with `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `CODENINJA_PROJECT_ROOT`
 pointing into it and no `TYPESAFE_API_KEY`. Each exited 0 and answered with the word after one `Read` call, in two
 requests whose `provider` lines carry token counts (input, cached input and output tokens of the tool-call request,

@@ -118,6 +118,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         layers.Add(cliOverrides);
 
         var current = layers.Merged;
+        CheckProfileProviders(current, [(userConfigPath, userSettings), (projectConfigPath, projectSettings), (localConfigPath, localSettings)]);
         var mcpPath = Path.Combine(projectRoot, ".mcp.json");
         var projectMcp = ApplyProjectMcpFile(current.Mcp, projectRoot, stderr);
         if (File.Exists(mcpPath))
@@ -136,6 +137,43 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
 
         return current;
+    }
+
+    /// <summary>
+    ///     Checks, once the layers are merged, that every merged profile's <c>provider</c> is a harness or names a provider
+    ///     definition of the merged <c>providers</c> map (the shipped ones or any layer's). An unknown one fails as a settings
+    ///     error naming the file and <c>profiles[&lt;i&gt;].provider</c> of the profile, taken from <paramref name="files" />
+    ///     (each layer's path and settings), and listing the defined names.
+    /// </summary>
+    /// <exception cref="SettingsValidationException">A merged profile names no defined provider.</exception>
+    private static void CheckProfileProviders(Settings merged, IEnumerable<(string Path, Settings? Settings)> files)
+    {
+        var origins = new Dictionary<Profile, (string Path, int Index)>(ReferenceEqualityComparer.Instance);
+        foreach (var (path, layer) in files)
+        {
+            var index = 0;
+            foreach (var profile in layer?.Profiles ?? [])
+            {
+                origins.TryAdd(profile, (path, index++));
+            }
+        }
+
+        foreach (var profile in merged.Profiles ?? [])
+        {
+            if (profile.IsHarness || ProfileResolver.FindProvider(merged, profile.Provider) is not null)
+            {
+                continue;
+            }
+
+            var (path, index) = origins.TryGetValue(profile, out var origin) ? origin : ("settings", 0);
+            var defined = (merged.Providers?.Keys ?? Enumerable.Empty<string>()).Select(name => $"'{DisplayText.Safe(name)}'");
+
+            throw new SettingsValidationException(
+                path,
+                $"profiles[{index}].provider",
+                $"Unknown provider '{DisplayText.Safe(profile.Provider ?? "")}'; the defined providers are {string.Join(", ", defined)}, " +
+                $"and the harnesses {QuotedChoices(HarnessProviders.Names)}; define it under providers.<name>");
+        }
     }
 
     /// <summary>The validated settings file at <paramref name="path" />, or null when there is no file.</summary>
@@ -759,6 +797,15 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     {
         { "maxresultchars", PositiveInt("") },
         { "maxiterations", _numberValue },
+        {
+            "maxrepairs", (f, k, v) =>
+            {
+                if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var maxRepairs) || maxRepairs < 0)
+                {
+                    throw new SettingsValidationException(f, k, $"Expected a non-negative integer for key '{k}'");
+                }
+            }
+        },
         { "timeoutseconds", _numberValue },
         { "bash", Object(_shellToolRules) },
         { "powershell", Object(_shellToolRules) },
@@ -1055,7 +1102,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
     /// <summary>
     ///     The keys of one <c>profiles</c> element. The keys of the old object form fail with a hint: <c>modelId</c>,
-    ///     <c>reasoningEffort</c> and an object <c>provider</c>. The rules that span keys are <see cref="CheckProfileElement" />'s.
+    ///     <c>reasoningEffort</c> and an object <c>provider</c>, and so do <c>endpoint</c>, <c>apiKey</c> and <c>protocol</c>,
+    ///     which belong to the provider definition now. The rules that span keys are <see cref="CheckProfileElement" />'s.
     /// </summary>
     private static readonly FrozenDictionary<string, Rule> _profileRules = Rules(new()
     {
@@ -1069,8 +1117,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                     throw new SettingsValidationException(
                         f,
                         k,
-                        "'provider' is now a provider name such as 'fireworks'; move 'endpoint' and 'apiKey' into the profile, " +
-                        $"and 'auth: \"chatgpt\"' is provider '{KnownProviders.ChatGpt}'");
+                        "'provider' is now the name of a provider definition, such as 'fireworks'; define its 'endpoint', " +
+                        "'apiKey' and 'auth' under providers.<name>");
                 }
 
                 CheckValueKind(f, k, v, JsonValueKind.String);
@@ -1080,22 +1128,9 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "effort", _stringValue },
         { "cost", OneOf(Profile.CostClasses) },
         { "description", _stringValue },
-        { "endpoint", _stringValue },
-        { "apikey", _stringValue },
-        {
-            "protocol", (f, k, v) =>
-            {
-                CheckValueKind(f, k, v, JsonValueKind.String);
-                var protocol = ReadString(f, k, v);
-
-                // Blank means chat-completions (ProtocolClientSupport.ProtocolOf); any other value is one of the list as
-                // written, apart from case.
-                if (!string.IsNullOrWhiteSpace(protocol) && !Profile.Protocols.Contains(protocol, StringComparer.OrdinalIgnoreCase))
-                {
-                    throw new SettingsValidationException(f, k, $"'{protocol}' is not supported; protocol must be {QuotedChoices(Profile.Protocols)}");
-                }
-            }
-        },
+        { "endpoint", NoLongerAProfileKey("endpoint") },
+        { "apikey", NoLongerAProfileKey("apiKey") },
+        { "protocol", NoLongerAProfileKey("protocol") },
         { "sampling", Object(_samplingRules) },
         { "promptvariant", _stringValue },
         {
@@ -1129,20 +1164,32 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     /// </summary>
     private static readonly FrozenSet<string> _requestKeys = new[]
     {
-        "endpoint", "apikey", "protocol", "sampling", "promptvariant", "editformat", "extras", "contextwindow", "looplimit"
+        "sampling", "promptvariant", "editformat", "extras", "contextwindow", "looplimit"
     }.ToFrozenSet(StringComparer.Ordinal);
 
-    private static readonly FrozenDictionary<string, Rule> _providersRules = Rules(new()
+    /// <summary>
+    ///     The keys of one provider definition (<see cref="ProviderDefinition" />), at <c>providers.&lt;name&gt;</c>. The rules
+    ///     that span keys are <see cref="CheckProviderDefinition" />'s.
+    /// </summary>
+    private static readonly FrozenDictionary<string, Rule> _providerRules = Rules(new()
     {
+        { "endpoint", _stringValue },
+        { "apikey", _stringValue },
         {
-            "maxrepairs", (f, k, v) =>
+            "protocol", (f, k, v) =>
             {
-                if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var maxRepairs) || maxRepairs < 0)
+                CheckValueKind(f, k, v, JsonValueKind.String);
+                var protocol = ReadString(f, k, v);
+
+                // Blank means chat-completions (ProtocolClientSupport.ProtocolOf), or responses with the ChatGPT sign-in; any
+                // other value is one of the list as written, apart from case.
+                if (!string.IsNullOrWhiteSpace(protocol) && !Profile.Protocols.Contains(protocol, StringComparer.OrdinalIgnoreCase))
                 {
-                    throw new SettingsValidationException(f, k, $"Expected a non-negative integer for key '{k}'");
+                    throw new SettingsValidationException(f, k, $"'{protocol}' is not supported; protocol must be {QuotedChoices(Profile.Protocols)}");
                 }
             }
-        }
+        },
+        { "auth", OneOf([ProviderDefinition.ChatGptAuth]) }
     });
 
     /// <summary>
@@ -1178,7 +1225,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     {
         { "defaultprofile", _stringValue },
         { "profiles", ValidateProfilesArray },
-        { "providers", Section("providers", _providersRules) },
+        { "providers", ValidateProvidersMap },
         { "tools", Section("tools", _toolsRules) },
         { "hooks", Section("hooks", _hooksRules) },
         { "jev", Section("jev", _jevRules) },
@@ -1402,11 +1449,10 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     /// <summary>
     ///     The rules of one profile element that span its keys, checked once each key is valid; like the deserializer, the
     ///     last of several same-named keys (ignoring case) is the one that counts. <c>name</c>, <c>type</c> and
-    ///     <c>provider</c> are required and non-blank, and so is <c>model</c> unless the provider is a harness. A provider
-    ///     that is neither built in nor a harness is custom and needs a non-blank <c>endpoint</c>. A harness profile is
-    ///     <c>sub</c>, sets none of <see cref="_requestKeys" />, has no blank <c>model</c> or <c>effort</c>, and for opencode
-    ///     has a <c>model</c> when it has an <c>effort</c>. A
-    ///     <c>chatgpt</c> profile signs in, so it has no <c>apiKey</c>, and its protocol can only be <c>responses</c>.
+    ///     <c>provider</c> are required and non-blank, and so is <c>model</c> unless the provider is a harness. Whether a
+    ///     non-harness provider is defined is checked once the layers are merged (<see cref="CheckProfileProviders" />). A
+    ///     harness profile is <c>sub</c>, sets none of <see cref="_requestKeys" />, has no blank <c>model</c> or <c>effort</c>,
+    ///     and for opencode has a <c>model</c> when it has an <c>effort</c>.
     /// </summary>
     /// <returns>The profile's name.</returns>
     private static string CheckProfileElement(string filePath, string key, JsonElement element)
@@ -1444,9 +1490,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         var profileName = Required("name");
         var type = Required("type");
         var provider = Required("provider");
-        var providerKey = $"{key}.{fields["provider"].Name}";
-
-        if (KnownProviders.IsHarness(provider))
+        if (HarnessProviders.IsHarness(provider))
         {
             if (type != Profile.SubType)
             {
@@ -1469,7 +1513,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             NonBlankIfSet("model");
             NonBlankIfSet("effort");
 
-            if (provider == KnownProviders.Opencode && fields.ContainsKey("effort") && !fields.ContainsKey("model"))
+            if (provider == HarnessProviders.Opencode && fields.ContainsKey("effort") && !fields.ContainsKey("model"))
             {
                 throw new SettingsValidationException(
                     filePath,
@@ -1482,45 +1526,104 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
         Required("model");
 
-        if (!KnownProviders.IsKnown(provider))
+        return profileName;
+    }
+
+    /// <summary>
+    ///     <c>providers</c>: a map of provider definitions (<see cref="ProviderDefinition" />) by name, matched exactly, each
+    ///     checked at <c>providers.&lt;name&gt;</c> against <see cref="_providerRules" />, then
+    ///     <see cref="CheckProviderDefinition" />. A harness name is refused, since the harnesses are built in, and the old
+    ///     <c>providers.maxRepairs</c> number fails naming its new key.
+    /// </summary>
+    private static void ValidateProvidersMap(string filePath, string key, JsonElement providers)
+    {
+        CheckValueKind(filePath, key, providers, JsonValueKind.Object);
+        foreach (var entry in Properties(filePath, key, providers))
         {
-            if (!fields.ContainsKey("endpoint"))
+            var name = DisplayText.Safe(entry.Name);
+            var entryKey = $"{key}.{name}";
+            if (string.Equals(entry.Name, "maxRepairs", StringComparison.OrdinalIgnoreCase) && entry.Value.ValueKind == JsonValueKind.Number)
+            {
+                throw new SettingsValidationException(filePath, entryKey, "'providers.maxRepairs' is now 'tools.maxRepairs'");
+            }
+
+            if (string.IsNullOrWhiteSpace(entry.Name))
+            {
+                throw new SettingsValidationException(filePath, entryKey, "A provider name must not be blank");
+            }
+
+            if (HarnessProviders.IsHarness(entry.Name))
             {
                 throw new SettingsValidationException(
                     filePath,
-                    providerKey,
-                    $"Unknown provider '{provider}'; expected {QuotedChoices([.. KnownProviders.Api.Select(p => p.Name), .. KnownProviders.Harnesses])}, " +
-                    "or set 'endpoint' for a custom provider");
+                    entryKey,
+                    $"'{name}' is a harness provider, which is built in; define the provider under another name");
             }
 
-            // A custom provider has no default endpoint to fall back on.
-            Required("endpoint");
+            CheckValueKind(filePath, entryKey, entry.Value, JsonValueKind.Object);
+            ValidateObject(filePath, entryKey, entry.Value, _providerRules);
+            CheckProviderDefinition(filePath, entryKey, entry.Value);
+        }
+    }
+
+    /// <summary>
+    ///     The rules of one provider definition that span its keys, the last of several same-named keys (ignoring case)
+    ///     counting: <c>auth: "chatgpt"</c> needs protocol <c>responses</c> (a blank or missing one means it) and replaces the
+    ///     key, so it sets no <c>apiKey</c>; and a definition without a non-blank <c>endpoint</c> needs a client with a
+    ///     default one, protocol <c>anthropic</c> or <c>auth: "chatgpt"</c>, since there is no implicit endpoint.
+    /// </summary>
+    private static void CheckProviderDefinition(string filePath, string key, JsonElement element)
+    {
+        var fields = new Dictionary<string, JsonProperty>(StringComparer.Ordinal);
+        foreach (var property in element.EnumerateObject())
+        {
+            fields[property.Name.ToLowerInvariant()] = property;
         }
 
-        if (provider == KnownProviders.ChatGpt)
+        string? Text(string name)
         {
+            return fields.TryGetValue(name, out var field) ? ReadString(filePath, $"{key}.{field.Name}", field.Value) : null;
+        }
+
+        var signsIn = Text("auth") == ProviderDefinition.ChatGptAuth;
+        var protocol = Text("protocol");
+        if (signsIn)
+        {
+            if (!string.IsNullOrWhiteSpace(protocol) && !string.Equals(protocol, Profile.ResponsesProtocol, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SettingsValidationException(
+                    filePath,
+                    $"{key}.{fields["protocol"].Name}",
+                    $"auth '{ProviderDefinition.ChatGptAuth}' needs protocol '{Profile.ResponsesProtocol}'");
+            }
+
             if (fields.TryGetValue("apikey", out var apiKey))
             {
                 throw new SettingsValidationException(
                     filePath,
                     $"{key}.{apiKey.Name}",
-                    $"provider '{provider}' signs in with 'codeninja login chatgpt' instead of an API key; remove '{apiKey.Name}'");
-            }
-
-            // A blank protocol keeps the provider's, which is responses.
-            if (fields.TryGetValue("protocol", out var protocol) &&
-                ReadString(filePath, $"{key}.{protocol.Name}", protocol.Value) is { } chatGptProtocol &&
-                !string.IsNullOrWhiteSpace(chatGptProtocol) &&
-                !string.Equals(chatGptProtocol, Profile.ResponsesProtocol, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new SettingsValidationException(
-                    filePath,
-                    $"{key}.{protocol.Name}",
-                    $"provider '{provider}' needs protocol '{Profile.ResponsesProtocol}'");
+                    $"auth '{ProviderDefinition.ChatGptAuth}' signs in with 'codeninja login chatgpt' instead of an API key; remove '{apiKey.Name}'");
             }
         }
 
-        return profileName;
+        if (string.IsNullOrWhiteSpace(Text("endpoint")) && !signsIn &&
+            !string.Equals(protocol, Profile.AnthropicProtocol, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SettingsValidationException(
+                filePath,
+                $"{key}.endpoint",
+                $"Missing required key '{key}.endpoint': only protocol '{Profile.AnthropicProtocol}' and auth " +
+                $"'{ProviderDefinition.ChatGptAuth}' have a default endpoint");
+        }
+    }
+
+    /// <summary>A profile key that moved to the provider definition: it fails, saying where it went.</summary>
+    private static Rule NoLongerAProfileKey(string name)
+    {
+        return (f, k, _) => throw new SettingsValidationException(
+            f,
+            k,
+            $"'{name}' is no longer a profile key; define the provider under providers.<name>");
     }
 
     /// <summary>A rule for an enumerated string: one of <paramref name="values" />, matched exactly.</summary>
@@ -1653,14 +1756,16 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             MergeProfiles(lower.Profiles, higher.Profiles),
 
             // Every other section is an object that merges key by key, a non-null higher value winning, except where noted.
-            MergeObjects(lower.Providers, higher.Providers, (l, h) => new ProvidersSettings(h.MaxRepairs ?? l.MaxRepairs)),
+            // Providers: a definition replaces the lower one of the same name whole, names matched exactly
+            MergeDictionary(lower.Providers, higher.Providers, StringComparer.Ordinal),
             MergeObjects(lower.Tools, higher.Tools, (l, h) => new ToolSettings(
                 Set(h.MaxResultChars) ?? l.MaxResultChars,
                 Set(h.MaxIterations) ?? l.MaxIterations,
                 Set(h.TimeoutSeconds) ?? l.TimeoutSeconds,
                 MergeShellTool(l.Bash, h.Bash, (timeout, prefixes) => new BashToolSettings(timeout, prefixes)),
                 h.Shell ?? l.Shell,
-                MergeShellTool(l.PowerShell, h.PowerShell, (timeout, prefixes) => new PowerShellToolSettings(timeout, prefixes)))),
+                MergeShellTool(l.PowerShell, h.PowerShell, (timeout, prefixes) => new PowerShellToolSettings(timeout, prefixes)),
+                h.MaxRepairs ?? l.MaxRepairs)),
 
             // Hooks: lists concatenate in precedence order (higher first, then lower)
             MergeHooksInternal(lower.Hooks, higher.Hooks),
@@ -1779,14 +1884,18 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return result;
     }
 
-    private static Dictionary<string, T>? MergeDictionary<T>(Dictionary<string, T>? lower, Dictionary<string, T>? higher)
+    /// <summary>
+    ///     A named map merged entry by entry, a higher layer's entry replacing the lower one of the same name whole; names
+    ///     match by <paramref name="comparer" />, ignoring case unless another is given.
+    /// </summary>
+    private static Dictionary<string, T>? MergeDictionary<T>(Dictionary<string, T>? lower, Dictionary<string, T>? higher, StringComparer? comparer = null)
     {
         if (lower == null && higher == null)
         {
             return null;
         }
 
-        var result = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, T>(comparer ?? StringComparer.OrdinalIgnoreCase);
 
         if (lower != null)
         {

@@ -51,10 +51,10 @@ public sealed record ExternalRunResult(bool Succeeded, string Text, string? Sess
 /// </summary>
 public static class ExternalRunner
 {
-    public const string Claude = KnownProviders.Claude;
-    public const string Agy = KnownProviders.Agy;
-    public const string Codex = KnownProviders.Codex;
-    public const string Opencode = KnownProviders.Opencode;
+    public const string Claude = HarnessProviders.Claude;
+    public const string Agy = HarnessProviders.Agy;
+    public const string Codex = HarnessProviders.Codex;
+    public const string Opencode = HarnessProviders.Opencode;
 
     private const int _StderrTailLines = 20;
 

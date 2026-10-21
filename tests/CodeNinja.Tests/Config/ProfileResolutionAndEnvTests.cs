@@ -17,19 +17,16 @@ public class ProfileResolutionAndEnvTests
 
         try
         {
-            var profile = new Profile(
-                Model: "test-model",
-                Endpoint: "https://api.test.com/v1", ApiKey: $"${{{varName}}}",
-                Protocol: "chat-completions"
-            );
+            var settings = new Settings(Providers: new() { ["test"] = new("https://api.test.com/v1", $"${{{varName}}}", "chat-completions") });
+            var profile = new Profile("test-profile", Provider: "test", Model: "test-model");
 
-            var resolved = ProfileResolver.ResolveProfile(profile, "test-profile");
+            var resolved = ProfileResolver.ResolveProfile(settings, profile);
 
             Assert.Equal(expectedSecret, resolved.ApiKey);
 
             // An unset variable is an error naming the variable and the profile.
-            var unset = profile with { ApiKey = $"${{{unsetVarName}}}" };
-            var ex = Assert.Throws<UnsetEnvironmentVariableException>(() => ProfileResolver.ResolveProfile(unset, "test-profile"));
+            var unset = settings with { Providers = new() { ["test"] = new("https://api.test.com/v1", $"${{{unsetVarName}}}") } };
+            var ex = Assert.Throws<UnsetEnvironmentVariableException>(() => ProfileResolver.ResolveProfile(unset, profile));
             Assert.Equal(unsetVarName, ex.VariableName);
             Assert.Contains("test-profile", ex.Message);
         }

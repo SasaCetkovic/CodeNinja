@@ -45,9 +45,11 @@ public sealed class ChildProfileResolverTests
     }
 
     [Fact]
-    public void AChosenProfile_IsResolved_WithItsProvidersDefaults()
+    public void AChosenProfile_IsResolved_WithItsProviderDefinition()
     {
-        var settings = new Settings(Profiles: [new("fast", Type: "sub", Provider: "deepseek", Model: "deepseek-flash", ApiKey: "k")]);
+        var settings = new Settings(
+            Profiles: [new("fast", Type: "sub", Provider: "deepseek", Model: "deepseek-flash")],
+            Providers: new() { ["deepseek"] = new("https://api.deepseek.com/v1", "k", "chat-completions") });
 
         var resolved = ChildProfileResolver.Resolve(settings, "parent", new Profile("parent"), "FAST", null, null, new ChildRouteOpinion());
 

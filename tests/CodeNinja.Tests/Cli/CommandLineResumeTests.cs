@@ -42,13 +42,18 @@ public sealed class CommandLineResumeTests : IDisposable
     {
         var profiles = new[]
             {
-                new { name = "t", type = "main", provider = "custom", model = "tm", endpoint = "https://t.example.com", apiKey = "k" },
-                new { name = defaultProfile, type = "main", provider = "custom", model = "dm", endpoint = "https://d.example.com", apiKey = "k" }
+                new { name = "t", type = "main", provider = "t", model = "tm" },
+                new { name = defaultProfile, type = "main", provider = "d", model = "dm" }
             }
             // A later profile of the same name replaced the earlier one in the object form; names are unique in an array.
             .GroupBy(p => p.name).Select(g => g.Last()).ToArray();
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"),
-            JsonSerializer.Serialize(new { defaultProfile, profiles }, TestJson.Options));
+            JsonSerializer.Serialize(new
+            {
+                defaultProfile,
+                providers = new { t = new { endpoint = "https://t.example.com", apiKey = "k" }, d = new { endpoint = "https://d.example.com", apiKey = "k" } },
+                profiles
+            }, TestJson.Options));
     }
 
     private Task<ProgramHarness.Result> RunAsync(params string[] args) =>

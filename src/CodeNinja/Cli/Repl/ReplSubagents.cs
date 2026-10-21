@@ -135,7 +135,7 @@ public partial class Repl
 
         try
         {
-            return IsUsableChildProfile(ProfileResolver.ResolveProfile(profile, profile.Name));
+            return IsUsableChildProfile(ProfileResolver.ResolveProfile(_settings, profile));
         }
         catch (UnsetEnvironmentVariableException)
         {

@@ -26,7 +26,8 @@ public sealed class CommandLineChatTests : IDisposable
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), JsonSerializer.Serialize(new
         {
             defaultProfile = "t",
-            profiles = new[] { new { name = "t", type = "main", provider = "custom", model = "tm", endpoint = "https://t.example.com", apiKey = "k" } },
+            providers = new { t = new { endpoint = "https://t.example.com", apiKey = "k" } },
+            profiles = new[] { new { name = "t", type = "main", provider = "t", model = "tm" } },
             // Hermetic: no Jev requests even when TYPESAFE_API_KEY is set.
             jev = new { apiKey = "" }
         }, TestJson.Options));

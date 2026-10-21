@@ -112,8 +112,8 @@ public class DefaultProfilesTests
 
         foreach (var (name, expected) in Baseline)
         {
-            // The provider's defaults filled in, with the key references as they were (no ${VAR} expanded).
-            var profile = ProfileResolver.WithProviderDefaults(shipped.Single(p => p.Name == name));
+            // The shipped provider definition filled in, with the key references as they were (no ${VAR} expanded).
+            var profile = ProfileResolver.WithProviderDefaults(DefaultSettings.Get(), shipped.Single(p => p.Name == name));
             var actual = new Pinned(
                 profile.Model!,
                 profile.Endpoint,
@@ -132,22 +132,29 @@ public class DefaultProfilesTests
         }
     }
 
+    /// <summary>
+    /// Resolving fills a profile's endpoint, key and protocol from the provider definition its <c>provider</c> names, then
+    /// expands the key: a settings layer's definition replaces the shipped one of the same name, and an unset variable
+    /// names the profile.
+    /// </summary>
     [Fact]
-    public void Resolving_FillsTheProvidersDefaults_ExpandsTheKey_AndAProfileValueWinsOverTheProviders()
+    public void Resolving_FillsTheProviderDefinition_ExpandsTheKey_AndALayersDefinitionReplacesTheShippedOne()
     {
         string variable = "CN_PROFILE_KEY_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(variable, "secret");
         try
         {
-            var profile = TestProfiles.Shipped("GLM-5.3") with { ApiKey = "${" + variable + "}" };
+            var glm = DefaultProfiles.Load().Single(p => p.Name == "GLM-5.3");
+            var overridden = SettingsLoader.MergeSettings(DefaultSettings.Get(), new Settings(Providers: new()
+            {
+                ["zhipu"] = new ProviderDefinition("https://open.bigmodel.example/v4", "${" + variable + "}")
+            }));
 
-            var resolved = ProfileResolver.ResolveProfile(profile);
+            var resolved = ProfileResolver.ResolveProfile(overridden, glm);
 
-            Assert.Equal("secret", resolved.ApiKey);
-            Assert.Equal("https://open.bigmodel.cn/api/paas/v4/", resolved.Endpoint);
-            Assert.Equal("chat-completions", resolved.Protocol);
-            var unset = Assert.Throws<UnsetEnvironmentVariableException>(() =>
-                ProfileResolver.ResolveProfile(profile with { ApiKey = null, Provider = "custom", Endpoint = "${" + variable + "_UNSET}" }));
+            Assert.Equal(("https://open.bigmodel.example/v4", "secret", null), (resolved.Endpoint, resolved.ApiKey, resolved.Protocol));
+            var unset = Assert.Throws<UnsetEnvironmentVariableException>(() => ProfileResolver.ResolveProfile(
+                overridden with { Providers = new() { ["zhipu"] = new("https://e", "${" + variable + "_UNSET}") } }, glm));
             Assert.Equal(variable + "_UNSET", unset.VariableName);
             Assert.Contains("GLM-5.3", unset.Message);
         }
@@ -158,32 +165,27 @@ public class DefaultProfilesTests
     }
 
     /// <summary>
-    /// README's <c>kimi-anthropic</c> element: a listed provider's profile with its own endpoint and protocol keeps both, and
-    /// takes the provider's key reference.
+    /// README's Moonshot example: a provider definition of its own (<c>moonshot-anthropic</c>) gives a profile another
+    /// endpoint and protocol on the same key.
     /// </summary>
     [Fact]
-    public void AListedProvidersProfile_OwnEndpointAndProtocol_BeatTheProviders_AndTheKeyIsTheProviders()
+    public void AProviderDefinitionOfItsOwn_GivesAProfileItsEndpointProtocolAndKey()
     {
-        var profile = new Profile("kimi-anthropic", Provider: "moonshot", Model: "kimi-k3", Endpoint: "https://api.moonshot.ai/anthropic",
-            Protocol: "anthropic", PromptVariant: "kimi");
+        var settings = SettingsLoader.MergeSettings(DefaultSettings.Get(), new Settings(Providers: new()
+        {
+            ["moonshot-anthropic"] = new ProviderDefinition("https://api.moonshot.ai/anthropic", "${MOONSHOT_API_KEY}", "anthropic")
+        }));
+        var profile = new Profile("kimi-anthropic", Provider: "moonshot-anthropic", Model: "kimi-k3", PromptVariant: "kimi");
 
-        var filled = ProfileResolver.WithProviderDefaults(profile);
+        var filled = ProfileResolver.WithProviderDefaults(settings, profile);
 
-        Assert.Equal(("https://api.moonshot.ai/anthropic", "anthropic", "${MOONSHOT_API_KEY}"), (filled.Endpoint, filled.Protocol, filled.ApiKey));
-    }
-
-    /// <summary>A blank <c>endpoint</c>, <c>apiKey</c> or <c>protocol</c> on a listed provider's profile takes the provider's.</summary>
-    [Theory]
-    [InlineData("")]
-    [InlineData("  ")]
-    public void ABlankEndpointKeyOrProtocol_TakesTheProviders(string blank)
-    {
-        var filled = ProfileResolver.WithProviderDefaults(
-            new Profile("fw", Provider: "fireworks", Model: "m", Endpoint: blank, ApiKey: blank, Protocol: blank));
-
-        Assert.Equal(("https://api.fireworks.ai/inference/v1", "${FIREWORKS_API_KEY}", "chat-completions"),
-            (filled.Endpoint, filled.ApiKey, filled.Protocol));
-        Assert.Equal("anthropic", ProfileResolver.WithProviderDefaults(new Profile("c", Provider: "anthropic", Model: "m", Protocol: blank)).Protocol);
+        Assert.Equal(("https://api.moonshot.ai/anthropic", "anthropic", "${MOONSHOT_API_KEY}", null),
+            (filled.Endpoint, filled.Protocol, filled.ApiKey, filled.Auth));
+        // A provider with no definition, and a harness, add nothing.
+        var undefined = profile with { Provider = "nowhere" };
+        Assert.Same(undefined, ProfileResolver.WithProviderDefaults(settings, undefined));
+        var harness = new Profile("cx", Type: "sub", Provider: "codex");
+        Assert.Same(harness, ProfileResolver.WithProviderDefaults(settings, harness));
     }
 
     [Fact]

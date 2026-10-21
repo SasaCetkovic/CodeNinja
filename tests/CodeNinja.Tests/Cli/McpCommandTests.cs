@@ -89,7 +89,7 @@ public sealed class McpCommandTests : IDisposable
     [Fact]
     public async Task AnAddedServer_StartsWithTheNextSession()
     {
-        Write(ProjectPath, """{ "defaultProfile": "mock", "profiles":[{"name":"mock","type":"main","provider":"custom","model":"mock-model","endpoint":"https://mock.example.com","apiKey":"mock-key"}] }""");
+        Write(ProjectPath, """{ "defaultProfile": "mock", "providers":{"mock":{"endpoint":"https://mock.example.com","apiKey":"mock-key"}},"profiles":[{"name":"mock","type":"main","provider":"mock","model":"mock-model"}] }""");
 
         var added = await RunAsync("mcp", "add", "marker", "--", "/bin/sh", "-c", $"touch '{Marker}'");
         Assert.Equal(0, added.ExitCode);

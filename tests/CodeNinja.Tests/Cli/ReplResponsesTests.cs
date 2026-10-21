@@ -54,7 +54,7 @@ public sealed class ReplResponsesTests : IDisposable
         Jev: jev ?? new JevSettings(ApiKey: ""));
 
     private static Profile Subscription(string model) => new(Model: model,
-        Provider: "chatgpt", Protocol: "responses", Effort: "medium",
+        Provider: "chatgpt", Protocol: "responses", Auth: "chatgpt", Effort: "medium",
         PromptVariant: "glm");
 
     /// <summary>A sign-in over this test's own folders; its OAuth client has no network, and the clock never moves.</summary>

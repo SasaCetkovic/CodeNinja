@@ -477,7 +477,7 @@ public sealed class ReplTmuxTests : IDisposable
             var tmux = new FakeTmux();
             on = tmux;
             var jsonLines = new JsonLinesOutput(stdout);
-            var settings = Settings(setting) with { Tools = new(MaxIterations: 1), Providers = new(MaxRepairs: 0) };
+            var settings = Settings(setting) with { Tools = new(MaxIterations: 1, MaxRepairs: 0) };
             var child = new Handler(Call("Glob", new { pattern = "*" }, "first", "CHILD FIRST"), Call("Glob", new { pattern = "*" }, "unanswered", "CHILD LAST"));
             await using (var repl = await CreateAsync([new Handler(Agent()), child], tmux,
                              new OneShotTerminal(stdout, stderr, jsonLines: jsonLines), settings, sessions: Run(folder), jsonLines: jsonLines))

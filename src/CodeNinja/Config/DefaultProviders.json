@@ -1,0 +1,38 @@
+{
+  "providers": {
+    "zhipu": {
+      "endpoint": "https://open.bigmodel.cn/api/paas/v4/",
+      "apiKey": "${ZHIPU_API_KEY}",
+      "protocol": "chat-completions"
+    },
+    "deepseek": {
+      "endpoint": "https://api.deepseek.com/v1",
+      "apiKey": "${DEEPSEEK_API_KEY}",
+      "protocol": "chat-completions"
+    },
+    "moonshot": {
+      "endpoint": "https://api.moonshot.cn/v1",
+      "apiKey": "${MOONSHOT_API_KEY}",
+      "protocol": "chat-completions"
+    },
+    "dashscope": {
+      "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "apiKey": "${DASHSCOPE_API_KEY}",
+      "protocol": "chat-completions"
+    },
+    "fireworks": {
+      "endpoint": "https://api.fireworks.ai/inference/v1",
+      "apiKey": "${FIREWORKS_API_KEY}",
+      "protocol": "chat-completions"
+    },
+    "anthropic": {
+      "apiKey": "${ANTHROPIC_API_KEY}",
+      "protocol": "anthropic"
+    },
+    "chatgpt": {
+      "endpoint": "https://chatgpt.com/backend-api/codex",
+      "protocol": "responses",
+      "auth": "chatgpt"
+    }
+  }
+}

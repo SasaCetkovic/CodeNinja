@@ -3,8 +3,8 @@ using System.Text.RegularExpressions;
 namespace CodeNinja.Config;
 
 /// <summary>
-///     Finds profiles by name in the merged <c>profiles</c> list (ignoring case), fills in their provider's defaults and
-///     expands environment variable secrets (${VAR}).
+///     Finds profiles by name in the merged <c>profiles</c> list (ignoring case), fills in their provider definition
+///     (<c>providers.&lt;name&gt;</c>) and expands environment variable secrets (${VAR}).
 /// </summary>
 public static partial class ProfileResolver
 {
@@ -14,8 +14,14 @@ public static partial class ProfileResolver
         return settings.Profiles?.FirstOrDefault(p => string.Equals(p.Name, profileName, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>The provider definition named <paramref name="name" />, matched exactly; null when there is none.</summary>
+    public static ProviderDefinition? FindProvider(Settings settings, string? name)
+    {
+        return name is not null && settings.Providers?.TryGetValue(name, out var provider) == true ? provider : null;
+    }
+
     /// <summary>
-    ///     Resolves a profile by name from the given settings: its provider's defaults filled in, then environment variable
+    ///     Resolves a profile by name from the given settings: its provider definition filled in, then environment variable
     ///     references replaced. Throws <see cref="KeyNotFoundException" /> when no profile has the name, and
     ///     <see cref="UnsetEnvironmentVariableException" /> if any referenced variable is unset.
     /// </summary>
@@ -24,7 +30,7 @@ public static partial class ProfileResolver
         var profile = Find(settings, profileName)
                       ?? throw new KeyNotFoundException($"Profile '{DisplayText.Safe(profileName)}' not found in settings.");
 
-        return ResolveProfile(profile, profile.Name);
+        return ResolveProfile(settings, profile);
     }
 
     /// <summary>
@@ -36,41 +42,43 @@ public static partial class ProfileResolver
     }
 
     /// <summary>
-    ///     <paramref name="profile" /> with its built-in API provider's defaults (<see cref="KnownProviders.Api" />) in each
-    ///     of <c>endpoint</c>, <c>apiKey</c> and <c>protocol</c> it leaves null or blank; a custom provider or a harness has
-    ///     none. No <c>${VAR}</c> is expanded.
+    ///     <paramref name="profile" /> with the runtime values of its provider definition (<see cref="FindProvider" />):
+    ///     <c>Endpoint</c>, <c>ApiKey</c>, <c>Protocol</c> (<c>responses</c> for a blank one with <c>auth: "chatgpt"</c>)
+    ///     and <c>Auth</c>, each where the profile has none (a settings file never sets them; code may). A harness, or a
+    ///     provider with no definition, adds nothing. No <c>${VAR}</c> is expanded.
     /// </summary>
-    public static Profile WithProviderDefaults(Profile profile)
+    public static Profile WithProviderDefaults(Settings settings, Profile profile)
     {
+        ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(profile);
-        if (KnownProviders.FindApi(profile.Provider) is not { } provider)
+        if (FindProvider(settings, profile.Provider) is not { } provider)
         {
             return profile;
         }
 
+        // The ChatGPT sign-in speaks only the Responses protocol, so a blank one means it there.
+        var protocol = string.IsNullOrWhiteSpace(provider.Protocol) && provider.Auth == ProviderDefinition.ChatGptAuth
+            ? Profile.ResponsesProtocol
+            : provider.Protocol;
+
         return profile with
         {
-            Endpoint = OrDefault(profile.Endpoint, provider.Endpoint),
-            ApiKey = OrDefault(profile.ApiKey, provider.ApiKey),
-            Protocol = OrDefault(profile.Protocol, provider.Protocol)
+            Endpoint = profile.Endpoint ?? provider.Endpoint,
+            ApiKey = profile.ApiKey ?? provider.ApiKey,
+            Protocol = profile.Protocol ?? protocol,
+            Auth = profile.Auth ?? provider.Auth
         };
     }
 
-    /// <summary><paramref name="value" />, or <paramref name="providerDefault" /> when it is null or blank.</summary>
-    private static string? OrDefault(string? value, string? providerDefault)
-    {
-        return string.IsNullOrWhiteSpace(value) ? providerDefault : value;
-    }
-
     /// <summary>
-    ///     Resolves a profile instance: its provider's defaults filled in (<see cref="WithProviderDefaults" />), then ${VAR}
+    ///     Resolves a profile instance: its provider definition filled in (<see cref="WithProviderDefaults" />), then ${VAR}
     ///     environment references replaced in its endpoint, key and string extras.
     ///     Throws UnsetEnvironmentVariableException if any referenced variable is unset.
     /// </summary>
-    public static Profile ResolveProfile(Profile profile, string? profileName = null)
+    public static Profile ResolveProfile(Settings settings, Profile profile)
     {
-        var filled = WithProviderDefaults(profile);
-        var name = profileName ?? (string.IsNullOrEmpty(profile.Name) ? null : profile.Name);
+        var filled = WithProviderDefaults(settings, profile);
+        var name = string.IsNullOrEmpty(profile.Name) ? null : profile.Name;
 
         Dictionary<string, object?>? resolvedExtras = null;
         if (filled.Extras != null)

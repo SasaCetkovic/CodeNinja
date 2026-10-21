@@ -4,8 +4,9 @@ namespace CodeNinja.Config;
 
 /// <summary>
 ///     Tool execution settings. <c>Shell</c> (<c>tools.shell</c>, a <see cref="Shells" /> value) picks the session's one shell
-///     tool; null is the platform default. A null number is unset: a lower layer, and in the end the <c>Default*</c>
-///     constant, applies.
+///     tool; null is the platform default. <c>MaxRepairs</c> (<c>tools.maxRepairs</c>, a non-negative integer) bounds the
+///     re-requests of a malformed tool-call attempt, and its <c>0</c> is a set value. A null number is unset: a lower layer,
+///     and in the end the <c>Default*</c> constant, applies.
 /// </summary>
 public record ToolSettings(
     [property: JsonPropertyName("maxResultChars")]
@@ -19,7 +20,9 @@ public record ToolSettings(
     [property: JsonPropertyName("shell")]
     string? Shell = null,
     [property: JsonPropertyName("powershell")]
-    PowerShellToolSettings? PowerShell = null)
+    PowerShellToolSettings? PowerShell = null,
+    [property: JsonPropertyName("maxRepairs")]
+    int? MaxRepairs = null)
 {
     /// <summary><c>tools.maxResultChars</c> when unset.</summary>
     public const int DefaultMaxResultChars = 10000;
@@ -29,6 +32,9 @@ public record ToolSettings(
 
     /// <summary><c>tools.timeoutSeconds</c> when unset.</summary>
     public const int DefaultTimeoutSeconds = 120;
+
+    /// <summary>Re-requests of a malformed tool-call attempt when <c>tools.maxRepairs</c> is unset.</summary>
+    public const int DefaultMaxRepairs = 2;
 
     /// <summary>The effective result cap: <see cref="MaxResultChars" />, else <see cref="DefaultMaxResultChars" />.</summary>
     [JsonIgnore]

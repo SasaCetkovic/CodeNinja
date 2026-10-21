@@ -100,7 +100,7 @@ public static class ChildProfileResolver
                 throw new ProfileNotPermittedException(DeniedText(configured));
             }
 
-            profile = ProfileResolver.ResolveProfile(configured, profileName);
+            profile = ProfileResolver.ResolveProfile(settings, configured);
         }
 
         var effort = callEffort ?? type?.Effort ?? profile.Effort;

@@ -5,7 +5,7 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Config;
 
-// profiles[<i>].protocol is a closed choice at settings load: chat-completions, responses or anthropic in any case.
+// providers.<name>.protocol is a closed choice at settings load: chat-completions, responses or anthropic in any case.
 // An accepted value loads as written and picks its client.
 public class ProfileProtocolSettingsTests
 {
@@ -19,11 +19,13 @@ public class ProfileProtocolSettingsTests
     private static Profile LoadSub(string protocolField)
     {
         string file = WriteTemp($$"""
-            { "profiles": [ { "name": "sub", "type": "main", "provider": "custom", "model": "m", "endpoint": "https://p.example.com/v1", "apiKey": "k"{{protocolField}} } ] }
+            { "providers": { "custom": { "endpoint": "https://p.example.com/v1", "apiKey": "k"{{protocolField}} } },
+              "profiles": [ { "name": "sub", "type": "main", "provider": "custom", "model": "m" } ] }
             """);
         try
         {
-            return SettingsLoader.LoadAndValidateSettingsFile(file).ProfileNamed("sub");
+            var settings = SettingsLoader.LoadAndValidateSettingsFile(file);
+            return ProfileResolver.ResolveProfile(settings, "sub");
         }
         finally
         {

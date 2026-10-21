@@ -36,7 +36,7 @@ public class SettingsValidationTests
     // Out of range: a percentage, a positive integer and a non-negative integer.
     [InlineData("""{ "context": { "warnPercent": 101 } }""", "context.warnPercent")]
     [InlineData("""{ "tools": { "maxResultChars": 0 } }""", "tools.maxResultChars")]
-    [InlineData("""{ "providers": { "maxRepairs": -1 } }""", "providers.maxRepairs")]
+    [InlineData("""{ "tools": { "maxRepairs": -1 } }""", "tools.maxRepairs")]
     // A list of commands holding an empty one.
     [InlineData("""{ "handoff": { "testCommands": [""] } }""", "handoff.testCommands")]
     // Not one of the allowed values, also as an entry of a named map.
@@ -68,9 +68,9 @@ public class SettingsValidationTests
     [InlineData("""{ "lsp": { "servers": { "go": { "command": "gopls", "env": {} } } } }""", "lsp.servers.go.env")]
     [InlineData("""{ "lsp": { "servers": { "go": { "command": "a" }, "Go": { "command": "b" } } } }""", "lsp.servers.Go")]
     [InlineData("""{ "lsp": { "timeout": 0 } }""", "lsp.timeout")]
-    // A combination of profile keys that cannot work: the ChatGPT sign-in needs the Responses protocol.
-    [InlineData("""{ "profiles": [ { "name": "sub", "type": "main", "provider": "chatgpt", "model": "m", "protocol": "chat-completions" } ] }""",
-        "profiles[0].protocol")]
+    // A combination of provider keys that cannot work: the ChatGPT sign-in needs the Responses protocol.
+    [InlineData("""{ "providers": { "sub": { "endpoint": "https://e", "protocol": "chat-completions", "auth": "chatgpt" } } }""",
+        "providers.sub.protocol")]
     public void LoadAndValidateSettingsFile_EachErrorClass_ThrowsNamingFileAndKey(string json, string expectedKey)
     {
         string tempFile = Path.GetTempFileName();
@@ -101,18 +101,21 @@ public class SettingsValidationTests
     [InlineData("""{ "name": "x", "type": "Main", "provider": "zhipu", "model": "m" }""", "profiles[1].type", "Expected 'main' or 'sub'")]
     [InlineData("""{ "name": "x", "type": "main", "model": "m" }""", "profiles[1].provider", "Missing required key")]
     [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu" }""", "profiles[1].model", "Missing required key")]
-    [InlineData("""{ "name": "x", "type": "main", "provider": "acme", "model": "m" }""", "profiles[1].provider",
-        "Unknown provider 'acme'; expected 'zhipu', 'deepseek', 'moonshot', 'dashscope', 'fireworks', 'anthropic', 'chatgpt', 'claude', 'agy', 'codex' or 'opencode', or set 'endpoint' for a custom provider")]
     [InlineData("""{ "name": "x", "type": "main", "provider": "codex" }""", "profiles[1].type", "type must be 'sub'")]
-    [InlineData("""{ "name": "x", "type": "sub", "provider": "claude", "endpoint": "https://e" }""", "profiles[1].endpoint", "not allowed")]
+    [InlineData("""{ "name": "x", "type": "sub", "provider": "claude", "promptVariant": "glm" }""", "profiles[1].promptVariant", "not allowed")]
     [InlineData("""{ "name": "x", "type": "sub", "provider": "agy", "model": "m", "loopLimit": 3 }""", "profiles[1].loopLimit", "not allowed")]
     [InlineData("""{ "name": "x", "type": "sub", "provider": "opencode", "effort": "high" }""", "profiles[1].model", "variant")]
     [InlineData("""{ "name": "x", "type": "sub", "provider": "codex", "model": " " }""", "profiles[1].model", "non-blank")]
     [InlineData("""{ "name": "x", "type": "sub", "provider": "claude", "effort": "" }""", "profiles[1].effort", "non-blank")]
     [InlineData("""{ "name": "x", "type": "sub", "provider": "opencode", "model": "", "effort": "high" }""", "profiles[1].model", "non-blank")]
-    [InlineData("""{ "name": "x", "type": "main", "provider": "acme", "model": "m", "endpoint": " " }""", "profiles[1].endpoint", "non-blank")]
-    [InlineData("""{ "name": "x", "type": "main", "provider": "chatgpt", "model": "m", "apiKey": "k" }""", "profiles[1].apiKey", "codeninja login chatgpt")]
-    [InlineData("""{ "name": "x", "type": "main", "provider": "chatgpt", "model": "m", "protocol": "anthropic" }""", "profiles[1].protocol", "needs protocol 'responses'")]
+    // endpoint, apiKey and protocol belong to the provider definition now.
+    [InlineData("""{ "name": "x", "type": "main", "provider": "acme", "model": "m", "endpoint": "https://e" }""", "profiles[1].endpoint",
+        "'endpoint' is no longer a profile key; define the provider under providers.<name>")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu", "model": "m", "apiKey": "${K}" }""", "profiles[1].apiKey",
+        "'apiKey' is no longer a profile key; define the provider under providers.<name>")]
+    [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu", "model": "m", "protocol": "responses" }""", "profiles[1].protocol",
+        "'protocol' is no longer a profile key; define the provider under providers.<name>")]
+    [InlineData("""{ "name": "x", "type": "sub", "provider": "codex", "endpoint": "https://e" }""", "profiles[1].endpoint", "no longer a profile key")]
     [InlineData("""{ "name": "A", "type": "main", "provider": "zhipu", "model": "m" }""", "profiles[1].name", "already used by profiles[0]")]
     [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu", "model": "m", "cost": "cheap" }""", "profiles[1].cost",
         "Expected 'subscription', 'economy', 'standard' or 'premium'")]
@@ -120,8 +123,7 @@ public class SettingsValidationTests
     [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu", "model": "m", "reasoningEffort": "high" }""", "profiles[1].reasoningEffort",
         "'reasoningEffort' is now 'effort'")]
     [InlineData("""{ "name": "x", "type": "main", "provider": { "endpoint": "https://e" }, "model": "m" }""", "profiles[1].provider",
-        "'provider' is now a provider name")]
-    [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu", "model": "m", "protocol": "grpc" }""", "profiles[1].protocol", "not supported")]
+        "'provider' is now the name of a provider definition")]
     [InlineData("""{ "name": "x", "type": "main", "provider": "zhipu", "model": "m", "mode": "edit" }""", "profiles[1].mode", "Unknown key 'mode'")]
     [InlineData("""[]""", "profiles[1]", "Expected Object value")]
     public void AnInvalidProfileElement_FailsNamingItsIndexedKey(string element, string key, string reason)
@@ -149,29 +151,95 @@ public class SettingsValidationTests
     public void ValidProfileElements_Load_InFileOrder_WithEveryKey()
     {
         var settings = LoadFile("""
-            { "profiles": [
+            { "providers": { "acme": { "endpoint": "https://acme.example/v1", "apiKey": "${ACME_KEY}", "protocol": "Responses" } },
+              "profiles": [
               { "name": "fast", "type": "sub", "provider": "deepseek", "model": "deepseek-flash", "effort": "high", "cost": "economy",
                 "description": "Quick edits." },
-              { "name": "mine", "type": "main", "provider": "acme", "endpoint": "https://acme.example/v1", "apiKey": "${ACME_KEY}",
-                "model": "acme-1", "protocol": "Responses", "sampling": { "temperature": 0.5 }, "promptVariant": "glm",
-                "editFormat": "searchReplace", "extras": { "top_k": 5 }, "contextWindow": 1000, "loopLimit": 2 },
+              { "name": "mine", "type": "main", "provider": "acme", "model": "acme-1", "sampling": { "temperature": 0.5 },
+                "promptVariant": "glm", "editFormat": "searchReplace", "extras": { "top_k": 5 }, "contextWindow": 1000, "loopLimit": 2 },
               { "name": "cx", "type": "sub", "provider": "codex" },
               { "name": "oc", "type": "sub", "provider": "opencode", "model": "fireworks-ai/x", "effort": "high" },
-              { "name": "sol", "type": "main", "provider": "chatgpt", "model": "gpt", "protocol": "responses" },
-              { "name": "sol-blank", "type": "main", "provider": "chatgpt", "model": "gpt", "protocol": " " }
+              { "name": "sol", "type": "main", "provider": "chatgpt", "model": "gpt" }
             ] }
             """);
 
-        Assert.Equal(["fast", "mine", "cx", "oc", "sol", "sol-blank"], settings.Profiles!.Select(p => p.Name));
-
-        // A blank protocol keeps the chatgpt provider's.
-        Assert.Equal(Profile.ResponsesProtocol, ProfileResolver.ResolveProfile(settings.Profiles![5]).Protocol);
+        Assert.Equal(["fast", "mine", "cx", "oc", "sol"], settings.Profiles!.Select(p => p.Name));
         Assert.Equal(new Profile("fast", "sub", "deepseek", "deepseek-flash", "high", "economy", "Quick edits."), settings.Profiles![0]);
         var mine = settings.Profiles![1];
-        Assert.Equal(("acme", "https://acme.example/v1", "${ACME_KEY}", "Responses", 1000, 2),
+        Assert.Equal(("acme", null, null, null, 1000, 2),
             (mine.Provider, mine.Endpoint, mine.ApiKey, mine.Protocol, mine.ContextWindow, mine.LoopLimit));
+        Assert.Equal(new ProviderDefinition("https://acme.example/v1", "${ACME_KEY}", "Responses"), settings.Providers!["acme"]);
         Assert.True(settings.Profiles[2].IsHarness);
         Assert.True(settings.Profiles[2].IsSub);
+    }
+
+    /// <summary>
+    /// A provider definition fails naming <c>providers.&lt;name&gt;</c>: a harness name (harnesses are built in), the old
+    /// <c>providers.maxRepairs</c> number (with its new key), the ChatGPT sign-in's rules, and a definition with no endpoint
+    /// whose client has no default one.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "codex": { "endpoint": "https://e" } }""", "providers.codex", "'codex' is a harness provider, which is built in")]
+    [InlineData("""{ "claude": { "protocol": "anthropic" } }""", "providers.claude", "harness provider")]
+    [InlineData("""{ "maxRepairs": 3 }""", "providers.maxRepairs", "'providers.maxRepairs' is now 'tools.maxRepairs'")]
+    [InlineData("""{ "acme": 3 }""", "providers.acme", "Expected Object value")]
+    [InlineData("""{ "acme": { "url": "https://e" } }""", "providers.acme.url", "Unknown key 'url'")]
+    [InlineData("""{ "acme": { "endpoint": "https://e", "protocol": "grpc" } }""", "providers.acme.protocol", "not supported")]
+    [InlineData("""{ "acme": { "endpoint": "https://e", "auth": "google" } }""", "providers.acme.auth", "Expected 'chatgpt'")]
+    [InlineData("""{ "acme": { "endpoint": "https://e", "auth": "chatgpt", "protocol": "anthropic" } }""", "providers.acme.protocol",
+        "auth 'chatgpt' needs protocol 'responses'")]
+    [InlineData("""{ "acme": { "auth": "chatgpt", "apiKey": "${K}" } }""", "providers.acme.apiKey", "codeninja login chatgpt")]
+    [InlineData("""{ "acme": { "apiKey": "${K}" } }""", "providers.acme.endpoint",
+        "only protocol 'anthropic' and auth 'chatgpt' have a default endpoint")]
+    [InlineData("""{ "acme": { "endpoint": " ", "protocol": "responses" } }""", "providers.acme.endpoint", "Missing required key")]
+    public void AnInvalidProviderDefinition_FailsNamingItsKey(string providers, string key, string reason)
+    {
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadFile($$"""{ "providers": {{providers}} }"""));
+
+        Assert.Equal(key, ex.Key);
+        Assert.Contains(reason, ex.Reason);
+    }
+
+    /// <summary>
+    /// A definition without an endpoint is valid for the clients with a default one: the <c>anthropic</c> protocol, and the
+    /// ChatGPT sign-in, whose blank or missing protocol means <c>responses</c>. Names match exactly, so names that differ in
+    /// case are two providers.
+    /// </summary>
+    [Fact]
+    public void ValidProviderDefinitions_Load_ByExactName()
+    {
+        var providers = LoadFile("""
+            { "providers": {
+              "claude-gw": { "apiKey": "${GW}", "protocol": "ANTHROPIC" },
+              "sub": { "auth": "chatgpt" },
+              "sub-blank": { "endpoint": "https://e", "protocol": " ", "auth": "chatgpt" },
+              "Acme": { "endpoint": "https://a" },
+              "acme": { "endpoint": "https://b", "protocol": "chat-completions" }
+            } }
+            """).Providers!;
+
+        Assert.Equal(["claude-gw", "sub", "sub-blank", "Acme", "acme"], providers.Keys);
+        Assert.Equal(new ProviderDefinition(Auth: "chatgpt"), providers["sub"]);
+        Assert.Equal("https://a", providers["Acme"].Endpoint);
+        Assert.False(providers.ContainsKey("ACME"));
+        var settings = new Settings(Providers: providers);
+        Assert.Equal(Profile.ResponsesProtocol, ProfileResolver.ResolveProfile(settings, new Profile("p", Provider: "sub-blank")).Protocol);
+        Assert.Equal(Profile.ResponsesProtocol, ProfileResolver.ResolveProfile(settings, new Profile("p", Provider: "sub")).Protocol);
+        // The sign-in comes from the definition's auth, for a user-defined provider as for the shipped chatgpt one.
+        Assert.True(CodeNinja.Providers.ProtocolClientSupport.UsesChatGptSignIn(ProfileResolver.ResolveProfile(settings, new Profile("p", Provider: "sub-blank"))));
+        Assert.False(CodeNinja.Providers.ProtocolClientSupport.UsesChatGptSignIn(ProfileResolver.ResolveProfile(settings, new Profile("p", Provider: "Acme"))));
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    [InlineData("\"2\"")]
+    public void ToolsMaxRepairs_NotANonNegativeInteger_IsRejected(string value)
+    {
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadFile($$"""{ "tools": { "maxRepairs": {{value}} } }"""));
+
+        Assert.Equal("tools.maxRepairs", ex.Key);
+        Assert.Equal(0, LoadFile("""{ "tools": { "maxRepairs": 0 } }""").Tools!.MaxRepairs);
     }
 
     [Fact]

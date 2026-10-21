@@ -222,9 +222,13 @@ public sealed class ReplSubagentRouteTests : IDisposable
         Directory.CreateDirectory(Path.Combine(Project, ".codeninja"));
         File.WriteAllText(Path.Combine(xdg, "codeninja", "settings.json"), """
             {"agents":{"routing":{"deniedProviders":["fireworks"]}},
+             "providers": {
+                 "fireworks": {"endpoint": "https://api.fireworks.ai/inference/v1", "apiKey": "k"},
+                 "zhipu": {"endpoint": "https://open.bigmodel.cn/api/paas/v4/", "apiKey": "k"}
+             },
              "profiles":[
-               {"name":"fw","type":"main","provider":"fireworks","model":"accounts/fireworks/models/glm-5p3","apiKey":"k","promptVariant":"glm"},
-               {"name":"ok","type":"main","provider":"zhipu","model":"glm-5.3","apiKey":"k","promptVariant":"glm"}
+                 {"name": "fw", "type": "main", "provider": "fireworks", "model": "accounts/fireworks/models/glm-5p3", "promptVariant": "glm"},
+                 {"name": "ok", "type": "main", "provider": "zhipu", "model": "glm-5.3", "promptVariant": "glm"}
              ]}
             """);
         File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), """

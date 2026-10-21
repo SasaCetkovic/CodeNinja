@@ -57,13 +57,16 @@ public sealed class CommandLineProfileTests : IDisposable
         return lines[start..end];
     }
 
-    // A profile element on a custom endpoint, as the settings files of these tests write it.
+    // A profile element on the custom provider acme, as the settings files of these tests write it, and that provider.
     private static string Custom(string name, string model, string extra = "") =>
-        $$"""{ "name": "{{name}}", "type": "main", "provider": "acme", "endpoint": "https://acme.example/v1", "model": "{{model}}"{{extra}} }""";
+        $$"""{ "name": "{{name}}", "type": "main", "provider": "acme", "model": "{{model}}"{{extra}} }""";
+
+    private const string Acme = """ "providers": { "acme": { "endpoint": "https://acme.example/v1" } } """;
 
     // The listing merges the shipped profiles, which the first run seeds into the user tier (read from the run's
     // XDG_CONFIG_HOME, DW-154), with a profile the user added there and the project tier (the temp project, never this
-    // checkout's, DW-161), in layer order.
+    // checkout's, DW-161), in layer order. The user's profile names a provider only the project defines, which resolves
+    // since providers are checked once the layers are merged.
     [Theory]
     [InlineData("profiles")]
     [InlineData("profiles", "list")]
@@ -75,7 +78,7 @@ public sealed class CommandLineProfileTests : IDisposable
         user["profiles"]!.AsArray().Add(JsonNode.Parse(Custom("user-tier-only", "user-tier-model")));
         File.WriteAllText(UserSettings, user.ToJsonString());
 
-        var result = await RunInProjectAsync($$"""{ "profiles": [ {{Custom("project-only", "project-model")}} ] }""", args);
+        var result = await RunInProjectAsync($$"""{ {{Acme}}, "profiles": [ {{Custom("project-only", "project-model")}} ] }""", args);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         string[] headers = Lines(result.Stdout).Where(line => line.StartsWith("  - ", StringComparison.Ordinal)).ToArray();
@@ -84,6 +87,7 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.Equal(19, headers.Length);
         Assert.Contains("      Model: user-tier-model", ProfileBlock(result.Stdout, "  - user-tier-only:"));
         Assert.Contains("      Model: project-model", ProfileBlock(result.Stdout, "  - project-only:"));
+        Assert.Contains("      Endpoint: https://acme.example/v1", ProfileBlock(result.Stdout, "  - user-tier-only:"));
     }
 
     // Each listing block names the profile's type, provider, model, effort, cost and description, then its provider's
@@ -92,10 +96,12 @@ public sealed class CommandLineProfileTests : IDisposable
     public async Task Listing_ShowsTheDecisionFields_AndTheProvidersDefaults()
     {
         var result = await RunInProjectAsync("""
-            { "profiles": [
+            { "providers": { "sub-proxy": { "endpoint": "https://proxy.example/codex", "auth": "chatgpt" } },
+              "profiles": [
               { "name": "fast", "type": "sub", "provider": "deepseek", "model": "deepseek-flash", "effort": "high", "cost": "economy",
                 "description": "Quick,\n  mechanical edits." },
-              { "name": "cx", "type": "sub", "provider": "codex" }
+              { "name": "cx", "type": "sub", "provider": "codex" },
+              { "name": "proxied", "type": "main", "provider": "sub-proxy", "model": "gpt" }
             ] }
             """, ["profiles"]);
 
@@ -119,6 +125,12 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.Contains("      Endpoint: https://chatgpt.com/backend-api/codex", chatGpt);
         Assert.Contains("      Needs: codeninja login chatgpt", chatGpt);
         Assert.DoesNotContain(chatGpt, line => line.Contains("API Key", StringComparison.Ordinal));
+        // A user-defined provider with auth "chatgpt" signs in too, on the Responses protocol its blank one means.
+        Assert.Equal(
+        [
+            "  - proxied:", "      Type: main", "      Provider: sub-proxy", "      Model: gpt", "      Endpoint: https://proxy.example/codex",
+            "      Needs: codeninja login chatgpt", "      Protocol: responses"
+        ], ProfileBlock(result.Stdout, "  - proxied:"));
     }
 
     [Fact]
@@ -126,17 +138,17 @@ public sealed class CommandLineProfileTests : IDisposable
     {
         var result = await RunInProjectAsync("""
             {
+                "providers": {
+                    "acme-top": { "endpoint": "https://acme.example/v1", "apiKey": "sk-live-top-123" },
+                    "acme-provider": { "endpoint": "https://example.test/v1/", "apiKey": "sk-live-provider-456" },
+                    "acme-mixed": { "endpoint": "https://acme.example/v1", "apiKey": "Bearer ${SOME_TOKEN}" },
+                    "acme-ref": { "endpoint": "https://acme.example/v1", "apiKey": "${MY_REF_API_KEY}" }
+                },
                 "profiles": [
+                    { "name": "literal-top", "type": "main", "provider": "acme-top", "model": "literal-top-model" },
                     {
-                        "name": "literal-top", "type": "main", "provider": "acme", "endpoint": "https://acme.example/v1",
-                        "model": "literal-top-model",
-                        "apiKey": "sk-live-top-123"
-                    },
-                    {
-                        "name": "literal-provider", "type": "main", "provider": "acme",
+                        "name": "literal-provider", "type": "main", "provider": "acme-provider",
                         "model": "literal-provider-model",
-                        "endpoint": "https://example.test/v1/",
-                        "apiKey": "sk-live-provider-456",
                         "extras": {
                             "api_key": "abc-extra-secret",
                             "header:Authorization": "Bearer xyz-header-secret",
@@ -145,15 +157,9 @@ public sealed class CommandLineProfileTests : IDisposable
                             "provider": { "order": ["alpha-route"], "secret": "nested-secret-value" }
                         }
                     },
+                    { "name": "mixed-value", "type": "main", "provider": "acme-mixed", "model": "mixed-model" },
                     {
-                        "name": "mixed-value", "type": "main", "provider": "acme", "endpoint": "https://acme.example/v1",
-                        "model": "mixed-model",
-                        "apiKey": "Bearer ${SOME_TOKEN}"
-                    },
-                    {
-                        "name": "env-ref", "type": "main", "provider": "acme", "endpoint": "https://acme.example/v1",
-                        "model": "env-ref-model",
-                        "apiKey": "${MY_REF_API_KEY}",
+                        "name": "env-ref", "type": "main", "provider": "acme-ref", "model": "env-ref-model",
                         "extras": { "header:X-Key": "${HEADER_REF}" }
                     }
                 ]
@@ -189,28 +195,30 @@ public sealed class CommandLineProfileTests : IDisposable
     {
         string unsetVar = "UNSET_VAR_CLI_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(unsetVar, null);
-        string apiKey = $$""", "apiKey": "${{{unsetVar}}}" """;
-
-        var result = await RunInProjectAsync($$"""{ "profiles": [ {{Custom("broken-env-profile", "test", apiKey)}} ] }""",
-            ["--profile", "broken-env-profile"]);
+        var result = await RunInProjectAsync($$"""
+            { "providers": { "acme": { "endpoint": "https://acme.example/v1", "apiKey": "${{{unsetVar}}}" } },
+              "profiles": [ {{Custom("broken-env-profile", "test")}} ] }
+            """, ["--profile", "broken-env-profile"]);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains(unsetVar, result.Stderr);
     }
 
-    // An unknown key, a key of the old object form, a ChatGPT profile with a key or another protocol, an unknown protocol
-    // (for a run and for the listing alike), the old object form itself and two profile names that differ only in case
-    // (DW-192) are settings errors at load, before any request: exit 2, naming the file and the key.
+    // An unknown key, a key of the old object form, a ChatGPT sign-in provider with a key or another protocol, an unknown
+    // protocol (for a run and for the listing alike), a protocol on a profile, the old providers.maxRepairs, a provider no
+    // layer defines, and two profile names that differ only in case (DW-192) are settings errors at load, before any
+    // request: exit 2, naming the file and the key.
     [Theory]
     [InlineData("""{ "invalidConfigKey": "oops" }""", "invalidConfigKey")]
-    [InlineData("""{ "defaultProfile": "sub", "profiles": [ { "name": "sub", "type": "main", "provider": "chatgpt", "model": "m", "apiKey": "k" } ] }""",
-        "profiles[0].apiKey", "--prompt", "hi")]
-    [InlineData("""{ "defaultProfile": "sub", "profiles": [ { "name": "sub", "type": "main", "provider": "chatgpt", "model": "m", "protocol": "chat-completions" } ] }""",
-        "profiles[0].protocol", "--prompt", "hi")]
-    [InlineData("""{ "defaultProfile": "sub", "profiles": [ { "name": "sub", "type": "main", "provider": "zhipu", "model": "m", "protocol": "anthropic-messages" } ] }""",
-        "profiles[0].protocol", "-p", "hi", "--profile", "sub")]
-    [InlineData("""{ "defaultProfile": "sub", "profiles": [ { "name": "sub", "type": "main", "provider": "zhipu", "model": "m", "protocol": "anthropic-messages" } ] }""",
+    [InlineData("""{ "providers": { "sub": { "auth": "chatgpt", "apiKey": "k" } } }""", "providers.sub.apiKey", "--prompt", "hi")]
+    [InlineData("""{ "providers": { "sub": { "auth": "chatgpt", "protocol": "chat-completions" } } }""", "providers.sub.protocol", "--prompt", "hi")]
+    [InlineData("""{ "providers": { "sub": { "endpoint": "https://e", "protocol": "anthropic-messages" } } }""", "providers.sub.protocol",
+        "-p", "hi", "--profile", "sub")]
+    [InlineData("""{ "providers": { "sub": { "endpoint": "https://e", "protocol": "anthropic-messages" } } }""", "providers.sub.protocol", "profiles")]
+    [InlineData("""{ "profiles": [ { "name": "sub", "type": "main", "provider": "zhipu", "model": "m", "protocol": "anthropic" } ] }""",
         "profiles[0].protocol", "profiles")]
+    [InlineData("""{ "providers": { "maxRepairs": 2 } }""", "providers.maxRepairs", "-p", "hi")]
+    [InlineData("""{ "profiles": [ { "name": "x", "type": "main", "provider": "nowhere", "model": "m" } ] }""", "profiles[0].provider", "profiles")]
     [InlineData("""{ "profiles": [ { "name": "sub", "type": "main", "provider": "zhipu", "modelId": "m" } ] }""",
         "profiles[0].modelId", "-p", "hi")]
     [InlineData("""{ "profiles": [ { "name": "Kimi K3", "type": "main", "provider": "moonshot", "model": "first" }, { "name": "KIMI K3", "type": "main", "provider": "moonshot", "model": "second" } ] }""",
@@ -237,7 +245,8 @@ public sealed class CommandLineProfileTests : IDisposable
         string settingsJson = $$"""
             {
                 "defaultProfile": "kimi k3",
-                "profiles": [ { "name": "KIMI K3", "type": "main", "provider": "moonshot", "model": "project-kimi", "apiKey": "${{{unsetVar}}}" } ]
+                "providers": { "moonshot-unset": { "endpoint": "https://api.moonshot.cn/v1", "apiKey": "${{{unsetVar}}}" } },
+                "profiles": [ { "name": "KIMI K3", "type": "main", "provider": "moonshot-unset", "model": "project-kimi" } ]
             }
             """;
 

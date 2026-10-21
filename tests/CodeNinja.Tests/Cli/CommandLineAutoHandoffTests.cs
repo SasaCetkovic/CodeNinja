@@ -62,15 +62,14 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         {
             ["name"] = "mock",
             ["type"] = "main",
-            ["provider"] = "custom",
-            ["model"] = "mock-model",
-            ["endpoint"] = "https://mock.example.com",
-            ["apiKey"] = "mock-key"
+            ["provider"] = "mock",
+            ["model"] = "mock-model"
         };
         if (contextWindow is int window) profile["contextWindow"] = window;
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), JsonSerializer.Serialize(new
         {
             defaultProfile = "mock",
+            providers = new { mock = new { endpoint = "https://mock.example.com", apiKey = "mock-key" } },
             profiles = new[] { profile },
             context
         }, TestJson.Options));

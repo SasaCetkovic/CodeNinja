@@ -58,14 +58,13 @@ TAIL_BYTES = 16384
 # request during smoke, so the unreachable endpoint is never contacted.
 OFFLINE_SETTINGS = {
     "defaultProfile": "e2e-offline",
+    "providers": {"e2e-offline": {"endpoint": "http://127.0.0.1:9/v1", "apiKey": "offline"}},
     "profiles": [
         {
             "name": "e2e-offline",
             "type": "main",
             "provider": "e2e-offline",
             "model": "offline-model",
-            "endpoint": "http://127.0.0.1:9/v1",
-            "apiKey": "offline",
             "promptVariant": "glm",
         }
     ],

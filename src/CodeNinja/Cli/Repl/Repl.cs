@@ -230,7 +230,7 @@ public partial class Repl : IAsyncDisposable
             _shellTool = BuiltInTools.ShellToolName(_toolSettings);
             Tools = BuildStartupTools(placeholders);
             _invalidToolCall = InvalidToolCallTool.Create(Tools.Select(t => t.Name));
-            _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
+            _maxRepairs = _settings.Tools?.MaxRepairs ?? ToolSettings.DefaultMaxRepairs;
             Gate = new ModeGate(
                 _projectRoot,
                 _toolSettings.Bash?.ReadOnlyPrefixes,
@@ -387,7 +387,7 @@ public partial class Repl : IAsyncDisposable
 
     /// <summary>
     ///     Why <paramref name="profile" /> cannot be used for want of a ChatGPT sign-in: null when it does not sign its
-    ///     requests with one (<c>provider: "chatgpt"</c>), or when <paramref name="signIn" /> can be tried
+    ///     requests with one (its provider has <c>auth: "chatgpt"</c>), or when <paramref name="signIn" /> can be tried
     ///     (<see cref="ChatGptSignIn.FindProblem" />). It reads the credential files and nothing else: no network, no
     ///     refresh, no write. A missing sign-in is treated wherever an unset <c>${VAR}</c> key is.
     /// </summary>
@@ -415,10 +415,10 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     /// <param name="handler">The HTTP handler (disposed with the client); a default handler when null.</param>
     /// <param name="chatGptSignIn">
-    ///     The sign-in a <c>provider: "chatgpt"</c> profile signs its requests with, required for such a profile.
+    ///     The sign-in a profile whose provider has <c>auth: "chatgpt"</c> signs its requests with, required for such a profile.
     ///     Other profiles never use it.
     /// </param>
-    /// <exception cref="ArgumentNullException">A <c>provider: "chatgpt"</c> profile and no <paramref name="chatGptSignIn" />.</exception>
+    /// <exception cref="ArgumentNullException">A profile whose provider has <c>auth: "chatgpt"</c> and no <paramref name="chatGptSignIn" />.</exception>
     public static IChatClient CreateDefaultClient(Profile profile, ISet<string> sessionCallIds, HttpMessageHandler? handler = null, ChatGptSignIn? chatGptSignIn = null)
     {
         ArgumentNullException.ThrowIfNull(profile);

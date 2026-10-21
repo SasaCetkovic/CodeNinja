@@ -48,7 +48,7 @@ public static class StartProfileChooser
             string need;
             try
             {
-                var resolved = ProfileResolver.ResolveProfile(candidate, name);
+                var resolved = ProfileResolver.ResolveProfile(settings, candidate);
                 if (hasSignIn(resolved))
                 {
                     error = null;

@@ -21,7 +21,7 @@ public sealed class ResponsesClientTests
     private static readonly ChatMessage[] Go = [new(ChatRole.User, "go")];
 
     private static Profile ChatGptProfile() =>
-        new(Model: "gpt-fixture", Provider: "chatgpt", Protocol: "responses",
+        new(Model: "gpt-fixture", Provider: "chatgpt", Protocol: "responses", Auth: "chatgpt",
             Effort: "medium");
 
     private static Profile ApiKeyProfile() =>

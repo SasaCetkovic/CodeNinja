@@ -32,7 +32,7 @@ public sealed record DiscardedAttempt(
 
 /// <summary>
 ///     Repair decorator between FICC and the protocol client: streams text and reasoning live, holds an
-///     attempt's tool calls until its stream ends, and re-requests up to <c>providers.maxRepairs</c> times when
+///     attempt's tool calls until its stream ends, and re-requests up to <c>tools.maxRepairs</c> times when
 ///     the attempt is malformed. Each rejected attempt is announced by a <c>cn.discard</c> marker update. When
 ///     repairs run out, every malformed call is rewritten to the reserved <c>InvalidToolCall {name, raw}</c> tool.
 /// </summary>

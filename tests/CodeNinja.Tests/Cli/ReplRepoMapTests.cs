@@ -38,8 +38,11 @@ public sealed class ReplRepoMapTests : IDisposable
         File.WriteAllText(Path.Combine(_project, ".codeninja", "settings.json"), """
         {
             "defaultProfile": "mock",
+            "providers": {
+                "mock": {"endpoint": "https://example.com/v1", "apiKey": "mock-key"}
+            },
             "profiles": [
-                {"name": "mock", "type": "main", "provider": "custom", "model": "mock-model", "endpoint": "https://example.com/v1", "apiKey": "mock-key"}
+                {"name": "mock", "type": "main", "provider": "mock", "model": "mock-model"}
             ]
         }
         """);
