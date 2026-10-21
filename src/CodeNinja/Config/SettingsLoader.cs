@@ -1507,8 +1507,11 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                     $"provider '{provider}' signs in with 'codeninja login chatgpt' instead of an API key; remove '{apiKey.Name}'");
             }
 
+            // A blank protocol keeps the provider's, which is responses.
             if (fields.TryGetValue("protocol", out var protocol) &&
-                !string.Equals(ReadString(filePath, $"{key}.{protocol.Name}", protocol.Value), Profile.ResponsesProtocol, StringComparison.OrdinalIgnoreCase))
+                ReadString(filePath, $"{key}.{protocol.Name}", protocol.Value) is { } chatGptProtocol &&
+                !string.IsNullOrWhiteSpace(chatGptProtocol) &&
+                !string.Equals(chatGptProtocol, Profile.ResponsesProtocol, StringComparison.OrdinalIgnoreCase))
             {
                 throw new SettingsValidationException(
                     filePath,

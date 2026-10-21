@@ -43,12 +43,18 @@ public partial class Repl
 
     /// <summary>
     ///     Runs <paramref name="call" /> in the CLI of its resolved harness profile (the profile's <c>provider</c>), with the
-    ///     profile's model and the resolved effort; the child's header and <c>subagentStart</c> name the profile.
+    ///     profile's model and the resolved effort; the child's header and <c>subagentStart</c> name the profile. A type that
+    ///     sets <c>tools</c> is refused, since the CLI's own tools would ignore the allow-list.
     /// </summary>
     private Task<string> RunHarnessChildAsync(ChildProfileResolution resolution, AIFunctionArguments arguments, ChildCall call, CancellationToken cancellationToken)
     {
         var profile = resolution.Profile;
         var name = resolution.ProfileName;
+
+        if (call.Type?.Tools is not null)
+        {
+            return Task.FromResult($"error: the {profile.Provider} runner does not support a tools allow-list");
+        }
 
         return RunRunnerChildAsync(
             new RunnerChild(profile.Provider!, call.Type, profile.Model, profile.Effort, name, $"profile '{DisplayText.Safe(name)}'", resolution),

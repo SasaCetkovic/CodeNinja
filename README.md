@@ -256,7 +256,7 @@ matches in any case:
 | `description` | no | Free text on what the profile is good at, its limits and when to prefer it, for `subagent.route`, which reads it as data about the profile, never as instructions. Never sent to a provider. |
 | `endpoint` | no | The base URL, replacing the provider's (a blank one keeps the provider's). Required, non-blank, for a custom provider. `${VAR}` references are expanded. |
 | `apiKey` | no | The key, replacing the provider's key reference (a blank one keeps the provider's); write it as a `${VAR}` reference. Not allowed for `chatgpt`, which signs in instead. |
-| `protocol` | no | `chat-completions`, `responses` or `anthropic` (see [Custom providers](#custom-providers)), replacing the provider's (a blank one keeps the provider's; on a custom provider it means `chat-completions`). For `chatgpt`, only `responses`. |
+| `protocol` | no | `chat-completions`, `responses` or `anthropic` (see [Custom providers](#custom-providers)), replacing the provider's (a blank one keeps the provider's; on a custom provider it means `chat-completions`). For `chatgpt`, only `responses` (or a blank one). |
 | `sampling` | no | `temperature`, `topP` and `topK`, each sent only when set. |
 | `promptVariant` | no | The [prompt](#prompts); unset or blank is `default`. |
 | `editFormat` | no | `searchReplace` (the `Edit` tool), the only value. |
@@ -2177,8 +2177,9 @@ plus:
   `--dangerously-skip-permissions` (`claude`, `agy`), `--dangerously-bypass-approvals-and-sandbox` (`codex`) or
   `--auto` (`opencode`), so it edits files and runs commands without asking;
 - `model` and `effort`, from the call and then the type: `--model` and `--effort` for `claude` and `agy`, `-m <model>`
-  and `-c model_reasoning_effort=<effort>` for `codex`, and `-m <model>#<effort>` for `opencode`, whose effort is a
-  variant of the model and is left out without one. They are the CLI's own names (for example `haiku`,
+  and `-c model_reasoning_effort=<effort>` for `codex`, and `--model=<model>#<effort>` (one argument, so a model
+  that starts with `-` is never read as an option) for `opencode`, whose effort is a variant of the model and is left
+  out without one. They are the CLI's own names (for example `haiku`,
   `gemini-3.8-flash-low` or `fireworks-ai/accounts/fireworks/models/glm-5p3`), not CodeNinja profiles, and
   `subagent.route` is not consulted;
 - the type's body, as `--append-system-prompt` for `claude` and prepended to the prompt of a new run for `agy`,
@@ -2230,7 +2231,9 @@ two blank; for `opencode`, `model` is `<provider>/<model>`, and an `effort` need
 A child that resolves to a harness profile, through the call's `model`, its type's `model` or `subagent.route` (see
 [Delegating to a sub-agent](#delegating-to-a-sub-agent)), runs in that CLI as a runner child does, with the profile's
 `model`, the resolved effort (the call's, else the type's, else the profile's), and the type's mode and body. It gets
-the same refusals and errors, such as `error: the codex runner does not support fork context`. The route offers a
+the same refusals and errors, such as `error: the codex runner does not support fork context`, and one more: a type
+that sets `tools` is refused with `error: the <runner> runner does not support a tools allow-list`, since the CLI's own
+tools would ignore the list (a type with a `runner` keeps ignoring its `tools`, as above). The route offers a
 harness profile only when its CLI is on `PATH` and the call neither forks, nor has a write scope in edit mode, nor has
 an agent type that sets `tools`, whose allow-list the CLI's own tools would ignore. Its start
 line names the profile, as `(profile 'codex-high')`, and so do its transcript's header and its `subagentStart` event.

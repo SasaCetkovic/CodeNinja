@@ -157,11 +157,15 @@ public class SettingsValidationTests
                 "editFormat": "searchReplace", "extras": { "top_k": 5 }, "contextWindow": 1000, "loopLimit": 2 },
               { "name": "cx", "type": "sub", "provider": "codex" },
               { "name": "oc", "type": "sub", "provider": "opencode", "model": "fireworks-ai/x", "effort": "high" },
-              { "name": "sol", "type": "main", "provider": "chatgpt", "model": "gpt", "protocol": "responses" }
+              { "name": "sol", "type": "main", "provider": "chatgpt", "model": "gpt", "protocol": "responses" },
+              { "name": "sol-blank", "type": "main", "provider": "chatgpt", "model": "gpt", "protocol": " " }
             ] }
             """);
 
-        Assert.Equal(["fast", "mine", "cx", "oc", "sol"], settings.Profiles!.Select(p => p.Name));
+        Assert.Equal(["fast", "mine", "cx", "oc", "sol", "sol-blank"], settings.Profiles!.Select(p => p.Name));
+
+        // A blank protocol keeps the chatgpt provider's.
+        Assert.Equal(Profile.ResponsesProtocol, ProfileResolver.ResolveProfile(settings.Profiles![5]).Protocol);
         Assert.Equal(new Profile("fast", "sub", "deepseek", "deepseek-flash", "high", "economy", "Quick edits."), settings.Profiles![0]);
         var mine = settings.Profiles![1];
         Assert.Equal(("acme", "https://acme.example/v1", "${ACME_KEY}", "Responses", 1000, 2),

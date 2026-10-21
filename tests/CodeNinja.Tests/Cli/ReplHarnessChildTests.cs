@@ -205,12 +205,19 @@ public sealed class ReplHarnessChildTests : IDisposable
     [InlineData("writeScope", "error: the codex runner does not support writeScope")]
     [InlineData("not-installed", "error: codex is not installed or not on PATH")]
     [InlineData("denied", "error: profile 'cx' uses provider 'codex', which agents.routing.deniedProviders denies")]
+    [InlineData("tools", "error: the codex runner does not support a tools allow-list")]
     public async Task AnExplicitHarnessProfile_TheCallCannotRunOn_IsAnErrorResult(string failure, string expected)
     {
+        if (failure == "tools")
+        {
+            WriteAgentType("reader", "tools: Read, Grep\n");
+        }
+
         object arguments = failure switch
         {
             "fork" => new { description = "d", prompt = "p", model = "cx", context = "fork" },
             "writeScope" => new { description = "d", prompt = "p", model = "cx", writeScope = new[] { "src/**" } },
+            "tools" => new { description = "d", prompt = "p", model = "cx", subagent_type = "reader" },
             _ => new { description = "d", prompt = "p", model = "cx" }
         };
         var parent = new Handler(Agent(arguments));
@@ -258,7 +265,7 @@ public sealed class ReplHarnessChildTests : IDisposable
             Assert.Equal(0, await repl.RunOneShotAsync("go"));
         }
 
-        Assert.Equal(["run", "--format", "json", "-m", "fireworks-ai/accounts/fireworks/models/deepseek-v4p1-flash#high",
+        Assert.Equal(["run", "--format", "json", "--model=fireworks-ai/accounts/fireworks/models/deepseek-v4p1-flash#high",
             "--agent", "plan", "Hi"], Assert.Single(Runs()));
         Assert.Equal("Hi! I'm in Plan mode, so I can explore and discuss but won't modify any files yet.\n\nWhat would you like to work on?",
             Result(parent.Requests[1]));

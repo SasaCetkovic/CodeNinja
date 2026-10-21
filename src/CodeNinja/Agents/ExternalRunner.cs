@@ -19,7 +19,8 @@ namespace CodeNinja.Agents;
 ///     (read-only) mode.
 /// </param>
 /// <param name="Model">
-///     Passed verbatim as <c>--model</c> (<c>-m</c> for codex and opencode, where it is <c>provider/model</c>).
+///     Passed verbatim as <c>--model</c> (<c>-m</c> for codex, and <c>--model=&lt;model&gt;</c> for opencode, where it is
+///     <c>provider/model</c>).
 /// </param>
 /// <param name="Effort">
 ///     Passed verbatim as <c>--effort</c>; for codex as <c>-c model_reasoning_effort=&lt;effort&gt;</c>, and for opencode
@@ -135,7 +136,7 @@ public static class ExternalRunner
     }
 
     /// <summary>
-    ///     <c>run --format json [--session S] [-m M[#E]]</c>, the agent (<c>plan</c>, or <c>--auto</c> in edit mode), then the
+    ///     <c>run --format json [--session S] [--model=M[#E]]</c>, the agent (<c>plan</c>, or <c>--auto</c> in edit mode), then the
     ///     prompt.
     /// </summary>
     private static List<string> OpencodeArguments(ExternalRunRequest request)
@@ -146,10 +147,11 @@ public static class ExternalRunner
             args.AddRange(["--session", request.ResumeId]);
         }
 
-        // The effort is a variant of the model, so it needs one.
+        // The effort is a variant of the model, so it needs one. One --model=<value> argument, so a value that starts
+        // with '-' is still the model and never an option.
         if (request.Model is not null)
         {
-            args.AddRange(["-m", request.Effort is null ? request.Model : request.Model + "#" + request.Effort]);
+            args.Add("--model=" + (request.Effort is null ? request.Model : request.Model + "#" + request.Effort));
         }
 
         args.AddRange(request.FullAutonomy ? ["--auto"] : ["--agent", "plan"]);

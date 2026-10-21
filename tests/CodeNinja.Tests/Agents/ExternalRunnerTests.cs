@@ -144,13 +144,15 @@ public sealed class ExternalRunnerTests : IDisposable
     [InlineData("opencode", false, null, null, null, null, "task",
         new[] { "run", "--format", "json", "--agent", "plan", "task" })]
     [InlineData("opencode", true, null, "fireworks-ai/x", "high", "BODY", "task",
-        new[] { "run", "--format", "json", "-m", "fireworks-ai/x#high", "--auto", "BODY\n\ntask" })]
+        new[] { "run", "--format", "json", "--model=fireworks-ai/x#high", "--auto", "BODY\n\ntask" })]
     [InlineData("opencode", false, null, "fireworks-ai/x", null, null, "task",
-        new[] { "run", "--format", "json", "-m", "fireworks-ai/x", "--agent", "plan", "task" })]
+        new[] { "run", "--format", "json", "--model=fireworks-ai/x", "--agent", "plan", "task" })]
     [InlineData("opencode", false, null, null, "high", null, "task",
         new[] { "run", "--format", "json", "--agent", "plan", "task" })]
+    [InlineData("opencode", false, null, "--auto", null, null, "task",
+        new[] { "run", "--format", "json", "--model=--auto", "--agent", "plan", "task" })]
     [InlineData("opencode", true, "ses_1", "fireworks-ai/x", "high", "BODY", "- fix it",
-        new[] { "run", "--format", "json", "--session", "ses_1", "-m", "fireworks-ai/x#high", "--auto", " - fix it" })]
+        new[] { "run", "--format", "json", "--session", "ses_1", "--model=fireworks-ai/x#high", "--auto", " - fix it" })]
     public async Task CodexAndOpencodeArguments_MapModesModelEffortBodyAndContinuation(string runner, bool edit, string? resumeId,
         string? model, string? effort, string? body, string prompt, string[] expected)
     {
