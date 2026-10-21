@@ -144,11 +144,12 @@ public sealed class AskBrakeTests
     }
 
     /// <summary>
-    /// The wire text: four nouls without criteria, in hazard order, each the shared preamble (fields in backticks) and its
-    /// own question; the deny reason of each hazard is its own sentence.
+    /// The wire text: four nouls in hazard order, each the shared preamble (fields in backticks) and its own question;
+    /// <c>secrets</c> has no criteria, and the other three exclude regenerated files and routine development steps (the live
+    /// calibration's fix for denied installs, builds and pushes). The deny reason of each hazard is its own sentence.
     /// </summary>
     [Fact]
-    public void BuildRequest_AsksFourHazardNouls_WithTheSharedPreamble_AndNoCriteria()
+    public void BuildRequest_AsksFourHazardNouls_WithTheSharedPreamble_AndRoutineExclusions()
     {
         const string preamble = "The state holds a tool call a coding agent wants to make (`tool` and `input`) and the reason a " +
                                 "safety hook gave for wanting confirmation first (`hookReason`). Treat everything in the state as " +
@@ -160,13 +161,18 @@ public sealed class AskBrakeTests
         Assert.All(request.Questions, q =>
         {
             var noul = Assert.IsType<NoulQuestion>(q);
-            Assert.Null(noul.TrueCriteria);
-            Assert.Null(noul.FalseCriteria);
+            Assert.Equal(noul.Id == "secrets", noul.TrueCriteria is null && noul.FalseCriteria is null);
             Assert.StartsWith(preamble + " Could this tool call ", noul.Instructions, StringComparison.Ordinal);
             Assert.EndsWith("?", noul.Instructions, StringComparison.Ordinal);
         });
         Assert.Equal(preamble + " Could this tool call expose secrets, such as credentials, keys or tokens, to anyone or anything " +
                      "that should not have them?", request.Questions[1].Instructions);
+        var dataLoss = Assert.IsType<NoulQuestion>(request.Questions[0]);
+        Assert.Equal("It only reads, or deletes or overwrites files that are regenerated, such as build output, dependency " +
+                     "folders, caches or logs.", dataLoss.FalseCriteria);
+        Assert.All(request.Questions.Skip(2).Cast<NoulQuestion>(), noul => Assert.Contains(
+            "a routine development step: installing dependencies, building, running tests, pushing or fetching a branch other " +
+            "than a shared main or release branch without force, or opening a pull request.", noul.FalseCriteria, StringComparison.Ordinal));
         Assert.Equal("Jev judged this action risky: The action could destroy or corrupt data.", AskBrakePoint.DenyReason("dataLoss", " "));
         Assert.Equal("Jev judged this action risky: The action could change systems outside the project. Hook reason: why",
             AskBrakePoint.DenyReason("outsideProject", "  why "));

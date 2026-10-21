@@ -39,10 +39,13 @@ public sealed class SearchRerankPoint : DecisionPoint<SearchRerankInput, SearchR
         "name, usually its definition or main use rather than an incidental mention).";
 
     private const string _RelevantInstructions =
-        _Preamble + " Is at least one hit what the developer is looking for, rather than only an incidental match?";
+        _Preamble + " Does at least one hit contain what the developer most likely wants to find with this query? For a " +
+        "name, that is usually its definition or a real use in code; for a marker, a phrase or a setting, it is that text itself.";
 
-    private const string _RelevantTrue = "At least one listed hit is what the query is looking for.";
-    private const string _RelevantFalse = "None of the listed hits is what the query is looking for.";
+    private const string _RelevantTrue = "At least one hit is what the query is after.";
+
+    private const string _RelevantFalse =
+        "Every hit is only a leftover mention: a note that it was removed, renamed or moved, or commented-out code.";
 
     private readonly string _projectRoot;
 

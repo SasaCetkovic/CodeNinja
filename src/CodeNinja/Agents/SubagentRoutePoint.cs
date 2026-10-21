@@ -29,7 +29,8 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
         "sub-agent's type (or null) and `parentProfile` the model profile the delegating agent runs on.";
 
     private const string _ProfileInstructions =
-        _Preamble + " Pick the model profile best suited to `task`: the cheapest, fastest one that can still do it well.";
+        _Preamble + " Pick the model profile that matches how demanding `task` is: a small, fast profile for quick " +
+        "mechanical work, a mid-sized one for typical changes, and the strongest one for hard or open-ended work.";
 
     private const string _EffortInstructions = _Preamble + " How much reasoning effort does `task` need?";
 

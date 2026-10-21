@@ -102,8 +102,12 @@ public sealed class DecisionSearchRankerTests
         Assert.EndsWith("\",\"criteria\":{\"h1\":null,\"h2\":null,\"h3\":null}}", DecisionJson.QuestionMember(rank),
             StringComparison.Ordinal);
         var relevant = Assert.IsType<NoulQuestion>(questions[1]);
-        Assert.Equal(preamble + " Is at least one hit what the developer is looking for, rather than only an incidental match?",
-            relevant.Instructions);
+        Assert.Equal(preamble + " Does at least one hit contain what the developer most likely wants to find with this query? " +
+                     "For a name, that is usually its definition or a real use in code; for a marker, a phrase or a setting, it " +
+                     "is that text itself.", relevant.Instructions);
+        Assert.Equal("At least one hit is what the query is after.", relevant.TrueCriteria);
+        Assert.Equal("Every hit is only a leftover mention: a note that it was removed, renamed or moved, or commented-out code.",
+            relevant.FalseCriteria);
     }
 
     [Fact]

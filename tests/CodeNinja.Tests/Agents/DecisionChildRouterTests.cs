@@ -124,7 +124,10 @@ public sealed class DecisionChildRouterTests
         Assert.Equal(0.9, log.Confidence);
     }
 
-    /// <summary>The wire text: fields named in backticks, and the effort levels as three task descriptions, lowest first.</summary>
+    /// <summary>
+    /// The wire text: fields named in backticks, the profile pick matched to how demanding the task is, and the effort levels
+    /// as three task descriptions, lowest first.
+    /// </summary>
     [Fact]
     public async Task Request_DescribesEachEffortLevel_AsASituation_AndNamesFieldsInBackticks()
     {
@@ -143,6 +146,9 @@ public sealed class DecisionChildRouterTests
             "reasoning about correctness."
         ], effort.Levels);
         Assert.EndsWith(" How much reasoning effort does `task` need?", effort.Instructions, StringComparison.Ordinal);
+        Assert.EndsWith(" Pick the model profile that matches how demanding `task` is: a small, fast profile for quick mechanical " +
+                        "work, a mid-sized one for typical changes, and the strongest one for hard or open-ended work.",
+            questions.Single(q => q.Id == "profile").Instructions, StringComparison.Ordinal);
         Assert.All(questions, q => Assert.Contains("`task` is the delegated prompt, `agentType` the sub-agent's type (or null) and " +
                                                    "`parentProfile`", q.Instructions));
     }

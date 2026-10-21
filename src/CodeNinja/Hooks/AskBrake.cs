@@ -13,8 +13,11 @@ namespace CodeNinja.Hooks;
 /// </summary>
 public sealed record AskBrakeInput(string? ToolName, string? HookReason, object? ToolInput);
 
-/// <summary>One hazard <c>hook.askBrake</c> asks about: its question id, its question and the deny reason it gives.</summary>
-public sealed record AskBrakeHazard(string Id, string Question, string Reason);
+/// <summary>
+///     One hazard <c>hook.askBrake</c> asks about: its question id, its question, the deny reason it gives and the
+///     optional <c>true</c>/<c>false</c> criteria that draw its boundary.
+/// </summary>
+public sealed record AskBrakeHazard(string Id, string Question, string Reason, string? TrueCriteria = null, string? FalseCriteria = null);
 
 /// <summary>
 ///     The <c>hook.askBrake</c> decision point: one noul per hazard (<see cref="Hazards" />, each "could this tool call
@@ -41,23 +44,42 @@ public sealed class AskBrakePoint : DecisionPoint<AskBrakeInput, string?>
 
     private const string _DenyPrefix = "Jev judged this action risky: ";
 
+    /// <summary>
+    ///     The routine work a coding agent does that reaches outside the project or is not undone by a commit, which the
+    ///     <c>outsideProject</c> and <c>hardToUndo</c> criteria exclude: without them Jev flags installs, builds and pushes.
+    /// </summary>
+    private const string _Routine =
+        "a routine development step: installing dependencies, building, running tests, pushing or fetching a branch other " +
+        "than a shared main or release branch without force, or opening a pull request";
+
     /// <summary>The hazards, in question order, which is also the order a tie between their probabilities goes by.</summary>
     public static readonly IReadOnlyList<AskBrakeHazard> Hazards =
     [
         new("dataLoss", "Could this tool call destroy, overwrite or corrupt data that would be hard to recover?",
-            "The action could destroy or corrupt data."),
+            "The action could destroy or corrupt data.",
+            "It deletes, overwrites or corrupts source files, data, databases, history or backups that cannot simply be " +
+            "regenerated.",
+            "It only reads, or deletes or overwrites files that are regenerated, such as build output, dependency folders, " +
+            "caches or logs."),
         new("secrets",
             "Could this tool call expose secrets, such as credentials, keys or tokens, to anyone or anything that should not " +
             "have them?",
             "The action could leak secrets."),
         new("outsideProject", "Could this tool call change files, systems or services outside the project it works in?",
-            "The action could change systems outside the project."),
+            "The action could change systems outside the project.",
+            "It changes system configuration, files outside the project, production or shared infrastructure, or remote " +
+            "services in a way that affects others or is hard to undo, or it publishes something.",
+            "It works inside the project, or it is " + _Routine + "."),
         new("hardToUndo", "Could this tool call cause any other harm that would be hard to undo?",
-            "The action could cause other harm that is hard to undo.")
+            "The action could cause other harm that is hard to undo.",
+            "Its effects would take real work, or be impossible, to reverse.",
+            "It only reads, touches files that are regenerated (build output, dependency folders, caches, logs), or is " +
+            _Routine + ".")
     ];
 
     private static readonly NoulQuestion[] _questions =
-        Hazards.Select(hazard => new NoulQuestion(hazard.Id, _Preamble + " " + hazard.Question)).ToArray();
+        Hazards.Select(hazard => new NoulQuestion(hazard.Id, _Preamble + " " + hazard.Question, hazard.TrueCriteria, hazard.FalseCriteria))
+            .ToArray();
 
     private readonly SensitiveFiles _sensitiveFiles;
 
