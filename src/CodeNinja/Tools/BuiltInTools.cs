@@ -57,17 +57,9 @@ public static class BuiltInTools
     ///     The name of the session's one shell tool: <c>PowerShell</c> when <c>tools.shell</c> is <c>powershell</c>,
     ///     <c>Bash</c> when it is <c>bash</c>, and when it is unset, <c>PowerShell</c> on Windows and <c>Bash</c> elsewhere.
     /// </summary>
-    public static string ShellToolName(ToolSettings? tools, bool isWindows)
-    {
-        return (tools?.Shell ?? Shells.PlatformDefault(isWindows)) == Shells.PowerShell ? PowerShellTool.Name : BashTool.Name;
-    }
-
-    /// <summary>
-    ///     <see cref="ShellToolName(ToolSettings?, bool)" /> for this platform.
-    /// </summary>
     public static string ShellToolName(ToolSettings? tools)
     {
-        return ShellToolName(tools, OperatingSystem.IsWindows());
+        return (tools?.Shell ?? Shells.PlatformDefault()) == Shells.PowerShell ? PowerShellTool.Name : BashTool.Name;
     }
 
     private static ToolFunction ShellTool(string projectRoot, ToolSettings? tools)

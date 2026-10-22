@@ -657,7 +657,7 @@ public sealed partial class SettingsEditor
             new("tools.maxIterations", Live: false, Json(ToolSettings.DefaultMaxIterations)),
             new("tools.timeoutSeconds", Live: false, Json(ToolSettings.DefaultTimeoutSeconds)),
             new("tools.maxRepairs", Live: false, Json(ToolSettings.DefaultMaxRepairs)),
-            new("tools.shell", Live: false, Json(Shells.PlatformDefault(OperatingSystem.IsWindows()))),
+            new("tools.shell", Live: false, Json(Shells.PlatformDefault())),
             new("tools.bash.timeout", Live: false, Json(BashToolSettings.DefaultTimeoutSeconds)),
             new("tools.bash.readOnlyPrefixes", Live: false, Json(BashToolSettings.DefaultReadOnlyPrefixes)),
             new("tools.powershell.timeout", Live: false, Json(PowerShellToolSettings.DefaultTimeoutSeconds)),

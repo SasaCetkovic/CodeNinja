@@ -71,7 +71,6 @@ public static class DefinitionFiles
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 warn(root, ex.Message);
-
                 return null;
             }
         }
@@ -94,8 +93,7 @@ public static class DefinitionFiles
                     load(child);
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or YamlException or FormatException
-                                           or DecoderFallbackException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or YamlException or FormatException or DecoderFallbackException)
             {
                 warn(child, ex.Message);
             }

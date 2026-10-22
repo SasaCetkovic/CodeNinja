@@ -10,8 +10,8 @@ public static class Shells
     public const string PowerShell = "powershell";
 
     /// <summary>The value an unset <c>tools.shell</c> stands for on this platform.</summary>
-    public static string PlatformDefault(bool isWindows)
+    public static string PlatformDefault()
     {
-        return isWindows ? PowerShell : Bash;
+        return OperatingSystem.IsWindows() ? PowerShell : Bash;
     }
 }

@@ -18,8 +18,7 @@ public static class StartProfileChooser
     /// </summary>
     public static string NoProfilesError(string userSettingsPath)
     {
-        return $"error: no model profiles are defined; add a \"profiles\" array to {DisplayText.Safe(userSettingsPath)} " +
-               "('codeninja profiles defaults' prints the shipped ones)";
+        return $"error: no model profiles are defined; add a \"profiles\" array to {DisplayText.Safe(userSettingsPath)} ('codeninja profiles defaults' prints the shipped ones)";
     }
 
     /// <param name="settings">The merged settings.</param>
@@ -37,6 +36,7 @@ public static class StartProfileChooser
 
         var needs = new List<string>();
         string? reason = null;
+
         foreach (var candidate in settings.Profiles ?? [])
         {
             if (candidate.IsSub)

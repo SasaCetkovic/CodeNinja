@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
@@ -144,6 +143,7 @@ public sealed class AgentTypeCatalog
             : null;
 
         var entries = new Dictionary<string, AgentTypeDefinition>(StringComparer.Ordinal);
+
         foreach (var root in roots)
         {
             DefinitionFiles.Walk(
@@ -188,8 +188,7 @@ public sealed class AgentTypeCatalog
     /// </summary>
     private static string? EffectiveRunner(Dictionary<string, string>? runners, string name, string? own)
     {
-        if (runners is null ||
-            (!runners.TryGetValue(name, out var forced) && !runners.TryGetValue(AgentsSettings.AllTypes, out forced)))
+        if (runners is null || (!runners.TryGetValue(name, out var forced) && !runners.TryGetValue(AgentsSettings.AllTypes, out forced)))
         {
             return own;
         }
@@ -285,8 +284,7 @@ public sealed class AgentTypeCatalog
         }.OfType<string>().ToArray();
         if (refused.Length > 0)
         {
-            warning?.Invoke($"warning: agent type '{declared.Name}' at {Path.GetFullPath(path)}: agents.runners runs it in {effective}, " +
-                            $"which refuses {string.Join(" and ", refused)}");
+            warning?.Invoke($"warning: agent type '{declared.Name}' at {Path.GetFullPath(path)}: agents.runners runs it in {effective}, which refuses {string.Join(" and ", refused)}");
         }
     }
 
@@ -377,9 +375,10 @@ public sealed class AgentTypeCatalog
 
         private static string Scalar(YamlNode node, string key)
         {
-            if (node is not YamlScalarNode s || string.IsNullOrWhiteSpace(s.Value) ||
-                s.Tag == "tag:yaml.org,2002:null" ||
-                (s.Tag != "tag:yaml.org,2002:str" && s.Style == ScalarStyle.Plain && s.Value is "~" or "null" or "Null" or "NULL"))
+            if (node is not YamlScalarNode s
+                || string.IsNullOrWhiteSpace(s.Value)
+                || s.Tag == "tag:yaml.org,2002:null"
+                || (s.Tag != "tag:yaml.org,2002:str" && s.Style == ScalarStyle.Plain && s.Value is "~" or "null" or "Null" or "NULL"))
             {
                 throw new FormatException($"'{key}' must be a nonblank scalar");
             }
