@@ -28,6 +28,13 @@ namespace CodeNinja.Agents;
 /// </param>
 /// <param name="SystemPrompt">The agent type's body.</param>
 /// <param name="ResumeId">The session (<c>claude</c>, <c>opencode</c>), conversation (<c>agy</c>) or thread (<c>codex</c>) to continue.</param>
+/// <param name="Tools">
+///     The agent type's <c>tools</c> allow-list, null for unrestricted; <c>claude</c> passes it as <c>--tools</c>, and the
+///     other runners ignore it.
+/// </param>
+/// <param name="SessionName">
+///     The name the CLI's session gets; <c>claude</c> passes it as <c>--name</c>, and the other runners ignore it.
+/// </param>
 public sealed record ExternalRunRequest(
     string Runner,
     string Executable,
@@ -37,7 +44,9 @@ public sealed record ExternalRunRequest(
     string? Model = null,
     string? Effort = null,
     string? SystemPrompt = null,
-    string? ResumeId = null);
+    string? ResumeId = null,
+    IReadOnlyList<string>? Tools = null,
+    string? SessionName = null);
 
 /// <summary>
 ///     How an external run ended. <see cref="Text" /> is the final answer when <see cref="Succeeded" />, otherwise the
@@ -57,6 +66,14 @@ public static class ExternalRunner
     public const string Opencode = HarnessProviders.Opencode;
 
     private const int _StderrTailLines = 20;
+
+    /// <summary>
+    ///     The Claude Code tools every <c>claude</c> run denies: they leave work behind after the one-shot run (cron jobs,
+    ///     wakeups, remote routines) or move it out of the project root that the parent tracks (worktrees).
+    /// </summary>
+    private const string _ClaudeDisallowedTools = "CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger,EnterWorktree,ExitWorktree";
+
+    private const string _McpToolPrefix = "mcp__";
 
     public static bool IsKnown(string? runner)
     {
@@ -196,10 +213,44 @@ public static class ExternalRunner
             args.AddRange(["--append-system-prompt", request.SystemPrompt]);
         }
 
+        if (!string.IsNullOrWhiteSpace(request.SessionName))
+        {
+            args.AddRange(["--name", request.SessionName]);
+        }
+
+        // --tools limits only Claude Code's built-in tools, and its deny list beats it, so the CLI cannot keep one MCP
+        // tool alone: a list that names an MCP tool keeps all of the CLI's own MCP tools, and a list that names none
+        // denies all of them.
+        var disallowed = _ClaudeDisallowedTools;
+        if (request.Tools is { } tools)
+        {
+            args.AddRange(["--tools", string.Join(',', tools.Where(IsPassableClaudeTool))]);
+            if (!tools.Any(IsMcpTool))
+            {
+                disallowed += "," + _McpToolPrefix + "*";
+            }
+        }
+
+        args.AddRange(["--disallowed-tools", disallowed]);
+
         if (request.ResumeId is not null)
         {
             args.AddRange(["--resume", request.ResumeId]);
         }
+    }
+
+    /// <summary>
+    ///     Whether <c>--tools</c> can carry <paramref name="name" />: not an MCP tool, and nothing that would split it, a
+    ///     <c>,</c> or whitespace.
+    /// </summary>
+    private static bool IsPassableClaudeTool(string name)
+    {
+        return !IsMcpTool(name) && !name.Contains(',') && !name.Any(char.IsWhiteSpace);
+    }
+
+    private static bool IsMcpTool(string name)
+    {
+        return name.StartsWith(_McpToolPrefix, StringComparison.Ordinal);
     }
 
     private static void AddAgyArguments(ExternalRunRequest request, List<string> args)

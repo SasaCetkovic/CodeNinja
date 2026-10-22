@@ -8,9 +8,10 @@ public sealed record ChildRouteOpinion(string? Model = null);
 
 /// <summary>
 ///     What a delegated task is routed by: its prompt, its agent type, the parent's profile name, and whether the call forks
-///     the parent's history (<paramref name="Fork" />), has a write scope in edit mode (<paramref name="ScopedEdit" />) or
-///     has a type that sets a <c>tools</c> allow-list (<paramref name="TypeTools" />), none of which a harness profile can
-///     serve, since its CLI's own tools bypass the mode gate.
+///     the parent's history (<paramref name="Fork" />) or has a write scope in edit mode (<paramref name="ScopedEdit" />),
+///     which no harness profile can serve, since its CLI's own tools bypass the mode gate, or has a type that sets a
+///     <c>tools</c> allow-list (<paramref name="TypeTools" />), which only a <c>claude</c> one serves, since that CLI
+///     applies the list itself (<c>--tools</c>).
 /// </summary>
 public sealed record ChildRouteRequest(
     string Prompt,
@@ -20,8 +21,14 @@ public sealed record ChildRouteRequest(
     bool ScopedEdit = false,
     bool TypeTools = false)
 {
-    /// <summary>Whether a harness profile cannot serve the call: it forks, enforces a write scope or limits the tools.</summary>
-    public bool RulesOutHarness => Fork || ScopedEdit || TypeTools;
+    /// <summary>
+    ///     Whether a harness profile on <paramref name="provider" /> cannot serve the call: it forks, enforces a write scope,
+    ///     or limits the tools and the provider is not <c>claude</c>.
+    /// </summary>
+    public bool RulesOutHarness(string? provider)
+    {
+        return Fork || ScopedEdit || (TypeTools && provider != HarnessProviders.Claude);
+    }
 }
 
 /// <summary>

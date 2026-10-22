@@ -199,6 +199,36 @@ public sealed class DecisionChildRouterTests
         }
     }
 
+    /// <summary>
+    /// A type that sets <c>tools</c> rules out every harness profile but <c>claude</c> ones, whose CLI applies the list
+    /// itself; a fork or a write scope in edit mode still rules out every harness profile.
+    /// </summary>
+    [Fact]
+    public async Task ATypeThatSetsTools_KeepsClaudeHarnessCandidates_AndDropsTheOtherHarnesses()
+    {
+        var profiles = new List<Profile>
+        {
+            new("a", Provider: "test", Model: "model-a", Endpoint: "https://example.com/v1", ApiKey: "key"),
+            new("cx", Type: "sub", Provider: "codex"),
+            new("cl", Type: "sub", Provider: "claude"),
+            new("ag", Type: "sub", Provider: "agy"),
+            new("oc", Type: "sub", Provider: "opencode")
+        };
+        var client = RecordingDecisionEngine.Answering(Result("cl", 0.9));
+        var (router, _, _) = Create(client, settings: TestSettings(profiles));
+
+        var opinion = await router.RouteAsync(Request with { TypeTools = true }, CancellationToken.None);
+
+        Assert.Equal(new ChildRouteOpinion("cl"), opinion);
+        Assert.Equal(["a", "cl"], Assert.IsType<ChoiceQuestion>(Assert.Single(client.Requests).Questions.Single()).Options.Keys);
+        Assert.False((Request with { TypeTools = true }).RulesOutHarness(HarnessProviders.Claude));
+        Assert.All(new[] { HarnessProviders.Agy, HarnessProviders.Codex, HarnessProviders.Opencode },
+            provider => Assert.True((Request with { TypeTools = true }).RulesOutHarness(provider)));
+        Assert.True((Request with { TypeTools = true, Fork = true }).RulesOutHarness(HarnessProviders.Claude));
+        Assert.True((Request with { TypeTools = true, ScopedEdit = true }).RulesOutHarness(HarnessProviders.Claude));
+        Assert.False(Request.RulesOutHarness(HarnessProviders.Codex));
+    }
+
     [Theory]
     [InlineData("no-profiles")]
     [InlineData("empty")]

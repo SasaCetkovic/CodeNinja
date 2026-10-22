@@ -182,6 +182,47 @@ public sealed class AgentTypeCatalogTests : IDisposable
     }
 
     /// <summary>
+    /// A <c>claude</c> runner type keeps its <c>tools</c>, which the CLI applies as <c>--tools</c>, so only its
+    /// <c>skills</c> are warned about; every other runner still ignores both, with the same warning as before.
+    /// </summary>
+    [Fact]
+    public void RunnerTypes_WarnAboutTheListsTheirCliIgnores_AndClaudeKeepsItsTools()
+    {
+        Write(Native, "tools-only", Agent("tools-only", "runner: claude\ntools: [Read, Grep]\n"));
+        string skills = Write(Native, "with-skills", Agent("with-skills", "runner: claude\ntools: [Read]\nskills: [docs]\n"));
+        string codex = Write(Native, "cx", Agent("cx", "runner: codex\ntools: [Read]\n"));
+        var warnings = new List<string>();
+
+        var catalog = Discover(warnings);
+
+        Assert.Equal(["Read", "Grep"], catalog.Find("tools-only")!.Tools!);
+        Assert.Equal(
+        [
+            $"warning: agent type 'cx' at {codex}: tools and skills are ignored for the codex runner",
+            $"warning: agent type 'with-skills' at {skills}: skills are ignored for the claude runner"
+        ], warnings.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A type that <c>agents.runners</c> moves onto <c>claude</c> keeps its <c>tools</c>, so the ignored-fields warning does
+    /// not list them; moved onto any other CLI, they are listed as before.
+    /// </summary>
+    [Theory]
+    [InlineData("claude", "model is ignored")]
+    [InlineData("codex", "model and tools are ignored")]
+    public void AgentsRunners_MovingATypeWithToolsOntoClaude_DoesNotListItsToolsAsIgnored(string runner, string ignored)
+    {
+        string path = Write(Native, "explore", Agent("explore", "model: child\ntools: [Read]\n"));
+        var settings = new Settings(Profiles: [new("child")], Agents: new AgentsSettings(new Dictionary<string, string> { ["explore"] = runner }));
+        var warnings = new List<string>();
+
+        var catalog = Discover(warnings, settings);
+
+        Assert.Equal($"warning: agent type 'explore' at {path}: agents.runners runs it in {runner}, so its {ignored}", Assert.Single(warnings));
+        Assert.Equal(["Read"], catalog.Find("explore")!.Tools!);
+    }
+
+    /// <summary>
     /// codex and opencode are runners too: in frontmatter and as <c>agents.runners</c> values. No runner gets a built-in type,
     /// and any other runner name leaves the file out with a warning naming the four.
     /// </summary>

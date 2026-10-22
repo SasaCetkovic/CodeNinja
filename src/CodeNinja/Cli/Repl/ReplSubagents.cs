@@ -76,8 +76,8 @@ public partial class Repl
 
         return "\nAvailable profiles for model\n" +
                string.Join("\n", candidates.Select(c => $"- {JsonText.Quote(c.Name)}: {ProfileOptionText.Format(c, _ProfileDescriptionBytes)}")) +
-               "\nA harness profile (provider claude, agy, codex or opencode) runs in its own CLI, so it cannot serve a fork, a " +
-               "writeScope in edit mode, or a type that sets tools.";
+               "\nA harness profile (provider claude, agy, codex or opencode) runs in its own CLI, so it cannot serve a fork or a " +
+               "writeScope in edit mode, and only a claude one serves a type that sets tools.";
     }
 
     /// <summary>
@@ -123,12 +123,13 @@ public partial class Repl
 
     /// <summary>
     ///     Whether a routed <paramref name="profile" /> is one the call may run on, as <c>subagent.route</c>'s candidates
-    ///     are: its provider is not denied, it suits the call (a harness neither forks, nor enforces a write scope in edit
-    ///     mode, nor serves a type that sets <c>tools</c>), it resolves and it is usable (<see cref="IsUsableChildProfile" />).
+    ///     are: its provider is not denied, it suits the call (a harness neither forks nor enforces a write scope in edit
+    ///     mode, and only a <c>claude</c> one serves a type that sets <c>tools</c>), it resolves and it is usable
+    ///     (<see cref="IsUsableChildProfile" />).
     /// </summary>
     private bool IsEligibleRoutePick(Profile profile, ChildRouteRequest request)
     {
-        if (RoutingSettings.IsDenied(_settings, profile.Provider) || (profile.IsHarness && request.RulesOutHarness))
+        if (RoutingSettings.IsDenied(_settings, profile.Provider) || (profile.IsHarness && request.RulesOutHarness(profile.Provider)))
         {
             return false;
         }
@@ -333,7 +334,8 @@ public partial class Repl
     /// <summary>
     ///     The child's profile and effort from the call, its type, the router and the parent. A call- or type-fixed model
     ///     makes the resolver ignore the route, so the router is not asked then. <paramref name="scopedEdit" /> (a write
-    ///     scope in edit mode), a fork and a type's <c>tools</c> list keep harness profiles out of the route's candidates.
+    ///     scope in edit mode) and a fork keep harness profiles out of the route's candidates, and a type's <c>tools</c> list
+    ///     keeps out every one but <c>claude</c> ones.
     /// </summary>
     private async Task<ChildProfileResolution> ResolveChildProfileAsync(ChildCall call, ChildParent parent, bool scopedEdit, CancellationToken cancellationToken)
     {

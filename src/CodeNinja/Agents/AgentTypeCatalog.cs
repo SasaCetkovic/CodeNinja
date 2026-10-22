@@ -9,8 +9,8 @@ namespace CodeNinja.Agents;
 ///     An external CLI (<see cref="ExternalRunner.Claude" />, <see cref="ExternalRunner.Agy" />,
 ///     <see cref="ExternalRunner.Codex" /> or <see cref="ExternalRunner.Opencode" />) that
 ///     runs this type instead of a child session; its <see cref="Model" /> and <see cref="Effort" /> are passed to the CLI
-///     verbatim, and <see cref="Tools" /> and <see cref="Skills" /> are ignored. It is the effective runner, after
-///     <c>agents.runners</c>.
+///     verbatim, <see cref="Skills" /> is ignored, and so is <see cref="Tools" />, except by <c>claude</c>, which gets it
+///     as <c>--tools</c>. It is the effective runner, after <c>agents.runners</c>.
 /// </param>
 public sealed record AgentTypeDefinition(
     string Name,
@@ -85,7 +85,8 @@ public sealed class AgentTypeCatalog
         var tools = new HashSet<string>(toolNames, StringComparer.Ordinal);
         var skills = new HashSet<string>(skillNames, StringComparer.Ordinal);
 
-        // A runner type's lists are ignored, and Read already warned about them.
+        // A runner type's lists are not CodeNinja's: claude's tools are Claude Code's own names, and Read already warned
+        // about the ignored ones.
         foreach (var entry in Entries.Where(e => e.Runner is null))
         {
             var where = $"agent type '{entry.Name}' at {entry.FilePath ?? entry.Name}";
@@ -225,9 +226,12 @@ public sealed class AgentTypeCatalog
         }
         else if (declared.Runner is not null)
         {
-            if (declared.Tools is not null || declared.Skills is not null)
+            // claude applies the tools allow-list itself (--tools), so it ignores only the skills.
+            var claude = declared.Runner == ExternalRunner.Claude;
+            if (declared.Skills is not null || (declared.Tools is not null && !claude))
             {
-                warning?.Invoke($"warning: agent type '{declared.Name}' at {Path.GetFullPath(path)}: tools and skills are ignored for the {declared.Runner} runner");
+                warning?.Invoke($"warning: agent type '{declared.Name}' at {Path.GetFullPath(path)}: " +
+                                $"{(claude ? "skills are" : "tools and skills are")} ignored for the {declared.Runner} runner");
             }
 
             // A runner's model is the CLI's own model name, passed through as given.
@@ -257,12 +261,12 @@ public sealed class AgentTypeCatalog
     private static void WarnIgnoredFields(DeclaredAgentType declared, string? effective, string path, Action<string>? warning)
     {
         // The model and effort name values of the type's own runtime, so they mean nothing to the forced one.
-        // A CLI also ignores the tools and skills that a CodeNinja child would apply.
+        // A CLI also ignores the skills that a CodeNinja child would apply, and every CLI but claude (--tools) the tools.
         var ignored = new[]
         {
             declared.Model is null ? null : "model",
             declared.Effort is null ? null : "effort",
-            effective is null || declared.Tools is null ? null : "tools",
+            effective is null or ExternalRunner.Claude || declared.Tools is null ? null : "tools",
             effective is null || declared.Skills is null ? null : "skills"
         }.OfType<string>().ToArray();
         if (ignored.Length > 0)

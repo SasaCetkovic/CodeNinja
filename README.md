@@ -2095,22 +2095,23 @@ parent profile. The child's `agent-resolution` diagnostic records the profile, t
 came from (`profileSource` `call`, `type`, `route` or `parent`; `effortSource` `call`, `type` or `profile`), without
 credentials.
 
-The `Agent` tool's description lists the profiles a call may name with `model`, after its agent types, under
-`Available profiles for model`: the merged profiles in settings order, of either type, without those whose provider
+The `Agent` tool's description lists the profiles a call may name with `model`, after its agent types, under `Available
+profiles for model`: the merged profiles in settings order, of either type, without those whose provider
 `agents.routing.deniedProviders` denies, those that do not resolve and harness profiles whose CLI is not on `PATH`. Each
 line is the quoted name and the same text `subagent.route` offers (`type <type>; provider <provider>; model <model>;
-effort <effort>; cost <cost>. <description>`), with the description cut to 200 UTF-8 bytes, and one sentence says that
-a harness profile cannot serve a fork, a write scope in edit mode or a type that sets `tools`. The ChatGPT sign-in is not
-read for the list, so a `chatgpt` profile is listed either way and a call naming it without a sign-in gets its
-`error:` result. When no profile qualifies, the section is left out. The list is built when the session starts and on
-a resume, with the tool.
+effort <effort>; cost <cost>. <description>`), with the description cut to 200 UTF-8 bytes, and one sentence says that a
+harness profile cannot serve a fork or a write scope in edit mode, and that only a `claude` one serves a type that sets
+`tools`. The ChatGPT sign-in is not read for the list, so a `chatgpt` profile is listed either way and a call naming it
+without a sign-in gets its `error:` result. When no profile qualifies, the section is left out. The list is built when
+the session starts and on a resume, with the tool.
 
 The hard restrictions apply to every one of these paths. A profile is eligible only when it exists,
 `agents.routing.deniedProviders` does not deny its provider, it resolves (no unset `${VAR}`), it is usable (its ChatGPT
-sign-in can be tried; for a harness, its CLI is on `PATH`) and, for a harness, the call neither forks, nor has a write
-scope in edit mode, nor has an agent type that sets `tools` (the CLI's own tools would ignore the list). A choice by the
-call, the type or the parent fallback that is not eligible becomes the call's `error:` result, and no other profile is
-put in its place; no child starts:
+sign-in can be tried; for a harness, its CLI is on `PATH`) and, for a harness, the call neither forks nor has a write
+scope in edit mode, and, for a harness other than `claude` (which passes the list as `--tools`), the call has no agent
+type that sets `tools` (the CLI's own tools would ignore the list). A choice by the call, the type or the parent
+fallback that is not eligible becomes the call's `error:` result, and no other profile is put in its place; no child
+starts:
 
 - an unknown `model`: `error: Profile '<name>' not found in settings.`;
 - a denied provider: `error: profile '<name>' uses provider '<provider>', which agents.routing.deniedProviders denies`;
@@ -2128,11 +2129,11 @@ effective runner (`runner` or `agents.runners`) is a denied provider never start
 `subagent_type` that `agents.runners` `"*"` sends to a CLI, `error: the agents.runners "*" runner uses provider
 '<runner>', …`).
 
-The router is consulted only when neither the call nor the type names a model. Its candidates are the merged profiles
-in settings order, of either type, up to 255: denied, unresolvable and unusable profiles (a harness whose CLI is not on
-`PATH` among them) are left out, and so are harness profiles when the call forks, has a write scope in edit mode or has
-an agent type that sets `tools`. With fewer than two candidates there is nothing
-to choose, and the router returns no opinion without asking Jev or logging. When Jev is not enabled (no
+The router is consulted only when neither the call nor the type names a model. Its candidates are the merged profiles in
+settings order, of either type, up to 255: denied, unresolvable and unusable profiles (a harness whose CLI is not on
+`PATH` among them) are left out, and so are harness profiles when the call forks or has a write scope in edit mode, and
+harness profiles other than `claude` ones when it has an agent type that sets `tools`. With fewer than two candidates
+there is nothing to choose, and the router returns no opinion without asking Jev or logging. When Jev is not enabled (no
 `"jev": { "enabled": true }` in user settings) or `jev.subagent.route.enabled` is `false` (fallback reason `disabled`
 for both, which takes precedence over a missing key), or there is no Jev key (`jev.apiKey`), the router falls back
 without a network call. Otherwise it makes exactly one fail-open request under `jev.timeout` (none while Jev requests
@@ -2226,15 +2227,46 @@ plus:
   `gemini-3.8-flash-low` or `fireworks-ai/accounts/fireworks/models/glm-5p3`), not CodeNinja profiles, and
   `subagent.route` is not consulted;
 - the type's body, as `--append-system-prompt` for `claude` and prepended to the prompt of a new run for `agy`,
-  `codex` and `opencode`.
+  `codex` and `opencode`;
+- for `claude` only, after the body:
+  - `--name "CodeNinja <child id>: <description>"`, the call's description trimmed and made safe to show
+    (`CodeNinja <child id>` when it is blank), so `claude --resume` lists the session by its child;
+  - the type's `tools`, when it sets them, as one `--tools` argument: the names in list order joined with `,`,
+    leaving out MCP names (starting with `mcp__`) and names with a `,` or whitespace (such as `Bash(git *)`); a list
+    with nothing left is `--tools ""`, and a type without `tools` (or no type) gets no `--tools`;
+  - `--disallowed-tools CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger,EnterWorktree,ExitWorktree` on
+    every run, with `,mcp__*` appended when the type sets `tools` and none of them starts with `mcp__`;
+
+  so the arguments are `-p <prompt> --output-format stream-json --verbose <mode> [--append-system-prompt <body>]
+  [--name <name>] [--tools <names>] --disallowed-tools <names> [--resume <session>] [--model <model>]
+  [--effort <effort>]`.
 
 A prompt that starts with `-` gets a leading space, so the CLI does not read it as an option.
 
+Claude Code applies these limits itself (checked with Claude Code 2.1.308). `--tools` limits only its built-in tools and
+silently drops names it does not know, so a CodeNinja-only name (`Search`, `Symbols`, `Delete`, `ChatPost`, `ChatRead`)
+is passed as it is, not mapped onto a Claude tool, and the CLI drops it. Its deny list beats the allow list, and it
+cannot keep one MCP tool alone: a list that names no MCP tool denies all of the CLI's MCP tools, and a list that names
+one keeps all of them. The fixed deny list removes the tools whose work outlives the one-shot run (cron jobs, wakeups,
+remote routines) or moves out of the project root that CodeNinja tracks (worktrees). The type's body stays
+`--append-system-prompt`, so Claude Code keeps its own system prompt, as a CodeNinja child keeps its base prompt. Other
+Claude Code flags are not used: `--restricted` refuses edit mode (`bypassPermissions`) and drops the user's Claude
+settings and plugins; `--system-prompt` and `--agents` with `--agent` replace Claude Code's own prompt, and `--agent`
+adds nothing that `--tools` does not cover; CodeNinja's own base prompts are not sent either, since they describe
+CodeNinja's tools, modes and context blocks, which a `claude` child does not have; `--brief` offers no `SendUserMessage`
+tool in print mode, so a `claude` child does not join the [session chat](#session-chat); `--json-schema` adds a
+`StructuredOutput` tool where an `Agent` result is free text; `--forward-subagent-text` adds nothing, since nested tool
+calls already arrive and count and only the final answer is kept; `--input-format stream-json` would only serve live
+delivery into a running child, such as session-chat messages, which a runner child does not get; and
+`--no-session-persistence` would rule out the `--resume` continuations and the named session.
+
 CodeNinja's mode gate, write scopes and tool hooks do not apply inside the CLI, so a runner refuses `context: "fork"`
 (`error: the <runner> runner does not support fork context`) and, in edit mode, any `writeScope` from the call or the
-type (`error: the <runner> runner does not support writeScope`). A type's `tools` and `skills` are ignored, with an
-`agent-warning` diagnostic. A runner whose binary is not on `PATH` returns
-`error: <runner> is not installed or not on PATH`. None of these starts a child.
+type (`error: the <runner> runner does not support writeScope`). A type's `skills` are ignored, and so are its `tools`
+except for `claude`, which passes them as `--tools` (above), with an `agent-warning` diagnostic:
+`warning: agent type '<name>' at <path>: tools and skills are ignored for the <runner> runner`, or, for `claude`,
+`... skills are ignored for the claude runner` (a `claude` type that sets only `tools` gets none). A runner whose binary
+is not on `PATH` returns `error: <runner> is not installed or not on PATH`. None of these starts a child.
 
 A runner child gets a child id, status lines (the start line names the runner, as `(runner 'claude')`; each
 tool call the CLI reports counts as one in the finish line's count, and in the count line of its
@@ -2277,11 +2309,12 @@ and `opencode`. An `Agent` call reaches one with `model: "claude"` and so on.
 A child that resolves to a harness profile, through the call's `model`, its type's `model` or `subagent.route` (see
 [Delegating to a sub-agent](#delegating-to-a-sub-agent)), runs in that CLI as a runner child does, with the profile's
 `model`, the resolved effort (the call's, else the type's, else the profile's), and the type's mode and body. It gets
-the same refusals and errors, such as `error: the codex runner does not support fork context`, and one more: a type
-that sets `tools` is refused with `error: the <runner> runner does not support a tools allow-list`, since the CLI's own
-tools would ignore the list (a type with a `runner` keeps ignoring its `tools`, as above). The route offers a
-harness profile only when its CLI is on `PATH` and the call neither forks, nor has a write scope in edit mode, nor has
-an agent type that sets `tools`, whose allow-list the CLI's own tools would ignore. Its start
+the same refusals and errors, such as `error: the codex runner does not support fork context`, and one more for every
+harness but `claude`: a type that sets `tools` is refused with `error: the <runner> runner does not support a tools
+allow-list`, since the CLI's own tools would ignore the list (a type with such a `runner` keeps ignoring its `tools`,
+as above). A `claude` harness profile serves such a type, passing its list as `--tools` (above). The route offers a
+harness profile only when its CLI is on `PATH` and the call neither forks nor has a write scope in edit mode, and one
+other than a `claude` profile only when the call has no agent type that sets `tools`. Its start
 line names the profile, as `(profile 'codex-high')`, and so do its transcript's header and its `subagentStart` event.
 A harness profile never runs a root session.
 
@@ -2304,15 +2337,16 @@ CodeNinja child. Entries from the settings files merge by name, a higher layer's
 them, as its agent files can already set `runner`. The key has no `/config` support and no command-line flag.
 
 When the setting moves a type to another runtime, the type's `model` and `effort` are dropped, because they name values
-of its own runtime: profiles for a CodeNinja child, the CLI's own names for a runner. A call's `model` and `effort` still
-apply, with the meaning of the runtime the call runs on. A type moved to a CLI also has its `tools` and `skills`
-ignored, as every runner type does; a type moved to a CodeNinja child keeps them, and they apply. When the type sets
-any of these ignored fields, an `agent-warning` diagnostic in the session log names the type and the fields, for
-example `warning: agent type 'fast' at <path>: agents.runners runs it in claude, so its model and effort are ignored`.
-A type with `context: fork` or a `writeScope` that the setting moves onto a CLI gets another such warning,
-`... agents.runners runs it in <runner>, which refuses its fork context and its writeScope in edit mode` (or one of the
-two), because the CLI refuses every call in fork context and every edit-mode call with a write scope. An entry whose name matches no agent type writes
-`warning: agents.runners names agent type '<name>', which was not found` the same way.
+of its own runtime: profiles for a CodeNinja child, the CLI's own names for a runner. A call's `model` and `effort`
+still apply, with the meaning of the runtime the call runs on. A type moved to a CLI also has its `skills` ignored, as
+every runner type does, and its `tools` too unless the CLI is `claude`, which passes them as `--tools`; a type moved to
+a CodeNinja child keeps both, and they apply. When the type sets any of these ignored fields, an `agent-warning`
+diagnostic in the session log names the type and the fields, for example `warning: agent type 'fast' at <path>:
+agents.runners runs it in claude, so its model and effort are ignored`. A type with `context: fork` or a `writeScope`
+that the setting moves onto a CLI gets another such warning, `... agents.runners runs it in <runner>, which refuses its
+fork context and its writeScope in edit mode` (or one of the two), because the CLI refuses every call in fork context
+and every edit-mode call with a write scope. An entry whose name matches no agent type writes `warning: agents.runners
+names agent type '<name>', which was not found` the same way.
 
 `"*": "codeninja"` turns off every agent type's runner; a child whose profile is a [harness profile](#harness-profiles)
 still runs in that profile's CLI. When

@@ -66,8 +66,9 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
 
     /// <summary>
     ///     The candidate profiles, deterministically from <see cref="Settings.Profiles" /> in order, either type: a profile is
-    ///     skipped when <c>agents.routing.deniedProviders</c> denies its provider, when it is a harness and the call forks,
-    ///     has a write scope in edit mode or a type that sets <c>tools</c>, when it does not resolve (e.g. an unset API-key variable), and when
+    ///     skipped when <c>agents.routing.deniedProviders</c> denies its provider, when it is a harness and the call forks or
+    ///     has a write scope in edit mode, when it is a harness other than <c>claude</c> and the call's type sets
+    ///     <c>tools</c>, when it does not resolve (e.g. an unset API-key variable), and when
     ///     <paramref name="isUsable" /> rejects the resolved profile (e.g. a missing ChatGPT sign-in, or a harness CLI that is
     ///     not on PATH). The list is capped at <see cref="DecisionLimits.MaxChoiceOptions" />.
     /// </summary>
@@ -86,7 +87,7 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
             }
 
             if (string.IsNullOrEmpty(profile.Name) || RoutingSettings.IsDenied(settings, profile.Provider) ||
-                (profile.IsHarness && request.RulesOutHarness))
+                (profile.IsHarness && request.RulesOutHarness(profile.Provider)))
             {
                 continue;
             }

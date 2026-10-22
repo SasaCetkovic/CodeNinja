@@ -13,9 +13,10 @@ using CodeNinja.Tests.Search;
 namespace CodeNinja.Tests.Cli;
 
 /// <summary>
-/// Children that resolve to a harness profile (<c>provider</c> <c>codex</c> or <c>opencode</c>, type <c>sub</c>) run in
-/// that CLI through the external-runner path: the profile's model and the resolved effort become the CLI's arguments, the
-/// child is named by the profile, and the runner checks, routing eligibility and denied providers apply. The fake CLIs
+/// Children that resolve to a harness profile (<c>provider</c> <c>codex</c>, <c>opencode</c> or <c>claude</c>, type
+/// <c>sub</c>) run in that CLI through the external-runner path: the profile's model and the resolved effort become the
+/// CLI's arguments, the child is named by the profile, and the runner checks, routing eligibility and denied providers
+/// apply. The fake CLIs
 /// replay the pinned captures of the real ones (<see cref="ExternalRunnerTests.Fixture" />) and record their arguments.
 /// </summary>
 [UnsupportedOSPlatform("windows")]
@@ -274,9 +275,9 @@ public sealed class ReplHarnessChildTests : IDisposable
 
     /// <summary>
     /// With Jev on, the harness profile is a route candidate for a plain fresh call, and a confident pick runs it in its
-    /// CLI; a forking call, one with a write scope in edit mode, one whose type sets <c>tools</c>, or any call while the CLI
-    /// is not on PATH has no harness candidate, so the same answer names no candidate and the child runs on the parent's
-    /// profile.
+    /// CLI; a forking call, one with a write scope in edit mode, one whose type sets <c>tools</c> (codex is no
+    /// <c>claude</c> harness), or any call while the CLI is not on PATH has no harness candidate, so the same answer names
+    /// no candidate and the child runs on the parent's profile.
     /// </summary>
     [Theory]
     [InlineData("plain")]
@@ -289,7 +290,7 @@ public sealed class ReplHarnessChildTests : IDisposable
         var answers = new Dictionary<string, DecisionAnswer>(StringComparer.Ordinal) { ["profile"] = new("choice", Choice: "cx", Confidence: 0.9) };
         using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, TestJson.Options));
         var engine = RecordingDecisionEngine.Answering(new DecisionResult("jev-1.13.0", answers, raw.RootElement.Clone()));
-        // A type's tools allow-list, which the CLI's own tools would ignore.
+        // A type's tools allow-list, which codex's own tools would ignore.
         WriteAgentType("reader", "tools: Read, Grep\n");
         object arguments = call switch
         {
@@ -329,28 +330,92 @@ public sealed class ReplHarnessChildTests : IDisposable
         }
     }
 
+    private const string ClaudeDenied = "CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger,EnterWorktree,ExitWorktree";
+
     /// <summary>
-    /// A <c>claude</c> harness profile runs <c>claude -p</c> with the profile's model as <c>--model</c> and its effort as
-    /// <c>--effort</c>.
+    /// A fake <c>claude</c> that appends its arguments to <see cref="RunsFile" /> like <see cref="FakeCli" /> and reports
+    /// the answer <c>claude answer</c>.
     /// </summary>
-    [Fact]
-    public async Task AClaudeProfile_RunsClaude_WithTheProfilesModelAndEffort()
+    private Func<string, string?> FakeClaude()
     {
         string path = Path.Combine(_root, "fake-claude");
         TestScripts.WriteExecutable(path, "#!/usr/bin/env bash\n" +
             $"{{ printf '%s\\0' \"$@\"; printf '\\036'; }} >> '{RunsFile}'\n" +
             "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"claude answer\",\"session_id\":\"s1\"}'\n");
+        return name => name == "claude" ? path : null;
+    }
+
+    /// <summary>
+    /// A <c>claude</c> harness profile runs <c>claude -p</c> with the session named after the child and the call's
+    /// description, the fixed deny list, and the profile's model as <c>--model</c> and its effort as <c>--effort</c>.
+    /// </summary>
+    [Fact]
+    public async Task AClaudeProfile_RunsClaude_WithTheProfilesModelAndEffort()
+    {
         var profile = new Profile("cl", Type: "sub", Provider: "claude", Model: "haiku", Effort: "low");
-        var parent = new Handler(Agent(new { description = "d", prompt = "Hi", model = "cl" }));
-        await using (var repl = await CreateAsync(parent, Settings(profile), name => name == "claude" ? path : null))
+        var parent = new Handler(Agent(new { description = "  say\nhi  ", prompt = "Hi", model = "cl" }));
+        await using (var repl = await CreateAsync(parent, Settings(profile), FakeClaude()))
         {
             Assert.Equal(0, await repl.RunOneShotAsync("go"));
         }
 
-        Assert.Equal(["-p", "Hi", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan", "--model", "haiku",
-            "--effort", "low"], Assert.Single(Runs()));
+        Assert.Equal(["-p", "Hi", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan",
+            "--name", $"CodeNinja {ParentId}.1: say hi", "--disallowed-tools", ClaudeDenied, "--model", "haiku", "--effort", "low"],
+            Assert.Single(Runs()));
         Assert.Equal("claude answer", Result(parent.Requests[1]));
         Assert.Equal("cl", SessionFiles.Lines(ChildPath)[0].GetProperty("profile").GetString());
+    }
+
+    /// <summary>
+    /// A type that sets <c>tools</c> runs on a <c>claude</c> harness profile (here the shipped one, named by the call's
+    /// <c>model</c>): the CLI gets the list as <c>--tools</c> and every MCP tool denied, and the child completes with the
+    /// CLI's answer instead of the tools refusal.
+    /// </summary>
+    [Fact]
+    public async Task ATypeThatSetsTools_OnAClaudeProfile_RunsClaudeWithTheAllowList()
+    {
+        WriteAgentType("reader", "tools: Read, Grep\n", "Be brief.");
+        var parent = new Handler(Agent(new { description = "read it", prompt = "Read note.txt", model = "claude", subagent_type = "reader" }));
+        await using (var repl = await CreateAsync(parent, Settings(TestProfiles.Shipped("claude")), FakeClaude()))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        Assert.Equal(["-p", "Read note.txt", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan",
+            "--append-system-prompt", "Be brief.", "--name", $"CodeNinja {ParentId}.1: read it", "--tools", "Read,Grep",
+            "--disallowed-tools", ClaudeDenied + ",mcp__*"], Assert.Single(Runs()));
+        Assert.Equal("claude answer", Result(parent.Requests[1]));
+        Assert.Single(_clients);
+    }
+
+    /// <summary>
+    /// For a type that sets <c>tools</c>, the route keeps a <c>claude</c> harness profile among its candidates and drops
+    /// the <c>codex</c> one; a confident pick of the <c>claude</c> profile runs it with the allow-list.
+    /// </summary>
+    [Fact]
+    public async Task TheRoute_ForATypeThatSetsTools_KeepsTheClaudeHarness_AndDropsTheCodexOne()
+    {
+        var answers = new Dictionary<string, DecisionAnswer>(StringComparer.Ordinal) { ["profile"] = new("choice", Choice: "cl", Confidence: 0.9) };
+        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, TestJson.Options));
+        var engine = RecordingDecisionEngine.Answering(new DecisionResult("jev-1.13.0", answers, raw.RootElement.Clone()));
+        WriteAgentType("reader", "tools: Read\n");
+        var parent = new Handler(Agent(new { description = "d", prompt = "Read note.txt", subagent_type = "reader" }));
+        var settings = Settings(jev: new JevSettings(ApiKey: "", Enabled: true));
+        settings = settings with { Profiles = [.. settings.Profiles!, new Profile("cl", Type: "sub", Provider: "claude")] };
+        var codex = FakeCli("codex", "tools");
+        var claude = FakeClaude();
+        await using (var repl = await CreateAsync(parent, settings, name => codex(name) ?? claude(name), engine: engine))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        var (_, questions) = Assert.Single(engine.Requests);
+        Assert.Equal(["parent", "cheap", "cl"], Assert.IsType<ChoiceQuestion>(Assert.Single(questions)).Options.Keys);
+        Assert.Equal(["-p", "Read note.txt", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan",
+            "--name", $"CodeNinja {ParentId}.1: d", "--tools", "Read", "--disallowed-tools", ClaudeDenied + ",mcp__*"],
+            Assert.Single(Runs()));
+        Assert.Equal("claude answer", Result(parent.Requests[1]));
+        Assert.Equal("route", Assert.Single(ChildLog("agent-resolution")).GetProperty("profileSource").GetString());
     }
 
     /// <summary>
@@ -433,8 +498,8 @@ public sealed class ReplHarnessChildTests : IDisposable
             "- \"cheap\": type sub; provider test; model cheap-model; effort low; cost economy. Fast for quick edits.\n" +
             "- \"sol\": type main; provider chatgpt; model gpt; effort default; cost unknown.\n" +
             $"- \"cx\": type sub; provider codex; model harness default; effort default; cost unknown. {cut}\n" +
-            "A harness profile (provider claude, agy, codex or opencode) runs in its own CLI, so it cannot serve a fork, a writeScope " +
-            "in edit mode, or a type that sets tools.", text);
+            "A harness profile (provider claude, agy, codex or opencode) runs in its own CLI, so it cannot serve a fork or a " +
+            "writeScope in edit mode, and only a claude one serves a type that sets tools.", text);
         Assert.Contains("Available agent types\n- \"reviewer\":", text);
         Assert.DoesNotContain("- \"claude\":", text);
         Assert.DoesNotContain("- \"agy\":", text);

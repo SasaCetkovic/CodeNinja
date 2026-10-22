@@ -1052,6 +1052,9 @@ public sealed class ReplSubagentTests : IDisposable
     private string[] Runs() => File.ReadAllText(Path.Combine(_root, "runs.log"))
         .Split("--- ", StringSplitOptions.RemoveEmptyEntries);
 
+    /// <summary>A run's arguments, one per line, without its first line, the working directory.</summary>
+    private static string Arguments(string run) => run[(run.IndexOf('\n') + 1)..];
+
     private const string AgyAnswer = """
         echo '{"event":"init","conversation_id":"c1"}'
         echo '{"event":"step_update","step_update":{"state":"DONE","step_type":"tool"}}'
@@ -1060,6 +1063,9 @@ public sealed class ReplSubagentTests : IDisposable
 
     private const string ClaudeAnswer =
         """echo '{"type":"result","subtype":"success","is_error":false,"result":"claude answer","session_id":"s1"}'""";
+
+    /// <summary>The Claude Code tools every <c>claude</c> run denies.</summary>
+    private const string ClaudeDenied = "CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger,EnterWorktree,ExitWorktree";
 
     private Func<string, string?> FakeRunners()
     {
@@ -1115,12 +1121,51 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.EndsWith(""","mode":"ask","model":"sonnet","effort":"low"}""", line);
     }
 
-    /// <summary>A user-defined agent type <paramref name="name"/> that runs in <paramref name="runner"/>'s CLI.</summary>
-    private void WriteRunnerType(string name, string runner)
+    /// <summary>
+    /// A user-defined agent type <paramref name="name"/> that runs in <paramref name="runner"/>'s CLI, with the extra
+    /// frontmatter <paramref name="fields"/>.
+    /// </summary>
+    private void WriteRunnerType(string name, string runner, string fields = "")
     {
         Directory.CreateDirectory(Path.Combine(Project, ".agents", "agents"));
         File.WriteAllText(Path.Combine(Project, ".agents", "agents", name + ".md"),
-            $"---\nname: {name}\ndescription: {name} in {runner}\nrunner: {runner}\n---\n");
+            $"---\nname: {name}\ndescription: {name} in {runner}\nrunner: {runner}\n{fields}---\n");
+    }
+
+    /// <summary>
+    /// The acceptance scenario: a <c>runner: claude</c> type with <c>tools: [Read]</c> runs <c>claude -p</c> with
+    /// <c>--tools Read</c> and the deny list plus <c>mcp__*</c>, and no <c>agent-warning</c> names its tools (one for a
+    /// claude type's skills still does).
+    /// </summary>
+    [Fact]
+    public async Task ClaudeRunnerType_WithTools_PassesThemAsTheAllowList_WithoutAWarning()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        WriteRunnerType("reader", "claude", "tools: [Read]\n");
+        WriteRunnerType("skilled", "claude", "skills: [docs]\n");
+        var parent = new Handler(Agent(new { description = "read it", prompt = "p", subagent_type = "reader" }));
+        await using (var repl = await CreateAsync(parent, [], mode: AgentMode.Ask, resolveExecutable: FakeRunner("claude", ClaudeAnswer)))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        Assert.Equal("claude answer", Result(parent.Requests[^1]));
+        Assert.Equal("-p\np\n--output-format\nstream-json\n--verbose\n--permission-mode\nplan\n" +
+            $"--name\nCodeNinja {ParentId}.1: read it\n--tools\nRead\n--disallowed-tools\n{ClaudeDenied},mcp__*\n", Arguments(Assert.Single(Runs())));
+        // The session's one agent-warning is the other type's: a claude type's skills are still ignored.
+        var warning = Assert.Single(SessionFiles.Lines(Path.ChangeExtension(ParentPath, ".log.jsonl")),
+            line => line.GetProperty("kind").GetString() == "agent-warning");
+        Assert.Equal($"warning: agent type 'skilled' at {Path.Combine(Project, ".agents", "agents", "skilled.md")}: " +
+            "skills are ignored for the claude runner", warning.GetProperty("message").GetString());
+    }
+
+    /// <summary>A claude session's name: the child id and the description, trimmed and made safe to show, or the id alone.</summary>
+    [Theory]
+    [InlineData(" read\nthe\u200Bmap ", "CodeNinja p.1: read the_map")]
+    [InlineData(" \t ", "CodeNinja p.1")]
+    public void ExternalSessionName_IsTheChildIdAndTheSafeDescription(string description, string expected)
+    {
+        Assert.Equal(expected, Repl.ExternalSessionName("p.1", description));
     }
 
     [Fact]
@@ -1152,7 +1197,8 @@ public sealed class ReplSubagentTests : IDisposable
 
         Assert.Equal("claude answer", Result(parent.Requests[^1]));
         Assert.EndsWith("\n-p\np\n--output-format\nstream-json\n--verbose\n--permission-mode\nplan\n" +
-            "--append-system-prompt\nBe brief.\n--model\nsonnet\n--effort\nlow\n", Assert.Single(Runs()));
+            $"--append-system-prompt\nBe brief.\n--name\nCodeNinja {ParentId}.1: d\n--disallowed-tools\n{ClaudeDenied}\n" +
+            "--model\nsonnet\n--effort\nlow\n", Assert.Single(Runs()));
         Assert.Contains("\"fast\"", AgentDescription(parent.Requests[0]));
         Assert.Single(_clients);
     }
@@ -1178,8 +1224,10 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(3, runs.Length);
         Assert.StartsWith(Project + "\n-p\n", runs[0]);
         Assert.EndsWith("\nreview it\n--output-format\nstream-json\n--mode\nplan\n", runs[0]);
-        Assert.Equal(Project + "\n-p\nexplore it\n--output-format\nstream-json\n--verbose\n--dangerously-skip-permissions\n", runs[1]);
-        Assert.Equal(Project + "\n-p\ndo it\n--output-format\nstream-json\n--verbose\n--dangerously-skip-permissions\n", runs[2]);
+        Assert.Equal(Project + "\n-p\nexplore it\n--output-format\nstream-json\n--verbose\n--dangerously-skip-permissions\n" +
+            $"--name\nCodeNinja {ParentId}.2: explore\n--disallowed-tools\n{ClaudeDenied}\n", runs[1]);
+        Assert.Equal(Project + "\n-p\ndo it\n--output-format\nstream-json\n--verbose\n--dangerously-skip-permissions\n" +
+            $"--name\nCodeNinja {ParentId}.3: plain\n--disallowed-tools\n{ClaudeDenied}\n", runs[2]);
         Assert.Equal(["agy answer", "claude answer", "claude answer"], parent.Requests.Skip(1).Select(Result));
         string stderr = _stderr.ToString();
         Assert.Contains("Agent 1: started: review (runner 'agy')", stderr);
@@ -1196,7 +1244,7 @@ public sealed class ReplSubagentTests : IDisposable
             Assert.Equal("claude", payload.GetProperty("agent_type").GetString());
             return HookOutput(++stops == 1 ? "{\"decision\":\"block\",\"reason\":\"add tests\"}" : "{}");
         });
-        WriteRunnerType("claude", "claude");
+        WriteRunnerType("claude", "claude", "tools: [Read, mcp__tavily__search]\n");
         var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "claude" }));
         await using var repl = await CreateAsync(parent, [], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])),
             executor: executor, resolveExecutable: FakeRunner("claude", """
@@ -1210,8 +1258,11 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal("second", Result(parent.Requests[^1]));
         string[] runs = Runs();
         Assert.Equal(2, runs.Length);
-        Assert.Contains("\n-p\nadd tests\n", runs[1]);
-        Assert.Contains("\n--resume\ns1\n", runs[1]);
+        // The continuation repeats the name, the allow-list and the deny list, which keeps the MCP tools the list names.
+        string limits = $"--name\nCodeNinja {ParentId}.1: d\n--tools\nRead\n--disallowed-tools\n{ClaudeDenied}\n";
+        Assert.Equal("-p\np\n--output-format\nstream-json\n--verbose\n--permission-mode\nplan\n" + limits, Arguments(runs[0]));
+        Assert.Equal("-p\nadd tests\n--output-format\nstream-json\n--verbose\n--permission-mode\nplan\n" + limits + "--resume\ns1\n",
+            Arguments(runs[1]));
     }
 
     [Fact]

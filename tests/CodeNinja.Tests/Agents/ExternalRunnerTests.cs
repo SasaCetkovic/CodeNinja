@@ -29,19 +29,21 @@ public sealed class ExternalRunnerTests : IDisposable
     private ExternalRunRequest Request(string runner, string executable, bool edit = false, string? resumeId = null) =>
         new(runner, executable, "task", edit, _root, ResumeId: resumeId);
 
+    private const string Denied = "CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger,EnterWorktree,ExitWorktree";
+
     [Theory]
     [InlineData("claude", false, null, null, null, null, "task",
-        new[] { "-p", "task", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan" })]
+        new[] { "-p", "task", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan", "--disallowed-tools", Denied })]
     [InlineData("claude", true, "s1", "haiku", "low", "BODY", "task",
         new[] { "-p", "task", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions",
-            "--append-system-prompt", "BODY", "--resume", "s1", "--model", "haiku", "--effort", "low" })]
+            "--append-system-prompt", "BODY", "--disallowed-tools", Denied, "--resume", "s1", "--model", "haiku", "--effort", "low" })]
     [InlineData("agy", false, null, null, null, "BODY", "task",
         new[] { "-p", "BODY\n\ntask", "--output-format", "stream-json", "--mode", "plan" })]
     [InlineData("agy", true, "c1", "gemini", null, "BODY", "task",
         new[] { "-p", "task", "--output-format", "stream-json", "--dangerously-skip-permissions", "--conversation", "c1",
             "--model", "gemini" })]
     [InlineData("claude", false, null, null, null, null, "- item",
-        new[] { "-p", " - item", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan" })]
+        new[] { "-p", " - item", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan", "--disallowed-tools", Denied })]
     public async Task Arguments_MapModesModelEffortBodyAndResume(string runner, bool edit, string? resumeId, string? model,
         string? effort, string? body, string prompt, string[] expected)
     {
@@ -51,6 +53,66 @@ public sealed class ExternalRunnerTests : IDisposable
         await ExternalRunner.RunAsync(request, () => { }, CancellationToken.None);
 
         Assert.Equal(expected, File.ReadAllText(ArgsFile).Split('\0')[..^1]);
+    }
+
+    /// <summary>
+    /// claude gets the type's allow-list as one <c>--tools</c> argument (names verbatim, in order, without MCP names and
+    /// names that hold a <c>,</c> or whitespace), the fixed deny list on every run, plus <c>mcp__*</c> when the list names
+    /// no MCP tool, and the session's <c>--name</c>, in the documented order.
+    /// </summary>
+    [Theory]
+    [InlineData(null, null, false, new[] { "--disallowed-tools", Denied })]
+    [InlineData(new[] { "Read", "Grep" }, null, false, new[] { "--tools", "Read,Grep", "--disallowed-tools", Denied + ",mcp__*" })]
+    [InlineData(new string[0], null, false, new[] { "--tools", "", "--disallowed-tools", Denied + ",mcp__*" })]
+    [InlineData(new[] { "Read", "mcp__tavily__search" }, null, false, new[] { "--tools", "Read", "--disallowed-tools", Denied })]
+    [InlineData(new[] { "Read", "Bash(git *)", "a,b", "Tab\tbed", "Edit" }, null, false,
+        new[] { "--tools", "Read,Edit", "--disallowed-tools", Denied + ",mcp__*" })]
+    [InlineData(new[] { "Grep", "Read" }, "CodeNinja s.1: look", false,
+        new[] { "--name", "CodeNinja s.1: look", "--tools", "Grep,Read", "--disallowed-tools", Denied + ",mcp__*" })]
+    [InlineData(new[] { "Read" }, "CodeNinja s.1: look", true,
+        new[] { "--append-system-prompt", "BODY", "--name", "CodeNinja s.1: look", "--tools", "Read", "--disallowed-tools",
+            Denied + ",mcp__*", "--resume", "s1", "--model", "haiku", "--effort", "low" })]
+    public async Task ClaudeArguments_PassTheAllowListTheDenyListAndTheSessionName(string[]? tools, string? name, bool full,
+        string[] expectedAfterMode)
+    {
+        var request = Request("claude", Fake("exit 0"), resumeId: full ? "s1" : null) with { Tools = tools, SessionName = name };
+        if (full)
+        {
+            request = request with { Model = "haiku", Effort = "low", SystemPrompt = "BODY" };
+        }
+
+        await ExternalRunner.RunAsync(request, () => { }, CancellationToken.None);
+
+        Assert.Equal(["-p", "task", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan", .. expectedAfterMode],
+            File.ReadAllText(ArgsFile).Split('\0')[..^1]);
+    }
+
+    /// <summary>In edit mode the allow-list and the deny list follow the no-approval flag as in plan mode.</summary>
+    [Fact]
+    public async Task ClaudeArguments_InEditMode_PassTheAllowListAndTheDenyList()
+    {
+        var request = Request("claude", Fake("exit 0"), edit: true) with { Tools = ["Read"] };
+
+        await ExternalRunner.RunAsync(request, () => { }, CancellationToken.None);
+
+        Assert.Equal(["-p", "task", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions",
+            "--tools", "Read", "--disallowed-tools", Denied + ",mcp__*"], File.ReadAllText(ArgsFile).Split('\0')[..^1]);
+    }
+
+    /// <summary>agy, codex and opencode ignore the allow-list and the session name: their arguments do not change.</summary>
+    [Theory]
+    [InlineData("agy")]
+    [InlineData("codex")]
+    [InlineData("opencode")]
+    public async Task OtherRunners_IgnoreTheAllowListAndTheSessionName(string runner)
+    {
+        var plain = Request(runner, Fake("exit 0"), resumeId: "s1") with { Model = "m", SystemPrompt = "BODY" };
+        await ExternalRunner.RunAsync(plain, () => { }, CancellationToken.None);
+        string expected = File.ReadAllText(ArgsFile);
+
+        await ExternalRunner.RunAsync(plain with { Tools = ["Read"], SessionName = "CodeNinja s.1: d" }, () => { }, CancellationToken.None);
+
+        Assert.Equal(expected, File.ReadAllText(ArgsFile));
     }
 
     [Theory]
