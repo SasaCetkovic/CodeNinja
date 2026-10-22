@@ -329,6 +329,10 @@ class Scenario:
             env.pop(name, None)
         # A host CODEX_HOME wins over ~/.codex, so it would hand the scenario the host's Codex CLI sign-in.
         env.pop("CODEX_HOME", None)
+        # Inside a Herdr pane the interactive REPL would report its state into the host's pane.
+        for name in ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_BIN_PATH", "HERDR_SOCKET_PATH", "HERDR_TAB_ID",
+                     "HERDR_WORKSPACE_ID"):
+            env.pop(name, None)
         env.setdefault("TERM", "xterm")
         env.setdefault("DOTNET_NOLOGO", "1")
         env.setdefault("DOTNET_CLI_TELEMETRY_OPTOUT", "1")

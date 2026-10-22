@@ -165,7 +165,7 @@ public sealed class ReplHarnessChildTests : IDisposable
         Assert.Equal("completed", finish.GetProperty("outcome").GetString());
         Assert.Equal(1, finish.GetProperty("toolCalls").GetInt32());
 
-        Assert.Contains($"Agent {ParentId}.1: started: read it (profile 'cx')", _stderr.ToString());
+        Assert.Contains("Agent 1: started: read it (profile 'cx')", _stderr.ToString());
         Assert.Equal("cx", SessionFiles.Lines(ChildPath)[0].GetProperty("profile").GetString());
         Assert.Equal(["Read note.txt", ToolsAnswer], SessionFiles.Transcript(ChildPath).Select(m => m.Text));
 

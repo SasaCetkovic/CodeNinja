@@ -845,6 +845,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
     private static readonly FrozenDictionary<string, Rule> _tmuxRules = Rules(new() { { "enabled", _booleanValue }, { "statuspane", _booleanValue } });
 
+    private static readonly FrozenDictionary<string, Rule> _herdrRules = Rules(new() { { "enabled", _booleanValue } });
+
     private static readonly FrozenDictionary<string, Rule> _chatRules = Rules(new()
     {
         { "maxmessagechars", PositiveInt("") },
@@ -1240,7 +1242,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "logging", Section("logging", _loggingRules) },
         { "editor", Section("editor", _editorRules) },
         { "tmux", Section("tmux", _tmuxRules) },
-        { "chat", Section("chat", _chatRules) }
+        { "chat", Section("chat", _chatRules) },
+        { "herdr", Section("herdr", _herdrRules) }
     });
 
     /// <summary>
@@ -1812,7 +1815,10 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 h.MaxMessageChars ?? l.MaxMessageChars,
                 h.MaxMessages ?? l.MaxMessages,
                 h.MaxDeliveryMessages ?? l.MaxDeliveryMessages,
-                h.MaxWakeRuns ?? l.MaxWakeRuns))
+                h.MaxWakeRuns ?? l.MaxWakeRuns)),
+
+            // Herdr: enabled is a scalar, so a higher layer's replaces the lower one
+            MergeObjects(lower.Herdr, higher.Herdr, (l, h) => new HerdrSettings(h.Enabled ?? l.Enabled))
         );
     }
 

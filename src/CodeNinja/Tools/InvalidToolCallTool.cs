@@ -25,10 +25,22 @@ public static class InvalidToolCallTool
     public static ToolFunction Create(IEnumerable<string> toolNames)
     {
         ArgumentNullException.ThrowIfNull(toolNames);
-        var known = toolNames.Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList();
+        var known = toolNames.ToList();
+
+        return Create(() => known);
+    }
+
+    /// <summary>
+    ///     The tool over the session's tool names as <paramref name="toolNames" /> gives them at each call, so tools adopted
+    ///     after the tool was made (an interactive start's MCP tools) are known.
+    /// </summary>
+    public static ToolFunction Create(Func<IEnumerable<string>> toolNames)
+    {
+        ArgumentNullException.ThrowIfNull(toolNames);
 
         return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, (args, _) =>
         {
+            var known = toolNames().Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList();
             var name = ToolArgs.GetString(args, "name") ?? string.Empty;
             var raw = ToolArgs.GetString(args, "raw") ?? string.Empty;
 

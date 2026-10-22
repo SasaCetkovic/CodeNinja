@@ -184,14 +184,14 @@ public sealed class ToolActivityRendererTests : IDisposable
     {
         var renderer = RewritableRenderer();
         var child = new object();
-        renderer.WriteStatus("Agent s.1: started: x (profile 'p')");
-        renderer.WriteProgress(child, "Agent s.1: 1 tool call");
-        renderer.WriteProgress(child, "Agent s.1: 2 tool calls");
-        renderer.WriteProgress(child, "Agent s.1: 3 tool calls");
-        renderer.WriteStatus("Agent s.1: completed (3 tool calls)", child);
+        renderer.WriteStatus("Agent 1: started: x (profile 'p')");
+        renderer.WriteProgress(child, "Agent 1: 1 tool call");
+        renderer.WriteProgress(child, "Agent 1: 2 tool calls");
+        renderer.WriteProgress(child, "Agent 1: 3 tool calls");
+        renderer.WriteStatus("Agent 1: completed (3 tool calls)", child);
         Assert.Equal([
-            "err:Agent s.1: started: x (profile 'p')", "err:Agent s.1: 1 tool call", "replace:Agent s.1: 2 tool calls",
-            "replace:Agent s.1: 3 tool calls", "replace:Agent s.1: completed (3 tool calls)"], _terminal.Writes);
+            "err:Agent 1: started: x (profile 'p')", "err:Agent 1: 1 tool call", "replace:Agent 1: 2 tool calls",
+            "replace:Agent 1: 3 tool calls", "replace:Agent 1: completed (3 tool calls)"], _terminal.Writes);
     }
 
     [Fact]
@@ -200,14 +200,14 @@ public sealed class ToolActivityRendererTests : IDisposable
         var renderer = RewritableRenderer();
         var a = new object();
         var b = new object();
-        renderer.WriteProgress(a, "Agent s.1: 1 tool call");
-        renderer.WriteProgress(b, "Agent s.2: 1 tool call");
-        renderer.WriteProgress(a, "Agent s.1: 2 tool calls");
-        renderer.WriteStatus("Agent s.2: completed (1 tool call)", b);
-        renderer.WriteStatus("Agent s.1: completed (2 tool calls)", a);
+        renderer.WriteProgress(a, "Agent 1: 1 tool call");
+        renderer.WriteProgress(b, "Agent 2: 1 tool call");
+        renderer.WriteProgress(a, "Agent 1: 2 tool calls");
+        renderer.WriteStatus("Agent 2: completed (1 tool call)", b);
+        renderer.WriteStatus("Agent 1: completed (2 tool calls)", a);
         Assert.Equal([
-            "err:Agent s.1: 1 tool call", "err:Agent s.2: 1 tool call", "err:Agent s.1: 2 tool calls",
-            "err:Agent s.2: completed (1 tool call)", "err:Agent s.1: completed (2 tool calls)"], _terminal.Writes);
+            "err:Agent 1: 1 tool call", "err:Agent 2: 1 tool call", "err:Agent 1: 2 tool calls",
+            "err:Agent 2: completed (1 tool call)", "err:Agent 1: completed (2 tool calls)"], _terminal.Writes);
     }
 
     [Fact]
@@ -215,10 +215,10 @@ public sealed class ToolActivityRendererTests : IDisposable
     {
         var renderer = Renderer();
         var child = new object();
-        renderer.WriteStatus("Agent s.1: started: x (profile 'p')");
-        renderer.WriteProgress(child, "Agent s.1: 1 tool call");
-        renderer.WriteStatus("Agent s.1: completed (1 tool call)", child);
-        Assert.Equal(["err:Agent s.1: started: x (profile 'p')", "err:Agent s.1: completed (1 tool call)"], _terminal.Writes);
+        renderer.WriteStatus("Agent 1: started: x (profile 'p')");
+        renderer.WriteProgress(child, "Agent 1: 1 tool call");
+        renderer.WriteStatus("Agent 1: completed (1 tool call)", child);
+        Assert.Equal(["err:Agent 1: started: x (profile 'p')", "err:Agent 1: completed (1 tool call)"], _terminal.Writes);
     }
 
     private sealed class RecordingTerminal : ITerminal

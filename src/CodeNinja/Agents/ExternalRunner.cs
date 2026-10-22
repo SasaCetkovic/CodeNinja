@@ -241,6 +241,12 @@ public static class ExternalRunner
             startInfo.ArgumentList.Add(arg);
         }
 
+        // Inside Herdr the pane's variables would make the CLI's own Herdr integration report into CodeNinja's pane.
+        foreach (var variable in HerdrSettings.PaneVariables)
+        {
+            startInfo.Environment.Remove(variable);
+        }
+
         // The prompt is an argument; an empty stdin keeps the CLI from waiting for more input. Stdout is parsed line by
         // line as it arrives; only the last stderr lines are kept, for a failure without a result.
         var output = new RunOutput(new StreamParser(request.Runner), toolCall);

@@ -244,9 +244,9 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     One wake run of an idle child, on the thread pool: <c>Agent &lt;id&gt;: woken by chat message #&lt;id&gt; (profile
+    ///     One wake run of an idle child, on the thread pool: <c>Agent &lt;n&gt;: woken by chat message #&lt;id&gt; (profile
     ///     '&lt;name&gt;')</c>, a turn whose user message is the chat block and <see cref="WakePrompt" />, its
-    ///     <c>SubagentStop</c> continuations, then the usual count and finish lines (and the jsonl <c>subagentStart</c> with
+    ///     <c>SubagentStop</c> continuations, then the usual finish line (and the jsonl <c>subagentStart</c> with
     ///     <c>wokenBy</c> and <c>subagentFinish</c>). It runs on the child's own session file, client, tools, gate and
     ///     profile, and logs to the child's log; its <c>wake</c> record goes to the session's. Its mode is derived again, as
     ///     at spawn (its type's, capped by the parent's current one): when that changed it, the gate takes the new mode, the
@@ -368,6 +368,7 @@ public partial class Repl
         PromptRead read;
         try
         {
+            ReportHerdr(HerdrState.Idle);
             BeginStatusIdle(refreshContext: true);
 
             // The editor asks only while a read can be preempted: the first ask marks it so.
@@ -391,6 +392,7 @@ public partial class Repl
             reading.TrySetResult();
             _atPrompt = false;
             EndStatusIdle();
+            ReportHerdr(HerdrState.Working);
         }
 
         preempted = read.Preempted;
@@ -504,9 +506,11 @@ public partial class Repl
     /// </summary>
     private void ReportWakeBudget(string agent, long messageId)
     {
-        // Under the tool activity lock, as it can come from any agent's tool call while others write their lines.
+        // Under the tool activity lock, as it can come from any agent's tool call while others write their lines. A one-shot
+        // run is one window, for its whole run.
+        var until = _rootWakes ? "until the next prompt or operator post" : "for the rest of the run";
         _toolActivity.WriteStatus(string.Create(CultureInfo.InvariantCulture,
-            $"chat: wake budget used up (chat.maxWakeRuns = {ChatLimits.EffectiveMaxWakeRuns}); mentions wake no agent until the next prompt"));
+            $"chat: wake budget used up (chat.maxWakeRuns = {ChatLimits.EffectiveMaxWakeRuns}); mentions wake no agent {until}"));
         LogChat("wakeBudget", agent, messageId, null);
     }
 

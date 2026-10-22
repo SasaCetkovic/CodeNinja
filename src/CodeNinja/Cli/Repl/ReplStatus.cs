@@ -114,9 +114,13 @@ public partial class Repl
         RenderStatus();
     }
 
-    /// <summary>An offer's answer (the plan offer, the handoff offer), read while the pane shows <c>Idle</c>.</summary>
-    private string? ReadOfferLine()
+    /// <summary>
+    ///     An offer's answer (the plan offer, the handoff offer), read while the pane shows <c>Idle</c> and Herdr shows
+    ///     <c>blocked</c> with <paramref name="question" />.
+    /// </summary>
+    private string? ReadOfferLine(string question)
     {
+        ReportHerdr(HerdrState.Blocked, question);
         BeginStatusIdle();
         try
         {
@@ -125,6 +129,7 @@ public partial class Repl
         finally
         {
             EndStatusIdle();
+            ReportHerdr(HerdrState.Working);
         }
     }
 

@@ -26,7 +26,7 @@ public sealed record TmuxResult(bool Succeeded, string Output, string? Error)
 
 /// <summary>
 ///     Runs one tmux command for the sub-agent panes: an argument list after the executable (<c>split-window …</c>,
-///     <c>select-pane …</c>, <c>kill-pane …</c>), never through a shell.
+///     <c>list-panes …</c>, <c>select-pane …</c>, <c>kill-pane …</c>), never through a shell.
 /// </summary>
 public interface ITmuxRunner
 {
@@ -81,7 +81,10 @@ internal sealed class TmuxProcessRunner(string executable) : ITmuxRunner
     }
 }
 
-/// <summary>One tmux command that failed: its subcommand (<c>split-window</c>, <c>select-pane</c>, <c>kill-pane</c>) and why.</summary>
+/// <summary>
+///     One tmux command that failed: its subcommand (<c>split-window</c>, <c>list-panes</c>, <c>select-pane</c>,
+///     <c>kill-pane</c>) and why.
+/// </summary>
 internal sealed record TmuxFailure(string Command, string Error);
 
 /// <summary>
@@ -118,18 +121,34 @@ internal sealed record TmuxStatusOpening(TmuxStatusPane? Pane, IReadOnlyList<Tmu
 internal sealed record TmuxCheck(TmuxPanes? Panes, string? Note);
 
 /// <summary>
+///     Where a sub-agent pane splits: the <c>split-window</c> flags (its direction), the pane it splits (tmux's current pane
+///     when null) and, for a sub-agent pane split by its <c>list-panes</c> size, that size.
+/// </summary>
+internal sealed record TmuxPlacement(IReadOnlyList<string> Flags, string? Target, TmuxPaneSize? Listed = null);
+
+/// <summary>One pane as <c>list-panes</c> reports it: its id, and its width and height in cells.</summary>
+internal sealed record TmuxPaneSize(string Id, int Width, int Height)
+{
+    public long Area => (long)Width * Height;
+}
+
+/// <summary>
 ///     The tmux panes of one REPL: with <c>tmux.enabled</c>, each sub-agent gets a pane split from the window CodeNinja runs
 ///     in, running the hidden <c>codeninja tmux-pane &lt;feed&gt; &lt;pid&gt;</c> viewer (<see cref="TmuxPaneCommand" />) over
 ///     a feed file that the sub-agent's output is appended to, and the session chat a pane of its own; with
 ///     <c>tmux.statusPane</c>, the status pane (<see cref="OpenStatusAsync" />) is a full-width strip at the bottom of the
-///     window. tmux is driven only with <c>split-window</c>, <c>select-pane -T</c> and <c>kill-pane</c> (psmux documents all
-///     of them, but not the status split's <c>-f</c> and <c>-l</c>); no server, session or layout is ever made or changed.
+///     window. tmux is driven only with <c>split-window</c>, <c>list-panes</c>, <c>select-pane -T</c> and <c>kill-pane</c>
+///     (psmux documents all of them, but not the <c>-f</c> and <c>-l</c> of the status split and the first sub-agent split);
+///     no server, session or layout is ever made or changed: no <c>select-layout</c>, no <c>join-pane</c>.
 /// </summary>
 /// <remarks>
-///     Layout: when no other pane is open, a pane splits the main pane side by side (<c>-h</c>); while another is still
-///     open, it splits the one opened last, stacked (<c>-v</c>). The session chat's pane (<see cref="OpenChatAsync" />), opened
-///     before the first prompt, is the first pane: while no sub-agent pane is open, the next one stacks under it. The status
-///     pane is outside that layout: it is never split and never stacked under.
+///     Layout: the session chat's pane (<see cref="OpenChatAsync" />), opened before the first prompt, goes under the main
+///     pane (<c>-v</c>). The first sub-agent pane, while none is open, is a full-height column on the window's right
+///     (<c>-h -f</c> from the main pane), beside the main and chat panes together; each later one splits the largest of the
+///     sub-agent panes open (<c>list-panes</c>; the one opened first on a tie), side by side when it is at least twice as
+///     wide as it is high (a terminal cell is about twice as high as it is wide), else stacked. When <c>list-panes</c> fails
+///     or lists none of them, the pane opened last is stacked under instead. The column closes when its last pane does. The
+///     status pane is outside that layout: it is never split, and no split or close of a sub-agent pane resizes its rows.
 ///     Lifetime: opening a pane first closes every finished sub-agent pane, and <see cref="CloseAllAsync" /> closes the
 ///     rest; closing runs <c>kill-pane</c>, then deletes the feed. The chat and status panes are never part of those sweeps:
 ///     only <see cref="CloseChatAsync" /> and <see cref="CloseStatusAsync" /> close them. Opening and closing are serialized
@@ -231,11 +250,11 @@ internal sealed class TmuxPanes
     }
 
     /// <summary>
-    ///     Opens a pane for a child: closes every finished pane, creates the feed file, splits the main pane (<c>-h</c>) or,
-    ///     while another pane is open, the one opened last (<c>-v</c>), and titles the new pane (each <c>#</c> doubled, as
-    ///     tmux expands formats in a title). A split that fails (or a
-    ///     feed that cannot be created) opens no pane and leaves no feed; a failed title keeps the pane. Never throws: a
-    ///     cancellation of <paramref name="cancellationToken" /> opens no pane.
+    ///     Opens a pane for a child: closes every finished pane, picks where the pane goes (the remarks' layout), creates the
+    ///     feed file, splits, and titles the new pane (each <c>#</c> doubled, as tmux expands formats in a title). A split
+    ///     that fails (or a feed that cannot be created) opens no pane and leaves no feed; a failed <c>list-panes</c> still
+    ///     splits, under the pane opened last, and a failed title keeps the pane. Never throws: a cancellation of
+    ///     <paramref name="cancellationToken" /> opens no pane.
     /// </summary>
     public async Task<TmuxPaneOpening> OpenAsync(TmuxPaneRequest request, CancellationToken cancellationToken)
     {
@@ -295,7 +314,7 @@ internal sealed class TmuxPanes
     }
 
     /// <summary>
-    ///     Opens the session chat's pane: creates its feed and inbox files, splits the main pane side by side (<c>-h</c>), runs
+    ///     Opens the session chat's pane: creates its feed and inbox files, splits the main pane, stacked under it (<c>-v</c>), runs
     ///     the hidden <c>codeninja tmux-chat &lt;feed&gt; &lt;inbox&gt; &lt;pid&gt;</c> viewer in it and titles it <c>Chat</c>.
     ///     Files a killed run left are emptied. An open chat pane is closed first. A split that fails (or a file that cannot be created) opens no pane and leaves no
     ///     file; a failed title keeps the pane. Never throws: a cancellation opens no pane.
@@ -599,7 +618,7 @@ internal sealed class TmuxPanes
             return null;
         }
 
-        List<string> split = ["split-window", "-d", "-h"];
+        List<string> split = ["split-window", "-d", "-v"];
         if (_mainPane is { } target)
         {
             split.AddRange(["-t", target]);
@@ -634,9 +653,17 @@ internal sealed class TmuxPanes
         return _chat;
     }
 
-    /// <summary>Splits a pane for <paramref name="request" /> and titles it, under the lock; null when the split failed.</summary>
+    /// <summary>
+    ///     Splits a pane for <paramref name="request" /> and titles it, under the lock; null when the split failed or a
+    ///     cancellation stopped it.
+    /// </summary>
     private async Task<TmuxPane?> SplitAsync(TmuxPaneRequest request, List<TmuxFailure> failures, CancellationToken cancellationToken)
     {
+        if (await PlaceAsync(failures, cancellationToken) is not { } placement)
+        {
+            return null;
+        }
+
         FileStream feed;
         try
         {
@@ -649,10 +676,8 @@ internal sealed class TmuxPanes
             return null;
         }
 
-        // Under the pane opened last: the last sub-agent pane, else the chat pane, else beside the main pane.
-        var stacked = _panes.LastOrDefault()?.Id ?? _chat?.Id;
-        List<string> split = ["split-window", "-d", stacked is null ? "-h" : "-v"];
-        if ((stacked ?? _mainPane) is { } target)
+        List<string> split = ["split-window", "-d", .. placement.Flags];
+        if (placement.Target is { } target)
         {
             split.AddRange(["-t", target]);
         }
@@ -676,6 +701,13 @@ internal sealed class TmuxPanes
         }
 
         var pane = new TmuxPane(id, request.FeedPath, feed, width, request.ReasoningVisible, request.ProjectRoot);
+
+        // Side by side, the split pane keeps what the new one and the border between them leave of its width.
+        if (placement is { Flags: ["-h", ..], Listed: { } listed } && _panes.Find(p => p.Id == listed.Id) is { } narrowed)
+        {
+            narrowed.View.SetWidth(Math.Max(1, listed.Width - width - 1));
+        }
+
         _panes.Add(pane);
 
         // tmux expands formats in a title, so each # is doubled to show it as written.
@@ -686,6 +718,73 @@ internal sealed class TmuxPanes
         }
 
         return pane;
+    }
+
+    /// <summary>
+    ///     Where the next sub-agent pane goes, under the lock: with none open, a full-height column on the window's right,
+    ///     split from the main pane; else a split of the largest open sub-agent pane (<see cref="Largest" />), or, when
+    ///     <c>list-panes</c> fails or lists none of them, under the pane opened last, the failure added. Null when a
+    ///     cancellation stopped <c>list-panes</c>.
+    /// </summary>
+    private async Task<TmuxPlacement?> PlaceAsync(List<TmuxFailure> failures, CancellationToken cancellationToken)
+    {
+        if (_panes.Count == 0)
+        {
+            // -f: the full height of the window, beside the main and chat panes together; psmux ignores it.
+            return new TmuxPlacement(["-h", "-f"], _mainPane);
+        }
+
+        List<string> list = ["list-panes"];
+        if (_mainPane is { } window)
+        {
+            list.AddRange(["-t", window]);
+        }
+
+        list.AddRange(["-F", "#{pane_id} #{pane_width} #{pane_height}"]);
+        if (await RunAsync(list, cancellationToken) is not { } listed)
+        {
+            return null;
+        }
+
+        if (listed.Succeeded && Largest(listed.Output) is { } largest)
+        {
+            return new TmuxPlacement([largest.Width >= 2 * largest.Height ? "-h" : "-v"], largest.Id, largest);
+        }
+
+        failures.Add(new TmuxFailure("list-panes", listed.Succeeded ? "it listed none of the sub-agent panes" : listed.Error ?? "failed"));
+
+        return new TmuxPlacement(["-v"], _panes[^1].Id);
+    }
+
+    /// <summary>
+    ///     The open sub-agent pane with the largest area in <paramref name="output" /> (<c>#{pane_id} #{pane_width}
+    ///     #{pane_height}</c> lines), the one opened first on a tie; null when it lists none of them. Other panes, the
+    ///     main, chat and status panes and the user's own, are never split targets.
+    /// </summary>
+    private TmuxPaneSize? Largest(string output)
+    {
+        var sizes = new Dictionary<string, TmuxPaneSize>(StringComparer.Ordinal);
+        foreach (var line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var fields = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            if (fields.Length >= 3 &&
+                int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var width) &&
+                int.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out var height))
+            {
+                sizes[fields[0]] = new TmuxPaneSize(fields[0], width, height);
+            }
+        }
+
+        TmuxPaneSize? largest = null;
+        foreach (var pane in _panes)
+        {
+            if (sizes.TryGetValue(pane.Id, out var size) && (largest is null || size.Area > largest.Area))
+            {
+                largest = size;
+            }
+        }
+
+        return largest;
     }
 
     /// <summary>Runs one command; null when <paramref name="cancellationToken" /> canceled it.</summary>

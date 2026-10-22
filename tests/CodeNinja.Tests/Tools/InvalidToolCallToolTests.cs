@@ -14,9 +14,9 @@ public sealed class InvalidToolCallToolTests : IDisposable
         if (Directory.Exists(_sessionFolder)) Directory.Delete(_sessionFolder, recursive: true);
     }
 
-    private async Task<string> InvokeAsync(string name, string raw)
+    private async Task<string> InvokeAsync(string name, string raw, AIFunction? tool = null)
     {
-        var tool = InvalidToolCallTool.Create(["Read", "Grep", "Glob"]);
+        tool ??= InvalidToolCallTool.Create(["Read", "Grep", "Glob"]);
         var args = new Dictionary<string, object?> { ["name"] = name, ["raw"] = raw };
         var context = new FunctionInvocationContext
         {
@@ -43,5 +43,21 @@ public sealed class InvalidToolCallToolTests : IDisposable
 
         Assert.StartsWith("error:", result);
         Assert.Contains(named, result);
+    }
+
+    /// <summary>
+    /// Over a function of the session's names, a tool added after the tool was made (an interactive start's MCP tools) is
+    /// known at the next call.
+    /// </summary>
+    [Fact]
+    public async Task OverTheSessionsNames_AToolAddedAfterwards_IsKnown()
+    {
+        List<string> names = ["Read"];
+        var tool = InvalidToolCallTool.Create(() => names);
+        Assert.Equal("error: unknown tool 'mcp__srv__echo'; available tools: Read", await InvokeAsync("mcp__srv__echo", "{", tool));
+
+        names.Add("mcp__srv__echo");
+
+        Assert.Equal("error: arguments for mcp__srv__echo are not a valid JSON object: {", await InvokeAsync("mcp__srv__echo", "{", tool));
     }
 }

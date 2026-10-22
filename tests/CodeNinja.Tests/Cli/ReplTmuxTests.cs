@@ -11,9 +11,10 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// Sub-agents in tmux panes (<c>tmux.enabled</c>) through real <c>Agent</c> calls on <see cref="TestRepl"/>, with a fake
-/// tmux that records each command's argument list, answers <c>split-window</c> with <c>%N 100</c> and snapshots the
-/// pane's feed file on <c>kill-pane</c>: the layout (side by side, stacked, a finished pane closed before the next
-/// opens), the feed's content for a CodeNinja and a runner child, the lifetime (open at the prompt, closed when the
+/// tmux that records each command's argument list, answers <c>split-window</c> with <c>%N 100</c> and <c>list-panes</c>
+/// with every pane it opened as 100 by 60 cells, and snapshots the pane's feed file on <c>kill-pane</c>: the layout (the
+/// first pane a full-height column, the next one under it, a finished pane closed before the next opens; the layout
+/// itself is in <see cref="TmuxLayoutTests"/>), the feed's content for a CodeNinja and a runner child, the lifetime (open at the prompt, closed when the
 /// next line is submitted and at dispose), the startup check, failed tmux commands, and a main terminal that is the same with panes on and off.
 /// </summary>
 public sealed class ReplTmuxTests : IDisposable
@@ -96,7 +97,8 @@ public sealed class ReplTmuxTests : IDisposable
 
     /// <summary>
     /// A tmux that records every command: <c>split-window</c> opens <c>%1</c>, <c>%2</c>, … 100 columns wide,
-    /// <c>kill-pane</c> snapshots the pane's feed file first, and <see cref="Answer"/> can replace any answer.
+    /// <c>list-panes</c> lists each of them as 100 by 60 cells (so the next pane stacks under the first), <c>kill-pane</c>
+    /// snapshots the pane's feed file first, and <see cref="Answer"/> can replace any answer.
     /// </summary>
     private sealed class FakeTmux : ITmuxRunner
     {
@@ -120,6 +122,8 @@ public sealed class ReplTmuxTests : IDisposable
                     Snapshots[args[2]] = ReadShared(feed);
                 if (Answer?.Invoke(args) is { } answer)
                     return Task.FromResult(answer);
+                if (args[0] == "list-panes")
+                    return Task.FromResult(TmuxResult.Success(string.Concat(_feeds.Keys.Select(id => id + " 100 60\n"))));
                 if (args[0] != "split-window")
                     return Task.FromResult(TmuxResult.Success());
                 string id = "%" + ++_opened;
@@ -187,9 +191,12 @@ public sealed class ReplTmuxTests : IDisposable
     private string RootLog() => Path.Combine(Sessions, ParentId() + ".log.jsonl");
     private string ChildLog(int child) => Path.Combine(Sessions, ParentId() + "." + child + ".log.jsonl");
 
-    private static string[] SplitCommand(string target, string direction, string feed) =>
+    /// <summary>The first sub-agent split: a full-height column beside the main pane <c>%0</c>.</summary>
+    private static readonly string[] Column = ["-h", "-f"];
+
+    private static string[] SplitCommand(string target, string[] flags, string feed) =>
     [
-        "split-window", "-d", direction, "-t", target, "-P", "-F", "#{pane_id} #{pane_width}", "--",
+        "split-window", "-d", .. flags, "-t", target, "-P", "-F", "#{pane_id} #{pane_width}", "--",
         .. TmuxPanes.ViewerCommand(Environment.ProcessPath!, Environment.GetCommandLineArgs()[0]),
         "tmux-pane", feed, Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)
     ];
@@ -226,14 +233,35 @@ public sealed class ReplTmuxTests : IDisposable
         Assert.Equal(["split-window", "select-pane", "kill-pane"], tmuxes[2].Commands.Select(c => c[0]));
         Assert.Equal(outputs[0], outputs[1]);
         Assert.Equal(outputs[0], outputs[2]);
-        Assert.Contains("Agent <id>.1: started: inspect repository (profile 'parent')", outputs[0].Stderr);
-        Assert.Contains("Agent <id>.1: completed (1 tool call)", outputs[0].Stderr);
+        Assert.Contains("Agent 1: started: inspect repository (profile 'parent')", outputs[0].Stderr);
+        Assert.Contains("Agent 1: completed (1 tool call)", outputs[0].Stderr);
+        Assert.DoesNotContain("Agent 1: 1 tool call", outputs[0].Stderr);
         Assert.DoesNotContain("CHILD", outputs[0].Stdout + outputs[0].Stderr);
         Assert.Equal("root answer" + Environment.NewLine, outputs[0].Stdout);
     }
 
     [Fact]
-    public async Task FirstPane_SplitsTheMainPaneSideBySide_TitlesIt_AndDisposeClosesIt()
+    public async Task RewritableStderr_GetsOnlyTheChildsStartAndFinishLines_NoCountLine()
+    {
+        // A stderr that can rewrite its last line is where the running count used to be drawn; it is not any more.
+        File.WriteAllText(Path.Combine(Project, "read.txt"), "file text");
+        var read = Call("Read", new { file_path = Path.Combine(Project, "read.txt") }, "child-read", "CHILD TEXT");
+        await using (var repl = await CreateAsync(
+                         [new Handler(Agent()), new Handler(read, Call("Glob", new { pattern = "*.txt" }, "child-glob"), Text("CHILD ANSWER"))],
+                         null, new OneShotTerminal(_stdout, _stderr, rewritableError: true)))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        var agentLines = _stderr.ToString().Split('\n').Where(l => l.Contains("Agent 1:", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, agentLines.Count);
+        Assert.Contains("Agent 1: started: inspect repository (profile 'parent')", agentLines[0]);
+        Assert.Contains("Agent 1: completed (2 tool calls)", agentLines[1]);
+        Assert.DoesNotContain("tool call\n", _stderr.ToString().Replace("tool calls)", "").Replace("tool call)", ""));
+    }
+
+    [Fact]
+    public async Task FirstPane_IsAFullHeightColumnBesideTheMainPane_TitledByTheChildsNumber_AndDisposeClosesIt()
     {
         var tmux = new FakeTmux();
         await using (var repl = await CreateAsync([new Handler(Agent()), new Handler(Text("child answer"))], tmux))
@@ -246,8 +274,8 @@ public sealed class ReplTmuxTests : IDisposable
         }
 
         string childId = ParentId() + ".1";
-        Assert.Equal(SplitCommand("%0", "-h", Path.Combine(Sessions, childId + ".pane")), tmux.Commands[0]);
-        Assert.Equal(["select-pane", "-t", "%1", "-T", $"Agent {childId}: inspect repository"], tmux.Commands[1]);
+        Assert.Equal(SplitCommand("%0", Column, Path.Combine(Sessions, childId + ".pane")), tmux.Commands[0]);
+        Assert.Equal(["select-pane", "-t", "%1", "-T", "Agent 1: inspect repository"], tmux.Commands[1]);
         Assert.Equal(["kill-pane", "-t", "%1"], tmux.Commands[2]);
         Assert.Equal(3, tmux.Commands.Count);
         Assert.Empty(PaneFiles());
@@ -256,7 +284,7 @@ public sealed class ReplTmuxTests : IDisposable
     }
 
     [Fact]
-    public async Task ParallelChildren_TheSecondPaneStacksUnderTheFirst()
+    public async Task ParallelChildren_TheSecondPaneSplitsTheLargestListed_StackedWhenItIsNotTwiceAsWideAsHigh()
     {
         var bothOpen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var tmux = new FakeTmux
@@ -278,8 +306,10 @@ public sealed class ReplTmuxTests : IDisposable
 
         var splits = tmux.Named("split-window");
         Assert.Equal(2, splits.Length);
-        Assert.Equal(["split-window", "-d", "-h", "-t", "%0"], splits[0][..5]);
+        Assert.Equal(["split-window", "-d", "-h", "-f", "-t", "%0"], splits[0][..6]);
         Assert.Equal(["split-window", "-d", "-v", "-t", "%1"], splits[1][..5]);
+        Assert.Equal(["split-window", "select-pane", "list-panes", "split-window"], tmux.Commands.Take(4).Select(c => c[0]));
+        Assert.Equal(["list-panes", "-t", "%0", "-F", "#{pane_id} #{pane_width} #{pane_height}"], tmux.Named("list-panes").Single());
         Assert.Equal(["select-pane", "select-pane"], tmux.Commands.Where(c => c[0] == "select-pane").Select(c => c[0]));
         Assert.Equal(new[] { "%1", "%2" }, tmux.Named("kill-pane").Select(c => c[2]).Order());
         Assert.Equal(new[] { ParentId() + ".1.pane", ParentId() + ".2.pane" }, splits.Select(s => Path.GetFileName(s[^2])).Order());
@@ -287,7 +317,7 @@ public sealed class ReplTmuxTests : IDisposable
     }
 
     [Fact]
-    public async Task SequentialChildren_TheFinishedPaneIsClosedBeforeTheNextSplitsTheMainPane()
+    public async Task SequentialChildren_TheFinishedPaneIsClosedBeforeTheNextOpensTheColumnAgain()
     {
         bool firstFeedAtSecondSplit = true;
         string? firstFeed = null;
@@ -307,12 +337,12 @@ public sealed class ReplTmuxTests : IDisposable
         }
 
         Assert.Equal(["split-window", "select-pane", "kill-pane", "split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
-        Assert.Equal(SplitCommand("%0", "-h", Feed(1)), tmux.Commands[0]);
+        Assert.Equal(SplitCommand("%0", Column, Feed(1)), tmux.Commands[0]);
         Assert.Equal(["kill-pane", "-t", "%1"], tmux.Commands[2]);
-        Assert.Equal(SplitCommand("%0", "-h", Feed(2)), tmux.Commands[3]);
+        Assert.Equal(SplitCommand("%0", Column, Feed(2)), tmux.Commands[3]);
         Assert.False(firstFeedAtSecondSplit);
-        Assert.Equal($"Agent {ParentId()}.1: completed (0 tool calls)", Screen(tmux.Snapshots["%1"])[^1]);
-        Assert.Equal($"Agent {ParentId()}.2: completed (0 tool calls)", Screen(tmux.Snapshots["%2"])[^1]);
+        Assert.Equal("Agent 1: completed (0 tool calls)", Screen(tmux.Snapshots["%1"])[^1]);
+        Assert.Equal("Agent 2: completed (0 tool calls)", Screen(tmux.Snapshots["%2"])[^1]);
         Assert.Empty(PaneFiles());
     }
 
@@ -332,11 +362,10 @@ public sealed class ReplTmuxTests : IDisposable
             Assert.Equal(0, await repl.RunOneShotAsync("go"));
         }
 
-        string id = ParentId() + ".1";
         string feed = tmux.Snapshots["%1"];
         var screen = Screen(feed);
-        Assert.Equal([$"Agent {id}: started: inspect_ repository (profile 'parent')", "", "first line", "second_line", ""], screen[..5]);
-        Assert.Equal($"Agent {id}: completed (1 tool call)", screen[^1]);
+        Assert.Equal(["Agent 1: started: inspect_ repository (profile 'parent')", "", "first line", "second_line", ""], screen[..5]);
+        Assert.Equal("Agent 1: completed (1 tool call)", screen[^1]);
         string activity = Assert.Single(screen, line => line.StartsWith("Read ", StringComparison.Ordinal));
         Assert.Equal("Read " + new string('d', 94) + "…", activity);
         Assert.True(feed.IndexOf("CHILD TEXT", StringComparison.Ordinal) < feed.IndexOf(activity, StringComparison.Ordinal));
@@ -355,7 +384,7 @@ public sealed class ReplTmuxTests : IDisposable
 
         // The main terminal still shows none of the child's text.
         Assert.DoesNotContain("CHILD", _stdout.ToString() + _stderr.ToString());
-        Assert.Equal(["select-pane", "-t", "%1", "-T", $"Agent {id}: inspect_ repository"], tmux.Named("select-pane")[0]);
+        Assert.Equal(["select-pane", "-t", "%1", "-T", "Agent 1: inspect_ repository"], tmux.Named("select-pane")[0]);
     }
 
     [Fact]
@@ -397,15 +426,18 @@ public sealed class ReplTmuxTests : IDisposable
             Assert.Equal(0, await repl.RunOneShotAsync("go"));
         }
 
-        string id = ParentId() + ".1";
         string feed = tmux.Snapshots["%1"];
-        Assert.Contains($"Agent {id}: 1 tool call\n{Replace}Agent {id}: 2 tool calls\n", feed);
+        Assert.Contains($"Agent 1: 1 tool call\n{Replace}Agent 1: 2 tool calls\n", feed);
         Assert.Equal(
-            [$"Agent {id}: started: ask claude (profile 'claude')", "", "explain the map", "", "claude answer", "second line", $"Agent {id}: completed (2 tool calls)"],
+            ["Agent 1: started: ask claude (profile 'claude')", "", "explain the map", "", "claude answer", "second line", "Agent 1: completed (2 tool calls)"],
             Screen(feed));
-        Assert.EndsWith($"{Replace}Agent {id}: completed (2 tool calls)\n", feed);
-        Assert.Equal(["select-pane", "-t", "%1", "-T", $"Agent {id}: ask claude"], tmux.Named("select-pane")[0]);
+        Assert.EndsWith($"{Replace}Agent 1: completed (2 tool calls)\n", feed);
+        Assert.Equal(["select-pane", "-t", "%1", "-T", "Agent 1: ask claude"], tmux.Named("select-pane")[0]);
         Assert.DoesNotContain("claude answer", _stderr.ToString());
+
+        // The pane keeps its count line; stderr gets only the start and finish lines.
+        Assert.DoesNotContain("tool call\n", _stderr.ToString().Replace("tool calls)", "").Replace("tool call)", ""));
+        Assert.Contains("Agent 1: completed (2 tool calls)", _stderr.ToString());
     }
 
     [Fact]
@@ -423,7 +455,7 @@ public sealed class ReplTmuxTests : IDisposable
         var screen = Screen(tmux.Snapshots["%1"]);
         string retry = Assert.Single(screen, line => line.StartsWith("↻ retrying: ", StringComparison.Ordinal));
         Assert.True(screen.IndexOf(retry) < screen.IndexOf("CHILD FIXED"), string.Join("\n", screen));
-        Assert.Equal($"Agent {ParentId()}.1: completed (0 tool calls)", screen[^1]);
+        Assert.Equal("Agent 1: completed (0 tool calls)", screen[^1]);
         Assert.DoesNotContain("retrying", _stdout.ToString() + _stderr.ToString());
     }
 
@@ -528,7 +560,7 @@ public sealed class ReplTmuxTests : IDisposable
         Assert.Equal("split-window", line.GetProperty("command").GetString());
         Assert.Equal("no space for new pane", line.GetProperty("error").GetString());
         Assert.Empty(LogLines(RootLog(), "tmux"));
-        Assert.Contains($"Agent {ParentId()}.1: completed (0 tool calls)", _stderr.ToString());
+        Assert.Contains("Agent 1: completed (0 tool calls)", _stderr.ToString());
         Assert.Equal("root answer" + Environment.NewLine, _stdout.ToString());
     }
 
@@ -597,7 +629,7 @@ public sealed class ReplTmuxTests : IDisposable
         // Disposal kills the chat pane last.
         Assert.Equal(6, tmux.Commands.Count);
         Assert.Equal(["%2", "%1"], tmux.Named("kill-pane").Select(c => c[2]));
-        Assert.Equal($"Agent {ParentId()}.1: completed (0 tool calls)", Screen(tmux.Snapshots["%2"])[^1]);
+        Assert.Equal("Agent 1: completed (0 tool calls)", Screen(tmux.Snapshots["%2"])[^1]);
         Assert.Empty(PaneFiles());
     }
 
@@ -633,14 +665,14 @@ public sealed class ReplTmuxTests : IDisposable
         Assert.Equal(["split-window", "select-pane", "split-window", "select-pane", "kill-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
 
         var screen = Screen(tmux.Snapshots["%2"]);
-        Assert.Equal($"Agent {ParentId()}.1: canceled (0 tool calls)", screen[^1]);
+        Assert.Equal("Agent 1: canceled (0 tool calls)", screen[^1]);
         Assert.Equal("Turn canceled.", screen[^2]);
         Assert.DoesNotContain("MUST NOT SHOW", string.Join("\n", screen));
         Assert.Empty(PaneFiles());
     }
 
     [Fact]
-    public async Task ChatPane_OpensFirst_ChildPanesStackUnderIt_TheSweepSparesIt_ClearReplacesIt_AndDisposeKillsIt()
+    public async Task ChatPane_OpensFirstUnderTheMainPane_TheChildsColumnSpansBoth_TheSweepSparesIt_ClearReplacesIt_AndDisposeKillsIt()
     {
         var tmux = new FakeTmux();
         var parent = new Handler(Agent(), Text("first answer"));
@@ -658,16 +690,17 @@ public sealed class ReplTmuxTests : IDisposable
         string[] viewer = [.. TmuxPanes.ViewerCommand(Environment.ProcessPath!, Environment.GetCommandLineArgs()[0])];
         string[] ChatSplit(string id) =>
         [
-            "split-window", "-d", "-h", "-t", "%0", "-P", "-F", "#{pane_id} #{pane_width}", "--", .. viewer,
+            "split-window", "-d", "-v", "-t", "%0", "-P", "-F", "#{pane_id} #{pane_width}", "--", .. viewer,
             "tmux-chat", Path.Combine(Sessions, id + ".chat.pane"), Path.Combine(Sessions, id + ".chat.inbox"), pid
         ];
 
-        // The chat pane (%1) opens before the first prompt, beside the main pane; the child's (%2) stacks under it.
+        // The chat pane (%1) opens before the first prompt, under the main pane; the child's (%2) is a full-height column
+        // beside them both.
         Assert.Equal(["split-window", "select-pane", "split-window", "select-pane", "kill-pane", "kill-pane", "split-window", "select-pane", "kill-pane"],
             tmux.Commands.Select(c => c[0]));
         var splits = tmux.Named("split-window");
         Assert.Equal(ChatSplit(firstId!), splits[0]);
-        Assert.Equal(SplitCommand("%1", "-v", Path.Combine(Sessions, firstId + ".1.pane")), splits[1]);
+        Assert.Equal(SplitCommand("%0", Column, Path.Combine(Sessions, firstId + ".1.pane")), splits[1]);
         Assert.Equal(["select-pane", "-t", "%1", "-T", "Chat"], tmux.Named("select-pane")[0]);
 
         // The next line's sweep closes only the child's pane; /clear replaces the chat pane (%3), which disposal kills.
@@ -793,7 +826,7 @@ public sealed class ReplTmuxTests : IDisposable
         Assert.Contains(_stdout.ToString().Replace("\r\n", "\n").Split('\n').Select(Prompts.StripAll),
             line => line == $"Set tmux.enabled = true in {userPath}. Applies from the next start.");
         Assert.True(SettingsLoader.LoadAndValidateSettingsFile(userPath).Tmux!.Enabled);
-        Assert.Contains($"Agent {ParentId()}.1: completed (0 tool calls)", _stderr.ToString());
+        Assert.Contains("Agent 1: completed (0 tool calls)", _stderr.ToString());
         Assert.Empty(tmux.Commands);
         Assert.Empty(PaneFiles());
     }
@@ -839,7 +872,7 @@ public sealed class ReplTmuxTests : IDisposable
         Assert.Equal(["select-pane", "-t", "%1", "-T", "Status"], tmux.Commands[1]);
         Assert.Equal(["kill-pane", "-t", "%1"], tmux.Commands[2]);
         Assert.Equal(3, tmux.Commands.Count);
-        Assert.Contains($"Agent {ParentId()}.1: completed (0 tool calls)", _stderr.ToString());
+        Assert.Contains("Agent 1: completed (0 tool calls)", _stderr.ToString());
 
         // The last frame: /exit was being handled, after one turn and its child.
         var lines = tmux.Snapshots["%1"].Split('\n');
@@ -855,7 +888,7 @@ public sealed class ReplTmuxTests : IDisposable
     }
 
     [Fact]
-    public async Task BothOn_TheStatusPaneOpensBeforeTheChatPane_AChildStacksUnderTheChatPane_AndClearReplacesOnlyTheChatPane()
+    public async Task BothOn_TheStatusPaneOpensBeforeTheChatPane_AChildsColumnSplitsTheMainPane_AndClearReplacesOnlyTheChatPane()
     {
         var tmux = new FakeTmux();
         var parent = new Handler(Agent(), Text("first answer"));
@@ -871,11 +904,11 @@ public sealed class ReplTmuxTests : IDisposable
             tmux.Commands.Select(c => c[0]));
         var splits = tmux.Named("split-window");
         Assert.Equal(StatusSplit(StatusFile()), splits[0]);
-        Assert.Equal(["split-window", "-d", "-h", "-t", "%0"], splits[1][..5]);
+        Assert.Equal(["split-window", "-d", "-v", "-t", "%0"], splits[1][..5]);
         Assert.Contains("tmux-chat", splits[1]);
-        Assert.Equal(["split-window", "-d", "-v", "-t", "%2"], splits[2][..5]);
+        Assert.Equal(["split-window", "-d", "-h", "-f", "-t", "%0"], splits[2][..6]);
         Assert.Contains("tmux-pane", splits[2]);
-        Assert.Equal(["split-window", "-d", "-h", "-t", "%0"], splits[3][..5]);
+        Assert.Equal(["split-window", "-d", "-v", "-t", "%0"], splits[3][..5]);
         Assert.Contains("tmux-chat", splits[3]);
         Assert.Equal(["select-pane", "-t", "%1", "-T", "Status"], tmux.Named("select-pane")[0]);
 

@@ -62,6 +62,9 @@ internal sealed partial class WorktreeSession
     /// <summary>The session's project root: the worktree's top level.</summary>
     public string ProjectRoot { get; private set; } = string.Empty;
 
+    /// <summary>The worktree's name, as <c>--worktree</c> gave it: its folder's and its branch's.</summary>
+    public string Name => _name;
+
     /// <summary>
     ///     Whether <paramref name="name" /> is a worktree name: 1-64 letters, digits, '.', '_' or '-', starting and ending
     ///     with a letter or digit, without <c>..</c> and not ending in <c>.lock</c>, so it is both a folder name and a

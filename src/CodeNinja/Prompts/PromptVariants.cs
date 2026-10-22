@@ -9,7 +9,8 @@ namespace CodeNinja.Prompts;
 /// <summary>
 ///     The shipped tier of the prompt variants (claude, deepseek, default, glm, kimi, openai, qwen): the embedded
 ///     <c>CodeNinja.Prompts.&lt;name&gt;.md</c> resources, and nothing else. Each variant is short, states strict tool-use
-///     rules and the same terse response-style rule, and includes an explicit response-language directive.
+///     rules and the same response-style rules (terse, no time or token budget), and includes an explicit
+///     response-language directive.
 ///     <see cref="PromptLibrary" /> layers the user and project copies over this tier.
 ///     Also owns the prompt-name rule every tier shares.
 /// </summary>

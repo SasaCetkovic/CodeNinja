@@ -91,7 +91,7 @@ public sealed class SessionLogProviderTests : IDisposable
 
         InSession("s1", logger =>
         {
-            logger.JevDecision(record);
+            logger.Decision(record);
             logger.HookRan(record);
             logger.AttemptDiscarded(record);
             logger.ProviderCall(record);

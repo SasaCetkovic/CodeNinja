@@ -87,6 +87,18 @@ public sealed partial class DiagnosticsKeyTests
     }
 
     [Fact]
+    public void TheReadmesSessionLogList_NamesEveryKind()
+    {
+        string readme = File.ReadAllText(Path.Combine(Path.GetDirectoryName(SourceRoot())!, "README.md"));
+        int start = readme.IndexOf("The **session diagnostics log** is always on", StringComparison.Ordinal);
+        Assert.True(start >= 0, "README.md has no session diagnostics log paragraph");
+        string list = readme[start..readme.IndexOf("each described where its feature is", start, StringComparison.Ordinal)];
+
+        Assert.All(DiagnosticEvents.Kinds, kind => Assert.Contains($"`{kind}`", list));
+        Assert.Contains("herdr", (IReadOnlySet<string>)DiagnosticEvents.Kinds);
+    }
+
+    [Fact]
     public void TheCatalogsEventNames_AreTheKinds_AndEveryOtherEventIsADebugEventNamedOutsideThem()
     {
         string src = SourceRoot();

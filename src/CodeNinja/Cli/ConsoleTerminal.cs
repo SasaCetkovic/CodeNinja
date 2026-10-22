@@ -54,7 +54,8 @@ public class ConsoleTerminal : ITerminal, IDisposable
     private readonly PosixSignalRegistration? _sigTermRegistration;
     private readonly bool _useLineEditor;
 
-    private readonly int? _width;
+    // The tool activity width; a tmux pane's view narrows it when its pane is split side by side (SetWidth).
+    private int? _width;
 
     // Guards the writers and _atLineStart, so tool activity from concurrent calls sees the cursor position it follows.
     private readonly Lock _writeLock = new();
@@ -161,6 +162,12 @@ public class ConsoleTerminal : ITerminal, IDisposable
     public bool ReasoningVisible { get; set; } = true;
 
     public int Width => TerminalWidth.Resolve(_width, _isRealConsole);
+
+    /// <summary>Fixes the tool activity width at <paramref name="width" /> columns: a tmux pane's view once its pane is narrower.</summary>
+    internal void SetWidth(int width)
+    {
+        _width = width;
+    }
 
     /// <summary>True when <see cref="ReadLine" /> reads with the line editor (or the <c>readKey</c> test seam is set).</summary>
     public bool IsInteractive => _useLineEditor;

@@ -75,8 +75,9 @@ three guards taken from the per-model lines that fit any model: the `openai` edi
 [below](#the-openai-prompt-variant)), tool calls only in the tool-call field and never as XML or other text, and
 reasoning and answers kept in the user's language, never switching on its own. Every shipped variant, `default`
 included, has the same `Response style` block between its `Strict tool rules` and its `Response language` block, with
-one rule: `- Be terse: don't restate the request, the context or tool results; say only what you did, found or need.`
-A sub-agent's type prompt follows the variant in the same system message, so the rule covers it too. Live check,
+two rules: `- Be terse: don't restate the request, the context or tool results; say only what you did, found or need.`
+and `- There is no time limit and no token budget: read and run what the task needs, and never plan around or mention
+one.` A sub-agent's type prompt follows the variant in the same system message, so the rules cover it too. Live check,
 2026-10-12: a settings profile on Fireworks' `accounts/fireworks/models/kimi-k3` without `promptVariant` ran
 `-p "Read a.txt and tell me the word in it"` in a temporary project: exit 0, one `Read` call and the word, and the
 session header's `variant` hash is that of the `default` text.
@@ -555,7 +556,7 @@ profile.
   - OpenAI (`openai`, also the ChatGPT profile's): Edit only with `Edit` and `Write`, delete only with `Delete`, run commands only with `Bash`.
   - Claude (`claude`): The OpenAI editing rule, this harness is not Claude Code (no built-in to-do, notebook or web tools; sub-agents only through `Agent`; argument names from each tool's schema), and no summary, notes or documentation files the task doesn't ask for.
   - Any other model (`default`): The OpenAI editing rule, tool calls only in the tool-call field, and no language switching.
-- Response style: Every variant has one `Response style` rule, to be terse and not restate the request, the context or tool results. It was added to all seven at once, from how models answered in use, not from a measured run.
+- Response style: Every variant has the same `Response style` rules: to be terse and not restate the request, the context or tool results, and that there is no time limit and no token budget to plan around or mention. Both were added to all seven at once, from how models answered in use, not from a measured run; the second after a GPT 6.1 Sol reasoning summary planned around a time and token budget no prompt mentions.
 - Path handling rule: The variants previously instructed the model to determine the project root via `Glob`/`Grep` or `pwd` before its first path-taking call. Kimi K3's Read failures went from 2 to 0 and DeepSeek's from 3 to 1, while GLM and Qwen still guessed (3 and 2 failures).
   - Superseded by DW-112: The stable prompt prefix now provides the project root directly: ``The project root is `<root>`. `Read`, `Edit`, `Write`, `Delete`, `Symbols` and `LSP` take an absolute `file_path`; for a project file, that is a path under this root. Never pass a relative path.`` The variant line was removed from all four variants (14 lines each at the time). Tools still require absolute paths. The run results above predate this change.
 - Extras: The Fireworks profiles omit `preserve_thinking` (which caused HTTP 400) and retain every other vendor extra. No other quirk flags were needed.

@@ -71,7 +71,7 @@ public partial class Repl
         var id = scope.Child.SessionId;
         var request = new TmuxPaneRequest(
             Path.Combine(_sessionFolder, id + ".pane"),
-            $"Agent {DisplayText.Safe(id)}: {DisplayText.Safe(description)}",
+            $"Agent {ChildLabel(id)}: {DisplayText.Safe(description)}",
             _terminal.ReasoningVisible,
             _projectRoot);
 

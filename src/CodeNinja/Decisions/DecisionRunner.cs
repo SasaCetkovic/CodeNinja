@@ -366,7 +366,7 @@ public sealed class DecisionRunner : IDecisionRunner
     {
         try
         {
-            _logger.JevDecision(entry);
+            _logger.Decision(entry);
         }
         catch
         {

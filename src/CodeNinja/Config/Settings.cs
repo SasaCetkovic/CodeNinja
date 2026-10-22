@@ -44,4 +44,6 @@ public record Settings(
     [property: JsonPropertyName("tmux")]
     TmuxSettings? Tmux = null,
     [property: JsonPropertyName("chat")]
-    ChatSettings? Chat = null);
+    ChatSettings? Chat = null,
+    [property: JsonPropertyName("herdr")]
+    HerdrSettings? Herdr = null);

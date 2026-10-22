@@ -1089,8 +1089,8 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.StartsWith(Project + "\n-p\nexplain the map\n--output-format\nstream-json\n--dangerously-skip-permissions\n", run);
         Assert.Single(_clients);
         string stderr = _stderr.ToString();
-        Assert.Contains($"Agent {ParentId}.1: started: ask agy (profile 'agy')", stderr);
-        Assert.Contains($"Agent {ParentId}.1: completed (1 tool call)", stderr);
+        Assert.Contains("Agent 1: started: ask agy (profile 'agy')", stderr);
+        Assert.Contains("Agent 1: completed (1 tool call)", stderr);
         Assert.Equal("agy", Header(ChildPath()).GetProperty("profile").GetString());
         Assert.Equal(["explain the map", "agy answer"], SessionFiles.Transcript(ChildPath()).Select(m => m.Text));
     }
@@ -1182,8 +1182,8 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(Project + "\n-p\ndo it\n--output-format\nstream-json\n--verbose\n--dangerously-skip-permissions\n", runs[2]);
         Assert.Equal(["agy answer", "claude answer", "claude answer"], parent.Requests.Skip(1).Select(Result));
         string stderr = _stderr.ToString();
-        Assert.Contains($"Agent {ParentId}.1: started: review (runner 'agy')", stderr);
-        Assert.Contains($"Agent {ParentId}.3: started: plain (runner 'claude')", stderr);
+        Assert.Contains("Agent 1: started: review (runner 'agy')", stderr);
+        Assert.Contains("Agent 3: started: plain (runner 'claude')", stderr);
     }
 
     [Fact]
@@ -1259,7 +1259,8 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.DoesNotContain("CHILD INTERMEDIATE", _stdout.ToString());
         Assert.DoesNotContain("CHILD REASONING", _stdout.ToString());
         Assert.Equal("root answer", events[^1].GetProperty("text").GetString());
-        // stderr keeps the child status lines.
-        Assert.Contains($"Agent {childId}: completed (1 tool call)", _stderr.ToString());
+        // stderr keeps the child status lines, which name the child by its number; the events carry its full id.
+        Assert.Contains("Agent 1: completed (1 tool call)", _stderr.ToString());
+        Assert.DoesNotContain(childId, _stderr.ToString());
     }
 }

@@ -17,7 +17,8 @@ namespace CodeNinja.Cli;
 /// </summary>
 public partial class Repl
 {
-    private const string _HandoffOffer = "Start a fresh session from it? [Y/e/n]";
+    private const string _HandoffQuestion = "Start a fresh session from it?";
+    private const string _HandoffOffer = _HandoffQuestion + " [Y/e/n]";
     private const string _HandoffUsage = "Usage: /handoff, or /handoff review <file>";
 
     private async Task HandoffAsync(CancellationToken cancellationToken)
@@ -251,7 +252,7 @@ public partial class Repl
         while (true)
         {
             _terminal.Write(_HandoffOffer + " ");
-            var answer = ReadOfferLine();
+            var answer = ReadOfferLine(_HandoffQuestion);
             switch (answer?.Trim().ToLowerInvariant())
             {
                 case null or "n" or "no":

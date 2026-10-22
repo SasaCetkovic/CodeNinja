@@ -39,6 +39,10 @@ public class UserSettingsFileTests : IDisposable
             Assert.Equal(["enabled", "statusPane"], tmux.EnumerateObject().Select(p => p.Name));
             Assert.Equal(JsonValueKind.False, tmux.GetProperty("enabled").ValueKind);
             Assert.Equal(JsonValueKind.False, tmux.GetProperty("statusPane").ValueKind);
+            // And the Herdr switch, on: "herdr": { "enabled": true }.
+            var herdr = doc.RootElement.GetProperty("herdr");
+            Assert.Equal(["enabled"], herdr.EnumerateObject().Select(p => p.Name));
+            Assert.Equal(JsonValueKind.True, herdr.GetProperty("enabled").ValueKind);
             // The routing policy is spelled out too, and nothing else of agents: "agents": { "routing": { "policy": "balanced" } }.
             var agents = doc.RootElement.GetProperty("agents");
             Assert.Equal(["routing"], agents.EnumerateObject().Select(p => p.Name));
@@ -101,7 +105,7 @@ public class UserSettingsFileTests : IDisposable
     // The seeded file holds the shipped profiles and the built-in defaults with the constant-backed ones (tools.bash.*,
     // tools.powershell.*, tools.maxRepairs, context.warnPercent, context.handoffPercent, context.maxHandoffs,
     // handoff.testCommands, mcp.connectTimeout, lsp.timeout, jev.enabled, editor.variable, tmux.enabled, tmux.statusPane,
-    // chat.*, agents.routing.policy) spelled out; the in-memory default tree leaves those null and every consumer falls
+    // chat.*, herdr.enabled, agents.routing.policy) spelled out; the in-memory default tree leaves those null and every consumer falls
     // back to the same constant. So the loaded tree equals the no-user-file tree with the shipped profiles added and
     // exactly those constants filled in, and nothing else differs.
     [Fact]
@@ -146,6 +150,7 @@ public class UserSettingsFileTests : IDisposable
                 MaxMessages: ChatSettings.DefaultMaxMessages,
                 MaxDeliveryMessages: ChatSettings.DefaultMaxDeliveryMessages,
                 MaxWakeRuns: ChatSettings.DefaultMaxWakeRuns),
+            Herdr = new HerdrSettings(Enabled: true),
             Agents = new AgentsSettings(Routing: new RoutingSettings(Policy: RoutingSettings.DefaultPolicy))
         };
         Assert.Equal(JsonSerializer.Serialize(expected, TestJson.Options), JsonSerializer.Serialize(seeded, TestJson.Options));

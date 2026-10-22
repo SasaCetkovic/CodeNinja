@@ -15,9 +15,9 @@ namespace CodeNinja.Cli;
 /// <summary>
 ///     What the root command was invoked with: the resolved project root (the worktree's with <c>--worktree</c>) and
 ///     settings, the explicit <c>--profile</c> (name and resolved profile), <c>--resume [&lt;id&gt;]</c>, <c>--prompt</c>,
-///     the explicit <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given), and the session-log
+///     the explicit <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given), the session-log
 ///     context of the action's log scope, which holds the diagnostics recorded before a session exists until the REPL binds
-///     it. The action's cancellation token travels beside it.
+///     it, and the name of the entered <c>--worktree</c> (null without one). The action's cancellation token travels beside it.
 /// </summary>
 public sealed record CliRequest(
     string ProjectRoot,
@@ -29,7 +29,8 @@ public sealed record CliRequest(
     string? Prompt = null,
     AgentMode? Mode = null,
     SessionLogContext? LogContext = null,
-    OutputFormat OutputFormat = OutputFormat.Text);
+    OutputFormat OutputFormat = OutputFormat.Text,
+    string? WorktreeName = null);
 
 /// <summary>
 ///     The <c>codeninja</c> command line: builds the command tree, parses the arguments and invokes the action. Each action
@@ -191,7 +192,7 @@ internal sealed partial class CommandLineBuilder
         var projectRoot = await _projectRoots.ResolveProjectRootAsync(null, cancellationToken);
         if (arguments.WorktreeName == null)
         {
-            return await StartSessionAsync(session, arguments, projectRoot, cancellationToken);
+            return await StartSessionAsync(session, arguments, projectRoot, null, cancellationToken);
         }
 
         var entry = await WorktreeSession.EnterAsync(projectRoot, arguments.WorktreeName, _projectRoots, _streams.Error, cancellationToken);
@@ -212,7 +213,7 @@ internal sealed partial class CommandLineBuilder
         try
         {
             return await CommandFailures.RunAsync(
-                () => StartSessionAsync(session, arguments, worktree.ProjectRoot, cancellationToken),
+                () => StartSessionAsync(session, arguments, worktree.ProjectRoot, worktree.Name, cancellationToken),
                 ex => SettingsFailure(ex, sessionStart: true),
                 _streams.Error.WriteLine);
         }
@@ -223,11 +224,11 @@ internal sealed partial class CommandLineBuilder
     }
 
     /// <summary>
-    ///     Loads the settings from the session's project root (the worktree's when there is one), applies their
-    ///     <c>logging</c> section to the operator log, and runs the session. Everything runs in the log scope of one
+    ///     Loads the settings from the session's project root (the worktree's when there is one, named
+    ///     <paramref name="worktreeName" />), applies their <c>logging</c> section to the operator log, and runs the session. Everything runs in the log scope of one
     ///     <see cref="SessionLogContext" />, which buffers what is logged before the REPL binds it to the first session.
     /// </summary>
-    private async Task<int> StartSessionAsync(SessionCommand session, SessionArguments arguments, string sessionRoot, CancellationToken cancellationToken)
+    private async Task<int> StartSessionAsync(SessionCommand session, SessionArguments arguments, string sessionRoot, string? worktreeName, CancellationToken cancellationToken)
     {
         using var logContext = new SessionLogContext();
         using var logScope = _logger.BeginScope(logContext);
@@ -274,7 +275,8 @@ internal sealed partial class CommandLineBuilder
             arguments.Prompt,
             arguments.Mode,
             logContext,
-            arguments.OutputFormat);
+            arguments.OutputFormat,
+            worktreeName);
 
         return await session.RunAsync(request, cancellationToken);
     }

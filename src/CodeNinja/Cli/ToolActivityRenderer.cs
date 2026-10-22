@@ -19,7 +19,7 @@ namespace CodeNinja.Cli;
 /// </summary>
 /// <remarks>
 ///     Every write is one whole block under one lock that stderr status lines written while calls run (<see cref="WriteStatus" />:
-///     sub-agent status lines, a <c>Skill</c> warning; <see cref="WriteProgress" />: a sub-agent's running tool-call count)
+///     sub-agent status lines, a <c>Skill</c> warning; <see cref="WriteProgress" />: a runner pane's tool-call count)
 ///     also take, so concurrent calls and children never mix mid-line. When another line was written after a call's line, the call's line
 ///     is written again before its outcome or diff, so each sits under its own call. Call and outcome lines pass through
 ///     <see cref="DisplayText.Safe" /> and are cut to <see cref="ITerminal.Width" /> columns (<see cref="DisplayWidth" />: a
@@ -109,11 +109,11 @@ public sealed class ToolActivityRenderer
 
     /// <summary>
     ///     Writes one whole line to stderr under the same lock, for any line that can be written while calls run (a sub-agent
-    ///     <c>Agent &lt;id&gt;:</c> status line, a <c>Skill</c> warning); the next outcome or diff repeats its call's line. The
+    ///     <c>Agent &lt;n&gt;:</c> status line, a <c>Skill</c> warning); the next outcome or diff repeats its call's line. The
     ///     text is written as given, and a write exception propagates to the caller.
     /// </summary>
     /// <param name="progressKey">
-    ///     For the line that ends a progress line's run (a sub-agent's finish line): when that
+    ///     For the line that ends a progress line's run (a runner pane's finish line): when that
     ///     key's <see cref="WriteProgress" /> line is the last line written and the terminal can rewrite it, this line
     ///     replaces it. On a terminal that can rewrite lines, a line with a key is cut to the terminal width.
     /// </param>
@@ -141,8 +141,8 @@ public sealed class ToolActivityRenderer
     }
 
     /// <summary>
-    ///     Writes a line that the next progress line with the same <paramref name="key" /> rewrites in place (a sub-agent's
-    ///     running tool-call count), under the same lock as <see cref="WriteStatus" />. The line is rewritten only while it is
+    ///     Writes a line that the next progress line with the same <paramref name="key" /> rewrites in place (a runner
+    ///     sub-agent's tool-call count in its tmux pane), under the same lock as <see cref="WriteStatus" />. The line is rewritten only while it is
     ///     the last line written; after any other line the next one is a new line. On a terminal that cannot rewrite a line
     ///     (<see cref="ITerminal.CanReplaceErrorLine" /> false) nothing is written. The line is cut to the terminal width, so
     ///     a rewrite never wraps; a write exception propagates to the caller.

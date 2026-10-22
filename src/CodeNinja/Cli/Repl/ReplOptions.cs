@@ -135,4 +135,22 @@ public sealed record ReplOptions
     ///     process environment.
     /// </summary>
     public Func<string, string?>? TmuxEnvironment { get; init; }
+
+    /// <summary>
+    ///     Test seam for the Herdr reports (<c>herdr.enabled</c>): the runner every herdr command goes through. Null means
+    ///     the <c>herdr</c> executable <c>HERDR_BIN_PATH</c> names.
+    /// </summary>
+    public IHerdrRunner? HerdrRunner { get; init; }
+
+    /// <summary>
+    ///     Test seam for the Herdr reports: what the check reads for the <c>HERDR_*</c> variables (whether CodeNinja runs
+    ///     inside Herdr, its pane, the executable). Null means: the process environment.
+    /// </summary>
+    public Func<string, string?>? HerdrEnvironment { get; init; }
+
+    /// <summary>
+    ///     The name of the worktree the session runs in (<c>--worktree</c>), which the command that resumes it names
+    ///     (<c>-w &lt;name&gt;</c>); null outside a worktree.
+    /// </summary>
+    public string? WorktreeName { get; init; }
 }

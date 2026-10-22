@@ -75,7 +75,10 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
             stopwatch.Elapsed);
     }
 
-    /// <summary><c>bash -c &lt;command&gt;</c> in <paramref name="cwd" />, or in the current directory when it is blank.</summary>
+    /// <summary>
+    ///     <c>bash -c &lt;command&gt;</c> in <paramref name="cwd" />, or in the current directory when it is blank, without
+    ///     Herdr's pane variables (<see cref="HerdrSettings.PaneVariables" />).
+    /// </summary>
     private static ProcessStartInfo ShellStartInfo(string command, string cwd)
     {
         var startInfo = new ProcessStartInfo
@@ -87,6 +90,12 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
 
         startInfo.ArgumentList.Add("-c");
         startInfo.ArgumentList.Add(command);
+
+        // Inside Herdr the pane's variables would make a hook's own Herdr integration report into CodeNinja's pane.
+        foreach (var variable in HerdrSettings.PaneVariables)
+        {
+            startInfo.Environment.Remove(variable);
+        }
 
         return startInfo;
     }

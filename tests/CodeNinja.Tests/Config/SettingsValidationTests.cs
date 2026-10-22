@@ -49,6 +49,8 @@ public class SettingsValidationTests
     [InlineData("""{ "tmux": { "enabled": "yes" } }""", "tmux.enabled")]
     [InlineData("""{ "tmux": { "statusPane": 1 } }""", "tmux.statusPane")]
     [InlineData("""{ "tmux": { "panes": true } }""", "tmux.panes")]
+    [InlineData("""{ "herdr": { "enabled": "no" } }""", "herdr.enabled")]
+    [InlineData("""{ "herdr": { "pane": "w1:p1" } }""", "herdr.pane")]
     // The chat limits: positive integers, and a wake budget from 0 to 1000.
     [InlineData("""{ "chat": { "maxMessageChars": 0 } }""", "chat.maxMessageChars")]
     [InlineData("""{ "chat": { "maxMessages": -1 } }""", "chat.maxMessages")]
@@ -282,6 +284,17 @@ public class SettingsValidationTests
         Assert.Null(statusOnly.Enabled);
         Assert.Null(LoadFile("""{ "tmux": {} }""").Tmux!.Enabled);
         Assert.Null(LoadFile("""{ "tmux": {} }""").Tmux!.StatusPane);
+    }
+
+    // herdr.enabled is a boolean, unset (on) when the section leaves it out.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HerdrSwitch_ABoolean_Loads(bool value)
+    {
+        string json = value ? "true" : "false";
+        Assert.Equal(value, LoadFile($$"""{ "herdr": { "enabled": {{json}} } }""").Herdr!.Enabled);
+        Assert.Null(LoadFile("""{ "herdr": {} }""").Herdr!.Enabled);
     }
 
     // editor.variable takes the two variable names exactly as they are spelled.

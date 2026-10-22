@@ -87,7 +87,9 @@ Field notes:
 ### Root and child events
 
 Root events have no `agentId` key. Every `toolCall`, `toolResult` and `usage` of a sub-agent carries `agentId`, the
-child's session id (`<parentId>.<n>`), the same id as in the `Agent <childId>:` stderr lines. A child writes no
+child's full session id (`<parentId>.<n>`). The stderr status lines name the child by its `<n>` alone (`Agent <n>:`),
+so match them to the events by that suffix of `agentId`. That number is unique only within one session: after an
+automatic handoff the fresh session's children count from 1 again, and only `agentId` tells them apart. A child writes no
 `assistant` event: its text and reasoning stay out of the stream, as they stay out of the terminal. Its answer reaches
 the stream as the `result` of the parent's `Agent` call.
 

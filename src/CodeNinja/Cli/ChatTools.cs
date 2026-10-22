@@ -22,12 +22,15 @@ internal static class ChatTools
         "Post a message to the session chat, which every agent of this session shares: main (the root agent), agent-<n> (each sub-agent, n as in its id) and operator (the human). " +
         "Name agents in mentions (main or agent-<n>, a leading @ is fine; operator cannot be mentioned) to wake one that is idle; a running agent is never interrupted. " +
         "A post is stored, not delivered at once: each agent gets the messages it has not read with its next tool result or message. " +
+        "Mentions wake only a limited number of runs between the operator's inputs; a mention over the limit wakes no one, and its message waits unread. " +
+        "main is never woken in a one-shot run: it reads new messages with its next tool result. " +
         "ChatRead lists the agents.";
 
     private const string _ReadDescription =
         "Read the session chat, which every agent of this session shares: main (the root agent), agent-<n> (each sub-agent) and operator (the human). " +
         "Returns the agents with their running or idle state, then the messages after after_id, oldest first, at most limit. " +
-        "Unread messages also arrive with your next tool result or message; mentions in ChatPost wake an idle agent.";
+        "Unread messages also arrive with your next tool result or message. Mentions in ChatPost wake an idle agent, but only a limited number of runs between the operator's inputs; " +
+        "main is never woken in a one-shot run.";
 
     private const string _PostSchema = """
                                        {"type":"object","properties":{

@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace CodeNinja.Tests.Cli;
@@ -174,6 +175,70 @@ public sealed class CommandLineWorktreeTests : IDisposable
         Assert.EndsWith($"worktree: removed {path} (no changes)\n", stderr);
         Assert.False(Path.Exists(path));
         SessionFiles.Single(SessionFolder(path));
+    }
+
+    // Inside Herdr, an interactive session in a worktree, new or resumed, reports the command that resumes it, with -w.
+    [Fact]
+    public async Task InsideHerdr_AnInteractiveWorktreeSession_NewOrResumed_ReportsItsResumeCommandWithTheName()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string log = Path.Combine(_root, "herdr-args");
+        string herdr = Path.Combine(_root, "herdr");
+        TestScripts.WriteExecutable(herdr, $"#!/usr/bin/env bash\nprintf '%s|' \"$@\" >> '{log}'\necho >> '{log}'\n");
+        bool Reported(string text) => File.Exists(log) && File.ReadAllLines(log).Any(line => line.Contains(text, StringComparison.Ordinal));
+
+        // The harness clears the HERDR_* variables first; set once its terminal exists, they reach only this run's REPL,
+        // and the harness puts the originals back afterwards.
+        void InsideHerdr(ConsoleTerminal _)
+        {
+            Environment.SetEnvironmentVariable("HERDR_ENV", "1");
+            Environment.SetEnvironmentVariable("HERDR_PANE_ID", "w9:p9");
+            Environment.SetEnvironmentVariable("HERDR_BIN_PATH", herdr);
+            Environment.SetEnvironmentVariable("HERDR_SOCKET_PATH", Path.Combine(_root, "herdr.sock"));
+        }
+
+        Task<ProgramHarness.Result> Run(string[] args, params string[] lines) => ProgramHarness.RunAsync(args,
+            terminalInput: _ => new ReportedReader(() => Reported("|codeninja|-w|feat|--resume|"), lines),
+            clientFactory: _ => new MockChatClient(_ => Answer("hi there")), stateHome: _stateHome, terminalCreated: InsideHerdr,
+            configureServices: services => services.AddTransient<IExecutableResolver, FindsCodeNinja>());
+
+        // New: the turn creates the session file, and the next prompt waits until a report names the session.
+        var created = await Run(["-w", "feat"], "hello", "/exit");
+        Assert.True(created.ExitCode == 0, created.Stderr);
+        string id = SessionFiles.IdOf(SessionFiles.Single(SessionFolder(WorktreePath("feat"))));
+        Assert.True(Reported($"|--agent-session-id|{id}|--|codeninja|-w|feat|--resume|{id}|"), File.ReadAllText(log));
+
+        File.Delete(log);
+        var resumed = await Run(["-w", "feat", "--resume"], "/exit");
+        Assert.True(resumed.ExitCode == 0, resumed.Stderr);
+        Assert.True(Reported($"|--agent-session-id|{id}|--|codeninja|-w|feat|--resume|{id}|"), File.ReadAllText(log));
+    }
+
+    /// <summary>Finds <c>codeninja</c> on the PATH, and nothing else.</summary>
+    private sealed class FindsCodeNinja : IExecutableResolver
+    {
+        public string? Resolve(string name) => name == "codeninja" ? "/usr/local/bin/codeninja" : null;
+    }
+
+    /// <summary>
+    /// Typed lines: each one after the first, and a lone one, waits until <paramref name="reported"/> holds, so the report
+    /// that names the session has run before the session ends.
+    /// </summary>
+    private sealed class ReportedReader(Func<bool> reported, string[] lines) : TextReader
+    {
+        private int _read;
+
+        public override string? ReadLine()
+        {
+            if (_read >= lines.Length) return null;
+            if (_read > 0 || lines.Length == 1)
+            {
+                var deadline = DateTime.UtcNow.AddSeconds(10);
+                while (!reported() && DateTime.UtcNow < deadline) Thread.Sleep(20);
+            }
+
+            return lines[_read++];
+        }
     }
 
     // A file the model writes (a new one, or a tracked one edited without a commit) keeps the worktree and its branch;

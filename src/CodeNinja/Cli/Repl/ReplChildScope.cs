@@ -68,10 +68,10 @@ public partial class Repl
 
     /// <summary>
     ///     Runs one run of a started child (its first run, or a CodeNinja child's wake run): <paramref name="body" /> between
-    ///     its status lines: the <see cref="ChildRunLabel.Started" /> line and the jsonl <c>subagentStart</c> event (labelled
-    ///     <see cref="ChildRunLabel.JsonLabel" />, with the spawning call's id, or with no call and the waking message's id)
-    ///     first, then the finish line with <see cref="ChildScope.Outcome" /> and the run's tool call count, and
-    ///     <c>subagentFinish</c>, then <paramref name="finish" />, whatever happens. A cancellation of the run makes the
+    ///     its status lines, the only ones it writes to stderr: the <see cref="ChildRunLabel.Started" /> line and the jsonl
+    ///     <c>subagentStart</c> event (labelled <see cref="ChildRunLabel.JsonLabel" />, with the spawning call's id, or with
+    ///     no call and the waking message's id) first, then the finish line with <see cref="ChildScope.Outcome" /> and the
+    ///     run's tool call count, and <c>subagentFinish</c>, then <paramref name="finish" />, whatever happens. A cancellation of the run makes the
     ///     outcome <c>canceled</c>. With tmux panes on, the run's pane opens first, with the start line and
     ///     <see cref="ChildRunLabel.Task" /> as its header, and gets the finish line last, which finishes it.
     /// </summary>
@@ -86,7 +86,7 @@ public partial class Repl
         BeginStatusAgent();
         try
         {
-            scope.Pane = await OpenChildPaneAsync(scope, label.Description, $"Agent {DisplayText.Safe(id)}: {label.Started}", label.Task, cancellationToken);
+            scope.Pane = await OpenChildPaneAsync(scope, label.Description, $"Agent {ChildLabel(id)}: {label.Started}", label.Task, cancellationToken);
             ChildStatus(id, label.Started);
             JsonLines?.SubagentStart(id, label.ParentCallId, label.Description, label.JsonLabel, label.WokenBy);
 
@@ -103,13 +103,13 @@ public partial class Repl
             var finished = $"{scope.Outcome} ({ToolCalls(Volatile.Read(ref scope.ToolCount))})";
             try
             {
-                ChildStatus(id, finished, scope.CountLine);
+                ChildStatus(id, finished);
                 JsonLines?.SubagentFinish(id, scope.Outcome, Volatile.Read(ref scope.ToolCount));
             }
             finally
             {
                 EndStatusAgent();
-                scope.Pane?.Finish($"Agent {DisplayText.Safe(id)}: {finished}");
+                scope.Pane?.Finish($"Agent {ChildLabel(id)}: {finished}");
                 _logger.ChildFinished(id, scope.Outcome);
                 finish?.Invoke();
             }
@@ -117,19 +117,18 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     Counts one of the child's tool calls and redraws its count line; with <paramref name="inPane" /> (a runner
-    ///     child, whose calls its pane cannot show), in the child's pane too.
+    ///     Counts one of the child's tool calls, for its finish line; with <paramref name="inPane" /> (a runner child, whose
+    ///     calls its pane cannot show), the count line in the child's pane is redrawn too. Nothing reaches stderr.
     /// </summary>
     private void CountChildCall(ChildScope scope, bool inPane = false)
     {
         // One child's calls can run concurrently; counting and drawing together keeps the drawn count rising.
         lock (scope.CountLock)
         {
-            var calls = ToolCalls(Interlocked.Increment(ref scope.ToolCount));
-            ChildProgress(scope.Child.SessionId, scope.CountLine, calls);
+            var calls = Interlocked.Increment(ref scope.ToolCount);
             if (inPane)
             {
-                scope.Pane?.WriteCount($"Agent {DisplayText.Safe(scope.Child.SessionId)}: {calls}");
+                scope.Pane?.WriteCount($"Agent {ChildLabel(scope.Child.SessionId)}: {ToolCalls(calls)}");
             }
         }
     }
@@ -171,7 +170,7 @@ public partial class Repl
 
     /// <summary>
     ///     How one run of a child is announced: the <c>Agent</c> call's description, the text its pane's header shows, the
-    ///     text after <c>Agent &lt;id&gt;: </c> in its start line, the profile or runner its <c>subagentStart</c> event names,
+    ///     text after <c>Agent &lt;n&gt;: </c> in its start line, the profile or runner its <c>subagentStart</c> event names,
     ///     and either the spawning call's id (its first run) or the id of the chat message that woke it (a wake run).
     /// </summary>
     private sealed record ChildRunLabel(string Description, string Task, string Started, string JsonLabel, string? ParentCallId, long? WokenBy = null);
@@ -209,10 +208,7 @@ public partial class Repl
         /// <summary>The mode the child runs in: set at spawn, and again by a wake run when the parent's mode changed it.</summary>
         public AgentMode Mode { get; set; } = mode;
 
-        /// <summary>Identifies this run's count line, which each call rewrites in place on a terminal that can.</summary>
-        public object CountLine { get; private set; } = new();
-
-        /// <summary>Orders the count updates, so the drawn count only rises.</summary>
+        /// <summary>Orders the count updates, so the count a runner's pane draws only rises.</summary>
         public Lock CountLock { get; } = new();
 
         /// <summary>How the run ended, for its finish line: <c>failed</c> until it completes or is canceled.</summary>
@@ -221,11 +217,10 @@ public partial class Repl
         /// <summary>The run's tmux pane, set when it starts; null when panes are off or its pane did not open.</summary>
         public TmuxPane? Pane { get; set; }
 
-        /// <summary>Starts another run (a wake run): no calls counted, a new count line, no outcome and no pane yet.</summary>
+        /// <summary>Starts another run (a wake run): no calls counted, no outcome and no pane yet.</summary>
         public void ResetRun()
         {
             Volatile.Write(ref ToolCount, 0);
-            CountLine = new object();
             Outcome = "failed";
             Pane = null;
         }

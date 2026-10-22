@@ -41,7 +41,8 @@ public partial class Repl : IAsyncDisposable
 {
     /// <summary>The line after an interactive turn the provider rejected as too long.</summary>
     private const string _ContextTooLongOffer = "the context is too long for the model; type /handoff to continue in a fresh session";
-    private const string _PlanOffer = "Implement in edit mode? [Y/n or type instructions]";
+    private const string _PlanQuestion = "Implement in edit mode?";
+    private const string _PlanOffer = _PlanQuestion + " [Y/n or type instructions]";
     private const string _DefaultPlanPrompt = "Implement the plan.";
     private readonly AgentTypeDiscovery _agentDiscovery;
     private readonly IAskBrake _askBrake;
@@ -81,7 +82,8 @@ public partial class Repl : IAsyncDisposable
     private readonly LspManager _lspManager;
     private readonly int _maxRepairs;
     private readonly ProviderPipelineFactory _providerPipelines;
-    private readonly McpConnections _mcpConnections;
+    // The connections whose tools the session has: an empty set until a background start's load adopts its own.
+    private McpConnections _mcpConnections;
     private readonly bool _ownsLogContext;
     private readonly bool _ownsMcpConnections;
 
@@ -216,10 +218,13 @@ public partial class Repl : IAsyncDisposable
         _sessionFolder = options.SessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
         _ownsMcpConnections = startup.OwnsMcpConnections;
         _ownsLogContext = startup.OwnsLogContext;
-        _mcpConnections = options.McpConnections ?? throw new ArgumentException("CreateAsync connects the MCP servers first.", nameof(options));
+        _mcpConnections = options.McpConnections ?? (startup.McpConnect is not null
+            ? new McpConnections([])
+            : throw new ArgumentException("CreateAsync connects the MCP servers first, or has the REPL connect them.", nameof(options)));
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _lspManager = new LspManager(_projectRoot, _settings.Lsp);
         (_tmuxPanes, _statusTmux) = CreateTmuxPanes(options);
+        KeepHerdrOptions(options);
 
         // Both deferred starts construct with placeholders; only the background one fills them in itself.
         var placeholders = options.DeferRepoMap || options.BackgroundLoad;
@@ -229,7 +234,7 @@ public partial class Repl : IAsyncDisposable
             _toolSettings = _settings.Tools ?? new ToolSettings();
             _shellTool = BuiltInTools.ShellToolName(_toolSettings);
             Tools = BuildStartupTools(placeholders);
-            _invalidToolCall = InvalidToolCallTool.Create(Tools.Select(t => t.Name));
+            _invalidToolCall = InvalidToolCallTool.Create(() => Tools.Select(t => t.Name));
             _maxRepairs = _settings.Tools?.MaxRepairs ?? ToolSettings.DefaultMaxRepairs;
             Gate = new ModeGate(
                 _projectRoot,
@@ -254,7 +259,7 @@ public partial class Repl : IAsyncDisposable
             // go straight to it. Only a resume placeholder leaves the log buffering until the adopted session binds it.
             BindStartupSession(startup.RepoMapFailure, bindLog: !options.DeferRepoMap);
 
-            _loadTask = options.BackgroundLoad ? StartBackgroundLoad() : null;
+            _loadTask = options.BackgroundLoad ? StartBackgroundLoad(startup.McpConnect) : null;
         }
         catch
         {
@@ -316,9 +321,9 @@ public partial class Repl : IAsyncDisposable
 
     /// <summary>
     ///     Ends the session, once: cancels the session-lifetime token (the background load and the file listing stop),
-    ///     waits for a background load (it never faults; a canceled one is observed here, so no exception goes unobserved),
-    ///     closes the sub-agent tmux panes, then disposes the provider client, the session store (releasing the file lock),
-    ///     owned MCP connections, the language servers and the diagnostics log.
+    ///     waits for a background load (it never faults; a canceled one is observed here, so no exception goes unobserved)
+    ///     and its MCP connect, closes the sub-agent tmux panes, releases the Herdr pane, then disposes the provider client,
+    ///     the session store (releasing the file lock), owned MCP connections, the language servers and the diagnostics log.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
@@ -339,6 +344,8 @@ public partial class Repl : IAsyncDisposable
             }
         }
 
+        await ReleaseMcpConnectAsync();
+
         // Before the stores are released: the wake runs end, the chat closes and its children are disposed.
         await CloseChatAtDisposeAsync();
 
@@ -346,6 +353,7 @@ public partial class Repl : IAsyncDisposable
         // ticker stops first, so nothing redraws it while it closes.
         await StopStatusTickerAsync();
         await CloseTmuxPanesAtDisposeAsync();
+        await ReleaseHerdrAsync();
         _lifetime.Dispose();
 
         try
@@ -627,10 +635,14 @@ public partial class Repl : IAsyncDisposable
         }
     }
 
-    /// <summary>Starts the background startup load on the thread pool, under the session-lifetime token.</summary>
-    private Task StartBackgroundLoad()
+    /// <summary>
+    ///     Starts the MCP connect, when the REPL connects its servers itself, and the background startup load, on the thread
+    ///     pool, under the session-lifetime token.
+    /// </summary>
+    private Task StartBackgroundLoad(Func<Action<string>, CancellationToken, Task<McpConnections>>? connect)
     {
         var loadToken = _lifetime.Token;
+        StartMcpConnect(connect, loadToken);
 
         return Task.Run(() => LoadInBackgroundAsync(loadToken), loadToken);
     }
@@ -663,6 +675,7 @@ public partial class Repl : IAsyncDisposable
     {
         using var logScope = _logger.BeginScope(_logContext);
         using var fallbacks = ObserveSerializationFallbacks();
+        StartHerdr();
         ShowLogo();
 
         // Handoffs written by unattended runs come first.
@@ -695,6 +708,7 @@ public partial class Repl : IAsyncDisposable
             {
                 // Wake runs come first: the prompt is drawn once none is running or startable, and one preempts its read.
                 await RunWakeRunsBeforePromptAsync(cancellationToken);
+                ShowMcpWarnings();
                 line = ReadPromptLine(out var preempted);
                 if (preempted)
                 {
@@ -735,6 +749,9 @@ public partial class Repl : IAsyncDisposable
 
             pending = outcome.PendingInput ?? pending;
         }
+
+        // Warnings kept while the last prompt waited, when the session ends there.
+        ShowMcpWarnings();
 
         return 0;
     }
@@ -906,19 +923,25 @@ public partial class Repl : IAsyncDisposable
     }
 
     /// <summary>
-    ///     Waits for a background start's load (map, catalogs, tools, prefix and baseline), which is adopted by the time its
-    ///     task completes. Prints one <c>loading repository map…</c> line to stderr only when it has to wait; a synchronous
-    ///     start, a resume placeholder and a completed load return at once.
+    ///     Waits for a background start's load (map, catalogs, MCP tools, prefix and baseline), which is adopted by the time
+    ///     its task completes, then prints the MCP warnings kept meanwhile. Prints one line to stderr only when it has to wait:
+    ///     <c>connecting MCP servers…</c> while the background connect runs, else <c>loading repository map…</c>; a
+    ///     synchronous start and a resume placeholder return at once.
     /// </summary>
     private async Task EnsureLoadedAsync(CancellationToken cancellationToken)
     {
-        if (_loadTask is null || _loadTask.IsCompleted)
+        if (_loadTask is null)
         {
             return;
         }
 
-        _terminal.WriteError("loading repository map…");
-        await _loadTask.WaitAsync(cancellationToken);
+        if (!_loadTask.IsCompleted)
+        {
+            _terminal.WriteError(_mcpConnect is { IsCompleted: false } ? "connecting MCP servers…" : "loading repository map…");
+            await _loadTask.WaitAsync(cancellationToken);
+        }
+
+        ShowMcpWarnings();
     }
 
     /// <summary>
@@ -931,8 +954,8 @@ public partial class Repl : IAsyncDisposable
     {
         try
         {
-            // The map warning text is dropped: the failure itself is logged once below.
-            var parts = await BuildDeferredPartsAsync(CurrentProfile, Tools, _ => { }, cancellationToken);
+            // The map warning text is dropped: the failure itself is logged once below. The MCP servers connect meanwhile.
+            var parts = await BuildDeferredPartsAsync(CurrentProfile, Tools, _ => { }, cancellationToken, WithMcpToolsAsync);
 
             var baseline = await WorkingTreeSnapshots.CaptureAsync(_projectRoot, _sessionFolder, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
@@ -949,6 +972,7 @@ public partial class Repl : IAsyncDisposable
                 _skillCatalog = parts.Skills;
                 _agentCatalog = parts.Agents;
                 Tools = parts.Tools;
+                _mcpConnections = parts.Mcp ?? _mcpConnections;
                 _prefixParts = parts.Parts;
                 _currentPrefix = parts.Prefix;
                 LogDeferredWarnings(parts);
@@ -1286,7 +1310,7 @@ public partial class Repl : IAsyncDisposable
         // The offer is never preempted: a child's wake run ends before it is asked.
         await WaitForChildWakeRunsAsync();
         _terminal.Write(_PlanOffer + " ");
-        var answer = ReadOfferLine();
+        var answer = ReadOfferLine(_PlanQuestion);
 
         if (answer?.Trim() is { } command && command.StartsWith('/'))
         {
@@ -1685,6 +1709,7 @@ public partial class Repl : IAsyncDisposable
         }
 
         RestartStatusSession();
+        RestartHerdrSession();
     }
 
     private PrefixHashes CurrentPrefixHashes()
@@ -1707,12 +1732,23 @@ public partial class Repl : IAsyncDisposable
 
     /// <summary>
     ///     Builds the <see cref="DeferredParts" /> for <paramref name="profile" /> from <paramref name="tools" /> (whose Agent
-    ///     tool is replaced); the single source of truth for the resume and background-load fill-ins. Discovery warnings
-    ///     are collected, not printed; a failed map build prints through <paramref name="repoMapWarning" /> only.
+    ///     tool is replaced, and which <paramref name="addMcp" /> extends once the map is built); the single source of truth
+    ///     for the resume and background-load fill-ins. Discovery warnings are collected, not printed; a failed map build
+    ///     prints through <paramref name="repoMapWarning" /> only.
     /// </summary>
-    private async Task<DeferredParts> BuildDeferredPartsAsync(Profile profile, IReadOnlyList<AITool> tools, Action<string> repoMapWarning, CancellationToken cancellationToken)
+    private async Task<DeferredParts> BuildDeferredPartsAsync(
+        Profile profile,
+        IReadOnlyList<AITool> tools,
+        Action<string> repoMapWarning,
+        CancellationToken cancellationToken,
+        Func<IReadOnlyList<AITool>, Task<(IReadOnlyList<AITool> Tools, McpConnections? Connections)>>? addMcp = null)
     {
         var (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(_repoMapFactory, _projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 4096, repoMapWarning, cancellationToken);
+        McpConnections? connections = null;
+        if (addMcp is not null)
+        {
+            (tools, connections) = await addMcp(tools);
+        }
 
         var skillWarnings = new List<string>();
         var skillCatalog = _skillDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride, skillWarnings);
@@ -1725,7 +1761,7 @@ public partial class Repl : IAsyncDisposable
         var prefix = PromptAssembler.BuildStablePrefix(parts);
         var hashes = PrefixHashes.Compute(newTools, parts);
 
-        return new DeferredParts(snapshot, repoMapFailure, skillCatalog, skillWarnings, agentCatalog, agentWarnings, newTools, parts, prefix, hashes);
+        return new DeferredParts(snapshot, repoMapFailure, skillCatalog, skillWarnings, agentCatalog, agentWarnings, newTools, parts, prefix, hashes, connections);
     }
 
     /// <summary>
@@ -1762,13 +1798,15 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     What <see cref="ReplFactory.CreateAsync" /> prepares before it constructs the REPL: the map's failure, whether the
     ///     REPL owns the connections, the new session's <c>/diff</c> baseline tree (null for a deferred start, outside a
-    ///     git work tree or after a failure), and whether the REPL owns its log context (one the factory made).
+    ///     git work tree or after a failure), whether the REPL owns its log context (one the factory made), and, for a
+    ///     background start that connects its own servers, the connect it starts (null otherwise).
     /// </summary>
     internal sealed record AsyncStartup(
         Exception? RepoMapFailure,
         bool OwnsMcpConnections,
         string? BaselineTree,
-        bool OwnsLogContext);
+        bool OwnsLogContext,
+        Func<Action<string>, CancellationToken, Task<McpConnections>>? McpConnect = null);
 
     /// <summary>What <see cref="BindSession" /> builds for one session, before any field holds it.</summary>
     private sealed record BoundSession(
@@ -1802,7 +1840,8 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     Everything a deferred start leaves as placeholders, built for one profile: the map (empty after a failure, which
     ///     is kept for the log), both catalogs with their discovery and reference warnings, the tools with the Agent tool
-    ///     rebuilt for the discovered types, and the prefix with its hashes.
+    ///     rebuilt for the discovered types (and a background start's MCP tools), the prefix with its hashes, and the MCP
+    ///     connections the background start made (null otherwise).
     /// </summary>
     private sealed record DeferredParts(
         RepoMapSnapshot Snapshot,
@@ -1814,5 +1853,6 @@ public partial class Repl : IAsyncDisposable
         IReadOnlyList<AITool> Tools,
         PrefixParts Parts,
         ChatMessage Prefix,
-        PrefixHashes Hashes);
+        PrefixHashes Hashes,
+        McpConnections? Mcp = null);
 }

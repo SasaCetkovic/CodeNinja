@@ -289,8 +289,8 @@ public sealed class ReplChatTests : IDisposable
 
         string id = ParentId;
         string stderr = _stderr.ToString();
-        Assert.Contains($"Agent {id}.1: woken by chat message #1 (profile 'parent')", stderr);
-        Assert.Contains($"Agent {id}.1: completed (1 tool call)", stderr);
+        Assert.Contains("Agent 1: woken by chat message #1 (profile 'parent')", stderr);
+        Assert.Contains("Agent 1: completed (1 tool call)", stderr);
         Assert.Contains("chat: main woken by message #2 from agent-1", stderr);
         Assert.True(stderr.IndexOf("woken by chat message #1", StringComparison.Ordinal) < stderr.IndexOf("chat: main woken", StringComparison.Ordinal));
 
@@ -344,7 +344,7 @@ public sealed class ReplChatTests : IDisposable
         string stderr = _stderr.ToString();
         Assert.Single(stderr.Split('\n'), l => l.Contains("woken by chat message", StringComparison.Ordinal));
         Assert.DoesNotContain("chat: main woken", stderr);
-        Assert.Single(stderr.Split('\n'), l => l == "chat: wake budget used up (chat.maxWakeRuns = 1); mentions wake no agent until the next prompt");
+        Assert.Single(stderr.Split('\n'), l => l == "chat: wake budget used up (chat.maxWakeRuns = 1); mentions wake no agent until the next prompt or operator post");
         var log = SessionFiles.Lines(Path.Combine(Sessions, ParentId + ".log.jsonl")).Where(l => l.GetProperty("kind").GetString() == "chat");
         Assert.Contains(log, l => l.GetProperty("event").GetString() == "wakeBudget" && l.GetProperty("agent").GetString() == "main");
     }
@@ -540,7 +540,7 @@ public sealed class ReplChatTests : IDisposable
             Assert.Equal([1], exits);
         }
 
-        Assert.Contains($"Agent {ParentId}.1: canceled (0 tool calls)", _stderr.ToString());
+        Assert.Contains("Agent 1: canceled (0 tool calls)", _stderr.ToString());
         Assert.DoesNotContain("MUST NOT SHOW", _stdout.ToString() + _stderr.ToString());
     }
 
@@ -620,7 +620,7 @@ public sealed class ReplChatTests : IDisposable
 
         string output = screen.ToString();
         int cleared = output.IndexOf("\r\u001b[J", StringComparison.Ordinal);
-        int woken = output.IndexOf($"Agent {ParentId}.1: woken by chat message #1 (profile 'parent')", StringComparison.Ordinal);
+        int woken = output.IndexOf("Agent 1: woken by chat message #1 (profile 'parent')", StringComparison.Ordinal);
         Assert.True(cleared > 0 && woken > cleared, output);
         Assert.EndsWith("draft", LastUser(parent.Requests[2]));
         Assert.Contains("\"text\":\"@agent-1 ping\"", LastUser(child.Requests[1]));
@@ -661,11 +661,10 @@ public sealed class ReplChatTests : IDisposable
             Assert.Equal(0, await repl.RunOneShotAsync("go").WaitAsync(Wait));
         }
 
-        string id = ParentId;
         var finishes = _stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement)
             .Where(e => e.GetProperty("type").GetString() == "subagentFinish").ToList();
         Assert.Equal([1, 1], finishes.Select(f => f.GetProperty("toolCalls").GetInt32()));
-        Assert.Equal(2, _stderr.ToString().Split('\n').Count(l => l == $"Agent {id}.1: completed (1 tool call)"));
+        Assert.Equal(2, _stderr.ToString().Split('\n').Count(l => l == "Agent 1: completed (1 tool call)"));
         Assert.DoesNotContain("2 tool calls", _stderr.ToString());
     }
 
@@ -722,7 +721,7 @@ public sealed class ReplChatTests : IDisposable
             await Until(() => ReadShared(feed).Contains("! not posted:", StringComparison.Ordinal));
             release.TrySetResult();
             await input.Reading(3).WaitAsync(Wait);
-            Assert.Contains("chat: wake budget used up (chat.maxWakeRuns = 1); mentions wake no agent until the next prompt", _stderr.ToString());
+            Assert.Contains("chat: wake budget used up (chat.maxWakeRuns = 1); mentions wake no agent until the next prompt or operator post", _stderr.ToString());
             Assert.DoesNotContain("chat: main woken", _stderr.ToString());
 
             // A stored operator post (#3) starts a new window: its mention wakes the child again.
@@ -875,7 +874,7 @@ public sealed class ReplChatTests : IDisposable
         Assert.Equal("Agents: main (you, running)\nThe session chat has no messages yet.", ToolResult(fresh.Requests[1], "read"));
         // The run is one window: the fresh session's mention is over the budget.
         Assert.Single(_stderr.ToString().Split('\n'), l => l.Contains("woken by chat message", StringComparison.Ordinal));
-        Assert.Contains("chat: wake budget used up (chat.maxWakeRuns = 1)", _stderr.ToString());
+        Assert.Contains("chat: wake budget used up (chat.maxWakeRuns = 1); mentions wake no agent for the rest of the run", _stderr.ToString());
         Assert.Equal("result", types[^1]);
         Assert.Equal("final", events[^1].GetProperty("text").GetString());
     }

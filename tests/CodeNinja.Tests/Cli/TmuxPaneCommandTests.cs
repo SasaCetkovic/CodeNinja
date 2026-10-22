@@ -235,7 +235,7 @@ public sealed class TmuxPaneCommandTests : IDisposable
         var opening = await panes.OpenAsync(new TmuxPaneRequest(FeedPath, "Agent p.1: look", false, _root), CancellationToken.None);
 
         Assert.NotNull(opening.Pane);
-        Assert.Equal(["split-window", "-d", "-h", "-t", "%0"], commands[2][..5]);
+        Assert.Equal(["split-window", "-d", "-h", "-f", "-t", "%0"], commands[2][..6]);
         await panes.CloseAllAsync(CancellationToken.None);
         Assert.Equal(["kill-pane", "-t", "%9"], commands[^1]);
         Assert.Single(commands, c => c[0] == "kill-pane");
@@ -304,7 +304,7 @@ public sealed class TmuxPaneCommandTests : IDisposable
         Assert.NotNull(opening.Pane);
         Assert.Empty(opening.Failures);
         Assert.Equal(
-            ["split-window", "-d", "-h", "-t", "%3", "-P", "-F", "#{pane_id} #{pane_width}", "--", "/usr/local/bin/codeninja", "tmux-pane", FeedPath,
+            ["split-window", "-d", "-h", "-f", "-t", "%3", "-P", "-F", "#{pane_id} #{pane_width}", "--", "/usr/local/bin/codeninja", "tmux-pane", FeedPath,
                 Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)],
             commands[0]);
         Assert.Equal(["select-pane", "-t", "%9", "-T", "Agent p.1: look"], commands[1]);
@@ -324,7 +324,7 @@ public sealed class TmuxPaneCommandTests : IDisposable
         var opening = await panes.OpenAsync(new TmuxPaneRequest(FeedPath, "Agent p.1: look", false, _root), CancellationToken.None);
 
         Assert.NotNull(opening.Pane);
-        Assert.Equal(["split-window", "-d", "-h", "-P"], commands[0][..4]);
+        Assert.Equal(["split-window", "-d", "-h", "-f", "-P"], commands[0][..5]);
         await panes.CloseAllAsync(CancellationToken.None);
     }
 

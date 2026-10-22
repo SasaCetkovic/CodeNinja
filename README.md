@@ -77,8 +77,11 @@ codeninja --version
 
 ### Interactive input
 
-An interactive session shows its prompt before the repository map, skills and agents are built; the first prompt (or
-any command that needs them) waits for that work, printing `loading repository map…` when it has to. When stdin and
+An interactive session shows its prompt before the repository map, skills and agents are built and before its
+[MCP servers](docs/mcp.md#startup) have connected; the first prompt (or any command that needs them) waits for that
+work, printing `connecting MCP servers…` when it has to wait while the servers still connect, else
+`loading repository map…`, and the warnings of servers that failed to connect are printed before the next prompt, when
+a turn waits, or when the session ends at the prompt. When stdin and
 stdout are both a terminal and `TERM` is not `dumb`, the session starts with a five-line ASCII "CodeNinja" logo (left
 out when the terminal is narrower than its 45 columns), and the REPL reads each prompt (and the answer to the
 plan offer) with a small line editor; otherwise, for example with piped input, it prints no logo and reads plain lines
@@ -109,7 +112,7 @@ wide character (CJK, most emoji) takes two and a combining mark none.
 
 Ctrl+D on an empty line at the prompt and Ctrl+C on an empty line (at the prompt, the plan offer or the handoff
 offer) both end the session cleanly, like `/exit`: work still running in the background, such as the startup
-repository map build or the file listing for `@` suggestions, is canceled, and the exit waits only until it stops;
+repository map build, an MCP connect or the file listing for `@` suggestions, is canceled, and the exit waits only until it stops;
 the session file is released and the MCP servers the session started are shut down before CodeNinja exits. A Ctrl+C
 sent as a signal while no turn is running (with the plain reader, for example) still exits with code 1 at once, and
 SIGTERM and SIGHUP still end the process by the signal.
@@ -566,8 +569,9 @@ error, a 429, a 500-504 or a 529 (overloaded) is retried only until the response
 
 A profile's `promptVariant` names the system prompt that starts every request. CodeNinja ships seven, `claude`,
 `deepseek`, `default` (used when `promptVariant` is missing or blank), `glm`, `kimi`, `openai` and `qwen`. All
-seven have the same tool rules, the same `Response style` rule (`Be terse: don't restate the request, the context or
-tool results; say only what you did, found or need.`) and the rule to respond, and write code comments, in the user's
+seven have the same tool rules, the same `Response style` rules (`Be terse: don't restate the request, the context or
+tool results; say only what you did, found or need.` and `There is no time limit and no token budget: read and run
+what the task needs, and never plan around or mention one.`) and the rule to respond, and write code comments, in the user's
 language, English by default. Each adds a line or two of its own:
 
 - `default`, for a model without a prompt of its own: the `openai` rule below, tool calls only in the tool-call field
@@ -958,8 +962,7 @@ interactive REPL the same replacement applies to the model id in the `CodeNinja 
 and the bare `/profile` reply, to the profile name in that reply (`Current profile:`) and in `Switched to profile`,
 to the session id and profile name in the `Resumed session` line, and to the profile name and the previous session id
 in the `Cleared:` line. On stderr, the same replacement applies to the
-child id in every sub-agent `Agent <id>:` status line, to the description and the child's profile name in its
-`started:` line, and to the header `schema`, line type and message role that a `session file corrupt:` resume error
+description and the child's profile name in a sub-agent's `Agent <n>: started:` line, and to the header `schema`, line type and message role that a `session file corrupt:` resume error
 quotes from the session file and to the exception text after that error's `unreadable message:`.
 
 The table lists every settings key except `profiles` ([Model profiles](#model-profiles)) and the `jev.*`, `mcp.*` and
@@ -1008,6 +1011,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `chat.maxMessages` | `500` | Positive integer. The most messages one session's chat stores; a post beyond that fails. Applies from the next start. |
 | `chat.maxDeliveryMessages` | `20` | Positive integer. The most unread chat messages one tool result or user message delivers; the rest wait for the next one. Applies from the next start. |
 | `chat.maxWakeRuns` | `10` | Integer from 0 to 1000. The most wake runs mentions start per window (each line typed at the prompt, each operator post, a one-shot run); `0` means mentions never wake an agent. Applies from the next start. |
+| `herdr.enabled` | `true` | Boolean. Lets the interactive REPL report its state to the [Herdr](#herdr) pane it runs in (working, idle at its prompt, blocked at an offer), when the `HERDR_*` variables say it runs inside Herdr. It is read once at startup, so a change applies from the next start. |
 | `logging.file` | none | User settings only. The [operator log](#logging) file, written as JSON lines; unset, there is none. An absolute path, or one starting with `~/` (the home folder), after `${VAR}` references are replaced with their values; missing folders are created. Any other value prints one warning and means no file. A project file's value is ignored with a warning. |
 | `logging.logLevel.<category>` | `default`: `Information` | `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical` or `None`, ignoring case. The lowest level the [operator log](#logging) writes for a category, by .NET's filter rules: `default` applies to every category, any other name to the categories it is a prefix of (ignoring case, with at most one `*` wildcard), the longest winning. It never filters the session diagnostics log. User settings only: a project file's entries are ignored with a warning. Any other level, or a name with two `*`, is a settings error. |
 
@@ -1046,7 +1050,7 @@ including `context.handoffPercent` and `context.maxHandoffs`, which only one-sho
 `subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`, `lsp.timeout`,
 `search.respectIgnore`, `search.sensitiveFiles`, `claude.hooks`, `claude.skills`, `claude.agents`,
 `context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs`, `handoff.testCommands`, `editor.variable`,
-`agents.routing.policy`, `tmux.enabled`, `tmux.statusPane`, `chat.maxMessageChars`, `chat.maxMessages`, `chat.maxDeliveryMessages`, `chat.maxWakeRuns`,
+`agents.routing.policy`, `tmux.enabled`, `tmux.statusPane`, `chat.maxMessageChars`, `chat.maxMessages`, `chat.maxDeliveryMessages`, `chat.maxWakeRuns`, `herdr.enabled`,
 `logging.logLevel.default` and `logging.file`, both of which only the user file can take. Profiles, hook lists,
 `agents.runners`, `agents.routing.deniedProviders`, `providers.<name>`, `lsp.servers`, the other `logging.logLevel` categories and `jev.apiKey` are left to the files, MCP
 servers to
@@ -1327,9 +1331,9 @@ they never enter the transcript, a tool result, the session file or the model's 
 
 Calls in one batch can run at the same time, and so can `Agent` children. Each line, outcome and diff is written
 whole, and when another line was written after a call's line, that line is printed again before its outcome or diff,
-so each sits under its own call. Sub-agent `Agent <id>:` status lines are never repeated, and a child's running
-tool-call count, rewritten in place on an interactive stderr, starts a new line after any tool line (see
-[Delegating to a sub-agent](#delegating-to-a-sub-agent)); a child's own tool calls are not shown.
+so each sits under its own call. Sub-agent `Agent <n>:` status lines are never repeated (see
+[Delegating to a sub-agent](#delegating-to-a-sub-agent)); a child's own tool calls are not shown, only its start and
+finish lines.
 
 ### Worktrees
 
@@ -1928,7 +1932,7 @@ The **session diagnostics log** is always on: `<sessionId>.log.jsonl` next to ea
 and `<parentId>.<n>.log.jsonl` for each sub-agent. Each line is one JSON object, `{"ts", "session", "kind", …fields}`,
 for one diagnostics event: `jev`, `hook`, `retry`, `provider`, `cache`, `mcp`, `settings-warning`, `baseline-warning`,
 `startupLoadFailed`, `skill-warning`, `agent-warning`, `agent-resolution`, `agent-runner`, `agent-route`,
-`repoMapFailed`, `startup-note`, `loop`, `serialization-fallback`, `tmux` and `chat`, each described where its feature is. All of them
+`repoMapFailed`, `startup-note`, `loop`, `serialization-fallback`, `tmux`, `chat` and `herdr`, each described where its feature is. All of them
 are `Information` or higher, and the log takes exactly those, whatever `logging.logLevel` says. A sub-agent's own
 events go to its log, and `agent-route` to its parent's; `serialization-fallback` always goes to the session's own
 (root) log, also for a value a sub-agent sent. What is logged before the first session exists (settings warnings, the
@@ -2166,14 +2170,14 @@ Several `Agent` calls in one assistant batch run concurrently, alongside the par
 
 `Agent` is exempt from the per-tool `tools.timeoutSeconds` limit, and a child has no wall-clock bound: it runs until it gives a final answer, limited only by tool-call rounds, provider request timeouts and Ctrl+C. The child's turn and each `SubagentStop` continuation (up to `hooks.maxStopContinuations`) each get up to `tools.maxIterations` tool-call rounds. In CI or other unattended runs, wrap `codeninja` in an external timeout, for example `timeout 30m codeninja ...`.
 
-Once initialized, each child writes status lines to stderr, each prefixed with `Agent <childId>:` and written whole, so parallel children never interleave mid-line: one when it starts (description and profile), a running tool-call count, and one when it finishes (`completed`, `canceled` or `failed`, with its tool-call count, such as `completed (0 tool calls)`, `completed (1 tool call)` or `completed (32 tool calls)`). On an interactive stderr (a terminal, not redirected, `TERM` set and not `dumb`) the count is one line that each call rewrites in place (`1 tool call`, then `2 tool calls`, …), and the finish line replaces it. A count line is rewritten only while it is the last line CodeNinja wrote: after any other line, such as a tool activity line, another child's status line or a `Skill` warning, the next count starts a new line, so parallel children never overwrite each other's lines. CodeNinja only tracks what it writes itself, so text typed or echoed while a child runs, or a window made narrower after a count line was written, can leave a stray fragment of a count line. Count and finish lines are cut to the terminal width, like tool activity lines. Where stderr cannot be rewritten (redirected to a file or pipe, or `TERM` unset, empty or `dumb`), no count lines are written: only the start and finish lines, which are not cut. Child answers and reasoning are kept out of the terminal (with [`tmux.enabled`](#sub-agents-in-tmux-panes), each child shows its output in a tmux pane of its own instead), and one-shot stdout contains the root answer. With `--output-format jsonl`, one-shot stdout also gets `subagentStart` and `subagentFinish` events and the child's tool and usage events, each tagged with the child's id (see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels every active child, including queued tools, and each canceled `Agent` call returns `error: canceled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with parent and spawn-call metadata; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
+Once initialized, each child writes two status lines to stderr, each written whole, so parallel children never interleave mid-line: one when it starts (description and profile) and one when it finishes (`completed`, `canceled` or `failed`, with its tool-call count, such as `completed (0 tool calls)`, `completed (1 tool call)` or `completed (32 tool calls)`); nothing is written for each tool call. Each line starts with `Agent <n>:`, where `<n>` is the number at the end of the child's id `<parentId>.<n>`, the part that tells one session's children apart and the one its [chat](#session-chat) id `agent-<n>` uses: `Agent 11: started: …`, then `Agent 11: completed (3 tool calls)`. The numbers run on within a session, so after ten children the next batch starts at 11, but they are unique only within one session: after `/clear`, `/handoff`'s fresh session, `/resume` or a one-shot run's [automatic handoff](#automatic-handoff), the new session's children count from 1 again. The full id, which tells sessions apart, stays in the `--output-format jsonl` events' `agentId`, the child's file names, the hooks' `agent_id` and the diagnostics logs. Child answers and reasoning are kept out of the terminal (with [`tmux.enabled`](#sub-agents-in-tmux-panes), each child shows its output in a tmux pane of its own instead), and one-shot stdout contains the root answer. With `--output-format jsonl`, one-shot stdout also gets `subagentStart` and `subagentFinish` events and the child's tool and usage events, each tagged with the child's id (see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels every active child, including queued tools, and each canceled `Agent` call returns `error: canceled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with the parent's session id and the id of the `Agent` call that spawned it; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
 
 A CodeNinja child does not end with its `Agent` call: it stays alive, idle, until its session ends (`/clear`, a
 handoff, a resume of another session, the end of CodeNinja), holding its session file and its provider client, so a
 mention in the [session chat](#session-chat) can wake it for another run on the same session file, client, tools and
 profile. Its mode is worked out again as at spawn, its type's capped by the root's current mode, so after `/ask` a woken
-child cannot write; a changed mode is recorded in its file and announced first in the wake message. Such a wake run prints `Agent <childId>: woken by chat message #<id> (profile '<name>')`, where `#<id>` is
-the latest message that mentioned it, then the usual count and finish lines; its result goes nowhere but its own
+child cannot write; a changed mode is recorded in its file and announced first in the wake message. Such a wake run prints `Agent <n>: woken by chat message #<id> (profile '<name>')`, where `#<id>` is
+the latest message that mentioned it, then the usual finish line; its result goes nowhere but its own
 transcript (and its tmux pane), so a child that has something to say posts it with `ChatPost`. When its session ends,
 a child's wake run in progress is canceled and awaited, and the child is released. A runner child is not kept: it ends
 with its `Agent` call and is not in the chat.
@@ -2233,7 +2237,8 @@ type (`error: the <runner> runner does not support writeScope`). A type's `tools
 `error: <runner> is not installed or not on PATH`. None of these starts a child.
 
 A runner child gets a child id, status lines (the start line names the runner, as `(runner 'claude')`; each
-tool call the CLI reports counts as one in the running count and the finish line, which behave as for any child) and
+tool call the CLI reports counts as one in the finish line's count, and in the count line of its
+[tmux pane](#sub-agents-in-tmux-panes) when it has one; the lines behave as for any child) and
 `subagentStart` and `subagentFinish` events like any child, with the runner name as its profile. Its transcript holds
 the task and the final answer, not the CLI's tool calls. The CLI's final answer is the `Agent` result:
 
@@ -2339,34 +2344,45 @@ set), so sub-agents get no panes`. With [`tmux.statusPane`](#the-tmux-status-pan
 keys: `tmux.enabled and tmux.statusPane are on, but CodeNinja is not running inside tmux (TMUX is not set), so
 sub-agents get no panes and no status pane opens`.
 
-CodeNinja only splits the window it runs in. It never starts a tmux server or session, never changes the window's layout
-and never moves the focus. The first pane splits CodeNinja's own pane (`TMUX_PANE`, else tmux's current pane) side by
-side; while a pane is still open, the next one, such as the second of two `Agent` calls in one batch, is stacked under
-the pane opened last. In the interactive REPL the chat pane is that first pane, so a sub-agent's pane stacks under it
-while no other sub-agent's pane is open. Each pane is titled `Agent <childId>: <description>`, which tmux shows where `pane-border-status`
+CodeNinja only splits the window it runs in. It never starts a tmux server or session, never runs `select-layout` or
+`join-pane`, and never moves the focus. In the interactive REPL the chat pane goes under CodeNinja's own pane
+(`TMUX_PANE`, else tmux's current pane). The first sub-agent pane is a column the full height of the window on its
+right (`split-window -h -f`), beside CodeNinja's pane and the chat pane together. Each later one, such as the second of
+ten `Agent` calls in one batch, splits the largest sub-agent pane open, by the sizes `list-panes` reports (the one
+opened first on a tie): side by side when that pane is at least twice as wide as it is high (a terminal cell is about
+twice as high as it is wide), else stacked. So the column fills like a grid, and ten children all get a pane in a
+160×48 window, where halving the pane opened last ran out of space after a few. CodeNinja's pane, the chat pane and
+your own panes are never split for a sub-agent. When `list-panes` fails, or lists none of the sub-agent panes, the new
+pane is stacked under the one opened last and a `tmux` diagnostic is logged. While no sub-agent pane is open, CodeNinja's
+pane and the chat pane have the window's whole width: the column closes when its last pane does. Each pane is titled
+`Agent <n>: <description>`, with the child's number as on the main terminal, which tmux shows where `pane-border-status`
 is on. These are the only commands CodeNinja runs, each as an argument list with no shell, under a 5-second timeout (the
 [status pane](#the-tmux-status-pane) adds a `split-window` of its own, with the same `select-pane -T` and `kill-pane`):
+the first sub-agent pane's `split-window`, or `list-panes` and the `split-window` (`-v` or `-h`) of a later one, then
+the title, and the `kill-pane` that closes it.
 
 ```text
-tmux split-window -d -h -t %0 -P -F "#{pane_id} #{pane_width}" -- <codeninja> tmux-pane <session folder>/<childId>.pane <pid>
-tmux select-pane -t %7 -T "Agent <childId>: <description>"
-tmux kill-pane -t %7
+tmux split-window -d -h -f -t %0 -P -F "#{pane_id} #{pane_width}" -- <codeninja> tmux-pane <session folder>/<childId>.pane <pid>
+tmux list-panes -t %0 -F "#{pane_id} #{pane_width} #{pane_height}"
+tmux split-window -d -v -t %7 -P -F "#{pane_id} #{pane_width}" -- <codeninja> tmux-pane <session folder>/<childId>.pane <pid>
+tmux select-pane -t %8 -T "Agent <n>: <description>"
+tmux kill-pane -t %8
 ```
 
 The interactive REPL's [chat pane](#the-chat-pane) adds two of the same kind:
 
 ```text
-tmux split-window -d -h -t %0 -P -F "#{pane_id} #{pane_width}" -- <codeninja> tmux-chat <session folder>/<sessionId>.chat.pane <session folder>/<sessionId>.chat.inbox <pid>
+tmux split-window -d -v -t %0 -P -F "#{pane_id} #{pane_width}" -- <codeninja> tmux-chat <session folder>/<sessionId>.chat.pane <session folder>/<sessionId>.chat.inbox <pid>
 tmux select-pane -t %1 -T Chat
 ```
 
-A pane starts with the child's start line, as on the main terminal (`Agent <childId>: started: <description> (profile
+A pane starts with the child's start line, as on the main terminal (`Agent <n>: started: <description> (profile
 '<name>')`, or `(runner '<runner>')`), a blank line, the task and another blank line. Then comes the child's output, as
 the main terminal shows a session's own: a CodeNinja child's reasoning (dimmed, then collapsed to `thought for <n>s`),
 text, tool activity lines (cut to the pane's width), edit diffs, retries and errors; a runner child's tool-call count,
 one line rewritten in place, and the answer of each successful run above it. Reasoning shows only when the main terminal
 shows it as the pane opens (`/reasoning on`, the default in the REPL; one-shot runs hide it). The last line is the
-finish line, which replaces a runner's count line: `Agent <childId>: completed (<n> tool calls)`, or `canceled` or
+finish line, which replaces a runner's count line: `Agent <n>: completed (<count> tool calls)`, or `canceled` or
 `failed`. The description and the task are made safe as on the main terminal, line by line for the task. A pane only
 shows output: what you type into it reaches neither the child nor CodeNinja, though the pane echoes the keys, which can
 disturb a line it rewrites in place. Ctrl+C in a pane ends its viewer and closes the pane while the child goes on; the
@@ -2388,19 +2404,21 @@ viewer running. A feed it cannot read prints `error: cannot read <path>: <reason
 
 Panes add to what CodeNinja shows and change nothing else: the main terminal's status lines, the `--output-format jsonl`
 events, the transcripts, the `Agent` results, `SubagentStop`, Ctrl+C and the exit codes are the same with the setting on
-or off. The one visible difference is the width: the first pane takes half of CodeNinja's own pane, so while panes are
-open the lines CodeNinja cuts to the terminal width are cut to that narrower width. A tmux command that fails (a
-non-zero exit, no answer within 5 seconds, or a `tmux` that cannot start) never fails the child or the session; it logs
-one `tmux` diagnostic, `{"kind":"tmux","command":"<subcommand>","error":"<first stderr line or reason>"}`, in the log
-current when it runs: the sub-agent's own log for the commands that open its pane (and close finished panes first), and
-the session's log for those that close panes at the next input line or at the end. When `split-window` fails, for
+or off. The one visible difference is the width: the sub-agent column takes half of the window's width, from every pane
+beside it, so while sub-agent panes are open the lines CodeNinja cuts to the terminal width are cut to that narrower
+width (the chat pane only takes rows from CodeNinja's pane). A tmux command that fails (a non-zero exit, no answer
+within 5 seconds, or a `tmux` that cannot start) never fails the child or the session; it logs one `tmux` diagnostic,
+`{"kind":"tmux","command":"<subcommand>","error":"<first stderr line or reason>"}`, in the log current when it runs: the
+sub-agent's own log for the commands that open its pane (and close finished panes first), its `list-panes` included,
+and the session's log for those that close panes at the next input line or at the end. When `split-window` fails, for
 example with `no space for new pane` in a small window, that child runs without a pane. When you close a pane yourself,
 its `kill-pane` fails later and its feed file is still deleted.
 
 psmux, a tmux for PowerShell on Windows, takes the same commands: its documentation lists `split-window` with `-d`,
-`-h`, `-v`, `-t`, `-P`, `-F` and `--`, `select-pane -T` and `kill-pane -t` as tmux-compatible, and it sets `TMUX` and
-`%N` pane ids as tmux does. So the setting works there too, with no Windows-specific behavior beyond the viewer setting
-its console output to UTF-8. This rests on psmux's documentation; CodeNinja has not been run under psmux.
+`-h`, `-v`, `-l`, `-t`, `-P`, `-F` and `--`, `list-panes` with `-t` and `-F`, `select-pane -T` and `kill-pane -t` as
+tmux-compatible, and it sets `TMUX` and `%N` pane ids as tmux does. It accepts `split-window -f` but ignores it, so the
+first sub-agent pane opens right of CodeNinja's pane instead of beside the chat pane too. So the setting works there too, with no Windows-specific behavior beyond the viewer
+setting its console output to UTF-8. This rests on psmux's documentation; CodeNinja has not been run under psmux.
 
 ### The tmux status pane
 
@@ -2430,9 +2448,11 @@ prints nothing; one `startup-note` diagnostic in the session log names the keys 
 
 CodeNinja opens the strip once, before the first prompt and before the chat pane: a pane two rows high across the full
 width of the window, at its bottom, titled `Status`, which never takes the focus. Because it spans the whole window, its
-two rows come from every pane above it, your own panes included, unlike a sub-agent pane, which splits only CodeNinja's
-pane. Panes opened later, the chat pane and sub-agent panes, split CodeNinja's own pane or each other above it, never
-the strip, and neither opening nor closing them resizes it. Resizing the window can: a window made smaller can take a
+two rows come from every pane above it, your own panes included. Panes opened later never split it: the chat pane
+splits CodeNinja's own pane above it, and the sub-agent column, the full height of the window, takes the right half
+beside them all, so while the column is open the strip spans only the left half, under the chat pane, and gets the
+whole width back when the column closes. Neither opening nor closing those panes changes its two rows. Resizing the
+window can: a window made smaller can take a
 row from the strip, which then shows only the first line, and on tmux 3.6 a window made larger grows it too (from 50 to
 70 rows takes it from 2 to 12). CodeNinja never resizes a pane, so the strip keeps those extra rows, blank below its two
 lines, until you resize it yourself. The strip adds these commands, run as described for the
@@ -2489,9 +2509,65 @@ close yourself stays closed, and its `kill-pane` at the end fails, logs a `tmux`
 The strip changes nothing else: the main terminal, the transcripts, the session files, the requests and every
 diagnostic other than `tmux` and `startup-note` are the same with it on or off.
 
-Under psmux the strip relies on `split-window -f` and `-l`, which the psmux documentation cited
-[above](#sub-agents-in-tmux-panes) does not list. CodeNinja has not been run under psmux; a psmux that rejects them
-fails the split, which logs a `tmux` diagnostic, and the session runs without the strip.
+Under psmux, whose documentation cited [above](#sub-agents-in-tmux-panes) lists `split-window -l` and says `-f` is
+accepted but ignored, the strip is two rows high under CodeNinja's own pane rather than across the whole window.
+CodeNinja has not been run under psmux.
+
+### Herdr
+
+[Herdr](https://herdr.dev) is a terminal workspace manager for coding agents that shows, for each pane, the agent in it
+and its state. When the interactive REPL runs in a Herdr pane, CodeNinja reports its own state to that pane, so Herdr
+shows the agent `codeninja` working, idle or blocked. The setting, `herdr.enabled`, is on by default; any settings file
+can turn it off, and a higher layer's value wins as for any other key. It is read once at startup, so
+`/config herdr.enabled false` answers `Applies from the next start.`.
+
+```json
+{ "herdr": { "enabled": false } }
+```
+
+CodeNinja reports only when it runs inside Herdr: `HERDR_ENV` is `1`, and `HERDR_PANE_ID`, `HERDR_BIN_PATH` (the
+absolute path of the `herdr` executable) and `HERDR_SOCKET_PATH` are set, as Herdr sets them in its panes. With
+`HERDR_ENV` at `1` but one of the others unset or empty, or a `HERDR_BIN_PATH` that is not absolute, it reports nothing
+and logs one `startup-note` naming the variable, for example `CodeNinja runs inside Herdr (HERDR_ENV is 1), but
+HERDR_PANE_ID is not set, so it reports nothing to Herdr`. Only the interactive REPL reports; a one-shot run never does.
+
+The states it reports:
+
+- `working`: while CodeNinja works, from startup on: turns, commands, wake runs, an editor it waits for.
+- `idle`: while its prompt waits for your input.
+- `blocked`: while the plan offer or the handoff offer waits for your answer, with the offer's question as the message:
+  `Implement in edit mode?` or `Start a fresh session from it?`.
+
+Each report runs, with `<pane>` from `HERDR_PANE_ID`:
+
+```text
+"$HERDR_BIN_PATH" pane report-agent <pane> --source codeninja --agent codeninja --state <state> --seq <n> [--message <question>] [--agent-session-id <id> -- codeninja [-w <worktree>] --resume <id>]
+```
+
+`--seq` is the Unix time in milliseconds, or one more than the last command's when that is not later, so it only
+rises. Once the session's file exists and a `codeninja` executable is on `PATH`, a report also names the session and
+the command that resumes it, which Herdr can run after a restart; a session in a [worktree](#worktrees) resumes with
+`-w <name>`. After `/clear`, a handoff's fresh session or `/resume`, the reports name the new session (a fresh one once
+its file exists). When CodeNinja ends (`/exit`, Ctrl+D, Ctrl+C at the prompt), a state not yet reported is dropped and
+it hands the pane back:
+
+```text
+"$HERDR_BIN_PATH" pane release-agent <pane> --source codeninja --agent codeninja --seq <n>
+```
+
+The commands run in the background, one at a time, as argument lists with no shell, each under a 2-second timeout, with
+CodeNinja's environment (`herdr` finds its socket through `HERDR_SOCKET_PATH`). A state that changes while a report runs
+replaces the one waiting, so only the latest is sent. They print nothing and never hold up the prompt. A report that
+fails (a non-zero exit, no answer within 2 seconds, or a `herdr` that cannot start) changes nothing else: the first in a
+session log logs one `herdr` diagnostic there, `{"kind":"herdr","command":"report-agent","error":"<first stderr line or
+reason>"}`, and a failed release is ignored. The terminal, the transcripts and the session files are the same inside
+Herdr and outside it.
+
+The CLIs of [runner](#external-runners-claude-agy-codex-and-opencode) sub-agents and the [hook](#hook-lists) commands run
+without Herdr's variables (`HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_BIN_PATH`, `HERDR_SOCKET_PATH`, `HERDR_TAB_ID` and
+`HERDR_WORKSPACE_ID`), so neither a `claude` child's own Herdr integration nor a Claude hook that reports to Herdr (such
+as Herdr's own `SessionStart` hook in `~/.claude/settings.json`) reports into CodeNinja's pane. The commands of the shell
+tool keep them.
 
 ## Session chat
 
@@ -2547,9 +2623,13 @@ The root's is announced on stderr as `chat: main woken by message #<id> from <se
 root, and ends (answer, `result` or `error`, exit) only once every wake run has ended.
 
 At most `chat.maxWakeRuns` wake runs, root and children together, start per window: a window starts with each line you
-submit at the prompt and with each operator post, and a one-shot run is one window. A wakeup over budget is dropped and
-its messages stay unread; the window's first drop prints `chat: wake budget used up (chat.maxWakeRuns = <n>); mentions
-wake no agent until the next prompt` and logs a `chat` diagnostic. With `chat.maxWakeRuns` at `0`, mentions never wake
+submit at the prompt and with each operator post, and a one-shot run is one window, for its whole run. A wakeup over
+budget is dropped and its messages stay unread; the window's first drop prints `chat: wake budget used up
+(chat.maxWakeRuns = <n>); mentions wake no agent until the next prompt or operator post` (in a one-shot run, `… for the
+rest of the run`) and logs a `chat` diagnostic.
+`ChatPost`'s description tells the model the rule without the number: mentions wake only a limited number of runs
+between the operator's inputs, a mention over the limit wakes no one, and `main` is never woken in a one-shot run but
+reads new messages with its next tool result. With `chat.maxWakeRuns` at `0`, mentions never wake
 anyone. The first Ctrl+C cancels the root turn and every wake run and drops every pending wakeup; while only wake runs
 run (the REPL waiting before its prompt), it cancels them, and a second one exits with code 1.
 
@@ -2571,7 +2651,8 @@ The `chat` diagnostic, in the session's log, has the fields `event` (`wake`, `wa
 ### The chat pane
 
 In an interactive REPL with [tmux panes](#sub-agents-in-tmux-panes) on, CodeNinja opens a pane titled `Chat` before the
-first prompt, as the first pane (`split-window -h` from its own pane). It shows the chat's history and then each new
+first prompt, under its own pane (`split-window -v`), so the [sub-agent column](#sub-agents-in-tmux-panes) opens
+beside them both. It shows the chat's history and then each new
 message as `#<id> <HH:mm:ss> <sender>[ → @a @b]: <text>`, in local time, with further lines of the text indented two
 spaces, `* agent-<n> joined: <description>` when a child joins, and `! not posted: <reason>` when a line you typed is
 rejected. Each line you type in the pane is posted as `operator`, with the same limits as an agent's post; its
@@ -2581,7 +2662,7 @@ closing finished sub-agent panes; it is replaced at each session switch and clos
 hidden `codeninja tmux-chat <feed> <inbox> <pid>`, which prints the feed `<sessionId>.chat.pane` as it grows, appends
 each line typed to the inbox `<sessionId>.chat.inbox` (both in the session folder, deleted with the pane; CodeNinja reads
 the inbox every 200 ms), and ends once CodeNinja's process is gone. One-shot runs have no chat pane, and the tmux
-commands are still only `split-window`, `select-pane -T` and `kill-pane`. A chat pane you close in tmux (Ctrl+C in it
+commands are still only `split-window`, `list-panes`, `select-pane -T` and `kill-pane`. A chat pane you close in tmux (Ctrl+C in it
 ends its viewer) stays closed until the next session switch opens a new one, and its later `kill-pane` logs a `tmux`
 diagnostic.
 

@@ -730,22 +730,23 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     Writes one whole <c>Agent &lt;id&gt;:</c> status line to stderr under the tool activity lock, so it never mixes
-    ///     with a tool line; a write exception propagates. With <paramref name="countLine" /> (a finish line), the line
-    ///     replaces that child's count line when it is still the last line on a terminal that can rewrite it.
+    ///     Writes one whole <c>Agent &lt;n&gt;:</c> status line (<see cref="ChildLabel" />) to stderr under the tool activity
+    ///     lock, so it never mixes with a tool line; a write exception propagates.
     /// </summary>
-    private void ChildStatus(string id, string message, object? countLine = null)
+    private void ChildStatus(string id, string message)
     {
-        _toolActivity.WriteStatus($"Agent {DisplayText.Safe(id)}: {message}", countLine);
+        _toolActivity.WriteStatus($"Agent {ChildLabel(id)}: {message}");
     }
 
     /// <summary>
-    ///     Writes a child's running tool-call count as one <c>Agent &lt;id&gt;:</c> line that the next count rewrites in
-    ///     place while it is the last line; nothing where stderr cannot be rewritten. A write exception propagates.
+    ///     How the terminal and the panes name the child <paramref name="childId" />, <c>&lt;parentId&gt;.&lt;n&gt;</c>: its
+    ///     <c>&lt;n&gt;</c>, the text after the first <c>.</c> (a root id, a UUID, has none), made safe to show. The ids of
+    ///     one session's children differ only there, and it matches the chat's <c>agent-&lt;n&gt;</c>; the jsonl
+    ///     <c>agentId</c>, the file names, the hooks' <c>agent_id</c> and the logs keep the full id.
     /// </summary>
-    private void ChildProgress(string id, object countLine, string message)
+    internal static string ChildLabel(string childId)
     {
-        _toolActivity.WriteProgress(countLine, $"Agent {DisplayText.Safe(id)}: {message}");
+        return DisplayText.Safe(childId[(childId.IndexOf('.') + 1)..]);
     }
 
     /// <summary><c>1 tool call</c>, otherwise <c>N tool calls</c>.</summary>

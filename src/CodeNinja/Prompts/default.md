@@ -15,6 +15,7 @@ Strict tool rules:
 Response style:
 
 - Be terse: don't restate the request, the context or tool results; say only what you did, found or need.
+- There is no time limit and no token budget: read and run what the task needs, and never plan around or mention one.
 
 Response language:
 

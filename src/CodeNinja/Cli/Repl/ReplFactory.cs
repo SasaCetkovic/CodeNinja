@@ -48,9 +48,10 @@ internal sealed class ReplFactory(
 
     /// <summary>
     ///     Creates a <see cref="Repl" />, the only way to build one: connects the MCP servers (unless
-    ///     <see cref="ReplOptions.McpConnections" /> are given), builds the repository map and captures the new session's
-    ///     <c>/diff</c> baseline (unless the start defers the map or loads it in the background), all without blocking,
-    ///     then composes the tools and the session. For example, null <see cref="ReplOptions.Prompts" /> means the
+    ///     <see cref="ReplOptions.McpConnections" /> are given, or the start loads in the background, whose REPL connects
+    ///     them in that load), builds the repository map and captures the new session's <c>/diff</c> baseline (unless the
+    ///     start defers the map or loads it in the background), all without blocking, then composes the tools and the
+    ///     session. For example, null <see cref="ReplOptions.Prompts" /> means the
     ///     shipped prompt text only. The caller disposes the REPL with <c>await using</c>. It all runs in the log scope of the
     ///     REPL's root <see cref="SessionLogContext" /> (<see cref="ReplOptions.LogContext" />, or a new one), which the MCP
     ///     servers' stderr readers and the background load keep. A context made here is the REPL's, which disposes it; a
@@ -80,10 +81,16 @@ internal sealed class ReplFactory(
         var logContext = options.LogContext ?? new SessionLogContext();
         using var logScope = logger.BeginScope(logContext);
 
-        // The REPL owns, and releases, only the connections made here.
+        // The REPL owns, and releases, only the connections made here, or by itself: an interactive new session with servers
+        // connects them in the background, so its prompt does not wait for them.
         var ownsConnections = options.McpConnections is null;
-        var connections = options.McpConnections ??
-                          await mcpConnector.ConnectAsync(projectRoot, settings.Mcp, terminal.WriteError, cancellationToken);
+        Func<Action<string>, CancellationToken, Task<McpConnections>>? connectLater =
+            ownsConnections && options.BackgroundLoad && settings.Mcp?.Servers is { Count: > 0 }
+                ? (warning, token) => mcpConnector.ConnectAsync(projectRoot, settings.Mcp, warning, token)
+                : null;
+        var connections = options.McpConnections ?? (connectLater is null
+            ? await mcpConnector.ConnectAsync(projectRoot, settings.Mcp, terminal.WriteError, cancellationToken)
+            : null);
 
         Repl repl;
         try
@@ -122,11 +129,11 @@ internal sealed class ReplFactory(
                 terminal,
                 options with { RepoMap = snapshot, LogContext = logContext, McpConnections = connections },
                 cancellationToken,
-                new Repl.AsyncStartup(repoMapFailure, ownsConnections, baselineTree, OwnsLogContext: options.LogContext is null));
+                new Repl.AsyncStartup(repoMapFailure, ownsConnections, baselineTree, OwnsLogContext: options.LogContext is null, connectLater));
         }
         catch (Exception ex)
         {
-            if (ownsConnections)
+            if (ownsConnections && connections is not null)
             {
                 await Repl.ReleaseConnectionsAfterFailureAsync(connections, ex, cancellationToken);
             }

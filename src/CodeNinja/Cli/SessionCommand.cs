@@ -281,7 +281,8 @@ internal sealed class SessionCommand(
                 LogContext = request.LogContext,
                 Prompts = start.Prompts,
                 ChatGptSignIn = chosen.SignIn,
-                BackgroundLoad = true
+                BackgroundLoad = true,
+                WorktreeName = request.WorktreeName
             };
 
             repl = await replFactory.CreateAsync(request.ProjectRoot, request.Settings, chosen.Profile, terminal, options, cancellationToken: startupCts.Token);
@@ -313,7 +314,8 @@ internal sealed class SessionCommand(
                 ProfileName = profileName,
                 DeferRepoMap = true,
                 LogContext = request.LogContext,
-                Prompts = prompts
+                Prompts = prompts,
+                WorktreeName = request.WorktreeName
             };
 
             resumeRepl = await replFactory.CreateAsync(request.ProjectRoot, request.Settings, initialProfile, resumeTerminal, options, cancellationToken: resumeCts.Token);

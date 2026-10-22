@@ -25,12 +25,12 @@ public static partial class DiagnosticEvents
     {
         "jev", "hook", "retry", "provider", "cache", "mcp", "settings-warning", "baseline-warning", "startupLoadFailed",
         "skill-warning", "agent-warning", "agent-resolution", "agent-runner", "agent-route", "repoMapFailed", "startup-note",
-        "loop", "serialization-fallback", "tmux", "chat"
+        "loop", "serialization-fallback", "tmux", "chat", "herdr"
     }.ToFrozenSet(StringComparer.Ordinal);
 
-    /// <summary><c>jev</c>: one decision of a Jev decision point (<c>DecisionLogEntry</c>).</summary>
+    /// <summary><c>jev</c>: one decision of a decision point (<c>DecisionLogEntry</c>); the kind keeps its name.</summary>
     [LoggerMessage(EventId = 1, EventName = "jev", Level = LogLevel.Information, Message = "jev decision")]
-    public static partial void JevDecision(this ILogger logger, IDiagnosticFields record);
+    public static partial void Decision(this ILogger logger, IDiagnosticFields record);
 
     /// <summary>
     ///     <c>hook</c>: one hook command ran (<c>HookRunner</c>'s record). Typed, its seven parameters would make
@@ -157,6 +157,14 @@ public static partial class DiagnosticEvents
     [LoggerMessage(EventId = 26, EventName = "chat", Level = LogLevel.Information,
         Message = "chat {event}: agent {agent}, message {messageId}: {detail}")]
     public static partial void ChatEvent(this ILogger logger, string @event, string? agent, long? messageId, string? detail);
+
+    /// <summary>
+    ///     <c>herdr</c>: a report of the REPL's state to Herdr (<c>herdr pane report-agent</c>) failed (a non-zero exit, a
+    ///     timeout, or a <c>herdr</c> that could not start): its subcommand and the first line of its stderr or the reason.
+    ///     Only a session log's first failure is logged. The session goes on.
+    /// </summary>
+    [LoggerMessage(EventId = 27, EventName = "herdr", Level = LogLevel.Warning, Message = "herdr {command} failed: {error}")]
+    public static partial void HerdrReportFailed(this ILogger logger, string command, string error);
 }
 #pragma warning restore SYSLIB1015
 #pragma warning restore SYSLIB1025
