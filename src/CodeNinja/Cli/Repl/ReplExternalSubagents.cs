@@ -14,7 +14,8 @@ namespace CodeNinja.Cli;
 ///     work behind after the run or move it out of the project root. Each <c>claude</c> session is named after the child
 ///     id and the call's description. CodeNinja keeps the child id and transcript, the status lines, the jsonl events and
 ///     <c>SubagentStop</c>. Such a child is one-shot: it is no member of the session chat, and its file is released when its
-///     run ends.
+///     run ends. The exception is a <c>claude</c> child with <c>agents.claude.interactive</c> on in the interactive REPL
+///     (<c>ReplInteractiveClaude</c>), which runs in its own tmux pane and stays a member of the chat.
 /// </summary>
 public partial class Repl
 {
@@ -105,6 +106,12 @@ public partial class Repl
 
         var effort = child.Effort;
         cancellationToken.ThrowIfCancellationRequested();
+
+        // In the interactive REPL with tmux panes, agents.claude.interactive runs it in its own pane, a chat member.
+        if (runner == ExternalRunner.Claude && _interactiveClaude)
+        {
+            return await RunInteractiveClaudeChildAsync(child, call, mode, executable, cancellationToken);
+        }
 
         var start = new ChildStart(
             Parent: Session,

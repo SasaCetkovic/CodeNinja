@@ -8,5 +8,6 @@ public enum DecisionPointId
     SearchRerank,
     SubagentRoute,
     SkillHint,
-    HookAskBrake
+    HookAskBrake,
+    ClaudeDialog
 }

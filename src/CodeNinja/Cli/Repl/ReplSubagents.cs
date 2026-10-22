@@ -415,7 +415,14 @@ public partial class Repl
         {
             _logger.AgentResolved(profileName, profile.Effort, plan.Resolution.ProfileSource, plan.Resolution.EffortSource);
             run = BuildChildRun(plan, childScope, ChatAgentId(childScope.Child.SessionId), chat.Room);
-            live = JoinChat(chat, run, profileName);
+            var joined = run;
+            live = JoinChat(
+                chat,
+                run.AgentId,
+                plan.Call.Description,
+                profileName,
+                (member, messageId, token) => RunChildWakeAsync(joined, member, messageId, token),
+                () => DisposeChildRun(joined));
             var label = new ChildRunLabel(
                 plan.Call.Description,
                 plan.Call.Prompt,
@@ -423,7 +430,7 @@ public partial class Repl
                 profileName,
                 childScope.SpawnCallId);
 
-            return await RunChildScopeAsync(childScope, label, () => RunChildTurnsAsync(live, cancellationToken), null, cancellationToken);
+            return await RunChildScopeAsync(childScope, label, () => RunChildTurnsAsync(joined, live, cancellationToken), null, cancellationToken);
         }
         finally
         {
@@ -513,9 +520,8 @@ public partial class Repl
     ///     <c>error:</c> result when it failed, was canceled or reached the tool-iteration limit. The task message carries a
     ///     chat block when the chat already held messages as it joined.
     /// </summary>
-    private async Task<string> RunChildTurnsAsync(LiveChild live, CancellationToken cancellationToken)
+    private async Task<string> RunChildTurnsAsync(ChildRun run, LiveChild live, CancellationToken cancellationToken)
     {
-        var run = live.Run;
         var blocks = await ChildContextBlocksAsync(run.Plan, cancellationToken);
         if (live.EarlierMessages > 0)
         {
@@ -684,7 +690,7 @@ public partial class Repl
                JsonSerializer.Serialize(scopes, CommonJsonContext.Default.ListIReadOnlyListString) + ". The mode gate remains authoritative." + closingTag;
     }
 
-    private SessionStore AllocateChild(string parentId, string profileName, PrefixParts parts, string spawnCallId)
+    private SessionStore AllocateChild(string parentId, string profileName, PrefixParts parts, string spawnCallId, string? claudeSessionId)
     {
         lock (_childAllocationLock)
         {
@@ -707,7 +713,7 @@ public partial class Repl
                 // Advance under the reservation lock, even if another process owns the candidate.
                 _childNumbers[parentId] = highest = checked(highest + 1);
                 var id = parentId + "." + highest.ToString(CultureInfo.InvariantCulture);
-                var store = SessionStore.Create(_sessionFolder, id, () => new SessionHeader(id, _projectRoot, profileName, hashes, parentId, spawnCallId));
+                var store = SessionStore.Create(_sessionFolder, id, () => new SessionHeader(id, _projectRoot, profileName, hashes, parentId, spawnCallId, claudeSessionId));
 
                 try
                 {

@@ -151,8 +151,9 @@ public static partial class DiagnosticEvents
     ///     <c>chat</c>: something about the session chat worth tracing: its <c>event</c> (<c>wake</c>, a wake run started;
     ///     <c>wakeBudget</c>, the first wakeup a window's <c>chat.maxWakeRuns</c> dropped; <c>writeFailed</c>, a post or
     ///     cursor that could not be saved; <c>inboxFailed</c>, the chat pane's inbox could not be read; <c>loadSkipped</c>,
-    ///     unreadable lines a loaded chat file skipped), the agent it concerns, the message id and a detail. The chat and
-    ///     the session go on.
+    ///     unreadable lines a loaded chat file skipped; <c>closed</c>, an idle interactive claude child's pane was closed;
+    ///     <c>reopenFailed</c>, a mention could not reopen it), the agent it concerns, the message id and a detail. The chat
+    ///     and the session go on.
     /// </summary>
     [LoggerMessage(EventId = 26, EventName = "chat", Level = LogLevel.Information,
         Message = "chat {event}: agent {agent}, message {messageId}: {detail}")]

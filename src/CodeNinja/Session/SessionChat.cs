@@ -371,18 +371,23 @@ public sealed class SessionChat : IDisposable
     }
 
     /// <summary>
-    ///     The roster line for <paramref name="viewer" />: <c>Agents: main (you, running), agent-1 (idle): Explore the API</c>,
-    ///     each member's state from <paramref name="isRunning" />, and its description on one line.
+    ///     The roster line for <paramref name="viewer" />: <c>Agents: main (you, running), agent-1 (idle): Explore the API,
+    ///     agent-2 (closed): Review</c>, each member's state from <paramref name="state" />, and its description on one line.
     /// </summary>
-    public static string RosterLine(IEnumerable<ChatMember> members, string viewer, Func<string, bool> isRunning)
+    public static string RosterLine(IEnumerable<ChatMember> members, string viewer, Func<string, ChatMemberState> state)
     {
         ArgumentNullException.ThrowIfNull(members);
-        ArgumentNullException.ThrowIfNull(isRunning);
+        ArgumentNullException.ThrowIfNull(state);
 
         return "Agents: " + string.Join(", ", members.Select(member =>
         {
-            var state = (member.Id == viewer ? "you, " : string.Empty) + (isRunning(member.Id) ? "running" : "idle");
-            var entry = $"{member.Id} ({state})";
+            var shown = state(member.Id) switch
+            {
+                ChatMemberState.Running => "running",
+                ChatMemberState.Closed => "closed",
+                _ => "idle"
+            };
+            var entry = $"{member.Id} ({(member.Id == viewer ? "you, " : string.Empty) + shown})";
 
             return member.Description is { } description ? entry + ": " + HookModels.EscapeContextTags(DisplayText.OneLine(description)) : entry;
         }));

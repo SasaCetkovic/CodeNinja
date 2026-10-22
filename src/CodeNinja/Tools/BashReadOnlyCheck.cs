@@ -61,9 +61,10 @@ public static class BashReadOnlyCheck
     /// <summary>
     ///     Splits a command into words with quotes removed: single quotes are literal; double quotes and unquoted text
     ///     honour backslash escapes. Returns null when the command has an unquoted control/redirection character, an
-    ///     unquoted newline or carriage return, or an unterminated quote.
+    ///     unquoted newline or carriage return, or an unterminated quote. It does not look for <c>$(</c> or backticks, which a
+    ///     caller rejects itself. The session chat's <c>codeninja-chat</c> command splits its words with it too.
     /// </summary>
-    private static List<string>? Tokenize(string command)
+    internal static List<string>? Tokenize(string command)
     {
         ArgumentNullException.ThrowIfNull(command);
 

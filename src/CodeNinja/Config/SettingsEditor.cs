@@ -670,7 +670,7 @@ public sealed partial class SettingsEditor
             new("jev.model", Live: false, Json(jev.Model))
         };
 
-        foreach (var point in new[] { "search.rerank", "subagent.route", "skill.hint", "hook.askBrake" })
+        foreach (var point in new[] { "search.rerank", "subagent.route", "skill.hint", "hook.askBrake", "claude.dialog" })
         {
             // An unset point is on once Jev is, at DecisionPoint.DefaultThreshold.
             keys.Add(new SettingsKey($"jev.{point}.enabled", Live: false, Json(true)));
@@ -693,6 +693,8 @@ public sealed partial class SettingsEditor
             new SettingsKey("handoff.testCommands", Live: true, Json(HandoffSettings.DefaultTestCommands)),
             new SettingsKey("editor.variable", Live: true, Json(EditorSettings.DefaultVariable)),
             new SettingsKey("agents.routing.policy", Live: false, Json(RoutingSettings.DefaultPolicy)),
+            new SettingsKey("agents.claude.interactive", Live: false, Json(ClaudeRunnerSettings.DefaultInteractive)),
+            new SettingsKey("agents.claude.idleMinutes", Live: false, Json(ClaudeRunnerSettings.DefaultIdleMinutes)),
             new SettingsKey("tmux.enabled", Live: false, Json(false)),
             new SettingsKey("tmux.statusPane", Live: false, Json(false)),
             new SettingsKey("chat.maxMessageChars", Live: false, Json(ChatSettings.DefaultMaxMessageChars)),

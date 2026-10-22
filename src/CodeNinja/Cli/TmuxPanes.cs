@@ -26,7 +26,9 @@ public sealed record TmuxResult(bool Succeeded, string Output, string? Error)
 
 /// <summary>
 ///     Runs one tmux command for the sub-agent panes: an argument list after the executable (<c>split-window …</c>,
-///     <c>list-panes …</c>, <c>select-pane …</c>, <c>kill-pane …</c>), never through a shell.
+///     <c>list-panes …</c>, <c>select-pane …</c>, <c>kill-pane …</c>, and for an interactive claude child's pane
+///     <c>load-buffer …</c>, <c>paste-buffer …</c>, <c>send-keys …</c>, <c>capture-pane …</c> and <c>display-message …</c>),
+///     never through a shell.
 /// </summary>
 public interface ITmuxRunner
 {
@@ -35,6 +37,16 @@ public interface ITmuxRunner
     ///     result; only a cancellation of <paramref name="cancellationToken" /> throws.
     /// </summary>
     Task<TmuxResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken);
+
+    /// <summary>
+    ///     Runs <c>tmux &lt;arguments&gt;</c> with <paramref name="standardInput" /> as its stdin, as <c>load-buffer -</c>
+    ///     reads it, with the same failure rules. A runner that does not implement it throws
+    ///     <see cref="NotSupportedException" />, since the command would read no input.
+    /// </summary>
+    Task<TmuxResult> RunAsync(IReadOnlyList<string> arguments, string standardInput, CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("This tmux runner cannot pass standard input.");
+    }
 }
 
 /// <summary>
@@ -48,7 +60,19 @@ internal sealed class TmuxProcessRunner(string executable) : ITmuxRunner
 
     private const int _MaxCapturedChars = 16_384;
 
-    public async Task<TmuxResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    public Task<TmuxResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    {
+        return RunWithInputAsync(arguments, null, cancellationToken);
+    }
+
+    public Task<TmuxResult> RunAsync(IReadOnlyList<string> arguments, string standardInput, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(standardInput);
+
+        return RunWithInputAsync(arguments, standardInput, cancellationToken);
+    }
+
+    private async Task<TmuxResult> RunWithInputAsync(IReadOnlyList<string> arguments, string? standardInput, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(arguments);
         var start = new ProcessStartInfo(executable) { CreateNoWindow = true };
@@ -57,10 +81,11 @@ internal sealed class TmuxProcessRunner(string executable) : ITmuxRunner
             start.ArgumentList.Add(argument);
         }
 
+        var input = standardInput is null ? (ReadOnlyMemory<byte>?)null : ProcessRunner.Utf8NoBom.GetBytes(standardInput);
         ProcessRunResult run;
         try
         {
-            run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(Timeout, _MaxCapturedChars), cancellationToken);
+            run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(Timeout, _MaxCapturedChars, StandardInput: input), cancellationToken);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
@@ -95,6 +120,15 @@ internal sealed record TmuxPaneRequest(string FeedPath, string Title, bool Reaso
 
 /// <summary>The pane <see cref="TmuxPanes.OpenAsync" /> opened, null when none, and the tmux commands that failed on the way.</summary>
 internal sealed record TmuxPaneOpening(TmuxPane? Pane, IReadOnlyList<TmuxFailure> Failures);
+
+/// <summary>
+///     What <see cref="TmuxPanes.OpenClaudeAsync" /> opens an interactive claude child's pane with: its title, the folder its
+///     command starts in (<c>-c</c>), and the command (<c>env -u … claude …</c>), which runs in the pane itself.
+/// </summary>
+internal sealed record TmuxClaudeRequest(string Title, string WorkingDirectory, IReadOnlyList<string> Command);
+
+/// <summary>The pane <see cref="TmuxPanes.OpenClaudeAsync" /> opened, null when none, and the tmux commands that failed on the way.</summary>
+internal sealed record TmuxClaudeOpening(TmuxClaudePane? Pane, IReadOnlyList<TmuxFailure> Failures);
 
 /// <summary>
 ///     What <see cref="TmuxPanes.OpenChatAsync" /> opens the chat pane with: its feed file, which the REPL appends the chat
@@ -151,17 +185,19 @@ internal sealed record TmuxPaneSize(string Id, int Width, int Height)
 ///     status pane is outside that layout: it is never split, and no split or close of a sub-agent pane resizes its rows.
 ///     Lifetime: opening a pane first closes every finished sub-agent pane, and <see cref="CloseAllAsync" /> closes the
 ///     rest; closing runs <c>kill-pane</c>, then deletes the feed. The chat and status panes are never part of those sweeps:
-///     only <see cref="CloseChatAsync" /> and <see cref="CloseStatusAsync" /> close them. Opening and closing are serialized
-///     by one async lock. Nothing here logs: failed tmux commands are returned for the caller to log.
+///     only <see cref="CloseChatAsync" /> and <see cref="CloseStatusAsync" /> close them, and an interactive claude child's
+///     pane (<see cref="OpenClaudeAsync" />), which takes its place in the layout like a feed pane, only its child closes
+///     (<see cref="CloseClaudeAsync" />). Opening and closing are serialized by one async lock. Nothing here logs: failed
+///     tmux commands are returned for the caller to log.
 /// </remarks>
-internal sealed class TmuxPanes
+internal sealed partial class TmuxPanes
 {
     private readonly SemaphoreSlim _lock = new(1, 1);
 
     private readonly string? _mainPane;
 
-    // The open panes, in the order they were opened.
-    private readonly List<TmuxPane> _panes = [];
+    // The open sub-agent panes, feed panes and claude panes, in the order they were opened.
+    private readonly List<TmuxAgentPane> _panes = [];
 
     // The session chat's pane; null while none is open.
     private TmuxChatPane? _chat;
@@ -234,6 +270,12 @@ internal sealed class TmuxPanes
     }
 
     /// <summary>
+    ///     The command line that starts this CodeNinja (<see cref="ViewerCommand" />): what each viewer, and each interactive
+    ///     claude child's hook, runs before its own subcommand.
+    /// </summary>
+    public IReadOnlyList<string> OwnCommand => _viewer;
+
+    /// <summary>
     ///     The command line that starts this CodeNinja again: <paramref name="processPath" />, followed by
     ///     <paramref name="entryPath" /> when the host is <c>dotnet</c> (<c>dotnet CodeNinja.dll</c>) and that path names a
     ///     <c>.dll</c>.
@@ -271,7 +313,7 @@ internal sealed class TmuxPanes
 
         try
         {
-            if (!await CloseAsync(_panes.Where(p => p.Finished).ToList(), failures, cancellationToken))
+            if (!await CloseAsync(_panes.OfType<TmuxPane>().Where(p => p.Finished).ToList(), failures, cancellationToken))
             {
                 return new TmuxPaneOpening(null, failures);
             }
@@ -285,9 +327,10 @@ internal sealed class TmuxPanes
     }
 
     /// <summary>
-    ///     Closes every open pane: its feed is closed, then <c>kill-pane</c> runs and the feed file is deleted, whether or
-    ///     not the kill succeeded. Returns the commands that failed. Never throws: a cancellation of
-    ///     <paramref name="cancellationToken" /> leaves the panes not yet closed for a later call.
+    ///     Closes every open feed pane: its feed is closed, then <c>kill-pane</c> runs and the feed file is deleted, whether
+    ///     or not the kill succeeded. A claude child's pane is not one of them (<see cref="CloseClaudeAsync" />). Returns the
+    ///     commands that failed. Never throws: a cancellation of <paramref name="cancellationToken" /> leaves the panes not
+    ///     yet closed for a later call.
     /// </summary>
     public async Task<IReadOnlyList<TmuxFailure>> CloseAllAsync(CancellationToken cancellationToken)
     {
@@ -303,7 +346,7 @@ internal sealed class TmuxPanes
 
         try
         {
-            await CloseAsync(_panes.ToList(), failures, cancellationToken);
+            await CloseAsync(_panes.OfType<TmuxPane>().ToList(), failures, cancellationToken);
 
             return failures;
         }
@@ -703,7 +746,7 @@ internal sealed class TmuxPanes
         var pane = new TmuxPane(id, request.FeedPath, feed, width, request.ReasoningVisible, request.ProjectRoot);
 
         // Side by side, the split pane keeps what the new one and the border between them leave of its width.
-        if (placement is { Flags: ["-h", ..], Listed: { } listed } && _panes.Find(p => p.Id == listed.Id) is { } narrowed)
+        if (placement is { Flags: ["-h", ..], Listed: { } listed } && _panes.Find(p => p.Id == listed.Id) is TmuxPane narrowed)
         {
             narrowed.View.SetWidth(Math.Max(1, listed.Width - width - 1));
         }
@@ -723,8 +766,9 @@ internal sealed class TmuxPanes
     /// <summary>
     ///     Where the next sub-agent pane goes, under the lock: with none open, a full-height column on the window's right,
     ///     split from the main pane; else a split of the largest open sub-agent pane (<see cref="Largest" />), or, when
-    ///     <c>list-panes</c> fails or lists none of them, under the pane opened last, the failure added. Null when a
-    ///     cancellation stopped <c>list-panes</c>.
+    ///     <c>list-panes</c> fails, under the pane opened last, the failure added. When it lists none of them (they are all
+    ///     gone, such as a claude child's pane closed by its <c>/exit</c>), the pane goes where the first one does, the
+    ///     note added. Null when a cancellation stopped <c>list-panes</c>.
     /// </summary>
     private async Task<TmuxPlacement?> PlaceAsync(List<TmuxFailure> failures, CancellationToken cancellationToken)
     {
@@ -753,7 +797,7 @@ internal sealed class TmuxPanes
 
         failures.Add(new TmuxFailure("list-panes", listed.Succeeded ? "it listed none of the sub-agent panes" : listed.Error ?? "failed"));
 
-        return new TmuxPlacement(["-v"], _panes[^1].Id);
+        return listed.Succeeded ? new TmuxPlacement(["-h", "-f"], _mainPane) : new TmuxPlacement(["-v"], _panes[^1].Id);
     }
 
     /// <summary>
@@ -959,13 +1003,26 @@ internal sealed class TmuxStatusPane
     }
 }
 
+/// <summary>A sub-agent's pane in the layout: a feed pane (<see cref="TmuxPane" />) or a claude child's (<see cref="TmuxClaudePane" />).</summary>
+internal abstract class TmuxAgentPane(string id)
+{
+    /// <summary>The pane's tmux id, such as <c>%7</c>.</summary>
+    public string Id { get; } = id;
+}
+
+/// <summary>
+///     An interactive claude child's pane: <c>claude</c> itself runs in it, and CodeNinja drives it only by pasting
+///     prompts and sending keys. No sweep closes it; its child does (<see cref="TmuxPanes.CloseClaudeAsync" />).
+/// </summary>
+internal sealed class TmuxClaudePane(string id) : TmuxAgentPane(id);
+
 /// <summary>
 ///     One sub-agent's pane, as CodeNinja writes it: a feed file viewed through a <see cref="ConsoleTerminal" /> as wide as
 ///     the pane (dimmed reasoning, <c>thought for</c>, retries, errors, lines rewritten in place) and a
 ///     <see cref="ToolActivityRenderer" /> over it (activity lines, diffs, the runner's count line). A write that fails
 ///     is dropped, so a pane never fails its sub-agent.
 /// </summary>
-internal sealed class TmuxPane
+internal sealed class TmuxPane : TmuxAgentPane
 {
     private readonly FeedWriter _feed;
     private readonly Lock _lock = new();
@@ -978,17 +1035,13 @@ internal sealed class TmuxPane
 
     private volatile bool _finished;
 
-    public TmuxPane(string id, string feedPath, FileStream feed, int width, bool reasoningVisible, string projectRoot)
+    public TmuxPane(string id, string feedPath, FileStream feed, int width, bool reasoningVisible, string projectRoot) : base(id)
     {
-        Id = id;
         FeedPath = feedPath;
         _feed = new FeedWriter(feed);
         View = new ConsoleTerminal(TextReader.Null, _feed, _feed, _ => { }, width, rewritableError: true) { ReasoningVisible = reasoningVisible };
         Renderer = new ToolActivityRenderer(View, projectRoot);
     }
-
-    /// <summary>The pane's tmux id, such as <c>%7</c>.</summary>
-    public string Id { get; }
 
     /// <summary>The feed file the pane's viewer prints.</summary>
     public string FeedPath { get; }

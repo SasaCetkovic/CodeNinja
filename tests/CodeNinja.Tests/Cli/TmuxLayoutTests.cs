@@ -10,8 +10,8 @@ namespace CodeNinja.Tests.Cli;
 /// <summary>
 /// Where <see cref="TmuxPanes"/> puts its panes: the chat pane under the main pane, the first sub-agent pane a
 /// full-height column on the right (<c>-h -f</c>), each later one a split of the largest open sub-agent pane that
-/// <c>list-panes</c> reports (side by side when it is at least twice as wide as high), and under the pane opened last when
-/// <c>list-panes</c> fails or lists none of them. With a window that sizes its panes as tmux does
+/// <c>list-panes</c> reports (side by side when it is at least twice as wide as high), under the pane opened last when
+/// <c>list-panes</c> fails, and where the first one goes when it lists none of them. With a window that sizes its panes as tmux does
 /// (<see cref="TmuxWindowFake"/>), ten parallel <c>Agent</c> calls in a 160×48 window all get a pane in the right half,
 /// while the main, chat and status panes keep the left.
 /// </summary>
@@ -106,10 +106,14 @@ public sealed class TmuxLayoutTests : IDisposable
         await panes.CloseAllAsync(CancellationToken.None);
     }
 
+    /// <summary>
+    /// A failed <c>list-panes</c> stacks the next pane under the one opened last; one that lists none of them (they are all
+    /// gone) puts it where the first pane goes, a column beside the main pane. Either is returned as a failure.
+    /// </summary>
     [Theory]
     [InlineData(false, "list-panes", "server exited unexpectedly")]
     [InlineData(true, "list-panes", "it listed none of the sub-agent panes")]
-    public async Task ListPanesFailsOrListsNone_TheNextPaneStacksUnderTheOneOpenedLast_AndTheFailureIsReturned(bool succeeds, string command, string error)
+    public async Task ListPanesFailsOrListsNone_TheNextPaneStacksUnderTheOneOpenedLastOrOpensAColumn_AndTheFailureIsReturned(bool succeeds, string command, string error)
     {
         var tmux = new ScriptedTmux();
         var panes = Panes(tmux);
@@ -121,7 +125,7 @@ public sealed class TmuxLayoutTests : IDisposable
 
         Assert.NotNull(opening.Pane);
         Assert.Equal([new TmuxFailure(command, error)], opening.Failures);
-        Assert.Equal(["-v", "-t", "%2"], SplitFlags(tmux.Splits[2]));
+        Assert.Equal(succeeds ? ["-h", "-f", "-t", "%0"] : ["-v", "-t", "%2"], SplitFlags(tmux.Splits[2]));
         await panes.CloseAllAsync(CancellationToken.None);
     }
 

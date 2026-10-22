@@ -323,4 +323,32 @@ public sealed class ExternalRunnerTests : IDisposable
         // A failed tool call is a call; one still running is not.
         Assert.Equal(1, calls);
     }
+
+    /// <summary>
+    /// An interactive claude child's arguments: the print-mode flags without <c>-p</c>, <c>--output-format</c>,
+    /// <c>--verbose</c> or the prompt, behind <c>--session-id</c> (or <c>--resume</c> when it reopens), with
+    /// <c>--settings</c> last; a tools list that leaves out Bash gets it, for the session chat, and plan mode denies
+    /// <c>ExitPlanMode</c>, whose approval question would hold the turn.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false, null, new[] { "--session-id", "u1", "--permission-mode", "plan", "--disallowed-tools", Denied + ",ExitPlanMode", "--settings", "{}" })]
+    [InlineData(true, true, new[] { "Read", "Grep" }, new[]
+    {
+        "--resume", "u1", "--dangerously-skip-permissions", "--append-system-prompt", "BODY", "--name", "CodeNinja s.1: look",
+        "--tools", "Read,Grep,Bash", "--disallowed-tools", Denied + ",mcp__*", "--model", "haiku", "--effort", "low", "--settings", "{}"
+    })]
+    [InlineData(false, false, new[] { "Bash", "Read" }, new[]
+        { "--session-id", "u1", "--permission-mode", "plan", "--tools", "Bash,Read", "--disallowed-tools", Denied + ",ExitPlanMode,mcp__*", "--settings", "{}" })]
+    public void InteractiveClaudeArguments_AreThePrintModeFlags_BehindTheSessionId_WithTheSettingsLast(bool resume, bool full, string[]? tools,
+        string[] expected)
+    {
+        var request = Request("claude", "/bin/claude", edit: full) with { Tools = tools };
+        if (full)
+        {
+            request = request with { Model = "haiku", Effort = "low", SystemPrompt = "BODY", SessionName = "CodeNinja s.1: look" };
+        }
+
+        Assert.Equal(expected, ExternalRunner.InteractiveClaudeArguments(request, "u1", resume, "{}"));
+        Assert.Equal(tools is not null && !tools.Contains("Bash"), ExternalRunner.LeavesOutBash(tools));
+    }
 }

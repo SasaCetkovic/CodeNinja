@@ -93,7 +93,9 @@ public static class UserSettingsFile
                 ContextSettings.DefaultMaxHandoffs),
             Handoff = new HandoffSettings(HandoffSettings.DefaultTestCommands),
             Editor = new EditorSettings(EditorSettings.DefaultVariable),
-            Agents = new AgentsSettings(Routing: new RoutingSettings(RoutingSettings.DefaultPolicy)),
+            Agents = new AgentsSettings(
+                Routing: new RoutingSettings(RoutingSettings.DefaultPolicy),
+                Claude: new ClaudeRunnerSettings(ClaudeRunnerSettings.DefaultInteractive, ClaudeRunnerSettings.DefaultIdleMinutes)),
             Tmux = new TmuxSettings(false, false),
             Chat = new ChatSettings(
                 ChatSettings.DefaultMaxMessageChars,

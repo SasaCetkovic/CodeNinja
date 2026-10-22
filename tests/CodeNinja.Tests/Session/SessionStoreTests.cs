@@ -55,6 +55,35 @@ public sealed class SessionStoreTests : IDisposable
         return doc.RootElement.TryGetProperty("kind", out var kind) ? kind.GetString()! : doc.RootElement.GetProperty("t").GetString()!;
     }
 
+    /// <summary>
+    /// An interactive claude child's header records its Claude Code session id as <c>claudeSessionId</c>, which a load
+    /// reads back; other headers have none.
+    /// </summary>
+    [Theory]
+    [InlineData("0193a0e2-5c7b-4d1e-9f00-000000000001")]
+    [InlineData(null)]
+    public void Header_RoundTripsTheClaudeSessionId(string? claudeSessionId)
+    {
+        string id = Guid.CreateVersion7() + ".1";
+        string path;
+        using (var store = SessionStore.Create(_folder, id, () => new SessionHeader(id, "/repo", "claude", Hashes, "parent", "spawn", claudeSessionId)))
+        {
+            store.Initialize();
+            path = store.FilePath;
+        }
+
+        using (var header = JsonDocument.Parse(File.ReadLines(path).First()))
+        {
+            Assert.Equal(claudeSessionId, header.RootElement.TryGetProperty("claudeSessionId", out var written) ? written.GetString() : null);
+        }
+
+        var opened = SessionStore.Open(path);
+        using (opened.Store)
+        {
+            Assert.Equal(claudeSessionId, opened.Session.Header.ClaudeSessionId);
+        }
+    }
+
     [Fact]
     public void Open_RoundTripsUnitsWithReasoningCallsResultsAndOrigin()
     {

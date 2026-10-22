@@ -896,7 +896,8 @@ folder included, with the shipped [profiles](#model-profiles) and the built-in d
 to open that holds the profiles and shows which settings exist and what they default to. Besides `profiles`, it holds
 every default except `defaultProfile`, `mcp.servers`, `lsp.servers`, the hook event lists, `agents.runners`,
 `agents.routing.deniedProviders`, the `jev.<point>.threshold` defaults and `tools.shell`, whose default depends on the
-OS, and it spells out `agents.routing.policy` as `balanced`. Loading it gives the shipped profiles and otherwise the same
+OS, and it spells out `agents.routing.policy` as `balanced`, `agents.claude.interactive` as `false` and
+`agents.claude.idleMinutes` as `30`. Loading it gives the shipped profiles and otherwise the same
 settings as no file. An existing file, whatever its content, is never changed, so a seeded file keeps the values and
 profiles it was written with: after an upgrade that changes a built-in default or a shipped profile, delete it to get a
 fresh one, or edit it (`codeninja profiles defaults` prints the shipped profiles). A folder or file that cannot be
@@ -1005,6 +1006,8 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `agents.runners` | none | Object. Forces sub-agents onto a runner: a key is an agent type name (exact and case-sensitive) or `*` for every type and for calls without `subagent_type`, and a value is `claude`, `agy`, `codex`, `opencode` or `codeninja`. Entries merge by name across layers. See [Forcing sub-agents onto a runner](#forcing-sub-agents-onto-a-runner). |
 | `agents.routing.policy` | `balanced` | `economy`, `balanced`, `quality-first` or `latency-first`: the preference [`subagent.route`](#delegating-to-a-sub-agent) picks a sub-agent's profile under. The highest layer that sets it wins. |
 | `agents.routing.deniedProviders` | none | Array of non-blank provider names, matched exactly. No sub-agent runs on a profile of these providers, whoever chose it: the call, its agent type, the route or the parent fallback; and no agent type runs in a denied runner's CLI, whether `runner` or `agents.runners` sends it there (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)). The lists of all layers are joined, so a project cannot remove a user entry. It does not restrict the root session's profile. |
+| `agents.claude.interactive` | `false` | Boolean. Runs every `claude` child (a `runner: claude` type, an `agents.runners` entry or a claude harness profile) as an interactive Claude Code in a tmux pane of its own, a member of the [session chat](#session-chat), when the session is the interactive REPL with [tmux panes](#sub-agents-in-tmux-panes) and not on Windows; otherwise claude children run as `claude -p`, with one `startup-note` naming why. See [Interactive claude children](#interactive-claude-children). Read at startup; project layers may set it. |
+| `agents.claude.idleMinutes` | `30` | Positive integer. Minutes an [interactive claude child](#interactive-claude-children) may stay idle before its pane closes (`/exit`); a mention reopens it. Read at startup. |
 | `tmux.enabled` | `false` | Boolean. Gives each sub-agent a tmux pane of its own that shows its live output, and the interactive REPL a pane that shows the [session chat](#session-chat), when CodeNinja runs inside tmux or psmux (see [Sub-agents in tmux panes](#sub-agents-in-tmux-panes)). It is read once at startup, so a change applies from the next start. |
 | `tmux.statusPane` | `false` | Boolean. Gives the interactive REPL a two-line strip at the bottom of its tmux window that shows the session's time, profile, mode, whether CodeNinja is working, the context fill, the turns and the running sub-agents, when CodeNinja runs inside tmux or psmux (see [The tmux status pane](#the-tmux-status-pane)). It works with `tmux.enabled` on or off. It is read once at startup, so a change applies from the next start. |
 | `chat.maxMessageChars` | `4000` | Positive integer. The longest text one [session chat](#session-chat) message may have; a longer post fails. Applies from the next start. |
@@ -2003,14 +2006,15 @@ CodeNinja logs these `Debug` events, none of which carries prompt, response or t
 
 ## Jev decisions
 
-> **Data sent to TypeSafe.** Jev is off by default. It runs only after you turn it on with `"jev": { "enabled": true }` in your user settings file (`<config dir>/settings.json`, see [Settings](#settings)) and a key is available, by default a nonblank `TYPESAFE_API_KEY`. Exporting the key alone sends nothing. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text; never from [sensitive files](#sensitive-files)), skill names and descriptions, delegated task text, agent type names, the parent profile name, the routing policy and every candidate profile's name, type, provider, model, effort, cost and description, tool names, tool inputs (for example shell commands and file contents a tool would write; for an input whose `file_path` is a sensitive file, only that path) and the free-text reasons hooks give. Project settings (`.codeninja/settings.json` and `.codeninja/settings.local.json`) can only turn Jev off, with `jev.enabled: false`, `jev.<point>.enabled: false` or `"apiKey": ""`. A project file that sets `jev.enabled: true`, `jev.<point>.enabled: true` or a non-empty `jev.apiKey` has no effect: CodeNinja prints one warning per such key on stderr, naming the file and the key, and for `jev.enabled: true` one hint line saying the project recommends Jev and naming the user settings file where you can turn it on. To turn Jev off again, remove the opt-in or set `jev.enabled: false`, or turn off individual points with `jev.<point>.enabled: false`.
+> **Data sent to TypeSafe.** Jev is off by default. It runs only after you turn it on with `"jev": { "enabled": true }` in your user settings file (`<config dir>/settings.json`, see [Settings](#settings)) and a key is available, by default a nonblank `TYPESAFE_API_KEY`. Exporting the key alone sends nothing. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text; never from [sensitive files](#sensitive-files)), skill names and descriptions, delegated task text, agent type names, the screen text of an interactive claude child's start-up dialog with the child's task description and mode, the parent profile name, the routing policy and every candidate profile's name, type, provider, model, effort, cost and description, tool names, tool inputs (for example shell commands and file contents a tool would write; for an input whose `file_path` is a sensitive file, only that path) and the free-text reasons hooks give. Project settings (`.codeninja/settings.json` and `.codeninja/settings.local.json`) can only turn Jev off, with `jev.enabled: false`, `jev.<point>.enabled: false` or `"apiKey": ""`. A project file that sets `jev.enabled: true`, `jev.<point>.enabled: true` or a non-empty `jev.apiKey` has no effect: CodeNinja prints one warning per such key on stderr, naming the file and the key, and for `jev.enabled: true` one hint line saying the project recommends Jev and naming the user settings file where you can turn it on. To turn Jev off again, remove the opt-in or set `jev.enabled: false`, or turn off individual points with `jev.<point>.enabled: false`.
 
-Jev, the TypeSafe System One model, provides four fail-open decisions. When Jev is disabled, slow, failing, or insufficiently confident, CodeNinja falls back to its default behavior. After Jev rejects the key (HTTP 401 or 403), CodeNinja sends it no more requests until it exits, and after a rate limit or overload (429 or 529) none until the `Retry-After` delay has passed (30 s without the header, clamped to 1 s–10 min; see [docs/jev.md](docs/jev.md#requests)); it never waits or retries, and each decision it skips falls back with reason `backoff`:
+Jev, the TypeSafe System One model, provides five fail-open decisions. When Jev is disabled, slow, failing, or insufficiently confident, CodeNinja falls back to its default behavior. After Jev rejects the key (HTTP 401 or 403), CodeNinja sends it no more requests until it exits, and after a rate limit or overload (429 or 529) none until the `Retry-After` delay has passed (30 s without the header, clamped to 1 s–10 min; see [docs/jev.md](docs/jev.md#requests)); it never waits or retries, and each decision it skips falls back with reason `backoff`:
 
 - `search.rerank`: reorders `Search` hits and can flag when no hit answers the query; otherwise falls back to Grep order.
 - `subagent.route`: picks a profile for a delegated child under `agents.routing.policy` when the call and agent type name none; otherwise falls back to the parent's profile (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)).
 - `skill.hint`: adds a hint naming a skill that fits the user's prompt; otherwise provides no hint (see [Skills](#skills)).
 - `hook.askBrake`: turns a hook's `ask` that `hooks.askDefault` resolved to allow into a deny when Jev judges the action likely to destroy or corrupt data, leak secrets, change systems outside the project, or cause other harm that is hard to undo, naming that hazard in the deny reason; otherwise allows the action to proceed.
+- `claude.dialog`: picks the option of a dialog an [interactive claude child](#interactive-claude-children) shows before it starts, such as the workspace trust question; otherwise leaves the dialog to you in the child's pane.
 
 In your user settings file, this enables Jev with the skill hint off:
 
@@ -2206,6 +2210,10 @@ effort: low
 Answer briefly and cite file paths.
 ```
 
+With [`agents.claude.interactive`](#interactive-claude-children) on, in the interactive REPL with tmux panes, a `claude`
+child runs as an interactive Claude Code in a pane of its own instead of `claude -p`; everything below describes print
+mode, which is also what one-shot runs and sessions without tmux panes use.
+
 The CLI runs in the project root, with an empty stdin, as one of:
 
 - `claude -p <prompt> --output-format stream-json --verbose`;
@@ -2254,7 +2262,8 @@ Claude Code flags are not used: `--restricted` refuses edit mode (`bypassPermiss
 settings and plugins; `--system-prompt` and `--agents` with `--agent` replace Claude Code's own prompt, and `--agent`
 adds nothing that `--tools` does not cover; CodeNinja's own base prompts are not sent either, since they describe
 CodeNinja's tools, modes and context blocks, which a `claude` child does not have; `--brief` offers no `SendUserMessage`
-tool in print mode, so a `claude` child does not join the [session chat](#session-chat); `--json-schema` adds a
+tool in print mode, so a print-mode `claude` child does not join the [session chat](#session-chat) (an
+[interactive](#interactive-claude-children) one does, through hooks); `--json-schema` adds a
 `StructuredOutput` tool where an `Agent` result is free text; `--forward-subagent-text` adds nothing, since nested tool
 calls already arrive and count and only the final answer is kept; `--input-format stream-json` would only serve live
 delivery into a running child, such as session-chat messages, which a runner child does not get; and
@@ -2356,6 +2365,112 @@ of a runner child above: the mode mapping, the `fork` and `writeScope` refusals,
 when the binary is missing, the status lines, the jsonl events, the transcript and `SubagentStop`, whose `agent_type`
 is `""` for a call without `subagent_type`.
 
+#### Interactive claude children
+
+With `agents.claude.interactive` set to `true`, every `claude` child (a `runner: claude` type, a type that
+`agents.runners` sends to `claude`, or a child on a claude [harness profile](#harness-profiles)) runs an interactive
+Claude Code in a [tmux pane](#sub-agents-in-tmux-panes) of its own, which you can watch and type into, and stays a
+member of the [session chat](#session-chat) after its `Agent` run. It needs all of these, else claude children run in
+print mode as above, and one `startup-note` in the session log names the first that fails, such as
+`agents.claude.interactive is on, but this is a one-shot run, so claude sub-agents run in print mode`:
+
+- the setting is on (any layer, project layers included; it is read at startup);
+- the session is the interactive REPL, not a one-shot run;
+- tmux panes are available: `tmux.enabled` is on and CodeNinja runs inside tmux (see the checks there);
+- the OS is not Windows (psmux could not be tested).
+
+```json
+{ "agents": { "claude": { "interactive": true, "idleMinutes": 30 } } }
+```
+
+The fork and edit-mode write-scope refusals, the deny list and `agents.routing.deniedProviders` apply as in print mode,
+with the same texts; CodeNinja's mode gate, write scopes and tool hooks still do not apply inside Claude Code (your own
+Claude Code hooks still run). No MCP server, `--mcp-config` or `--allowed-tools` is involved.
+
+**The pane.** The child's pane is placed like any sub-agent pane and titled `Agent <n>: <description>` (with
+`allow-set-title off`, so Claude Code's own title does not replace it). It runs
+`env -u HERDR_ENV -u HERDR_PANE_ID … claude <args>` in the project root (`split-window … -c <project root> -- env …`),
+where `<args>` are the print-mode arguments without `-p`, `--output-format`, `--verbose` or the prompt:
+`--session-id <uuid>` (CodeNinja's choice, recorded as `claudeSessionId` in the child's transcript header), the mode
+flags, `--append-system-prompt`, `--name`, `--tools`, `--disallowed-tools`, `--model`, `--effort`, and
+`--settings <hooks json>`. The appended system prompt ends with a fixed block that names the child's chat id and explains
+the `codeninja-chat` commands below. A type whose `tools` list leaves out `Bash` gets `Bash` added to `--tools`, for
+those commands alone. In ask and plan mode `ExitPlanMode` joins the `--disallowed-tools` list: its plan-approval
+question would hold the turn with no `Stop`, and approving it would let the child edit. Neither the next input line nor
+a new pane's opening closes the pane.
+
+**The relay.** The hooks JSON registers `SessionStart`, `UserPromptSubmit`, `PostToolUse` (matcher `*`), `PreToolUse`
+(matcher `Bash`), `Stop` and `StopFailure` (which Claude Code sends instead of `Stop` for a turn that failed, such as on
+an API error or a missing sign-in), each running `<codeninja> claude-relay hook --socket <path> --token <token>` (plus
+`--chat-only-bash` for a type without `Bash`), every word POSIX-quoted, with a `timeout` of 600 s for `Stop` and 30 s
+for the others. The hidden `claude-relay hook` command (not in `--help`) reads the hook's JSON on stdin, sends
+`{"token":…,"hook":…}` as one line to CodeNinja's relay over a Unix socket, prints the one-line reply's `output`, and
+exits 0. When the relay cannot be reached or answers nothing it prints nothing, except that a `PreToolUse` with
+`--chat-only-bash` then denies the command ("no shell commands"). The relay is one per REPL, started with the first
+interactive claude child, listening on `r.sock` in a new folder only you may use (mode `0700`, checked after it is
+made): `$TMPDIR/cn-<8 hex>/` on macOS, `$XDG_RUNTIME_DIR/cn-<8 hex>/` (else `/tmp/codeninja-<uid>/cn-<8 hex>/`) on
+Linux. Each child has a random token; a call with any other token gets nothing. The relay stops when the REPL ends, and
+its folder is deleted. A relay that cannot start fails the call with `error: child failed: cannot start the claude relay: <reason>`.
+
+**A run.** CodeNinja waits for `SessionStart`, reading the pane (`capture-pane`) every 500 ms. A screen with an option
+list above `Enter to confirm`, such as the workspace trust question, is a dialog: the
+[`claude.dialog`](docs/jev.md#claudedialog) decision point is asked once per dialog, and a confident pick is typed as
+`Up`/`Down` to the option, then `Enter`; otherwise the dialog is left to you, with one status line
+`Agent <n>: answer Claude Code's dialog in its pane` (also for a screen with that footer that CodeNinja cannot read, or
+when the keys cannot be sent). The point may answer any dialog Claude Code shows before it starts, such as the approval
+of a project's `.mcp.json` servers, and Claude Code keeps the answer: a folder trusted once stays trusted. No
+`SessionStart` within 5 minutes, the time a dialog waits for you included, or a pane whose process exits first, fails the
+call with `error: child failed: claude did not start`, and the pane is killed. Then the task is pasted whole
+(`load-buffer` on stdin, `paste-buffer -p -d`, then `Enter`); a text that starts with `!` (a shell command in Claude Code)
+or `/` (a slash command) is pasted after one space, which makes it a plain prompt, and is recorded as given. While the
+pane shows a dialog nothing is pasted, since the `Enter` would confirm its highlighted option: the status line above is
+written once and CodeNinja waits until the dialog is gone. During a run, a dialog in the pane (such as a permission
+question) writes that status line once per dialog. The next `Stop`'s `last_assistant_message` is the answer: committed to the child's transcript, then `SubagentStop` runs. A blocking hook makes the reply to that same
+`Stop` `{"decision":"block","reason":<the reason, then its additional context>}`, so Claude Code goes on, and the next
+`Stop` answers, at most `hooks.maxStopContinuations` times; otherwise the `Agent` call returns the answer. Each
+`PostToolUse` counts one tool call in the status lines. The child's transcript holds the task, wake prompts,
+continuation reasons and prompts you type into the pane as user messages, and each `Stop` answer as an assistant one;
+answers come only from `Stop`, never from the screen. Ctrl+C during a run sends `Escape` to the pane (Claude Code then
+ends its turn without a `Stop`), and the call returns `error: canceled`; the child stays an idle member. A turn that
+fails ends with `StopFailure` instead: the run returns `error: child failed: claude: <error>: <last message>`, such as
+`error: child failed: claude: authentication_failed: Not logged in · Please run /login`. A `claude` that
+exits during a run fails it with `error: child failed: claude exited` and leaves the member closed.
+
+**The chat.** The child joins as `agent-<n>` once Claude Code has started. While a run, or a turn you typed into the
+pane, is in progress, its unread messages come as `additionalContext`: with each `PostToolUse`, and with the
+`UserPromptSubmit` of the task (after the join block when the chat already had messages) or of a prompt you typed. A
+mention of the child while it is idle starts a wake run that pastes the fixed wake prompt, a blank line and the chat
+block as one prompt; the run ends at the next `Stop`, as above. A turn you type into the pane is no run (the wake budget
+and the scheduler do not count it), and its answer is recorded in the child's transcript. The child posts and reads with
+two shell commands that its `PreToolUse` hook answers, so they never run and no `codeninja-chat` program exists (a
+command whose text starts with `codeninja-chat` and a character that cannot continue the name, such as
+`codeninja-chat;echo x`, counts as one):
+
+- `codeninja-chat post [--mention <agent>]… [--] <text…>` posts the words of `<text>`, joined by one space, as
+  `agent-<n>`, with the result `posted message #<id> as agent-<n>; it is stored, not yet read.` or the post's error;
+- `codeninja-chat read [--after <id>] [--limit <n>]` returns what `ChatRead` returns (`--after` from 0, `--limit` 1 to
+  200, default 50);
+- anything else starting with `codeninja-chat`, or a command the read-only check's tokenizer cannot split (an unquoted
+  `;`, `|`, `&`, redirection or line break, or a `$(` or backtick), returns `error: usage: codeninja-chat post [--mention <agent>]...
+  <text> | codeninja-chat read [--after <id>] [--limit <n>]`.
+
+The result is the hook's deny reason, which Claude Code shows the model as `PreToolUse:Bash hook error: <result>`; the
+appended prompt says that prefix is normal, that the commands are allowed in every mode, and that `ChatPost`, `ChatRead`
+and `after_id` in chat texts mean `codeninja-chat post`, `codeninja-chat read` and `--after`. Other `Bash` commands run as
+usual, unless the type's `tools` leave out `Bash`: then they are denied with `error: this agent type may not run shell
+commands; only codeninja-chat post and codeninja-chat read are available`. For such a type the hook also denies when the
+relay fails or does not answer within 20 s, inside Claude Code's 30 s hook timeout; but when the hook command cannot
+start at all (say CodeNinja's executable is gone), Claude Code runs the command anyway.
+
+**Idle and the end.** When `agents.claude.idleMinutes` (default 30) pass with no run and no turn you typed in progress,
+counted from the end of the last run, the last prompt submitted or the end of the last typed turn, CodeNinja types
+`/exit` into the pane and kills it if it is still there after 5 s (a pane that shows a dialog is killed at once, since the
+`Enter` would confirm the dialog); the member shows as `closed` in the roster (`agent-1 (closed): …`), and a `chat` diagnostic `closed` is logged. A
+mention of a closed child reopens it in a new pane with `--resume <claudeSessionId>` instead of `--session-id`, waits
+for `SessionStart` as above, then runs the wake; a reopen that fails ends the wake run with its `error:` result and a
+`reopenFailed` diagnostic. When the root session ends (a switch, `/clear`, `/handoff`, an automatic handoff, a resume or
+the end of the REPL), every open claude child gets `/exit`, then `kill-pane` after 5 s.
+
 ### Sub-agents in tmux panes
 
 With `tmux.enabled` set to `true` and CodeNinja running inside tmux, each sub-agent, a CodeNinja child or a
@@ -2386,8 +2501,10 @@ ten `Agent` calls in one batch, splits the largest sub-agent pane open, by the s
 opened first on a tie): side by side when that pane is at least twice as wide as it is high (a terminal cell is about
 twice as high as it is wide), else stacked. So the column fills like a grid, and ten children all get a pane in a
 160×48 window, where halving the pane opened last ran out of space after a few. CodeNinja's pane, the chat pane and
-your own panes are never split for a sub-agent. When `list-panes` fails, or lists none of the sub-agent panes, the new
-pane is stacked under the one opened last and a `tmux` diagnostic is logged. While no sub-agent pane is open, CodeNinja's
+your own panes are never split for a sub-agent. When `list-panes` fails, the new pane is stacked under the one opened
+last; when it lists none of the sub-agent panes (they are all gone, such as a claude child's pane that its `/exit`
+closed), the new pane opens as the first one does, a column beside CodeNinja's pane; either way a `tmux` diagnostic is
+logged. While no sub-agent pane is open, CodeNinja's
 pane and the chat pane have the window's whole width: the column closes when its last pane does. Each pane is titled
 `Agent <n>: <description>`, with the child's number as on the main terminal, which tmux shows where `pane-border-status`
 is on. These are the only commands CodeNinja runs, each as an argument list with no shell, under a 5-second timeout (the
@@ -2421,6 +2538,12 @@ finish line, which replaces a runner's count line: `Agent <n>: completed (<count
 shows output: what you type into it reaches neither the child nor CodeNinja, though the pane echoes the keys, which can
 disturb a line it rewrites in place. Ctrl+C in a pane ends its viewer and closes the pane while the child goes on; the
 pane's later `kill-pane` then fails and logs a `tmux` diagnostic.
+
+An [interactive claude child](#interactive-claude-children)'s pane is different: Claude Code itself runs in it, you can
+type into it, and CodeNinja also drives it with `load-buffer`, `paste-buffer`, `send-keys`, `capture-pane` and
+`display-message`, and keeps Claude Code from retitling it with `set-option -p allow-set-title off` (a tmux without that
+option logs the command's failure, and Claude Code's own title shows). Neither of the sweeps below closes it; the child closes it when it is idle long enough or its
+session ends.
 
 A finished child's pane stays open until the next sub-agent's pane opens or, in the REPL, until you submit the next
 line at the prompt (a wake run opens a new pane, which closes the child's earlier one), so you can read it next to the answer: any line, a prompt, a command such as `/help` or an empty
@@ -2613,13 +2736,15 @@ you reach the agents only through your prompts. Two tools use it, in every [mode
 - `ChatPost` with `text` and an optional `mentions` list stores a message. Its result is
   `posted message #<id> as <agent>; it is stored, not yet read.`: a post is stored, never delivered at once.
 - `ChatRead` with an optional `after_id` (from 0, default 0) and `limit` (1 to 200, default 50) returns a roster line,
-  such as `Agents: main (you, running), agent-1 (idle): Explore the API`, with each member's state and its `Agent`
-  description, then the messages after `after_id`, oldest first, one JSON object per line, and
+  such as `Agents: main (you, running), agent-1 (idle): Explore the API`, with each member's state (`running`, `idle`, or
+  `closed` for an interactive claude child whose pane closed while it was idle) and its `Agent` description, then the messages after `after_id`, oldest first, one JSON object per line, and
   `… <k> more; call ChatRead with after_id <last>` when more remain. When the messages it returns include the caller's
   first unread one, the caller's cursor moves past the last message returned, so those are not delivered again.
 
 The members are `main` (the root agent) and `agent-<n>` for each CodeNinja child spawned since the session started or
-was resumed in this process, `<n>` being the number in its id `<parentId>.<n>`. [Runner](#external-runners-claude-agy-codex-and-opencode)
+was resumed in this process, `<n>` being the number in its id `<parentId>.<n>`, and each
+[interactive claude child](#interactive-claude-children), which uses the chat through hooks and the `codeninja-chat`
+shell commands instead of the tools. Other [runner](#external-runners-claude-agy-codex-and-opencode)
 children are not members. You post as `operator`, a sender but not a member. The harness fills in the sender, the id
 (1, 2, … per chat) and the time; no argument names a sender. A mention must name a member exactly (a leading `@` is
 dropped, duplicates too), else the post fails with `error: unknown mention '<mention>'; the session's agents are: main,
@@ -2680,7 +2805,8 @@ diagnostic. Leaving a session cancels and awaits its wake runs, drops its pendin
 gets `error: the session chat is closed`) and releases its children.
 
 The `chat` diagnostic, in the session's log, has the fields `event` (`wake`, `wakeBudget`, `writeFailed`,
-`inboxFailed` or `loadSkipped`), `agent`, `messageId` and `detail`.
+`inboxFailed`, `loadSkipped`, or for an interactive claude child `closed` and `reopenFailed`), `agent`, `messageId` and
+`detail`.
 
 ### The chat pane
 

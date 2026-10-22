@@ -149,6 +149,12 @@ public sealed record ReplOptions
     public Func<string, string?>? HerdrEnvironment { get; init; }
 
     /// <summary>
+    ///     Test seam for interactive claude children (<c>agents.claude.interactive</c>): the clock of their start timeout,
+    ///     their polling, the grace after <c>/exit</c> and their idle timers. Null means <see cref="TimeProvider.System" />.
+    /// </summary>
+    public TimeProvider? ClaudeTime { get; init; }
+
+    /// <summary>
     ///     The name of the worktree the session runs in (<c>--worktree</c>), which the command that resumes it names
     ///     (<c>-w &lt;name&gt;</c>); null outside a worktree.
     /// </summary>

@@ -118,7 +118,10 @@ the stream as the `result` of the parent's `Agent` call.
   `toolResult` events, `subagentFinish`, and then the parent's `toolResult` for `Agent`. An external runner child,
   an agent type's runner or a harness profile's, has no `usage`, `toolCall` or `toolResult` events of its own; its
   `subagentFinish` counts the tool calls the CLI reported. An `Agent` call that fails before the child starts (an unknown type or an unusable profile, for example)
-  writes no `subagentStart`.
+  writes no `subagentStart`. A one-shot run, the only kind with this stream, always runs claude children as `claude -p`,
+  so its `toolCalls` for them are the calls the CLI's stream reported. [Interactive claude
+  children](../README.md#interactive-claude-children) need the interactive REPL, which writes no such stream, so they
+  add no event kind or field here; their status lines count each `PostToolUse` hook call instead.
 - A CodeNinja child stays alive after its `Agent` call, and a mention in the session chat can wake it for another run.
   A wake run writes `subagentStart` with `parentCallId` `null` and `wokenBy`, then the child's `usage`, `toolCall` and
   `toolResult` events, then `subagentFinish`, and no parent `toolResult`: no parent call waits for it. It runs

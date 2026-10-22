@@ -304,15 +304,10 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         return string.Join(' ', new[] { server.Command ?? string.Empty }.Concat(server.Args ?? []).Select(Quote));
     }
 
-    /// <summary>
-    ///     A word as typed for <c>/mcp</c>: in single quotes when it is empty or holds whitespace, a quote or a
-    ///     backslash.
-    /// </summary>
+    /// <summary>A word as typed for <c>/mcp</c>: POSIX-quoted (<see cref="ShellQuote.Quote" />).</summary>
     private static string Quote(string word)
     {
-        return word.Length > 0 && !word.Any(c => char.IsWhiteSpace(c) || c is '\'' or '"' or '\\')
-            ? word
-            : "'" + word.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+        return ShellQuote.Quote(word);
     }
 
     private static bool TryReadTarget(ParseResult parseResult, TargetOptions options, out SettingsLayer target, [NotNullWhen(false)] out string? problem)

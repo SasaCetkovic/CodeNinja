@@ -133,6 +133,7 @@ public class DecisionRunnerTests
             DecisionPointId.SubagentRoute => settings with { Subagent = new JevSubagentSettings(pointSettings) },
             DecisionPointId.SkillHint => settings with { Skill = new JevSkillSettings(pointSettings) },
             DecisionPointId.HookAskBrake => settings with { Hook = new JevHookSettings(pointSettings) },
+            DecisionPointId.ClaudeDialog => settings with { Claude = new JevClaudeSettings(pointSettings) },
             _ => throw new ArgumentOutOfRangeException(nameof(point))
         };
     }
@@ -177,12 +178,13 @@ public class DecisionRunnerTests
         }
     }
 
-    /// <summary>Each point has its own threshold (all four differ); without one the default 0.7 applies.</summary>
+    /// <summary>Each point has its own threshold (all five differ); without one the default 0.7 applies.</summary>
     [Theory]
     [InlineData(DecisionPointId.SearchRerank, 0.61, true)]
     [InlineData(DecisionPointId.SubagentRoute, 0.62, true)]
     [InlineData(DecisionPointId.SkillHint, 0.63, true)]
     [InlineData(DecisionPointId.HookAskBrake, 0.64, true)]
+    [InlineData(DecisionPointId.ClaudeDialog, 0.65, true)]
     [InlineData(DecisionPointId.SubagentRoute, 0.7, false)]
     public async Task Run_ConfidenceAtThePointsThreshold_IsUsed_AndJustBelowFallsBackAsLowConfidence(DecisionPointId point,
         double threshold, bool configured)
@@ -192,7 +194,8 @@ public class DecisionRunnerTests
                 Search: new JevSearchSettings(new JevDecisionPointSettings(0.61)),
                 Subagent: new JevSubagentSettings(new JevDecisionPointSettings(0.62)),
                 Skill: new JevSkillSettings(new JevDecisionPointSettings(0.63)),
-                Hook: new JevHookSettings(new JevDecisionPointSettings(0.64)))
+                Hook: new JevHookSettings(new JevDecisionPointSettings(0.64)),
+                Claude: new JevClaudeSettings(new JevDecisionPointSettings(0.65)))
             : null;
         var diagnostics = new CapturingDiagnostics();
 
@@ -219,6 +222,7 @@ public class DecisionRunnerTests
     [InlineData(DecisionPointId.SubagentRoute, "subagent.route")]
     [InlineData(DecisionPointId.SkillHint, "skill.hint")]
     [InlineData(DecisionPointId.HookAskBrake, "hook.askBrake")]
+    [InlineData(DecisionPointId.ClaudeDialog, "claude.dialog")]
     public async Task Run_PointDisabled_FallsBackWithoutRequestAndLogsDisabled(DecisionPointId point, string name)
     {
         var settings = WithPointEnabled(point, false);
@@ -272,7 +276,8 @@ public class DecisionRunnerTests
             Subagent: new JevSubagentSettings(new JevDecisionPointSettings(Enabled: true)),
             Skill: new JevSkillSettings(new JevDecisionPointSettings(Enabled: true)),
             Hook: new JevHookSettings(new JevDecisionPointSettings(Enabled: true)),
-            Enabled: enabled);
+            Enabled: enabled,
+            Claude: new JevClaudeSettings(new JevDecisionPointSettings(Enabled: true)));
         var decisions = new DecisionRunner(Client(handler), settings, diagnostics.LoggerFor<DecisionRunner>(), TimeProvider.System);
 
         foreach (var point in Enum.GetValues<DecisionPointId>())
@@ -290,7 +295,7 @@ public class DecisionRunnerTests
 
         Assert.Equal(0, handler.RequestCount);
         Assert.Equal(0, builds);
-        Assert.Equal(["search.rerank", "subagent.route", "skill.hint", "hook.askBrake"],
+        Assert.Equal(["search.rerank", "subagent.route", "skill.hint", "hook.askBrake", "claude.dialog"],
             diagnostics.Events.Select(e => Assert.IsType<DecisionLogEntry>(e.Fields).Point));
         Assert.All(diagnostics.Events, e =>
         {
@@ -475,7 +480,7 @@ public class DecisionRunnerTests
         Assert.Equal(DecisionFallbackReasons.HttpError, first.FallbackReason);
         Assert.All(later, d => Assert.Equal(("fallback", true, DecisionFallbackReasons.Backoff), (d.Value, d.FallbackUsed, d.FallbackReason)));
         Assert.Equal(1, handler.RequestCount);
-        Assert.Equal(["http-error", "backoff", "backoff", "backoff", "backoff"], Reasons(diagnostics));
+        Assert.Equal(["http-error", "backoff", "backoff", "backoff", "backoff", "backoff"], Reasons(diagnostics));
         Assert.All(diagnostics.Events.Skip(1), e =>
         {
             var log = Assert.IsType<DecisionLogEntry>(e.Fields);

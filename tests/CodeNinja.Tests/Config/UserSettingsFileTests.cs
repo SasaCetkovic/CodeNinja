@@ -43,11 +43,15 @@ public class UserSettingsFileTests : IDisposable
             var herdr = doc.RootElement.GetProperty("herdr");
             Assert.Equal(["enabled"], herdr.EnumerateObject().Select(p => p.Name));
             Assert.Equal(JsonValueKind.True, herdr.GetProperty("enabled").ValueKind);
-            // The routing policy is spelled out too, and nothing else of agents: "agents": { "routing": { "policy": "balanced" } }.
+            // The routing policy and the claude children's keys are spelled out too, and nothing else of agents:
+            // "agents": { "routing": { "policy": "balanced" }, "claude": { "interactive": false, "idleMinutes": 30 } }.
             var agents = doc.RootElement.GetProperty("agents");
-            Assert.Equal(["routing"], agents.EnumerateObject().Select(p => p.Name));
+            Assert.Equal(["routing", "claude"], agents.EnumerateObject().Select(p => p.Name));
             Assert.Equal(["policy"], agents.GetProperty("routing").EnumerateObject().Select(p => p.Name));
             Assert.Equal("balanced", agents.GetProperty("routing").GetProperty("policy").GetString());
+            Assert.Equal(["interactive", "idleMinutes"], agents.GetProperty("claude").EnumerateObject().Select(p => p.Name));
+            Assert.Equal(JsonValueKind.False, agents.GetProperty("claude").GetProperty("interactive").ValueKind);
+            Assert.Equal(30, agents.GetProperty("claude").GetProperty("idleMinutes").GetInt32());
         }
         Assert.Equal(string.Empty, stderr.ToString());
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(SettingsPath)!, ".*.tmp"));
@@ -105,7 +109,7 @@ public class UserSettingsFileTests : IDisposable
     // The seeded file holds the shipped profiles and the built-in defaults with the constant-backed ones (tools.bash.*,
     // tools.powershell.*, tools.maxRepairs, context.warnPercent, context.handoffPercent, context.maxHandoffs,
     // handoff.testCommands, mcp.connectTimeout, lsp.timeout, jev.enabled, editor.variable, tmux.enabled, tmux.statusPane,
-    // chat.*, herdr.enabled, agents.routing.policy) spelled out; the in-memory default tree leaves those null and every consumer falls
+    // chat.*, herdr.enabled, agents.routing.policy, agents.claude.*) spelled out; the in-memory default tree leaves those null and every consumer falls
     // back to the same constant. So the loaded tree equals the no-user-file tree with the shipped profiles added and
     // exactly those constants filled in, and nothing else differs.
     [Fact]
@@ -151,7 +155,9 @@ public class UserSettingsFileTests : IDisposable
                 MaxDeliveryMessages: ChatSettings.DefaultMaxDeliveryMessages,
                 MaxWakeRuns: ChatSettings.DefaultMaxWakeRuns),
             Herdr = new HerdrSettings(Enabled: true),
-            Agents = new AgentsSettings(Routing: new RoutingSettings(Policy: RoutingSettings.DefaultPolicy))
+            Agents = new AgentsSettings(
+                Routing: new RoutingSettings(Policy: RoutingSettings.DefaultPolicy),
+                Claude: new ClaudeRunnerSettings(Interactive: false, IdleMinutes: ClaudeRunnerSettings.DefaultIdleMinutes))
         };
         Assert.Equal(JsonSerializer.Serialize(expected, TestJson.Options), JsonSerializer.Serialize(seeded, TestJson.Options));
         Assert.Equal(string.Empty, stderr.ToString());

@@ -45,6 +45,13 @@ public class SettingsValidationTests
     [InlineData("""{ "agents": { "routing": { "policy": "cheapest" } } }""", "agents.routing.policy")]
     [InlineData("""{ "agents": { "routing": { "deniedProviders": [""] } } }""", "agents.routing.deniedProviders")]
     [InlineData("""{ "agents": { "routing": { "ceiling": 1 } } }""", "agents.routing.ceiling")]
+    // The claude children's keys: a boolean, a positive integer, and nothing else.
+    [InlineData("""{ "agents": { "claude": { "interactive": "yes" } } }""", "agents.claude.interactive")]
+    [InlineData("""{ "agents": { "claude": { "idleMinutes": 0 } } }""", "agents.claude.idleMinutes")]
+    [InlineData("""{ "agents": { "claude": { "idleMinutes": 1.5 } } }""", "agents.claude.idleMinutes")]
+    [InlineData("""{ "agents": { "claude": { "panes": true } } }""", "agents.claude.panes")]
+    [InlineData("""{ "jev": { "claude": { "dialog": { "threshold": 2 } } } }""", "jev.claude.dialog.threshold")]
+    [InlineData("""{ "jev": { "claude": { "prompt": {} } } }""", "jev.claude.prompt")]
     [InlineData("""{ "editor": { "variable": "visual" } }""", "editor.variable")]
     [InlineData("""{ "tmux": { "enabled": "yes" } }""", "tmux.enabled")]
     [InlineData("""{ "tmux": { "statusPane": 1 } }""", "tmux.statusPane")]

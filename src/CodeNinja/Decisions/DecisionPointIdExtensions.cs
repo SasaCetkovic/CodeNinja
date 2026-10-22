@@ -11,6 +11,7 @@ public static class DecisionPointIdExtensions
             DecisionPointId.SubagentRoute => "subagent.route",
             DecisionPointId.SkillHint => "skill.hint",
             DecisionPointId.HookAskBrake => "hook.askBrake",
+            DecisionPointId.ClaudeDialog => "claude.dialog",
             _ => throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown decision point.")
         };
     }
@@ -36,6 +37,7 @@ public static class DecisionPointIdExtensions
             DecisionPointId.SubagentRoute => settings?.Subagent?.Route,
             DecisionPointId.SkillHint => settings?.Skill?.Hint,
             DecisionPointId.HookAskBrake => settings?.Hook?.AskBrake,
+            DecisionPointId.ClaudeDialog => settings?.Claude?.Dialog,
             _ => throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown decision point.")
         };
     }

@@ -323,7 +323,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             WarnIgnoredJevKey(filePath, "jev.apiKey", "set the Jev key", stderr, ignoredKeys);
         }
 
-        // Points in DecisionPointId order: search.rerank, subagent.route, skill.hint, hook.askBrake.
+        // Points in DecisionPointId order: search.rerank, subagent.route, skill.hint, hook.askBrake, claude.dialog.
         if (jev.Search?.Rerank?.Enabled == true)
         {
             jev = jev with { Search = jev.Search with { Rerank = jev.Search.Rerank with { Enabled = null } } };
@@ -346,6 +346,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         {
             jev = jev with { Hook = jev.Hook with { AskBrake = jev.Hook.AskBrake with { Enabled = null } } };
             WarnIgnoredJevKey(filePath, "jev.hook.askBrake.enabled", "turn a Jev decision point on", stderr, ignoredKeys);
+        }
+
+        if (jev.Claude?.Dialog?.Enabled == true)
+        {
+            jev = jev with { Claude = jev.Claude with { Dialog = jev.Claude.Dialog with { Enabled = null } } };
+            WarnIgnoredJevKey(filePath, "jev.claude.dialog.enabled", "turn a Jev decision point on", stderr, ignoredKeys);
         }
 
         return ReferenceEquals(jev, settings.Jev) ? settings : settings with { Jev = jev };
@@ -900,9 +906,19 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "deniedproviders", _nonEmptyStrings }
     });
 
+    /// <summary>
+    ///     <c>agents.claude</c>: <c>interactive</c>, a boolean, and <c>idleMinutes</c>, a positive integer.
+    /// </summary>
+    private static readonly FrozenDictionary<string, Rule> _claudeRunnerRules = Rules(new()
+    {
+        { "interactive", _booleanValue },
+        { "idleminutes", PositiveInt("") }
+    });
+
     private static readonly FrozenDictionary<string, Rule> _agentsRules = Rules(new()
     {
         { "routing", Object(_routingRules) },
+        { "claude", Object(_claudeRunnerRules) },
         {
             "runners", (f, k, v) =>
             {
@@ -952,7 +968,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "search", JevGroup("rerank") },
         { "subagent", JevGroup("route") },
         { "skill", JevGroup("hint") },
-        { "hook", JevGroup("askBrake") }
+        { "hook", JevGroup("askBrake") },
+        { "claude", JevGroup("dialog") }
     });
 
     private static readonly FrozenDictionary<string, Rule> _mcpToolsRules = Rules(new()
@@ -1791,12 +1808,16 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             MergeObjects(lower.Handoff, higher.Handoff, (l, h) => new HandoffSettings(h.TestCommands ?? l.TestCommands)),
 
             // Agents: runners merge entry by entry, names matched ordinally, a higher layer's entry winning; routing's policy
-            // is a scalar, and its deniedProviders lists are joined like search.sensitiveFiles, so no layer removes an entry
+            // is a scalar, and its deniedProviders lists are joined like search.sensitiveFiles, so no layer removes an entry;
+            // claude's keys are scalars
             MergeObjects(lower.Agents, higher.Agents, (l, h) => new AgentsSettings(
                 MergeRunners(l.Runners, h.Runners),
                 MergeObjects(l.Routing, h.Routing, (lr, hr) => new RoutingSettings(
                     hr.Policy ?? lr.Policy,
-                    UnionPatterns(lr.DeniedProviders, hr.DeniedProviders))))),
+                    UnionPatterns(lr.DeniedProviders, hr.DeniedProviders))),
+                MergeObjects(l.Claude, h.Claude, (lc, hc) => new ClaudeRunnerSettings(
+                    hc.Interactive ?? lc.Interactive,
+                    hc.IdleMinutes ?? lc.IdleMinutes)))),
 
             // Lsp: a server entry replaces the lower entry for the same id (ids matched ignoring case), as for MCP servers
             MergeObjects(lower.Lsp, higher.Lsp, (l, h) => new LspSettings(MergeDictionary(l.Servers, h.Servers), h.Timeout ?? l.Timeout)),
@@ -1957,7 +1978,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             Search: MergeObjects(l.Search, h.Search, (lg, hg) => new JevSearchSettings(MergeJevPoint(lg.Rerank, hg.Rerank))),
             Subagent: MergeObjects(l.Subagent, h.Subagent, (lg, hg) => new JevSubagentSettings(MergeJevPoint(lg.Route, hg.Route))),
             Skill: MergeObjects(l.Skill, h.Skill, (lg, hg) => new JevSkillSettings(MergeJevPoint(lg.Hint, hg.Hint))),
-            Hook: MergeObjects(l.Hook, h.Hook, (lg, hg) => new JevHookSettings(MergeJevPoint(lg.AskBrake, hg.AskBrake)))));
+            Hook: MergeObjects(l.Hook, h.Hook, (lg, hg) => new JevHookSettings(MergeJevPoint(lg.AskBrake, hg.AskBrake))),
+            Claude: MergeObjects(l.Claude, h.Claude, (lg, hg) => new JevClaudeSettings(MergeJevPoint(lg.Dialog, hg.Dialog)))));
     }
 
     private static JevDecisionPointSettings? MergeJevPoint(JevDecisionPointSettings? lower, JevDecisionPointSettings? higher)

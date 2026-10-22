@@ -377,6 +377,7 @@ public sealed class TmuxPaneCommandTests : IDisposable
               ok) printf '%s|' "$@"; echo ;;
               fail) echo 'no space for new pane' >&2; echo 'second line' >&2; exit 1 ;;
               silent) exit 3 ;;
+              load-buffer) printf 'stdin:'; cat ;;
             esac
             """);
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -399,6 +400,18 @@ public sealed class TmuxPaneCommandTests : IDisposable
         Assert.Equal(TmuxResult.Failure("exited with code 3"), silent);
         Assert.False(missing.Succeeded);
         Assert.StartsWith("cannot start tmux: ", missing.Error);
+    }
+
+    /// <summary>The stdin overload hands its text to the command's stdin, as <c>load-buffer -</c> reads it, whole and as UTF-8.</summary>
+    [Fact]
+    public async Task ProcessRunner_PassesStandardInput()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var runner = new TmuxProcessRunner(FakeTmux());
+
+        var loaded = await runner.RunAsync(["load-buffer", "-b", "b", "-"], "line one\nzwei ✓\n", CancellationToken.None);
+
+        Assert.Equal(TmuxResult.Success("stdin:line one\nzwei ✓\n"), loaded);
     }
 }
 

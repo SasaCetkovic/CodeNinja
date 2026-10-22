@@ -113,6 +113,10 @@ internal sealed partial class CommandLineBuilder
         // Hidden subcommand: tmux-status, the viewer of the status pane (tmux.statusPane). It needs no settings or scope.
         rootCommand.Add(TmuxStatusCommand.Create(_streams));
 
+        // Hidden subcommand: claude-relay hook, the Claude Code hook of an interactive claude sub-agent
+        // (agents.claude.interactive). It needs no settings or scope.
+        rootCommand.Add(ClaudeRelayCommand.Create(_streams));
+
         // The session runs on the SessionCommand of the action's scope.
         rootCommand.SetAction((parseResult, cancellationToken) => _scopes.RunAsync<SessionCommand>(session => CommandFailures.RunAsync(
             () => RunRootAsync(parseResult, options, session, cancellationToken),

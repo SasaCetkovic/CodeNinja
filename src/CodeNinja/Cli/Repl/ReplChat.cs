@@ -11,7 +11,8 @@ namespace CodeNinja.Cli;
 /// <summary>
 ///     The session chat: every root session has one shared chat (<see cref="SessionChat" />, saved as
 ///     <c>.codeninja/chats/&lt;sessionId&gt;.jsonl</c>) that <c>main</c> and each CodeNinja child (<c>agent-&lt;n&gt;</c>) post to
-///     and read with <c>ChatPost</c> and <c>ChatRead</c>. Each agent gets its unread messages at its next boundary: the end of
+///     and read with <c>ChatPost</c> and <c>ChatRead</c>, and each interactive claude child with its <c>codeninja-chat</c>
+///     commands and hooks (<c>ReplInteractiveClaude</c>). Each agent gets its unread messages at its next boundary: the end of
 ///     its next tool result, or its next user message. A mention wakes an idle agent for one wake run
 ///     (<see cref="ChatScheduler" />): a child's starts at once, the root's at the REPL's input prompt, preempting a prompt
 ///     read in progress. Children stay alive, idle, until their session ends. A session switch or the REPL's end cancels
@@ -179,16 +180,22 @@ public partial class Repl
         CloseChat(state);
     }
 
-    /// <summary>Releases a child that will not run again: its provider client, then its session file and log.</summary>
-    private void DisposeChild(LiveChild child)
+    /// <summary>Releases a child that will not run again (<see cref="LiveChild.Release" />).</summary>
+    private static void DisposeChild(LiveChild child)
+    {
+        child.Release();
+    }
+
+    /// <summary>Releases a CodeNinja child: its provider client, then its session file and log.</summary>
+    private void DisposeChildRun(ChildRun run)
     {
         try
         {
-            DisposeIfNotCurrent(child.Run.Client.Provider);
+            DisposeIfNotCurrent(run.Client.Provider);
         }
         finally
         {
-            child.Run.Scope.Dispose();
+            run.Scope.Dispose();
         }
     }
 
@@ -199,23 +206,29 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     Makes a CodeNinja child a member of <paramref name="state" />'s chat, running (its <c>Agent</c> run), with its cursor
-    ///     at the chat's last message, and shows <c>* agent-&lt;n&gt; joined: &lt;description&gt;</c> in the chat pane. Its wake
-    ///     runs run through <see cref="RunChildWakeAsync" />.
+    ///     Makes a child a member of <paramref name="state" />'s chat as <paramref name="agentId" />, running (its
+    ///     <c>Agent</c> run), with its cursor at the chat's last message, and shows <c>* agent-&lt;n&gt; joined:
+    ///     &lt;description&gt;</c> in the chat pane. Its wake runs run through <paramref name="wake" /> (given the member, the
+    ///     waking message's id and the run's token), and <paramref name="release" /> releases it once it will not run again.
     /// </summary>
-    private LiveChild JoinChat(ChatState state, ChildRun run, string profileName)
+    private LiveChild JoinChat(
+        ChatState state,
+        string agentId,
+        string description,
+        string profileName,
+        Func<LiveChild, long, CancellationToken, Task> wake,
+        Action release)
     {
-        var description = run.Plan.Call.Description;
-        var live = new LiveChild(run, profileName) { InAgentRun = true };
+        var live = new LiveChild(agentId, profileName, release) { InAgentRun = true };
         lock (state.Lock)
         {
             state.Children.Add(live);
         }
 
         // On the schedule first, so a mention as it joins already wakes it.
-        state.Room.Scheduler.AddChild(run.AgentId, (messageId, token) => RunChildWakeAsync(live, messageId, token));
-        live.EarlierMessages = state.Room.Chat.AddMember(run.AgentId, description);
-        WriteFeedLine(state, $"* {run.AgentId} joined: {description}");
+        state.Room.Scheduler.AddChild(agentId, (messageId, token) => wake(live, messageId, token));
+        live.EarlierMessages = state.Room.Chat.AddMember(agentId, description);
+        WriteFeedLine(state, $"* {agentId} joined: {description}");
 
         return live;
     }
@@ -239,7 +252,7 @@ public partial class Repl
         }
         else
         {
-            state.Room.Scheduler.EndRun(live.Run.AgentId);
+            state.Room.Scheduler.EndRun(live.AgentId);
         }
     }
 
@@ -252,9 +265,8 @@ public partial class Repl
     ///     at spawn (its type's, capped by the parent's current one): when that changed it, the gate takes the new mode, the
     ///     child's file records a <c>mode</c> event, and the mode block comes first in the wake message.
     /// </summary>
-    private async Task RunChildWakeAsync(LiveChild live, long messageId, CancellationToken cancellationToken)
+    private async Task RunChildWakeAsync(ChildRun run, LiveChild live, long messageId, CancellationToken cancellationToken)
     {
-        var run = live.Run;
         var scope = run.Scope;
         using var rootScope = _logger.BeginScope(_logContext);
         _logger.ChatEvent("wake", run.AgentId, messageId, null);
@@ -721,14 +733,21 @@ public partial class Repl
     private static partial Regex OperatorMention();
 
     /// <summary>
-    ///     A CodeNinja child alive in a session chat: its run (session, client, tools, gate), the profile its status lines
-    ///     name, how many messages the chat held when it joined, and whether its <c>Agent</c> run is still going.
+    ///     A child alive in a session chat, a CodeNinja child or an interactive claude child: its roster id, the profile (or
+    ///     runner) its status lines name, how many messages the chat held when it joined, whether its <c>Agent</c> run is
+    ///     still going, and how it is released once it will not run again.
     /// </summary>
-    private sealed class LiveChild(ChildRun run, string profileName)
+    private sealed class LiveChild(string agentId, string profileName, Action release)
     {
-        public ChildRun Run { get; } = run;
+        public string AgentId { get; } = agentId;
 
         public string ProfileName { get; } = profileName;
+
+        /// <summary>Releases the child: a CodeNinja child's client and file, a claude child's pane and file.</summary>
+        public void Release()
+        {
+            release();
+        }
 
         public int EarlierMessages { get; set; }
 

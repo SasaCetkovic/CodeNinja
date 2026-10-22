@@ -4,8 +4,12 @@ using CodeNinja.Decisions;
 
 namespace CodeNinja.Agents;
 
-/// <summary>Source-generated metadata for the Agents records that are serialized: the <c>subagent.route</c> state and opinion.</summary>
+/// <summary>
+///     Source-generated metadata for the Agents records that are serialized: the <c>subagent.route</c> state and opinion,
+///     and the <c>claude.dialog</c> state.
+/// </summary>
 [JsonSerializable(typeof(SubagentRoutePoint.State))]
+[JsonSerializable(typeof(ClaudeDialogPoint.State), TypeInfoPropertyName = "ClaudeDialogState")]
 [JsonSerializable(typeof(ChildRouteOpinion))]
 internal sealed partial class AgentsJsonContext : JsonSerializerContext
 {

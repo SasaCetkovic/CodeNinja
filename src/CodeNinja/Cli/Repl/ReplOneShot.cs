@@ -28,6 +28,9 @@ public partial class Repl
         using var fallbacks = ObserveSerializationFallbacks();
         var trimmedPrompt = prompt.Trim();
 
+        // A one-shot run's claude children run in print mode; with agents.claude.interactive on, a note says so.
+        DecideInteractiveClaude(interactiveRepl: false);
+
         // /goal is the only command a one-shot prompt can be; every other prompt is sent as typed.
         if (!TryReadOneShotGoal(trimmedPrompt, out var goal, out var goalError))
         {

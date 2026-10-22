@@ -9,7 +9,8 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Session;
 
 /// <summary>
-///     Header line of a session file.
+///     Header line of a session file. <see cref="ClaudeSessionId" /> is set for a child that runs as an interactive
+///     <c>claude</c>: the id of its Claude Code session, which a reopened pane resumes.
 /// </summary>
 public sealed record SessionHeader(
     string SessionId,
@@ -17,7 +18,8 @@ public sealed record SessionHeader(
     string Profile,
     PrefixHashes Prefix,
     string? ParentId = null,
-    string? SpawnCallId = null);
+    string? SpawnCallId = null,
+    string? ClaudeSessionId = null);
 
 /// <summary>
 ///     A session file found by <see cref="SessionStore.ListRecent" />: its id (the file name), path and last-write time (UTC).
@@ -512,6 +514,11 @@ public sealed class SessionStore : IDisposable
                     w.WriteString("spawnCallId", header.SpawnCallId);
                 }
 
+                if (header.ClaudeSessionId is not null)
+                {
+                    w.WriteString("claudeSessionId", header.ClaudeSessionId);
+                }
+
                 w.WritePropertyName("prefix");
                 header.Prefix.ToJson().WriteTo(w);
             });
@@ -620,7 +627,8 @@ public sealed class SessionStore : IDisposable
                 root.GetProperty("profile").GetString() ?? throw new FormatException("profile is null"),
                 PrefixHashes.FromJson(root.GetProperty("prefix")),
                 root.TryGetProperty("parentId", out var parent) ? parent.GetString() : null,
-                root.TryGetProperty("spawnCallId", out var spawn) ? spawn.GetString() : null);
+                root.TryGetProperty("spawnCallId", out var spawn) ? spawn.GetString() : null,
+                root.TryGetProperty("claudeSessionId", out var claude) ? claude.GetString() : null);
         }
         catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or FormatException)
         {

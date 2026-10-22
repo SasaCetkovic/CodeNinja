@@ -9,11 +9,13 @@ namespace CodeNinja.Config;
 ///     <see cref="AllTypes" /> entry, else its own <c>runner</c>, else as a CodeNinja child; a call without
 ///     <c>subagent_type</c> runs on the <see cref="AllTypes" /> entry, else as a CodeNinja child. Layers merge entry by
 ///     entry, a higher layer's entry for the same name winning. <c>Routing</c> (<c>agents.routing</c>) is the
-///     sub-agent routing policy and its hard restrictions (<see cref="RoutingSettings" />).
+///     sub-agent routing policy and its hard restrictions (<see cref="RoutingSettings" />). <c>Claude</c>
+///     (<c>agents.claude</c>) is how <c>claude</c> children run (<see cref="ClaudeRunnerSettings" />).
 /// </summary>
 public record AgentsSettings(
     [property: JsonPropertyName("runners")] Dictionary<string, string>? Runners = null,
-    [property: JsonPropertyName("routing")] RoutingSettings? Routing = null)
+    [property: JsonPropertyName("routing")] RoutingSettings? Routing = null,
+    [property: JsonPropertyName("claude")] ClaudeRunnerSettings? Claude = null)
 {
     /// <summary>The <c>agents.runners</c> key that applies to every agent type and to calls without a type.</summary>
     public const string AllTypes = "*";
@@ -62,4 +64,34 @@ public record RoutingSettings(
     {
         return provider is not null && settings.Agents?.Routing?.DeniedProviders?.Contains(provider, StringComparer.Ordinal) == true;
     }
+}
+
+/// <summary>
+///     <c>agents.claude</c>, how every <c>claude</c> child runs (a <c>runner: claude</c> type, an <c>agents.runners</c>
+///     entry or a claude harness profile). <c>Interactive</c> (<c>agents.claude.interactive</c>, <see cref="DefaultInteractive" />
+///     when unset) runs each one as an interactive <c>claude</c> in its own tmux pane, a member of the session chat, when
+///     the session is the interactive REPL with tmux panes, off Windows; otherwise as <c>claude -p</c>. <c>IdleMinutes</c>
+///     (<c>agents.claude.idleMinutes</c>, a positive integer, <see cref="DefaultIdleMinutes" /> when unset) is how long such a
+///     child may stay idle before its pane is closed. Both are read at startup; layers merge key by key, and project layers
+///     may set them.
+/// </summary>
+public record ClaudeRunnerSettings(
+    [property: JsonPropertyName("interactive")]
+    bool? Interactive = null,
+    [property: JsonPropertyName("idleMinutes")]
+    int? IdleMinutes = null)
+{
+    /// <summary>Whether claude children run interactively when <c>agents.claude.interactive</c> is unset.</summary>
+    public const bool DefaultInteractive = false;
+
+    /// <summary>The idle minutes when <c>agents.claude.idleMinutes</c> is unset.</summary>
+    public const int DefaultIdleMinutes = 30;
+
+    /// <summary>The effective <c>agents.claude.interactive</c>.</summary>
+    [JsonIgnore]
+    public bool EffectiveInteractive => Interactive ?? DefaultInteractive;
+
+    /// <summary>The effective <c>agents.claude.idleMinutes</c>.</summary>
+    [JsonIgnore]
+    public int EffectiveIdleMinutes => IdleMinutes ?? DefaultIdleMinutes;
 }

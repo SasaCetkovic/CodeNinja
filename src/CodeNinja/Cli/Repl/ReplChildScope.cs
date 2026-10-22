@@ -27,7 +27,7 @@ public partial class Repl
         var spawnCallId = FunctionInvokingChatClient.CurrentContext?.CallContent.CallId
                           ?? throw new InvalidOperationException("Agent requires a tool invocation call id");
 
-        var store = AllocateChild(start.Parent.SessionId, start.ProfileOrRunner, start.Parts, spawnCallId);
+        var store = AllocateChild(start.Parent.SessionId, start.ProfileOrRunner, start.Parts, spawnCallId, start.ClaudeSessionId);
         SessionLogContext? logContext = null;
         IDisposable? logScope = null;
 
@@ -73,20 +73,26 @@ public partial class Repl
     ///     no call and the waking message's id) first, then the finish line with <see cref="ChildScope.Outcome" /> and the
     ///     run's tool call count, and <c>subagentFinish</c>, then <paramref name="finish" />, whatever happens. A cancellation of the run makes the
     ///     outcome <c>canceled</c>. With tmux panes on, the run's pane opens first, with the start line and
-    ///     <see cref="ChildRunLabel.Task" /> as its header, and gets the finish line last, which finishes it.
+    ///     <see cref="ChildRunLabel.Task" /> as its header, and gets the finish line last, which finishes it; an interactive
+    ///     claude child (<paramref name="feedPane" /> false) runs in a pane of its own and gets no feed pane.
     /// </summary>
     private async Task<string> RunChildScopeAsync(
         ChildScope scope,
         ChildRunLabel label,
         Func<Task<string>> body,
         Action? finish,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool feedPane = true)
     {
         var id = scope.Child.SessionId;
         BeginStatusAgent();
         try
         {
-            scope.Pane = await OpenChildPaneAsync(scope, label.Description, $"Agent {ChildLabel(id)}: {label.Started}", label.Task, cancellationToken);
+            if (feedPane)
+            {
+                scope.Pane = await OpenChildPaneAsync(scope, label.Description, $"Agent {ChildLabel(id)}: {label.Started}", label.Task, cancellationToken);
+            }
+
             ChildStatus(id, label.Started);
             JsonLines?.SubagentStart(id, label.ParentCallId, label.Description, label.JsonLabel, label.WokenBy);
 
@@ -155,7 +161,7 @@ public partial class Repl
     /// <summary>
     ///     What <see cref="BeginChild" /> starts a child with: the parent session and its store, the profile or runner its
     ///     header names, the profile and prefix parts it runs with, its map, the history it starts from, its mode, the agent
-    ///     type its hooks see.
+    ///     type its hooks see, and, for an interactive claude child, the Claude Code session its header records.
     /// </summary>
     private sealed record ChildStart(
         Session.Session Parent,
@@ -166,7 +172,8 @@ public partial class Repl
         RepoMapSnapshot? RepoMap,
         IEnumerable<ExchangeUnit> History,
         AgentMode Mode,
-        string AgentType);
+        string AgentType,
+        string? ClaudeSessionId = null);
 
     /// <summary>
     ///     How one run of a child is announced: the <c>Agent</c> call's description, the text its pane's header shows, the

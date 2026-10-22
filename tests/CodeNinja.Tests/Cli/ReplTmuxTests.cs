@@ -128,8 +128,10 @@ public sealed class ReplTmuxTests : IDisposable
                     return Task.FromResult(TmuxResult.Success());
                 string id = "%" + ++_opened;
                 // The feed follows the viewer's name: tmux-pane <feed> <pid>, tmux-chat <feed> <inbox> <pid>, or
-                // tmux-status <file> <pid>.
-                _feeds[id] = args[Array.FindIndex(args, a => a is "tmux-pane" or "tmux-chat" or "tmux-status") + 1];
+                // tmux-status <file> <pid>. An interactive claude child's pane runs claude itself and has none.
+                int viewer = Array.FindIndex(args, a => a is "tmux-pane" or "tmux-chat" or "tmux-status");
+                if (viewer >= 0)
+                    _feeds[id] = args[viewer + 1];
                 return Task.FromResult(TmuxResult.Success(id + " 100\n"));
             }
         }

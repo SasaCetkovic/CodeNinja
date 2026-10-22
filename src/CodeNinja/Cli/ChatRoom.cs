@@ -12,6 +12,9 @@ namespace CodeNinja.Cli;
 /// </summary>
 internal sealed class ChatRoom
 {
+    // The members whose pane is closed; guarded by itself.
+    private readonly HashSet<string> _closed = new(StringComparer.Ordinal);
+
     /// <param name="chat">The session's chat, which this room owns from now on.</param>
     /// <param name="maxWakeRuns"><c>chat.maxWakeRuns</c>.</param>
     /// <param name="lifetime">The session's lifetime, which every wake run's token is linked to.</param>
@@ -29,10 +32,43 @@ internal sealed class ChatRoom
     /// <summary>Raised with the sender and the reason when a post could not be written to the chat file.</summary>
     public event Action<string, string>? WriteFailed;
 
-    /// <summary>The roster line for <paramref name="viewer" />, with each member's running or idle state now.</summary>
+    /// <summary>The roster line for <paramref name="viewer" />, with each member's running, idle or closed state now.</summary>
     public string RosterLine(string viewer)
     {
-        return SessionChat.RosterLine(Chat.Members, viewer, Scheduler.IsRunning);
+        return SessionChat.RosterLine(Chat.Members, viewer, State);
+    }
+
+    /// <summary>
+    ///     Marks <paramref name="agent" /> closed (an interactive claude child whose pane was closed while it was idle) or
+    ///     open again; the roster shows a closed member as <c>closed</c>.
+    /// </summary>
+    public void SetClosed(string agent, bool closed)
+    {
+        lock (_closed)
+        {
+            if (closed)
+            {
+                _closed.Add(agent);
+            }
+            else
+            {
+                _closed.Remove(agent);
+            }
+        }
+    }
+
+    /// <summary><paramref name="agent" />'s state now: closed, else running or idle as its schedule has it.</summary>
+    private ChatMemberState State(string agent)
+    {
+        lock (_closed)
+        {
+            if (_closed.Contains(agent))
+            {
+                return ChatMemberState.Closed;
+            }
+        }
+
+        return Scheduler.IsRunning(agent) ? ChatMemberState.Running : ChatMemberState.Idle;
     }
 
     /// <summary>

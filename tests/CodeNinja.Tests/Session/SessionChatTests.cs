@@ -214,11 +214,20 @@ public sealed class SessionChatTests : IDisposable
     [Fact]
     public void RosterLine_ShowsStatesDescriptionsAndTheViewer()
     {
-        var members = new[] { new ChatMember("main", null), new ChatMember("agent-1", "Explore the API"), new ChatMember("agent-2", "Fix\ntests") };
+        var members = new[]
+        {
+            new ChatMember("main", null), new ChatMember("agent-1", "Explore the API"), new ChatMember("agent-2", "Fix\ntests"),
+            new ChatMember("agent-3", "Review")
+        };
 
-        string line = SessionChat.RosterLine(members, "main", id => id != "agent-1");
+        string line = SessionChat.RosterLine(members, "main", id => id switch
+        {
+            "agent-1" => ChatMemberState.Idle,
+            "agent-3" => ChatMemberState.Closed,
+            _ => ChatMemberState.Running
+        });
 
-        Assert.Equal("Agents: main (you, running), agent-1 (idle): Explore the API, agent-2 (running): Fix tests", line);
+        Assert.Equal("Agents: main (you, running), agent-1 (idle): Explore the API, agent-2 (running): Fix tests, agent-3 (closed): Review", line);
     }
 
     [Fact]

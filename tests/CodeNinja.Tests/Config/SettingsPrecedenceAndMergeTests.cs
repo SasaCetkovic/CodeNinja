@@ -205,6 +205,12 @@ public class SettingsPrecedenceAndMergeTests
         { """{"agents":{"routing":{"deniedProviders":["fireworks"]}}}""", """{"agents":{"routing":{"deniedProviders":["anthropic"]}}}""", "agents.routing.deniedProviders", """["fireworks","anthropic"]""" },
         { """{"agents":{"routing":{"deniedProviders":["fireworks"],"policy":"economy"}}}""", """{"agents":{"routing":{"policy":"quality-first","deniedProviders":[]}}}""", "agents.routing", """{"policy":"quality-first","deniedProviders":["fireworks"]}""" },
         { """{"agents":{"routing":{"policy":"economy"}}}""", """{"agents":{"runners":{"*":"codex"}}}""", "agents", """{"runners":{"*":"codex"},"routing":{"policy":"economy"}}""" },
+        // agents.claude: scalars, key by key; a project layer may set them.
+        { """{"agents":{"claude":{"interactive":true,"idleMinutes":10}}}""", """{"agents":{"claude":{"idleMinutes":5}}}""", "agents.claude", """{"interactive":true,"idleMinutes":5}""" },
+        { """{"agents":{"claude":{"interactive":true}}}""", """{"agents":{"claude":{"interactive":false}}}""", "agents.claude.interactive", "false" },
+        { """{"agents":{"routing":{"policy":"economy"}}}""", """{"agents":{"claude":{"interactive":true}}}""", "agents", """{"routing":{"policy":"economy"},"claude":{"interactive":true}}""" },
+        // jev.claude.dialog: a point like the others, its keys merged by presence.
+        { """{"jev":{"claude":{"dialog":{"threshold":0.9,"enabled":false}}}}""", """{"jev":{"claude":{"dialog":{"threshold":0.8}}}}""", "jev.claude.dialog", """{"threshold":0.8,"enabled":false}""" },
         { """{"mcp":{"servers":{"a":{"command":"user"},"b":{"command":"b"}}}}""", """{"mcp":{"servers":{"A":{"url":"http://project"}}}}""", "mcp.servers", """{"a":{"url":"http://project"},"b":{"command":"b"}}""" },
         { """{"lsp":{"timeout":30,"servers":{"go":{"command":"user","args":["-v"]},"rust":{"command":"ra"}}}}""", """{"lsp":{"servers":{"GO":{"command":"project"}}}}""", "lsp", """{"servers":{"go":{"command":"project"},"rust":{"command":"ra"}},"timeout":30}""" },
         // providers: a definition replaces the lower one of the same name whole, names matched exactly, over the shipped ones.

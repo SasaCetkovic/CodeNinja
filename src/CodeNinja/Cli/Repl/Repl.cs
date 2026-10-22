@@ -193,7 +193,7 @@ public partial class Repl : IAsyncDisposable
         _logContext = options.LogContext ?? throw new ArgumentException("ReplFactory.CreateAsync sets the log context.", nameof(options));
 
         // One runner for the session and its children: each decision (search.rerank, subagent.route, skill.hint,
-        // hook.askBrake) is logged in the scope of the session or child that asks.
+        // hook.askBrake, claude.dialog) is logged in the scope of the session or child that asks.
         _decisions = options.DecisionEngine is { } engine
             ? services.Decisions.Create(engine, _settings.Jev)
             : services.Decisions.Create(_settings);
@@ -224,6 +224,7 @@ public partial class Repl : IAsyncDisposable
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _lspManager = new LspManager(_projectRoot, _settings.Lsp);
         (_tmuxPanes, _statusTmux) = CreateTmuxPanes(options);
+        _claudeTime = options.ClaudeTime ?? TimeProvider.System;
         KeepHerdrOptions(options);
 
         // Both deferred starts construct with placeholders; only the background one fills them in itself.
@@ -322,7 +323,8 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     Ends the session, once: cancels the session-lifetime token (the background load and the file listing stop),
     ///     waits for a background load (it never faults; a canceled one is observed here, so no exception goes unobserved)
-    ///     and its MCP connect, closes the sub-agent tmux panes, releases the Herdr pane, then disposes the provider client,
+    ///     and its MCP connect, closes the chat (its claude children's panes, then the claude relay), closes the sub-agent
+    ///     tmux panes, releases the Herdr pane, then disposes the provider client,
     ///     the session store (releasing the file lock), owned MCP connections, the language servers and the diagnostics log.
     /// </summary>
     public async ValueTask DisposeAsync()
@@ -346,8 +348,10 @@ public partial class Repl : IAsyncDisposable
 
         await ReleaseMcpConnectAsync();
 
-        // Before the stores are released: the wake runs end, the chat closes and its children are disposed.
+        // Before the stores are released: the wake runs end, the chat closes and its children are disposed; the claude
+        // children's panes close, and then the relay stops.
         await CloseChatAtDisposeAsync();
+        await StopClaudeRelayAsync();
 
         // Before the store is released; a failed tmux command is logged and changes nothing else. The status pane's
         // ticker stops first, so nothing redraws it while it closes.
@@ -686,6 +690,7 @@ public partial class Repl : IAsyncDisposable
         await EnsureSessionStartAsync("startup", cancellationToken);
         await OpenStatusPaneAsync(cancellationToken);
         await StartInteractiveChatAsync(cancellationToken);
+        DecideInteractiveClaude(interactiveRepl: true);
 
         // The next input when it is not typed: a skill command answered at the plan offer, run once the turn it answered has finished.
         string? pending = null;

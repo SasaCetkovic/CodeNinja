@@ -114,6 +114,7 @@ public sealed class JevProjectBrakeTests : IDisposable
         "subagent.route" => jev.Subagent?.Route,
         "skill.hint" => jev.Skill?.Hint,
         "hook.askBrake" => jev.Hook?.AskBrake,
+        "claude.dialog" => jev.Claude?.Dialog,
         _ => throw new ArgumentOutOfRangeException(nameof(point))
     };
 
@@ -133,6 +134,8 @@ public sealed class JevProjectBrakeTests : IDisposable
     [InlineData("skill.hint", "local")]
     [InlineData("hook.askBrake", "project")]
     [InlineData("hook.askBrake", "local")]
+    [InlineData("claude.dialog", "project")]
+    [InlineData("claude.dialog", "local")]
     public void ProjectEnablesPoint_KeepsTheUsersFalse_WarnsNamingThePoint(string point, string layer)
     {
         string user = PointJson(point, "\"enabled\": false", jevKeys: "\"enabled\": true,");

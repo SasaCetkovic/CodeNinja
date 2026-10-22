@@ -102,7 +102,7 @@ public class NamespaceDependencyTests
         Assert.Contains(violations, v => v.StartsWith("Providers -> Tools (", StringComparison.Ordinal));
     }
 
-    // The decision seam (AD-10): the four decision points and their services reference Decisions and never an engine, and
+    // The decision seam (AD-10): the five decision points and their services reference Decisions and never an engine, and
     // Jev, today's only engine, implements Decisions' interfaces. Synthetic edges, so a widened Allowed entry fails even
     // while the product has no such edge.
     [Fact]
@@ -113,7 +113,8 @@ public class NamespaceDependencyTests
         Type[] points =
         [
             typeof(SearchRerankPoint), typeof(global::CodeNinja.Agents.SubagentRoutePoint),
-            typeof(global::CodeNinja.Hooks.AskBrakePoint), typeof(global::CodeNinja.Skills.SkillHintPoint)
+            typeof(global::CodeNinja.Hooks.AskBrakePoint), typeof(global::CodeNinja.Skills.SkillHintPoint),
+            typeof(global::CodeNinja.Agents.ClaudeDialogPoint)
         ];
 
         var toJev = Violations(points.Select(p => new TypeReference(p, jev, "body")));

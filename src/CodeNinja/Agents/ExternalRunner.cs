@@ -75,6 +75,10 @@ public static class ExternalRunner
 
     private const string _McpToolPrefix = "mcp__";
 
+    private const string _BashTool = "Bash";
+
+    private const string _ExitPlanModeTool = "ExitPlanMode";
+
     public static bool IsKnown(string? runner)
     {
         return runner is Claude or Agy or Codex or Opencode;
@@ -109,6 +113,51 @@ public static class ExternalRunner
                 throw new ArgumentException($"Unknown runner '{request.Runner}'", nameof(request));
         }
 
+        AddModelAndEffort(request, args);
+
+        return args;
+    }
+
+    /// <summary>
+    ///     The arguments after the executable of an interactive <c>claude</c> (a child in a tmux pane), the print-mode ones
+    ///     without <c>-p</c>, <c>--output-format</c>, <c>--verbose</c> or the prompt: <c>--session-id &lt;id&gt;</c>, or
+    ///     <c>--resume &lt;id&gt;</c> when <paramref name="resume" />, then the mode flags, <c>--append-system-prompt</c>,
+    ///     <c>--name</c>, <c>--tools</c>, <c>--disallowed-tools</c>, <c>--model</c> and <c>--effort</c> as in print mode, and
+    ///     <c>--settings &lt;settingsJson&gt;</c> (the hooks). A type's <c>tools</c> list that leaves out <c>Bash</c> gets it
+    ///     added, for the session chat's <c>codeninja-chat</c> command, which a hook then allows alone. In plan mode (no
+    ///     <see cref="ExternalRunRequest.FullAutonomy" />) the deny list adds <c>ExitPlanMode</c>: its approval question
+    ///     would hold the turn with no <c>Stop</c>, and approving it would let the child edit.
+    /// </summary>
+    /// <param name="request">The run; its <see cref="ExternalRunRequest.Prompt" /> and <see cref="ExternalRunRequest.ResumeId" /> are not used.</param>
+    /// <param name="claudeSessionId">The Claude Code session the child runs in, a UUID.</param>
+    /// <param name="resume">Whether the session exists already, so it is resumed rather than created.</param>
+    /// <param name="settingsJson">The <c>--settings</c> value: a JSON object, which the caller builds.</param>
+    public static IReadOnlyList<string> InteractiveClaudeArguments(ExternalRunRequest request, string claudeSessionId, bool resume, string settingsJson)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(claudeSessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(settingsJson);
+        if (request.Runner != Claude)
+        {
+            throw new ArgumentException($"Only {Claude} runs interactively, not '{request.Runner}'", nameof(request));
+        }
+
+        var args = new List<string> { resume ? "--resume" : "--session-id", claudeSessionId };
+        AddClaudeFlags(request, args, interactive: true);
+        AddModelAndEffort(request, args);
+        args.AddRange(["--settings", settingsJson]);
+
+        return args;
+    }
+
+    /// <summary>Whether the type's <c>tools</c> list (null for none) leaves out <c>Bash</c>, so an interactive child gets it for the chat alone.</summary>
+    public static bool LeavesOutBash(IReadOnlyList<string>? tools)
+    {
+        return tools is not null && !tools.Contains(_BashTool, StringComparer.Ordinal);
+    }
+
+    private static void AddModelAndEffort(ExternalRunRequest request, List<string> args)
+    {
         if (request.Model is not null)
         {
             args.AddRange(["--model", request.Model]);
@@ -118,8 +167,6 @@ public static class ExternalRunner
         {
             args.AddRange(["--effort", request.Effort]);
         }
-
-        return args;
     }
 
     /// <summary>
@@ -199,6 +246,20 @@ public static class ExternalRunner
     private static void AddClaudeArguments(ExternalRunRequest request, List<string> args)
     {
         args.Add("--verbose");
+        AddClaudeFlags(request, args, interactive: false);
+        if (request.ResumeId is not null)
+        {
+            args.AddRange(["--resume", request.ResumeId]);
+        }
+    }
+
+    /// <summary>
+    ///     The <c>claude</c> flags print mode and an interactive child share: the mode, the agent type's body, the session
+    ///     name, the tools allow-list (for an <paramref name="interactive" /> child with <c>Bash</c> added when the list
+    ///     leaves it out) and the deny list (for an interactive child in plan mode with <c>ExitPlanMode</c> added).
+    /// </summary>
+    private static void AddClaudeFlags(ExternalRunRequest request, List<string> args, bool interactive)
+    {
         if (request.FullAutonomy)
         {
             args.Add("--dangerously-skip-permissions");
@@ -222,9 +283,20 @@ public static class ExternalRunner
         // tool alone: a list that names an MCP tool keeps all of the CLI's own MCP tools, and a list that names none
         // denies all of them.
         var disallowed = _ClaudeDisallowedTools;
+        if (interactive && !request.FullAutonomy)
+        {
+            disallowed += "," + _ExitPlanModeTool;
+        }
+
         if (request.Tools is { } tools)
         {
-            args.AddRange(["--tools", string.Join(',', tools.Where(IsPassableClaudeTool))]);
+            var passed = tools.Where(IsPassableClaudeTool).ToList();
+            if (interactive && LeavesOutBash(tools))
+            {
+                passed.Add(_BashTool);
+            }
+
+            args.AddRange(["--tools", string.Join(',', passed)]);
             if (!tools.Any(IsMcpTool))
             {
                 disallowed += "," + _McpToolPrefix + "*";
@@ -232,11 +304,6 @@ public static class ExternalRunner
         }
 
         args.AddRange(["--disallowed-tools", disallowed]);
-
-        if (request.ResumeId is not null)
-        {
-            args.AddRange(["--resume", request.ResumeId]);
-        }
     }
 
     /// <summary>

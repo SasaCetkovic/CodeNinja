@@ -132,7 +132,7 @@ public sealed class McpCommandTests : IDisposable
     public async Task List_ShowsOneRowPerEffectiveServer_SortedByName_WithItsSource()
     {
         Write(UserPath, """{ "mcp": { "servers": { "zeta": { "url": "https://user/mcp", "headers": { "Authorization": "Bearer user-secret" } }, "shared": { "url": "http://user" } } } }""");
-        Write(ProjectPath, """{ "mcp": { "servers": { "Shared": { "command": "node", "args": ["server.js", "a b", "it's"], "env": { "K": "env-secret" } } } } }""");
+        Write(ProjectPath, """{ "mcp": { "servers": { "Shared": { "command": "node", "args": ["server.js", "a b", "it's", "$HOME"], "env": { "K": "env-secret" } } } } }""");
         Write(LocalPath, """{ "mcp": { "servers": { "local1": { "type": "http", "url": "http://127.0.0.1:1/mcp" } } } }""");
         Write(McpJsonPath, """{ "mcpServers": { "native": { "command": "python3", "args": ["s.py"] } } }""");
 
@@ -143,7 +143,7 @@ public sealed class McpCommandTests : IDisposable
         [
             "local1  http   http://127.0.0.1:1/mcp  (local)",
             "native  stdio  python3 s.py  (.mcp.json)",
-            "shared  stdio  node server.js 'a b' 'it'\\''s'  (project)",
+            "shared  stdio  node server.js 'a b' 'it'\\''s' '$HOME'  (project)",
             "zeta    http   https://user/mcp  (user)"
         ], Lines(result.Stdout));
         Assert.DoesNotContain("secret", result.Stdout + result.Stderr);

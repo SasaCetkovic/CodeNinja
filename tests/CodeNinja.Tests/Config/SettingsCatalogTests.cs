@@ -31,5 +31,11 @@ public sealed class SettingsCatalogTests
         Assert.Equal("true", SettingsEditor.Find("herdr.enabled")!.Default);
         Assert.False(SettingsEditor.Find("herdr.enabled")!.Live);
         Assert.Equal("\"balanced\"", SettingsEditor.Find("agents.routing.policy")!.Default);
+        Assert.Equal("false", SettingsEditor.Find("agents.claude.interactive")!.Default);
+        Assert.False(SettingsEditor.Find("agents.claude.interactive")!.Live);
+        Assert.Equal("30", SettingsEditor.Find("agents.claude.idleMinutes")!.Default);
+        Assert.False(SettingsEditor.Find("agents.claude.idleMinutes")!.Live);
+        Assert.Equal("0.7", SettingsEditor.Find("jev.claude.dialog.threshold")!.Default);
+        Assert.Equal("true", SettingsEditor.Find("jev.claude.dialog.enabled")!.Default);
     }
 }

@@ -29,7 +29,9 @@ public record JevSettings(
     [property: JsonPropertyName("hook")]
     JevHookSettings? Hook = null,
     [property: JsonPropertyName("enabled")]
-    bool? Enabled = null);
+    bool? Enabled = null,
+    [property: JsonPropertyName("claude")]
+    JevClaudeSettings? Claude = null);
 
 /// <summary>
 ///     <c>jev.search.*</c> decision points.
@@ -50,6 +52,11 @@ public record JevSkillSettings([property: JsonPropertyName("hint")] JevDecisionP
 ///     <c>jev.hook.*</c> decision points.
 /// </summary>
 public record JevHookSettings([property: JsonPropertyName("askBrake")] JevDecisionPointSettings? AskBrake = null);
+
+/// <summary>
+///     <c>jev.claude.*</c> decision points.
+/// </summary>
+public record JevClaudeSettings([property: JsonPropertyName("dialog")] JevDecisionPointSettings? Dialog = null);
 
 /// <summary>
 ///     Settings for an individual Jev decision point. <c>Threshold</c> is the minimum confidence in [0, 1];
