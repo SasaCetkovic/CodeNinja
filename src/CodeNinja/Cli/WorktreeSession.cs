@@ -378,14 +378,15 @@ internal sealed partial class WorktreeSession
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled; git was killed.</exception>
     private static async Task<GitRun> RunGitAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo("git") { WorkingDirectory = directory };
-        foreach (var argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
         try
         {
+            // Inside the try: a git that is not on PATH did not run, like one that cannot start.
+            var start = new ProcessStartInfo(ExecutablePaths.Require(ExecutablePaths.Git)) { WorkingDirectory = directory };
+            foreach (var argument in arguments)
+            {
+                start.ArgumentList.Add(argument);
+            }
+
             var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(), cancellationToken);
             var exitCode = run.ExitCode!.Value;
             if (exitCode == 0)

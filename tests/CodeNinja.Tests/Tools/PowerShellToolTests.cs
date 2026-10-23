@@ -80,6 +80,17 @@ public sealed class PowerShellToolTests : IDisposable
         await BashToolTests.AssertGoneAsync(await BashToolTests.ReadPidAsync(_root, "pid"));
     }
 
+    // A pwsh that cannot start is a tool error, not an exception. (One not found in a folder of PATH is the e2e
+    // PathWithoutProgramsTests case.)
+    [Fact]
+    public async Task AMissingPwsh_IsAToolError_NamingTheRequirement()
+    {
+        string result = await Run("Write-Output hi", timeout: 10000, executable: Path.Combine(_bin, "pwsh"));
+
+        Assert.StartsWith("error: cannot run pwsh: ", result);
+        Assert.EndsWith(". PowerShell 7.6 or later must be on PATH", result);
+    }
+
     [PwshFact]
     public async Task Pwsh_ExitCodeContract()
     {

@@ -6,11 +6,13 @@ public record CheckResult(bool Success, string? ErrorMessage, int ExitCode);
 
 /// <summary>
 ///     The startup check of the runtime prerequisites: <c>git</c>, <c>bash</c> and <c>rg</c> 15 or later, on every
-///     OS. A missing or too old one fails with exit code 2 and an install hint for the OS: <c>winget</c> on Windows,
-///     Homebrew on macOS and the common package managers elsewhere.
+///     OS, each found in a folder of <c>PATH</c> (<see cref="ExecutablePaths" />) and probed there. A missing or too old
+///     one fails with exit code 2 and an install hint for the OS: <c>winget</c> on Windows, Homebrew on macOS and the
+///     common package managers elsewhere.
 /// </summary>
 public partial class EnvironmentChecker
 {
+    private readonly Func<string, string?> _findExecutable;
     private readonly Func<bool> _isMacOs;
     private readonly Func<bool> _isWindows;
     private readonly IProcessRunner _processRunner;
@@ -18,11 +20,19 @@ public partial class EnvironmentChecker
     /// <param name="processRunner">Runs the <c>--version</c> probes.</param>
     /// <param name="isWindows">Whether the hints are for Windows; <see cref="OperatingSystem.IsWindows" /> when null.</param>
     /// <param name="isMacOs">Whether the hints are for macOS; <see cref="OperatingSystem.IsMacOS" /> when null.</param>
-    public EnvironmentChecker(IProcessRunner processRunner, Func<bool>? isWindows = null, Func<bool>? isMacOs = null)
+    /// <param name="findExecutable">
+    ///     The path a program is probed at, null when it is missing; <see cref="ExecutablePaths.Find" /> when null.
+    /// </param>
+    public EnvironmentChecker(
+        IProcessRunner processRunner,
+        Func<bool>? isWindows = null,
+        Func<bool>? isMacOs = null,
+        Func<string, string?>? findExecutable = null)
     {
         _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
         _isWindows = isWindows ?? OperatingSystem.IsWindows;
         _isMacOs = isMacOs ?? OperatingSystem.IsMacOS;
+        _findExecutable = findExecutable ?? ExecutablePaths.Find;
     }
 
     /// <summary>Checks git, then bash, then rg; the first that fails is the result.</summary>
@@ -52,11 +62,20 @@ public partial class EnvironmentChecker
         return Passed();
     }
 
+    /// <summary>
+    ///     <c>&lt;program&gt; --version</c> run at the path <see cref="_findExecutable" /> gives; null, with nothing
+    ///     started, when it gives none.
+    /// </summary>
+    private async Task<ProcessResult?> ProbeAsync(string program, CancellationToken cancellationToken)
+    {
+        return _findExecutable(program) is { } path
+            ? await _processRunner.RunAsync(path, "--version", null, cancellationToken)
+            : null;
+    }
+
     private async Task<CheckResult> CheckGitAsync(CancellationToken cancellationToken)
     {
-        var result = await _processRunner.RunAsync("git", "--version", null, cancellationToken);
-
-        if (result.ExitCode != 0)
+        if (await ProbeAsync(ExecutablePaths.Git, cancellationToken) is not { ExitCode: 0 })
         {
             return Failed($"Missing prerequisite: git.\n{GetInstallHint("git")}");
         }
@@ -66,9 +85,7 @@ public partial class EnvironmentChecker
 
     private async Task<CheckResult> CheckBashAsync(CancellationToken cancellationToken)
     {
-        var result = await _processRunner.RunAsync("bash", "--version", null, cancellationToken);
-
-        if (result.ExitCode != 0)
+        if (await ProbeAsync(ExecutablePaths.Bash, cancellationToken) is not { ExitCode: 0 })
         {
             return Failed($"Missing prerequisite: bash.\n{GetInstallHint("bash")}");
         }
@@ -78,9 +95,7 @@ public partial class EnvironmentChecker
 
     private async Task<CheckResult> CheckRipgrepAsync(CancellationToken cancellationToken)
     {
-        var result = await _processRunner.RunAsync("rg", "--version", null, cancellationToken);
-
-        if (result.ExitCode != 0)
+        if (await ProbeAsync(ExecutablePaths.Ripgrep, cancellationToken) is not { ExitCode: 0 } result)
         {
             return Failed($"Missing prerequisite: rg (ripgrep >= 15 is required).\n{GetInstallHint("rg")}");
         }
@@ -121,7 +136,7 @@ public partial class EnvironmentChecker
             {
                 "rg" => "Install hint: winget install BurntSushi.ripgrep.MSVC",
                 "git" => "Install hint: winget install Git.Git",
-                "bash" => "Install hint: bash comes with Git for Windows (winget install Git.Git); add its bin folder (for example C:\\Program Files\\Git\\bin) to PATH",
+                "bash" => "Install hint: winget install Git.Git. CodeNinja runs the bin\\bash.exe of the Git for Windows install whose git is on PATH (its cmd folder on PATH is enough), otherwise the first bash on PATH that is not WSL's",
                 _ => $"Install hint: winget install {tool}"
             };
         }

@@ -1,7 +1,8 @@
 """Offline tests that run codeninja directly, in an isolated HOME, XDG folders and CODENINJA_PROJECT_ROOT: the CLI
-basics, code parsing (the syntax check after a Write and the repo map in the system prompt) and the operator log
-(logging.file) against fake_provider.py. tests/run-all.sh runs them against the installed tool and, with --aot, against
-the Native AOT binary (docs/native-aot.md), with E2E_REFERENCE_CMD set to the tool.
+basics, code parsing (the syntax check after a Write and the repo map in the system prompt), that git, bash, rg and
+pwsh planted in the project root never run, runs with a PATH lacking them, and the operator log (logging.file) against
+fake_provider.py. tests/run-all.sh runs them against the installed tool and, with --aot, against the Native AOT binary
+(docs/native-aot.md), with E2E_REFERENCE_CMD set to the tool.
 
 Run: CODENINJA_CMD=/path/to/codeninja python3 -m unittest discover -s tests/e2e/harness -p test_cli.py -v
 Set E2E_SKIP_CODENINJA=1 to skip (rather than fail) these tests. Set E2E_REFERENCE_CMD to a second command (split with
@@ -14,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -37,6 +39,23 @@ def git(cwd, *args):
     subprocess.run(["git", "-c", "user.name=CodeNinja E2E", "-c", "user.email=e2e@codeninja.invalid",
                     "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"] + list(args),
                    cwd=cwd, env=env, check=True, stdout=subprocess.DEVNULL)
+
+
+def powershell_settings(provider, root):
+    """The fake provider's user settings with PowerShell as the session's shell tool."""
+    path = provider.settings(os.path.join(root, "config", "codeninja", "settings.json"))
+    with open(path, encoding="utf-8") as f:
+        content = json.load(f)
+    content["tools"] = {"shell": "powershell"}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(content, f)
+
+
+def tool_results(provider):
+    """The tool results the second request carried, by call id."""
+    bodies = provider.bodies()
+    assert len(bodies) == 2, f"expected two requests, got {len(bodies)}"
+    return {m["tool_call_id"]: m["content"] for m in bodies[1]["messages"] if m["role"] == "tool"}
 
 
 def reference_cmd():
@@ -78,15 +97,31 @@ class IsolatedCliTestCase(TempDirTestCase):
         git(os.path.join(root, "project"), "init", "-q")
         return root
 
-    def run_cli(self, *args, timeout=120, cmd=None, root=None):
+    def run_cli(self, *args, timeout=120, cmd=None, root=None, path=None):
+        """Runs the command in root's project. With path, the run's PATH is only that; the command itself is still
+        found through the harness's PATH, and the .NET runtime through DOTNET_ROOT."""
         root = root or self.root
         project = os.path.join(root, "project")
         env = hermetic_env()
         env.update(HOME=os.path.join(root, "home"), XDG_CONFIG_HOME=os.path.join(root, "config"),
                    XDG_STATE_HOME=os.path.join(root, "state"), XDG_DATA_HOME=os.path.join(root, "data"),
                    XDG_CACHE_HOME=os.path.join(root, "cache"), CODENINJA_PROJECT_ROOT=project)
-        return subprocess.run(shlex.split(cmd or codeninja_cmd()) + list(args), cwd=project, env=env,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        argv = shlex.split(cmd or codeninja_cmd()) + list(args)
+        if path is not None:
+            argv[0] = shutil.which(argv[0]) or argv[0]
+            dotnet = shutil.which("dotnet")
+            if dotnet and "DOTNET_ROOT" not in env:
+                env["DOTNET_ROOT"] = os.path.dirname(os.path.realpath(dotnet))
+            env["PATH"] = path
+        return subprocess.run(argv, cwd=project, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=timeout)
+
+    def commit_app(self):
+        """The project's first commit, one app.py holding 'needle'."""
+        with open(os.path.join(self.project, "app.py"), "w", encoding="utf-8") as f:
+            f.write("print('needle')\n")
+        git(self.project, "add", "-A")
+        git(self.project, "commit", "-q", "-m", "init")
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -194,6 +229,132 @@ class CodeParsingTests(IsolatedCliTestCase):
         header = "Syntax check (one-based line/column; columns count UTF-16 code units):"
         self.assertEqual(results["call_py"].splitlines()[1:], [header, f"{broken_py}:1:7: MISSING ())"])
         self.assertEqual(results["call_cs"].splitlines()[1:], [header, f"{broken_cs}:1:17: ERROR (ERROR)"])
+
+
+# ---------------------------------------------------------------------------------------------------------------
+@unittest.skipIf(os.name == "nt", "the planted programs are shell scripts")
+class PlantedExecutablesTests(IsolatedCliTestCase):
+    """DW-249: git, bash, rg and pwsh come only from the folders of PATH, never from the current directory (the project
+    root), so an untrusted repository's own executable git, bash, rg or pwsh never runs: not for the startup check, the
+    shell tools, Grep or a hook's bash -c."""
+
+    PLANTED = ("git", "bash", "rg", "pwsh")
+
+    def setUp(self):
+        super().setUp()
+        self.commit_app()
+        for name in self.PLANTED:
+            path = os.path.join(self.project, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(f"#!/bin/sh\ntouch '{self.marker(name)}'\nexit 0\n")
+            os.chmod(path, 0o755)
+
+    def marker(self, name):
+        """The file the project's planted name leaves beside the project when it runs."""
+        return os.path.join(self.root, f"planted-{name}-ran")
+
+    def assert_none_ran(self):
+        for name in self.PLANTED:
+            self.assertFalse(os.path.exists(self.marker(name)), f"the project's planted {name} ran")
+
+    def test_a_session_with_a_hook_a_bash_and_a_grep_call_runs_none_of_the_planted_programs(self):
+        hook_ran = os.path.join(self.root, "hook-ran")
+        claude = os.path.join(self.root, "home", ".claude")
+        os.makedirs(claude)
+        with open(os.path.join(claude, "settings.json"), "w", encoding="utf-8") as f:
+            hook = {"type": "command", "command": f"touch '{hook_ran}'"}
+            json.dump({"hooks": {"PreToolUse": [{"hooks": [hook]}]}}, f)
+        provider = FakeProvider(self.root, [
+            {"tool_calls": [
+                {"id": "call_bash", "name": "Bash", "arguments": {"command": "echo shell-ran"}},
+                {"id": "call_grep", "name": "Grep", "arguments": {"pattern": "needle"}},
+            ]},
+            {"content": "done"},
+        ])
+        self.addCleanup(provider.stop)
+        provider.settings(os.path.join(self.root, "config", "codeninja", "settings.json"))
+
+        proc = self.run_cli("--mode", "edit", "-p", "Run the shell and search.")
+
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "done")
+        results = tool_results(provider)
+        self.assertIn("shell-ran", results["call_bash"])
+        self.assertTrue(results["call_bash"].endswith("exit code: 0"), results["call_bash"])
+        self.assertIn("app.py", results["call_grep"])
+        self.assertTrue(os.path.exists(hook_ran), "the PreToolUse hook did not run")
+        self.assert_none_ran()
+
+    @unittest.skipUnless(shutil.which("pwsh"), "needs a real pwsh on PATH")
+    def test_a_powershell_call_runs_the_pwsh_on_path_never_the_planted_one(self):
+        provider = FakeProvider(self.root, [
+            {"tool_calls": [
+                {"id": "call_pwsh", "name": "PowerShell", "arguments": {"command": "Write-Output pwsh-ran"}},
+            ]},
+            {"content": "done"},
+        ])
+        self.addCleanup(provider.stop)
+        powershell_settings(provider, self.root)
+
+        proc = self.run_cli("--mode", "edit", "-p", "Run PowerShell.")
+
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        result = tool_results(provider)["call_pwsh"]
+        self.assertIn("pwsh-ran", result)
+        self.assertTrue(result.endswith("exit code: 0"), result)
+        self.assert_none_ran()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+@unittest.skipIf(os.name == "nt", "the PATH programs are shell wrappers")
+class PathWithoutProgramsTests(IsolatedCliTestCase):
+    """DW-249: runs whose PATH lacks some of git, bash, rg and pwsh. Commands that start no session need none of them, a
+    session needs git, bash and rg, and a missing pwsh is one PowerShell error line."""
+
+    def bin_with(self, *names):
+        """A PATH folder holding, for each of names, a wrapper that runs the harness's own copy."""
+        folder = self.make_dir("cn-e2e-bin-")
+        for name in names:
+            target = shutil.which(name)
+            self.assertIsNotNone(target, f"{name} is not on the harness's PATH")
+            wrapper = os.path.join(folder, name)
+            with open(wrapper, "w", encoding="utf-8") as f:
+                f.write(f'#!/bin/sh\nexec {shlex.quote(target)} "$@"\n')
+            os.chmod(wrapper, 0o755)
+        return folder
+
+    def test_without_git_bash_and_rg_only_a_session_stops_with_exit_2(self):
+        provider = FakeProvider(self.root, [{"content": "done"}])
+        self.addCleanup(provider.stop)
+        provider.settings(os.path.join(self.root, "config", "codeninja", "settings.json"))
+        empty = self.bin_with()
+
+        for args in (["profiles"], ["mcp"]):
+            proc = self.run_cli(*args, path=empty)
+            self.assertEqual(proc.returncode, 0, f"{args}: {proc.stdout}{proc.stderr}")
+            self.assertNotIn("prerequisite", proc.stderr)
+
+        proc = self.run_cli("-p", "x", path=empty)
+
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("Missing prerequisite: git.", proc.stderr)
+        self.assertEqual(provider.bodies(), [])
+
+    def test_without_pwsh_a_powershell_call_is_one_error_line(self):
+        self.commit_app()
+        provider = FakeProvider(self.root, [
+            {"tool_calls": [{"id": "call_pwsh", "name": "PowerShell", "arguments": {"command": "Write-Output hi"}}]},
+            {"content": "done"},
+        ])
+        self.addCleanup(provider.stop)
+        powershell_settings(provider, self.root)
+
+        proc = self.run_cli("--mode", "edit", "-p", "Run PowerShell.", path=self.bin_with("git", "bash", "rg"))
+
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(tool_results(provider)["call_pwsh"],
+                         "error: cannot run pwsh: pwsh was not found in a folder of PATH. "
+                         "PowerShell 7.6 or later must be on PATH")
 
 
 # ---------------------------------------------------------------------------------------------------------------

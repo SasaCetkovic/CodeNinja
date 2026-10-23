@@ -766,15 +766,16 @@ public partial class Repl
     private async Task<string> GitContextAsync(CancellationToken cancellationToken)
     {
         const int limit = 16_384;
-        var start = new ProcessStartInfo("git")
-        {
-            WorkingDirectory = _projectRoot,
-            ArgumentList = { "--no-optional-locks", "status", "--short", "--branch" }
-        };
-
         string snapshot;
         try
         {
+            // Inside the try: a git that is not on PATH leaves the status unavailable, like one that cannot start.
+            var start = new ProcessStartInfo(ExecutablePaths.Require(ExecutablePaths.Git))
+            {
+                WorkingDirectory = _projectRoot,
+                ArgumentList = { "--no-optional-locks", "status", "--short", "--branch" }
+            };
+
             var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(TimeSpan.FromSeconds(5), limit), cancellationToken);
             snapshot = GitStatusText(run);
         }

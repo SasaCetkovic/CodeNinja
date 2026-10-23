@@ -165,7 +165,9 @@ public sealed class SearchEngine
     private static IEnumerable<IReadOnlyList<string>> BatchFiles(IReadOnlyList<string> files, IReadOnlyList<string> baseArguments)
     {
         // Doubling every character conservatively accounts for Windows quoting and escaped backslashes.
-        var fixedLength = QuotedLength(RipgrepRunner.Executable) + baseArguments.Sum(QuotedLength);
+        // The backend starts by its full path, which the command line carries.
+        var executable = ExecutablePaths.Find(ExecutablePaths.Ripgrep) ?? ExecutablePaths.Ripgrep;
+        var fixedLength = QuotedLength(executable) + baseArguments.Sum(QuotedLength);
         var batch = new List<string>();
         var length = fixedLength;
         foreach (var file in files)

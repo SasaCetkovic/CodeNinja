@@ -32,8 +32,6 @@ public sealed record RipgrepResult(int ExitCode, string StandardOutput, string S
 /// </summary>
 public static class RipgrepRunner
 {
-    public const string Executable = "rg";
-
     /// <summary>
     ///     Maximum matched-line length shown by Search and Grep (content mode); longer lines become a
     ///     preview followed by <see cref="OmittedLineMarker" />. Search counts UTF-16 units, while Grep
@@ -73,10 +71,11 @@ public static class RipgrepRunner
     }
 
     /// <summary>
-    ///     Runs the backend with the given argv (which must start with <see cref="BuildBaseArguments" />).
-    ///     On cancellation the whole process tree is killed and <see cref="OperationCanceledException" /> is thrown.
-    ///     Output is read whole, unless <paramref name="maxOutputChars" /> is set: then the backend is killed as soon as its
-    ///     output reaches that many characters, and the result keeps those and is <see cref="RipgrepResult.OutputCapped" />.
+    ///     Runs the backend, rg from <c>PATH</c> (<see cref="ExecutablePaths" />), with the given argv (which must
+    ///     start with <see cref="BuildBaseArguments" />). On cancellation the whole process tree is killed and
+    ///     <see cref="OperationCanceledException" /> is thrown. Output is read whole, unless
+    ///     <paramref name="maxOutputChars" /> is set: then the backend is killed as soon as its output reaches that
+    ///     many characters, and the result keeps those and is <see cref="RipgrepResult.OutputCapped" />.
     /// </summary>
     public static async Task<RipgrepResult> RunAsync(
         IReadOnlyList<string> arguments,
@@ -87,20 +86,6 @@ public static class RipgrepRunner
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = Executable,
-            WorkingDirectory = workingDirectory,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.Default,
-            StandardErrorEncoding = Encoding.Default
-        };
-
-        foreach (var arg in arguments)
-        {
-            startInfo.ArgumentList.Add(arg);
-        }
-
         var options = new ProcessRunOptions(
             MaxCapturedChars: maxOutputChars ?? int.MaxValue,
             StandardInput: standardInput is null ? null : Encoding.Default.GetBytes(standardInput),
@@ -109,6 +94,21 @@ public static class RipgrepRunner
         ProcessRunResult run;
         try
         {
+            // Inside the try: an rg that is not on PATH is a backend that cannot start.
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = ExecutablePaths.Require(ExecutablePaths.Ripgrep),
+                WorkingDirectory = workingDirectory,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.Default,
+                StandardErrorEncoding = Encoding.Default
+            };
+
+            foreach (var arg in arguments)
+            {
+                startInfo.ArgumentList.Add(arg);
+            }
+
             run = await ProcessRunner.RunAsync(startInfo, options, cancellationToken);
         }
         catch (Win32Exception)

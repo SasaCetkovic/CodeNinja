@@ -437,28 +437,29 @@ public static class WorkingTreeSnapshots
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo("git")
-        {
-            WorkingDirectory = projectRoot,
-            StandardOutputEncoding = _utf8,
-            StandardErrorEncoding = _utf8
-        };
-
-        foreach (var argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        if (environment != null)
-        {
-            foreach (var (name, value) in environment)
-            {
-                start.Environment[name] = value;
-            }
-        }
-
         try
         {
+            // Inside the try: a git that is not on PATH did not run, like one that cannot start.
+            var start = new ProcessStartInfo(ExecutablePaths.Require(ExecutablePaths.Git))
+            {
+                WorkingDirectory = projectRoot,
+                StandardOutputEncoding = _utf8,
+                StandardErrorEncoding = _utf8
+            };
+
+            foreach (var argument in arguments)
+            {
+                start.ArgumentList.Add(argument);
+            }
+
+            if (environment != null)
+            {
+                foreach (var (name, value) in environment)
+                {
+                    start.Environment[name] = value;
+                }
+            }
+
             // A diff is read whole: /diff pages it, and the snapshot steps need every byte.
             var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(timeout, int.MaxValue), cancellationToken);
 

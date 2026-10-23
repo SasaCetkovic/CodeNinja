@@ -8,11 +8,17 @@ CodeNinja is a CLI coding agent built for .NET 10.
 - Linux, macOS or Windows. On Windows CodeNinja runs natively, and WSL works too.
 - ripgrep (`rg`) >= 15
 - `git`
-- `bash`, on every OS: hooks always run with `bash -c`. On Windows it comes with Git for Windows; add its `bin` folder
-  (for example `C:\Program Files\Git\bin`) to `PATH`.
+- `bash`, on every OS: hooks always run with `bash -c`. On Windows it is the `bin\bash.exe` of the Git for Windows
+  install whose `git` is on `PATH` (its `cmd` folder on `PATH` is enough), otherwise the first `bash` on `PATH` that is
+  not WSL's. WSL's `bash.exe`, under `%SystemRoot%` or in a `WindowsApps` folder, is never used.
 - PowerShell 7.6 or later (`pwsh`), only for sessions whose [shell tool](#shell-tool) is `PowerShell`, the default on
   Windows; CodeNinja does not check for it at startup
 - Optionally, the language servers the [`LSP`](#lsp) tool uses; CodeNinja does not check for them at startup
+
+CodeNinja finds `git`, `bash`, `rg` and `pwsh` only in the folders of `PATH` (with `PATHEXT` on Windows). Its own
+folder and the current directory are searched only when they are on `PATH` as absolute entries, so a repository's own
+`git`, `bash`, `rg` or `pwsh` runs only when its folder is; a relative `PATH` entry such as `.` is skipped. Each is
+looked up once per run.
 
 A session (interactive or one-shot) first checks for `git`, `bash` and `rg` >= 15. A missing or older one stops it with
 exit code 2 and one `Missing prerequisite: …` (or `ripgrep version is older than required 15`) line plus an install
@@ -24,8 +30,6 @@ Native Windows: known limitations.
 - `$EDITOR` and `$VISUAL` are run through `/bin/sh`, so Ctrl+G, `/handoff`'s edit and review, and
   `codeninja prompt edit` fail.
 - The browser opener uses `/bin/sh`, so `codeninja login chatgpt` falls back to the device code.
-- `bash` is found through Windows' search order, so with WSL installed `C:\Windows\System32\bash.exe` may answer the
-  startup check and run hooks inside WSL.
 - The tree-sitter native libraries are verified only for the Linux and macOS RIDs (see
   [docs/tree-sitter-grammars.md](docs/tree-sitter-grammars.md)).
 

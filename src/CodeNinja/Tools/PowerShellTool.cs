@@ -13,15 +13,19 @@ public sealed class PowerShellTool
 {
     public const string Name = "PowerShell";
     private readonly int _capSeconds;
-    private readonly string _executable;
+    private readonly string? _executable;
 
     private readonly string _projectRoot;
 
-    /// <param name="executable">The program to run; <c>pwsh</c> from PATH unless a test supplies a stand-in.</param>
-    public PowerShellTool(string projectRoot, int? capSeconds, string executable = "pwsh")
+    /// <param name="executable">A test's stand-in program; <c>pwsh</c> from PATH (<see cref="ExecutablePaths" />) when null.</param>
+    public PowerShellTool(string projectRoot, int? capSeconds, string? executable = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
-        ArgumentException.ThrowIfNullOrWhiteSpace(executable);
+        if (executable is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(executable);
+        }
+
         _projectRoot = projectRoot;
         _capSeconds = capSeconds is > 0 ? capSeconds.Value : PowerShellToolSettings.DefaultTimeoutSeconds;
         _executable = executable;
@@ -43,16 +47,18 @@ public sealed class PowerShellTool
 
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
-        var startInfo = ShellProcess.StartInfo(_executable, _projectRoot);
-        startInfo.ArgumentList.Add("-NoProfile");
-        startInfo.ArgumentList.Add("-NonInteractive");
-        startInfo.ArgumentList.Add("-Command");
-        startInfo.ArgumentList.Add(ToolArgs.GetString(args, "command") ?? string.Empty);
-
-        // Plain text: without it, redirected errors and tables carry ANSI escapes.
-        startInfo.Environment["NO_COLOR"] = "1";
         try
         {
+            // A pwsh that is not on PATH throws as one that cannot start does.
+            var startInfo = ShellProcess.StartInfo(_executable ?? ExecutablePaths.Require(ExecutablePaths.Pwsh), _projectRoot);
+            startInfo.ArgumentList.Add("-NoProfile");
+            startInfo.ArgumentList.Add("-NonInteractive");
+            startInfo.ArgumentList.Add("-Command");
+            startInfo.ArgumentList.Add(ToolArgs.GetString(args, "command") ?? string.Empty);
+
+            // Plain text: without it, redirected errors and tables carry ANSI escapes.
+            startInfo.Environment["NO_COLOR"] = "1";
+
             return await ShellProcess.RunAsync(startInfo, args, _capSeconds, PowerShellToolSettings.DefaultCallTimeoutMs, cancellationToken);
         }
         catch (Win32Exception ex)

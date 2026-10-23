@@ -1,7 +1,9 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using CodeNinja.Cli;
 using CodeNinja.Config;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -40,6 +42,13 @@ public sealed class McpCommandTests : IDisposable
     private async Task<ProgramHarness.Result> RunAsync(params string[] args) =>
         await ProgramHarness.RunAsync(args, clientFactory: _ => throw new InvalidOperationException("no model client may be created"),
             userRoot: UserRoot, stateHome: Path.Combine(_root, "state"));
+
+    /// <summary><see cref="RunAsync"/> with a startup check that finds none of the programs it checks.</summary>
+    private async Task<ProgramHarness.Result> RunWithoutToolsAsync(params string[] args) =>
+        await ProgramHarness.RunAsync(args, clientFactory: _ => throw new InvalidOperationException("no model client may be created"),
+            userRoot: UserRoot, stateHome: Path.Combine(_root, "state"),
+            configureServices: services => services.AddTransient(_ =>
+                new EnvironmentChecker(new DefaultProcessRunner(), findExecutable: _ => null)));
 
     private static void Write(string path, string text)
     {
@@ -204,20 +213,13 @@ public sealed class McpCommandTests : IDisposable
     public async Task Subcommands_StartNoSessionServerOrModelRequest_AndNeedNoTools()
     {
         Write(ProjectPath, $$"""{ "mcp": { "servers": { "marker": {{MarkerServerJson()}} } } }""");
-        string? originalPath = Environment.GetEnvironmentVariable("PATH");
-        try
-        {
-            // No git, bash or rg on the PATH: the project root falls back to CODENINJA_PROJECT_ROOT.
-            Environment.SetEnvironmentVariable("PATH", Path.Combine(_root, "empty-bin"));
 
-            Assert.Equal(0, (await RunAsync("mcp")).ExitCode);
-            Assert.Equal(0, (await RunAsync("mcp", "add", "btt", "--url", "http://127.0.0.1:64832/mcp")).ExitCode);
-            Assert.Equal(0, (await RunAsync("mcp", "remove", "btt")).ExitCode);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("PATH", originalPath);
-        }
+        // The startup check finds no git, bash or rg, so a subcommand that ran it would exit 2. (The process PATH is
+        // left alone: ExecutablePaths resolves each program once per process, so emptying it could hide git from every
+        // later test.)
+        Assert.Equal(0, (await RunWithoutToolsAsync("mcp")).ExitCode);
+        Assert.Equal(0, (await RunWithoutToolsAsync("mcp", "add", "btt", "--url", "http://127.0.0.1:64832/mcp")).ExitCode);
+        Assert.Equal(0, (await RunWithoutToolsAsync("mcp", "remove", "btt")).ExitCode);
 
         Assert.False(File.Exists(Marker));
         Assert.False(Directory.Exists(Path.Combine(_root, "state", "codeninja")));

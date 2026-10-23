@@ -43,11 +43,11 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
             stdinPayload += "\n";
         }
 
-        var startInfo = ShellStartInfo(command, cwd);
-
         ProcessRunResult run;
         try
         {
+            // Inside the try: a bash that is not on PATH fails the hook like one that cannot start.
+            var startInfo = ShellStartInfo(command, cwd);
             var standardInput = string.IsNullOrEmpty(stdinPayload) ? null : ProcessRunner.Utf8NoBom.GetBytes(stdinPayload);
             var options = new ProcessRunOptions(TimeSpan.FromSeconds(effectiveTimeout), StandardInput: standardInput);
             run = await ProcessRunner.RunAsync(startInfo, options, cancellationToken);
@@ -76,14 +76,16 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
     }
 
     /// <summary>
-    ///     <c>bash -c &lt;command&gt;</c> in <paramref name="cwd" />, or in the current directory when it is blank, without
-    ///     Herdr's pane variables (<see cref="HerdrSettings.PaneVariables" />).
+    ///     <c>bash -c &lt;command&gt;</c> (bash from <c>PATH</c>, <see cref="ExecutablePaths" />) in <paramref name="cwd" />,
+    ///     or in the current directory when it is blank, without Herdr's pane variables
+    ///     (<see cref="HerdrSettings.PaneVariables" />).
     /// </summary>
+    /// <exception cref="System.ComponentModel.Win32Exception">bash is not on <c>PATH</c>.</exception>
     private static ProcessStartInfo ShellStartInfo(string command, string cwd)
     {
         var startInfo = new ProcessStartInfo
         {
-            FileName = "bash",
+            FileName = ExecutablePaths.Require(ExecutablePaths.Bash),
             WorkingDirectory = string.IsNullOrWhiteSpace(cwd) ? Directory.GetCurrentDirectory() : cwd,
             CreateNoWindow = true
         };

@@ -1,7 +1,8 @@
 namespace CodeNinja.Config;
 
 /// <summary>
-///     Finds an executable on <c>PATH</c>: the external runners' binaries (Agents) and the language servers (Lsp).
+///     Finds an executable on <c>PATH</c>: the external runners' binaries (Agents), the language servers (Lsp) and the
+///     programs CodeNinja itself starts (<see cref="ExecutablePaths" />).
 /// </summary>
 public static class ExecutableSearch
 {
@@ -12,7 +13,9 @@ public static class ExecutableSearch
     /// </summary>
     public static string? FindOnPath(string name, bool tryPathExtensions = false)
     {
-        var extensions = tryPathExtensions && OperatingSystem.IsWindows() ? PathExtensions() : [];
+        var extensions = tryPathExtensions && OperatingSystem.IsWindows()
+            ? PathExtensions(Environment.GetEnvironmentVariable("PATHEXT"))
+            : [];
 
         return FindOnPath(name, Environment.GetEnvironmentVariable("PATH"), extensions);
     }
@@ -24,6 +27,15 @@ public static class ExecutableSearch
     ///     extension is tried as given first.
     /// </summary>
     internal static string? FindOnPath(string name, string? path, IReadOnlyList<string> extensions)
+    {
+        return FindOnPath(name, path, extensions, static _ => true);
+    }
+
+    /// <summary>
+    ///     <see cref="FindOnPath(string, string?, IReadOnlyList{string})" />, skipping each executable candidate
+    ///     <paramref name="accept" /> rejects, so the search goes on to the next candidate and folder.
+    /// </summary>
+    internal static string? FindOnPath(string name, string? path, IReadOnlyList<string> extensions, Func<string, bool> accept)
     {
         if (string.IsNullOrEmpty(path))
         {
@@ -38,7 +50,7 @@ public static class ExecutableSearch
                 continue;
             }
 
-            if (FindInFolder(folder, name, extensions) is { } found)
+            if (FindInFolder(folder, name, extensions, accept) is { } found)
             {
                 return found;
             }
@@ -47,12 +59,15 @@ public static class ExecutableSearch
         return null;
     }
 
-    /// <summary>The first of the <see cref="Candidates" /> in <paramref name="folder" /> that may run; null when none.</summary>
-    private static string? FindInFolder(string folder, string name, IReadOnlyList<string> extensions)
+    /// <summary>
+    ///     The first of the <see cref="Candidates" /> in <paramref name="folder" /> that may run and <paramref name="accept" />
+    ///     takes; null when none.
+    /// </summary>
+    internal static string? FindInFolder(string folder, string name, IReadOnlyList<string> extensions, Func<string, bool> accept)
     {
         try
         {
-            return Candidates(folder, name, extensions).FirstOrDefault(IsExecutableFile);
+            return Candidates(folder, name, extensions).FirstOrDefault(candidate => IsExecutableFile(candidate) && accept(candidate));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -92,10 +107,9 @@ public static class ExecutableSearch
         }
     }
 
-    private static string[] PathExtensions()
+    /// <summary>The extensions a <c>PATHEXT</c> <paramref name="value" /> lists; <c>.COM;.EXE;.BAT;.CMD</c> when blank.</summary>
+    internal static string[] PathExtensions(string? value)
     {
-        var value = Environment.GetEnvironmentVariable("PATHEXT");
-
         return (string.IsNullOrWhiteSpace(value) ? ".COM;.EXE;.BAT;.CMD" : value)
             .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
