@@ -8,11 +8,12 @@ namespace CodeNinja.Providers;
 ///     What the protocol clients (<see cref="ChatCompletionsClient" />, <see cref="ResponsesClient" /> and
 ///     <see cref="AnthropicMessagesClient" />) share: their identity and metadata, the request that is retried only
 ///     before its first SSE event (<see cref="ProtocolClientSupport.OpenAsync" />), the stream driver and the collected
-///     non-streaming response. A protocol supplies its request body and headers, its retryable statuses and its event
-///     reader (<see cref="ProtocolStreamState" />). The driver keeps the protocol-client contract: text and reasoning
-///     stream as they arrive, the opaque reasoning, the complete tool calls (with ids unique in the session) and the usage
-///     follow the terminal signal in that order, every update of one attempt carries its <c>MessageId</c> and the origin
-///     stamp, and a stream that breaks after its first event, or ends without its terminal signal, fails the turn.
+///     non-streaming response. A protocol supplies its request body and headers, its retryable statuses and first
+///     events, and its event reader (<see cref="ProtocolStreamState" />). The driver keeps the protocol-client contract:
+///     text and reasoning stream as they arrive, the opaque reasoning, the complete tool calls (with ids unique in the
+///     session) and the usage follow the terminal signal in that order, every update of one attempt carries its
+///     <c>MessageId</c> and the origin stamp, and a stream that breaks after its first event, or ends without its terminal
+///     signal, fails the turn.
 /// </summary>
 public abstract class ProtocolChatClient : IChatClient
 {
@@ -87,7 +88,8 @@ public abstract class ProtocolChatClient : IChatClient
             IsTransient,
             FailureHint,
             _maxRetries,
-            _initialBackoff);
+            _initialBackoff,
+            IsTransientFirstEvent: IsTransientFirstEvent);
         await using var attempt = await ProtocolClientSupport.OpenAsync(request, cancellationToken);
         var state = CreateStreamState(attempt.Secret);
 
@@ -246,6 +248,15 @@ public abstract class ProtocolChatClient : IChatClient
     private protected virtual bool IsTransient(HttpStatusCode statusCode)
     {
         return ProtocolClientSupport.IsTransientStatusCode(statusCode);
+    }
+
+    /// <summary>
+    ///     Whether the first SSE event of an attempt reports a transient failure, so the request is sent again like a
+    ///     transient status; none by default. Asked only while a retry is left.
+    /// </summary>
+    private protected virtual bool IsTransientFirstEvent(SseEvent item)
+    {
+        return false;
     }
 
     /// <summary>What to do next after a non-success response, appended to its error; null for nothing.</summary>

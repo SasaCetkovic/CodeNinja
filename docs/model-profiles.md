@@ -373,6 +373,8 @@ of every tool schema it sends; the tool still checks its arguments against the w
 ### What is unverified
 
 - `redacted_thinking` blocks have not appeared in a live response; they are handled from the API's documentation and recorded streams only.
+- An `error` event as a response's first event (for example `overloaded_error`) has not been seen live. The client retries one whose type is `rate_limit_error`, `api_error`, `timeout_error` or `overloaded_error`, the error types Anthropic uses for 429, 500, 504 and 529, all statuses the client already retries, with the same body and exponential backoff, as long as retries are left; any other type fails the turn.
+- A response whose text or tool calls come before or between its thinking blocks has not been seen live. The client records the order of every text, thinking and tool_use block in the protected reasoning (thinking blocks as they arrived, `{"type":"text","length":n}` and `{"type":"tool_use"}` stubs for the rest, only when the response has thinking) and replays that order within the turn, because a signature is bound to the exact prefix. History without stubs replays as thinking, text, tool_use.
 - Opus, Sonnet and Fable ran one-line prompts only, without a tool call or thinking replay.
 - A forced `tool_choice` (`any` or one tool) together with adaptive thinking has not been sent live. CodeNinja forces only `none` itself (the handoff notes request).
 
@@ -467,8 +469,9 @@ sessions to their own log):
 A failed request has `outcome: "error"` and an `error` message (at most 500 characters). A request that fails after
 the user canceled is not logged; a timeout is logged as an error. Each repair attempt is its own `provider` line, and
 the repair decorator adds a `retry` line for each discarded attempt. Transient HTTP retries inside the client (429 and
-5xx responses, or connection failures before the first SSE event) happen within one `provider` line and are not
-`retry` lines, so the retry rate counts repair re-requests only. Rates are computed as:
+5xx responses, connection failures before the first SSE event, or an Anthropic `error` event of a transient type as
+the first event) happen within one `provider` line and are not `retry` lines, so the retry rate counts repair
+re-requests only. Rates are computed as:
 
 - retry rate = `retry` lines / `provider` lines
 - cache-hit rate = Σ`cachedInputTokens` / Σ`inputTokens`

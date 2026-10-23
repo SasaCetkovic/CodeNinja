@@ -558,12 +558,16 @@ What an `anthropic` profile sends:
 The conversation goes into `messages` with consecutive messages of one role merged into one, tool results first, and
 empty text left out. The model's thinking arrives as summarized text, which the terminal shows, plus a signature.
 CodeNinja stores each thinking block as it arrived and sends it back unchanged on the requests of the same turn, which
-the API needs while the model works through tool calls. From the next prompt on, the earlier turns' thinking is not
+the API needs while the model works through tool calls. It also records where the response's text and tool calls came
+between the thinking blocks, and sends the blocks back in that order; a session written by an older version is sent in
+the old order (thinking, then text, then tool calls). From the next prompt on, the earlier turns' thinking is not
 sent: a signature is bound to the exact system prompt, tools and earlier messages, which can change between turns (a
 resume with a changed `AGENTS.md`, for example), and dropping an earlier turn's thinking is allowed. Thinking goes back
 only to the provider, model and protocol that produced it, and its readable text is never sent on its own. A network
-error, a 429, a 500-504 or a 529 (overloaded) is retried only until the response starts. A request the API rejects as
-`prompt is too long` is a [too-long rejection](#context), like any other provider's.
+error, a 429, a 500-504 or a 529 (overloaded) is retried only until the response starts. So is a response whose first
+event is an `error` of a type those statuses stand for (`rate_limit_error`, `api_error`, `timeout_error` or
+`overloaded_error`); an `error` event of another type, or one after the response started, fails the turn. A request
+the API rejects as `prompt is too long` is a [too-long rejection](#context), like any other provider's.
 
 ### Prompts
 

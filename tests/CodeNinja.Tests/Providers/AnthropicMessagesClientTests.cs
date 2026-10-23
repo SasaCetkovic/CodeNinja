@@ -231,12 +231,13 @@ public sealed class AnthropicMessagesClientTests
     // ---- Stream events ----
 
     [Theory]
-    [InlineData("live-thinking-tool-use", "", "tool_calls", "toolu_013aeM6ZCs7C1mTPEnBw7dLe", 411, 0, 204, 153)]
-    [InlineData("live-tool-use", "", "tool_calls", "toolu_016dHrQQWaNJc32pusmjqmnU", 393, 0, 50, 0)]
+    [InlineData("live-thinking-tool-use", "", "tool_calls", "toolu_013aeM6ZCs7C1mTPEnBw7dLe", 411, 0, 204, 153, "thinking,tool_use")]
+    [InlineData("live-tool-use", "", "tool_calls", "toolu_016dHrQQWaNJc32pusmjqmnU", 393, 0, 50, 0, null)]
     // Usage counts cache writes and reads as input; message_delta names only the output counts, so message_start's stay.
-    [InlineData("tool-loop-2", "a.txt says alpha.", "stop", null, 50 + 30 + 1220, 1220, 24, 8)]
+    [InlineData("tool-loop-2", "a.txt says alpha.", "stop", null, 50 + 30 + 1220, 1220, 24, 8, "thinking,text")]
     public async Task Stream_RecordedTurn_StreamsTextAndThinking_ThenEndsWithFinish_ProtectedData_Calls_AndUsage(string fixture,
-        string text, string finishReason, string? callId, int inputTokens, int cachedTokens, int outputTokens, int reasoningTokens)
+        string text, string finishReason, string? callId, int inputTokens, int cachedTokens, int outputTokens, int reasoningTokens,
+        string? recordedOrder)
     {
         string sse = AnthropicFixtures.Read(fixture);
         var thinkingBlocks = AnthropicFixtures.ThinkingBlocks(sse);
@@ -263,9 +264,19 @@ public sealed class AnthropicMessagesClientTests
         {
             var reasoning = Assert.IsType<TextReasoningContent>(Assert.Single(updates[finish + 1].Contents));
             Assert.Equal(string.Empty, reasoning.Text);
+            // Every block in arrival order: the thinking block as it arrived, stubs for the text and the tool_use.
             using var blocks = JsonDocument.Parse(reasoning.ProtectedData!);
-            var block = Assert.Single(blocks.RootElement.EnumerateArray());
-            Assert.True(JsonElement.DeepEquals(Assert.Single(thinkingBlocks), block));
+            var recorded = blocks.RootElement.EnumerateArray().ToList();
+            Assert.Equal(recordedOrder!.Split(','), recorded.Select(b => b.GetProperty("type").GetString()));
+            Assert.True(JsonElement.DeepEquals(Assert.Single(thinkingBlocks), Assert.Single(recorded, b => b.GetProperty("type").GetString() == "thinking")));
+            Assert.All(recorded.Where(b => b.GetProperty("type").GetString() == "text"),
+                b => AssertJson($$"""{"type":"text","length":{{text.Length}}}""", b));
+            Assert.All(recorded.Where(b => b.GetProperty("type").GetString() == "tool_use"), b => AssertJson("""{"type":"tool_use"}""", b));
+        }
+        else
+        {
+            Assert.Null(recordedOrder);
+            Assert.Null(ProtectedData(updates));
         }
 
         if (callId is null)
@@ -432,7 +443,7 @@ public sealed class AnthropicMessagesClientTests
         // Two thinking starts and two deltas; the redacted block streams nothing.
         Assert.Equal(4, updates.Count(u => u.Contents.OfType<TextReasoningContent>().Any(r => r.ProtectedData is null)));
         string protectedData = ProtectedData(updates)!;
-        Assert.Equal(blocks, protectedData);
+        Assert.Equal(blocks[..^1] + """,{"type":"tool_use"}]""", protectedData);
 
         await Collect(client,
         [
@@ -480,6 +491,124 @@ public sealed class AnthropicMessagesClientTests
         Assert.DoesNotContain("readable summary that is never sent", request.Body);
         AssertJson("""{"type":"tool_use","id":"toolu_013aeM6ZCs7C1mTPEnBw7dLe","name":"read_file","input":{"path":"a.txt"}}""",
             request.Messages()[5].GetProperty("content")[1]);
+    }
+
+    /// <summary>
+    ///     Each block of an assistant message's content as <c>type</c>, <c>text:&lt;text&gt;</c> or <c>tool_use:&lt;id&gt;</c>,
+    ///     so a test can compare the replayed order.
+    /// </summary>
+    private static List<string> Describe(JsonElement content) => content.EnumerateArray().Select(b => b.GetProperty("type").GetString() switch
+    {
+        "text" => "text:" + b.GetProperty("text").GetString(),
+        "tool_use" => "tool_use:" + b.GetProperty("id").GetString(),
+        var type => type!
+    }).ToList();
+
+    private static FunctionCallContent ReadCall(int n) =>
+        new($"toolu_{n}", "Read", new Dictionary<string, object?> { ["file_path"] = $"/p/{n}.txt" });
+
+    [Fact]
+    public async Task Replay_BlocksThatArrivedInAnyOrder_AreRecordedAsStubs_AndGoBackInThatOrder_WithTheThinkingUnchanged()
+    {
+        const string thinking = """{"type":"thinking","thinking":"plan","signature":"sig-1"}""";
+        string sse = AnthropicFixtures.Events(
+            AnthropicFixtures.Start,
+            """{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}""",
+            """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"A"}}""",
+            """{"type":"content_block_stop","index":0}""",
+            """{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"","signature":""}}""",
+            """{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"plan"}}""",
+            """{"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"sig-1"}}""",
+            """{"type":"content_block_stop","index":1}""",
+            """{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"Read","input":{}}}""",
+            """{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"/p/1.txt\"}"}}""",
+            """{"type":"content_block_stop","index":2}""",
+            """{"type":"content_block_start","index":3,"content_block":{"type":"text","text":"B"}}""",
+            """{"type":"content_block_stop","index":3}""",
+            AnthropicFixtures.MessageDelta("tool_use"),
+            AnthropicFixtures.Stop);
+        var handler = ResponsesHandler.Streams(sse, AnthropicFixtures.Read("answer"));
+        using var client = Client(handler);
+
+        var updates = await Collect(client);
+
+        string protectedData = ProtectedData(updates)!;
+        Assert.Equal($$"""[{"type":"text","length":1},{{thinking}},{"type":"tool_use"},{"type":"text","length":1}]""", protectedData);
+
+        // Stored as the loop commits a round: one reasoning item with the protected data, all text, then the calls.
+        await Collect(client,
+        [
+            new(ChatRole.User, "go"),
+            Assistant(Origin(updates), new TextReasoningContent("plan") { ProtectedData = protectedData }, new TextContent(Text(updates)),
+                Assert.Single(Calls(updates))),
+            new(ChatRole.Tool, [new FunctionResultContent("toolu_1", "alpha")])
+        ]);
+
+        var content = handler.Requests[1].Messages()[1].GetProperty("content");
+        Assert.Equal(["text:A", "thinking", "tool_use:toolu_1", "text:B"], Describe(content));
+        Assert.Equal(thinking, content[1].GetRawText());
+        AssertJson("""{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"/p/1.txt"}}""", content[2]);
+    }
+
+    [Theory]
+    // The stub lengths match the text: it is split between the stubs.
+    [InlineData("AB", 1, "text:A,thinking,tool_use:toolu_1,text:B")]
+    // They do not: the whole text goes at the first text stub, the later one gives nothing.
+    [InlineData("ABC", 1, "text:ABC,thinking,tool_use:toolu_1")]
+    [InlineData("", 1, "thinking,tool_use:toolu_1")]
+    // More calls than tool_use stubs: the stub takes the first, the rest go last.
+    [InlineData("AB", 3, "text:A,thinking,tool_use:toolu_1,text:B,tool_use:toolu_2,tool_use:toolu_3")]
+    // Fewer: a stub without a call gives nothing.
+    [InlineData("AB", 0, "text:A,thinking,text:B")]
+    public async Task Replay_TextOrCallsThatNoLongerMatchTheStubs_FallBack_WithoutLosingAnything(string text, int callCount, string expected)
+    {
+        const string protectedData =
+            """[{"type":"text","length":1},{"type":"thinking","thinking":"plan","signature":"sig-1"},{"type":"tool_use"},{"type":"text","length":1}]""";
+        var handler = ResponsesHandler.Streams(AnthropicFixtures.Read("answer"), AnthropicFixtures.Read("answer"));
+        using var client = Client(handler);
+        string origin = Origin(await Collect(client));
+        var calls = Enumerable.Range(1, callCount).Select(ReadCall).ToList();
+        var contents = new List<AIContent> { new TextReasoningContent(string.Empty) { ProtectedData = protectedData }, new TextContent(text) };
+        contents.AddRange(calls);
+        List<ChatMessage> messages = [new(ChatRole.User, "go"), Assistant(origin, [.. contents])];
+        // Without calls the assistant message ends the transcript, so it stays in the current turn.
+        if (calls.Count > 0)
+            messages.Add(new(ChatRole.Tool, calls.Select(c => (AIContent)new FunctionResultContent(c.CallId, "alpha")).ToList()));
+
+        await Collect(client, messages);
+
+        Assert.Equal(expected.Split(','), Describe(handler.Requests[1].Messages()[1].GetProperty("content")));
+    }
+
+    [Theory]
+    // History written before stubs were recorded: the old order.
+    [InlineData(false, true, "thinking,text:Reading.,tool_use:toolu_1")]
+    // Stubs, but the thinking does not go back (another origin): no signature is at stake, so the old order without it.
+    [InlineData(true, false, "text:Reading.,tool_use:toolu_1")]
+    public async Task Replay_WithoutStubsOrWithoutTheThinking_KeepsTheOldOrder(bool stubs, bool sameOrigin, string expected)
+    {
+        string thinkingOnly = LiveProtectedData();
+        string protectedData = stubs ? thinkingOnly[..^1] + """,{"type":"tool_use"},{"type":"text","length":8}]""" : thinkingOnly;
+        var handler = ResponsesHandler.Streams(AnthropicFixtures.Read("answer"), AnthropicFixtures.Read("answer"));
+        using var client = Client(handler);
+        string origin = Origin(await Collect(client));
+
+        await Collect(client,
+        [
+            new(ChatRole.User, "go"),
+            Assistant(sameOrigin ? origin : "anthropic|claude-other|anthropic",
+                new TextReasoningContent(string.Empty) { ProtectedData = protectedData }, new TextContent("Reading."), ReadCall(1)),
+            new(ChatRole.Tool, [new FunctionResultContent("toolu_1", "alpha")])
+        ]);
+
+        var content = handler.Requests[1].Messages()[1].GetProperty("content");
+        Assert.Equal(expected.Split(','), Describe(content));
+        if (sameOrigin)
+        {
+            // What the client sent before stubs: the thinking as it arrived, the text, the call.
+            AssertJson("[" + thinkingOnly[1..^1] + """,{"type":"text","text":"Reading."},""" +
+                """{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"/p/1.txt"}}]""", content);
+        }
     }
 
     [Theory]
@@ -564,6 +693,38 @@ public sealed class AnthropicMessagesClientTests
             Assert.Contains(message, ex.Message);
             Assert.Single(handler.Requests);
             Assert.Equal(contextTooLong, ContextOverflow.IsContextTooLong(ex));
+        }
+    }
+
+    [Theory]
+    [InlineData("rate_limit_error", 3, true)]
+    [InlineData("api_error", 3, true)]
+    [InlineData("timeout_error", 3, true)]
+    [InlineData("overloaded_error", 3, true)]
+    [InlineData("invalid_request_error", 3, false)]
+    // The retries are spent: the event fails the turn as any error event does.
+    [InlineData("overloaded_error", 0, false)]
+    public async Task Retry_ErrorEventAsTheFirstEvent_OfATransientType_IsRetriedWithTheSameBody_AndAnyOtherFailsTheTurn(string type,
+        int maxRetries, bool retried)
+    {
+        string error = AnthropicFixtures.Events($$$"""{"type":"error","error":{"type":"{{{type}}}","message":"Try again"}}""");
+        var handler = ResponsesHandler.Streams(error, AnthropicFixtures.Read("answer"));
+        using var client = new AnthropicMessagesClient(new HttpClient(handler), ClaudeProfile(), maxRetries, TimeSpan.Zero, disposeHttpClient: true);
+
+        if (retried)
+        {
+            var updates = await Collect(client);
+
+            Assert.Equal("Still alpha.", Text(updates));
+            Assert.Equal(2, handler.Requests.Count);
+            Assert.Equal(handler.Requests[0].Body, handler.Requests[1].Body);
+        }
+        else
+        {
+            var ex = await Assert.ThrowsAsync<TurnFailureException>(() => Collect(client));
+
+            Assert.Equal($"Anthropic stream error: {type}: Try again", ex.Message);
+            Assert.Single(handler.Requests);
         }
     }
 

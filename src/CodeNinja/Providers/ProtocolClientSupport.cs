@@ -398,10 +398,13 @@ internal static class ProtocolClientSupport
     /// <summary>
     ///     Sends <paramref name="request" /> until its stream has produced a first SSE event (or ended cleanly). Each attempt
     ///     is prepared afresh (<see cref="SseRequest.PrepareRequest" />: a ChatGPT sign-in is asked again) and gets a fresh
-    ///     <c>MessageId</c>. A network error, a status <see cref="SseRequest.IsTransient" /> accepts, and a connection that
-    ///     drops before the first event are retried with backoff up to <see cref="SseRequest.MaxRetries" /> times; nothing
-    ///     after the first event is. Any other non-success status throws (<see cref="ThrowForStatusAsync" />) with the
-    ///     attempt's secret cut out and <see cref="SseRequest.FailureHint" /> appended.
+    ///     <c>MessageId</c>. A network error, a status <see cref="SseRequest.IsTransient" /> accepts, a connection that
+    ///     drops before the first event, and a first event <see cref="SseRequest.IsTransientFirstEvent" /> accepts are
+    ///     retried with backoff up to <see cref="SseRequest.MaxRetries" /> times; nothing after the first event is. A
+    ///     retried first event has no <c>Retry-After</c>, so its wait is the exponential backoff. Once the retries are
+    ///     spent, that first event goes to the stream state like any other. Any other non-success status throws
+    ///     (<see cref="ThrowForStatusAsync" />) with the attempt's secret cut out and <see cref="SseRequest.FailureHint" />
+    ///     appended.
     /// </summary>
     public static async Task<SseAttempt> OpenAsync(SseRequest request, CancellationToken cancellationToken)
     {
@@ -419,7 +422,7 @@ internal static class ProtocolClientSupport
                 if (sent.Response is { } response)
                 {
                     var opened = new SseAttempt(response, messageId, prepared.Secret);
-                    if (await TryReadFirstEventAsync(opened, canRetry, cancellationToken))
+                    if (await TryReadFirstEventAsync(opened, request.IsTransientFirstEvent, canRetry, cancellationToken))
                     {
                         return opened;
                     }
@@ -465,14 +468,24 @@ internal static class ProtocolClientSupport
     }
 
     /// <summary>
-    ///     Reads the first event of <paramref name="opened" />. A connection that drops before it, when
-    ///     <paramref name="canRetry" />, disposes the attempt and gives false; any other failure disposes it and propagates.
+    ///     Reads the first event of <paramref name="opened" />. A connection that drops before it, or a first event
+    ///     <paramref name="isTransientFirstEvent" /> accepts, when <paramref name="canRetry" />, disposes the event and the
+    ///     attempt and gives false; any other failure disposes the attempt and propagates.
     /// </summary>
-    private static async Task<bool> TryReadFirstEventAsync(SseAttempt opened, bool canRetry, CancellationToken cancellationToken)
+    private static async Task<bool> TryReadFirstEventAsync(SseAttempt opened, Func<SseEvent, bool>? isTransientFirstEvent, bool canRetry,
+        CancellationToken cancellationToken)
     {
         try
         {
             await opened.ReadFirstEventAsync(cancellationToken);
+            if (canRetry && opened.HasFirstEvent && isTransientFirstEvent is { } isTransient && isTransient(opened.Events.Current.Data))
+            {
+                // A transient failure reported as the first event: nothing was streamed, so the request can be sent again.
+                opened.Events.Current.Data.Dispose();
+                await opened.DisposeAsync();
+
+                return false;
+            }
 
             return true;
         }

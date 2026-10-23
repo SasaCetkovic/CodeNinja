@@ -149,6 +149,47 @@ public sealed class ReplAnthropicTests : IDisposable
         Assert.Contains("a.txt says alpha.", output);
         Assert.Contains("Still alpha.", output);
     }
+
+    [Fact]
+    public async Task ToolLoop_TextBeforeAndAfterTheThinkingAndTheCall_GoesBackInTheOrderItArrived_WithTheThinkingUnchanged()
+    {
+        const string thinking = """{"type":"thinking","thinking":"Read it first.","signature":"sig-order-1"}""";
+        string path = JsonSerializer.Serialize(Path.Combine(Project, "a.txt"), TestJson.Options);
+        string first = AnthropicFixtures.Events(
+            AnthropicFixtures.Start,
+            """{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}""",
+            """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Let me look. "}}""",
+            """{"type":"content_block_stop","index":0}""",
+            """{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"","signature":""}}""",
+            """{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Read it first."}}""",
+            """{"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"sig-order-1"}}""",
+            """{"type":"content_block_stop","index":1}""",
+            $$$$"""{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_order_a","name":"Read","input":{"file_path":{{{{path}}}}}}}""",
+            """{"type":"content_block_stop","index":2}""",
+            """{"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}}""",
+            """{"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"Reading a.txt now."}}""",
+            """{"type":"content_block_stop","index":3}""",
+            AnthropicFixtures.MessageDelta("tool_use"),
+            AnthropicFixtures.Stop);
+        var handler = ResponsesHandler.Streams(first, Stream("answer"));
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        await using var repl = await CreateReplAsync(handler, "read a.txt\n/exit\n", stdout, stderr);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.DoesNotContain("Error", stderr.ToString());
+        Assert.Equal(2, handler.Requests.Count);
+        var second = handler.Requests[1];
+        Assert.Equal(["user:text", "assistant:text,thinking,tool_use,text", "user:tool_result"], second.Shape());
+        var content = second.Messages()[1].GetProperty("content");
+        Assert.Equal("Let me look. ", content[0].GetProperty("text").GetString());
+        Assert.Equal(thinking, content[1].GetRawText());
+        Assert.Equal("toolu_order_a", content[2].GetProperty("id").GetString());
+        Assert.Equal(Path.Combine(Project, "a.txt"), content[2].GetProperty("input").GetProperty("file_path").GetString());
+        Assert.Equal("Reading a.txt now.", content[3].GetProperty("text").GetString());
+        Assert.Contains("alpha", Assert.Single(second.Blocks("tool_result")).GetProperty("content").GetString());
+    }
 }
 
 /// <summary>

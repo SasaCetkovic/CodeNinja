@@ -1,7 +1,5 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
@@ -15,13 +13,15 @@ namespace CodeNinja.Providers;
 ///     <see cref="BaseUrlVariable" /> or <see cref="DefaultEndpoint" /> (<see cref="ProtocolClientSupport.EffectiveEndpoint" />),
 ///     and carry the profile's key in <c>x-api-key</c>. It keeps the protocol-client contract: text and reasoning
 ///     stream as updates, tool calls are emitted complete at the end of the stream, each attempt has a fresh
-///     <c>MessageId</c>, call ids are unique in the session, and a request is retried only before its first SSE event.
+///     <c>MessageId</c>, call ids are unique in the session, and a request is retried only before its first SSE event
+///     (an <c>error</c> event of a transient type as the first event counts as a transient status).
 ///     The raw <c>thinking</c> (with its signature) and <c>redacted_thinking</c> blocks travel as one JSON array in
-///     <see cref="TextReasoningContent.ProtectedData" /> and are sent back unchanged, to the same origin only and only
-///     within the current turn: a signature is bound to the exact prefix, which can change between turns, and dropping an
-///     earlier turn's thinking is allowed. Readable reasoning text is never sent.
+///     <see cref="TextReasoningContent.ProtectedData" />, with stubs that record where the text and tool_use blocks came,
+///     and are sent back unchanged and in that order, to the same origin only and only within the current turn: a
+///     signature is bound to the exact prefix, which can change between turns, and dropping an earlier turn's thinking is
+///     allowed. Readable reasoning text is never sent.
 /// </summary>
-public sealed class AnthropicMessagesClient : ProtocolChatClient
+public sealed partial class AnthropicMessagesClient : ProtocolChatClient
 {
     /// <summary>The endpoint of an <c>anthropic</c> profile with no <c>endpoint</c> and no <see cref="BaseUrlVariable" />.</summary>
     public const string DefaultEndpoint = "https://api.anthropic.com";
@@ -43,6 +43,13 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
 
     /// <summary>Anthropic's "overloaded" status, retried like 429 and 500–504 by this client only.</summary>
     private const int _OverloadedStatusCode = 529;
+
+    /// <summary>
+    ///     The <c>error</c> event types retried as a stream's first event: the types Anthropic uses for 429, 500, 504 and
+    ///     529, all statuses <see cref="IsTransient" /> already retries.
+    /// </summary>
+    private static readonly HashSet<string> _transientErrorTypes =
+        new(["rate_limit_error", "api_error", "timeout_error", "overloaded_error"], StringComparer.Ordinal);
 
     /// <summary>Schema keywords the API refuses at the top level of a tool's <c>input_schema</c>.</summary>
     private static readonly string[] _topLevelCombinators = ["oneOf", "allOf", "anyOf"];
@@ -83,6 +90,12 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     private protected override bool IsTransient(HttpStatusCode statusCode)
     {
         return ProtocolClientSupport.IsTransientStatusCode(statusCode) || (int)statusCode == _OverloadedStatusCode;
+    }
+
+    /// <summary>An <c>error</c> event whose type is in <see cref="_transientErrorTypes" />.</summary>
+    private protected override bool IsTransientFirstEvent(SseEvent item)
+    {
+        return StreamState.IsTransientError(item);
     }
 
     private protected override ProtocolStreamState CreateStreamState(string? secret)
@@ -262,56 +275,6 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         return new Turn("user", [TextBlock(ProtocolClientSupport.ExtractText(message))]);
     }
 
-    private static List<JsonObject> AssistantBlocks(ChatMessage message, bool inCurrentTurn, string origin)
-    {
-        var blocks = new List<JsonObject>();
-
-        // The raw thinking blocks first, exactly as received, and only back to the origin that produced them.
-        // Readable reasoning text is never sent on its own.
-        if (inCurrentTurn && ProtocolClientSupport.HasOrigin(message, origin))
-        {
-            foreach (var reasoning in message.Contents.OfType<TextReasoningContent>())
-            {
-                AddThinkingBlocks(blocks, reasoning.ProtectedData);
-            }
-        }
-
-        blocks.Add(TextBlock(ProtocolClientSupport.ExtractText(message)));
-
-        foreach (var call in message.Contents.OfType<FunctionCallContent>())
-        {
-            blocks.Add(new JsonObject
-            {
-                ["type"] = "tool_use",
-                ["id"] = WireId(call.CallId),
-                ["name"] = call.Name,
-                ["input"] = InputObject(call)
-            });
-        }
-
-        return blocks;
-    }
-
-    private static List<JsonObject> ToolBlocks(ChatMessage message)
-    {
-        var blocks = message.Contents.OfType<FunctionResultContent>()
-            .Select(result => new JsonObject
-            {
-                ["type"] = "tool_result",
-                ["tool_use_id"] = WireId(result.CallId),
-                ["content"] = ProtocolClientSupport.ToolResultText(result)
-            })
-            .ToList();
-
-        // A tool message without results has no call to answer; its text still reaches the model.
-        if (blocks.Count == 0)
-        {
-            blocks.Add(TextBlock(ProtocolClientSupport.ExtractText(message)));
-        }
-
-        return blocks;
-    }
-
     /// <summary>
     ///     The <c>messages</c> array: consecutive turns of one role merged into one message, empty text blocks dropped, and
     ///     a turn left without blocks dropped.
@@ -362,28 +325,6 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         messages.Add((JsonNode)new JsonObject { ["role"] = role, ["content"] = content });
     }
 
-    /// <summary>
-    ///     A call id as the API accepts it (<c>^[a-zA-Z0-9_-]+$</c>): unchanged when it already matches, else each other
-    ///     character replaced by <c>_</c> plus a short hash of the original, so ids from another provider (Kimi's
-    ///     <c>functions.Read:0</c>) stay distinct and map the same way on every request, for the call and its result alike.
-    /// </summary>
-    private static string WireId(string callId)
-    {
-        if (ProtocolClientSupport.IsValidId(callId))
-        {
-            return callId;
-        }
-
-        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(callId)))[..8];
-
-        return ProtocolClientSupport.ReplaceInvalidIdChars(callId) + "_" + hash;
-    }
-
-    private static JsonObject TextBlock(string text)
-    {
-        return new JsonObject { ["type"] = "text", ["text"] = text };
-    }
-
     /// <summary>A text block with no visible text, which the API rejects.</summary>
     private static bool IsEmptyText(JsonObject block)
     {
@@ -393,61 +334,6 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     private static bool IsToolResult(JsonObject block)
     {
         return block["type"]?.GetValue<string>() == "tool_result";
-    }
-
-    /// <summary>A call's arguments as the JSON object <c>tool_use.input</c> must be; <c>{}</c> when they are not one.</summary>
-    private static JsonObject InputObject(FunctionCallContent call)
-    {
-        try
-        {
-            if (JsonNode.Parse(ProtocolClientSupport.ArgumentsJson(call)) is JsonObject input)
-            {
-                return input;
-            }
-        }
-        catch (JsonException)
-        {
-            // Arguments that never parsed have no object to send.
-        }
-
-        return new JsonObject();
-    }
-
-    /// <summary>
-    ///     Puts each <c>thinking</c> and <c>redacted_thinking</c> block of <paramref name="protectedData" /> (the JSON array
-    ///     this client emitted) into <paramref name="blocks" /> with its value unchanged. Data that is not such an array is
-    ///     left out.
-    /// </summary>
-    private static void AddThinkingBlocks(List<JsonObject> blocks, string? protectedData)
-    {
-        if (string.IsNullOrWhiteSpace(protectedData))
-        {
-            return;
-        }
-
-        JsonNode? parsed;
-        try
-        {
-            parsed = JsonNode.Parse(protectedData);
-        }
-        catch (JsonException)
-        {
-            return;
-        }
-
-        if (parsed is not JsonArray items)
-        {
-            return;
-        }
-
-        foreach (var item in items)
-        {
-            if (item is JsonObject block && block["type"] is JsonValue type && type.TryGetValue<string>(out var name) &&
-                name is "thinking" or "redacted_thinking")
-            {
-                blocks.Add((JsonObject)block.DeepClone());
-            }
-        }
     }
 
     private static JsonArray BuildTools(ChatOptions? options)
@@ -517,44 +403,17 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
             : new Uri(trimmed + _MessagesPath, UriKind.RelativeOrAbsolute);
     }
 
-    /// <summary>A <c>thinking</c> or <c>redacted_thinking</c> block as it arrived: its start, plus the deltas of a thinking block.</summary>
-    private sealed class CapturedBlock(JsonObject start)
-    {
-        public StringBuilder Thinking { get; } = new();
-
-        public StringBuilder Signature { get; } = new();
-
-        /// <summary>The block with its streamed text and signature appended to the start's values.</summary>
-        public JsonObject ToJson()
-        {
-            var block = (JsonObject)start.DeepClone();
-            Append(block, "thinking", Thinking);
-            Append(block, "signature", Signature);
-
-            return block;
-        }
-
-        private static void Append(JsonObject block, string name, StringBuilder streamed)
-        {
-            if (streamed.Length == 0)
-            {
-                return;
-            }
-
-            var initial = block[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : string.Empty;
-            block[name] = initial + streamed;
-        }
-    }
-
     /// <summary>
     ///     Reads Messages events: text and thinking deltas stream as they arrive, thinking blocks and tool inputs are
-    ///     captured, and <c>message_stop</c> is the terminal event that ends the read.
+    ///     captured, every text, thinking and tool_use block is recorded in arrival order (thinking verbatim, text and
+    ///     tool_use as stubs), and <c>message_stop</c> is the terminal event that ends the read.
     /// </summary>
     private sealed class StreamState(string? secret) : ProtocolStreamState(secret)
     {
-        /// <summary>Every <c>thinking</c> and <c>redacted_thinking</c> block, in the order they started.</summary>
-        private readonly List<CapturedBlock> _thinkingBlocks = [];
+        /// <summary>Every text, <c>thinking</c>, <c>redacted_thinking</c> and tool_use block, in the order they started.</summary>
+        private readonly List<StreamedBlock> _blocks = [];
 
+        private readonly Dictionary<int, StreamedText> _textByIndex = new();
         private readonly Dictionary<int, CapturedBlock> _thinkingByIndex = new();
         private readonly Dictionary<int, string> _toolInputAtStart = new();
         private readonly HashSet<int> _toolInputStreamed = [];
@@ -569,10 +428,40 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
 
         public override string UnterminatedMessage => "SSE stream ended without a terminal event (message_stop).";
 
-        /// <summary>Every thinking block, as it arrived, in one opaque JSON array.</summary>
-        public override string? ProtectedReasoning => _thinkingBlocks.Count > 0
-            ? new JsonArray(_thinkingBlocks.Select(b => (JsonNode?)b.ToJson()).ToArray()).ToJsonString()
+        /// <summary>
+        ///     Every recorded block in one opaque JSON array: the thinking blocks as they arrived and the text and tool_use
+        ///     stubs. Null without a thinking block, when no signature is at stake.
+        /// </summary>
+        public override string? ProtectedReasoning => _blocks.Any(b => b is CapturedBlock)
+            ? new JsonArray(_blocks.Select(b => (JsonNode?)b.ToJson()).ToArray()).ToJsonString()
             : null;
+
+        /// <summary>
+        ///     Whether <paramref name="item" /> is an <c>error</c> event (read as <see cref="Read" /> reads it) whose type is
+        ///     transient. Data that is not JSON is not: <see cref="Handle" /> reports it.
+        /// </summary>
+        public static bool IsTransientError(SseEvent item)
+        {
+            if (item.IsBlank)
+            {
+                return false;
+            }
+
+            try
+            {
+                var root = item.Json().RootElement;
+                if (root.ValueKind != JsonValueKind.Object || (Text(root, "type") ?? item.EventType) != "error")
+                {
+                    return false;
+                }
+
+                return Text(ErrorOf(root), "type") is { } type && _transientErrorTypes.Contains(type);
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
 
         /// <summary>
         ///     The usage the stream reported: input counts the uncached, cache-write and cache-read tokens, cached is the
@@ -698,10 +587,13 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
 
         private TurnFailureException StreamError(JsonElement root)
         {
-            // The error fields are under "error", or on the event itself.
-            var error = root.TryGetProperty("error", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
+            return new TurnFailureException($"Anthropic stream error: {DescribeError(ErrorOf(root))}");
+        }
 
-            return new TurnFailureException($"Anthropic stream error: {DescribeError(error)}");
+        /// <summary>The error fields of an <c>error</c> event: under <c>error</c>, or on the event itself.</summary>
+        private static JsonElement ErrorOf(JsonElement root)
+        {
+            return root.TryGetProperty("error", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
         }
 
         private AIContent? StartBlock(JsonElement root)
@@ -715,11 +607,15 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
             switch (Text(block, "type"))
             {
                 case "text":
-                    return TextOf(Text(block, "text"));
+                    var text = new StreamedText();
+                    _blocks.Add(text);
+                    _textByIndex[index] = text;
+
+                    return AppendText(index, Text(block, "text"));
 
                 case "thinking":
                     var thinking = new CapturedBlock((JsonObject)JsonNode.Parse(block.GetRawText())!);
-                    _thinkingBlocks.Add(thinking);
+                    _blocks.Add(thinking);
                     _thinkingByIndex[index] = thinking;
 
                     // An empty reasoning update starts the loop's thinking timer before any text arrives.
@@ -727,11 +623,12 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
 
                 case "redacted_thinking":
                     // Kept as raw JSON, so the block goes back to the provider with every value unchanged.
-                    _thinkingBlocks.Add(new CapturedBlock((JsonObject)JsonNode.Parse(block.GetRawText())!));
+                    _blocks.Add(new CapturedBlock((JsonObject)JsonNode.Parse(block.GetRawText())!));
 
                     return null;
 
                 case "tool_use":
+                    _blocks.Add(new StreamedToolUse());
                     Calls.AddDelta(index, Text(block, "id"), Text(block, "name"), null);
 
                     // The input normally streams as input_json_delta; a start that already holds it is the fallback.
@@ -758,7 +655,7 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
             switch (Text(delta, "type"))
             {
                 case "text_delta":
-                    return TextOf(Text(delta, "text"));
+                    return AppendText(index, Text(delta, "text"));
 
                 case "thinking_delta":
                     return AppendThinking(index, Text(delta, "thinking"));
@@ -776,6 +673,24 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
                 default:
                     return null;
             }
+        }
+
+        /// <summary>
+        ///     Counts <paramref name="text" /> in the text stub of <paramref name="index" /> and streams it. A delta for a block
+        ///     that never started as text gets a stub here, so every streamed char is counted.
+        /// </summary>
+        private TextContent? AppendText(int index, string? text)
+        {
+            if (!_textByIndex.TryGetValue(index, out var stub))
+            {
+                stub = new StreamedText();
+                _blocks.Add(stub);
+                _textByIndex[index] = stub;
+            }
+
+            stub.Length += text?.Length ?? 0;
+
+            return TextOf(text);
         }
 
         /// <summary>Appends to the captured thinking block of <paramref name="index" />, if any, and streams the text.</summary>
