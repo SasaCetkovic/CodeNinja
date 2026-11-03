@@ -15,6 +15,7 @@ public sealed class ToolFunction : AIFunction
     public const string PathArgsKey = "cn.pathArgs";
 
     private readonly Func<AIFunctionArguments, CancellationToken, Task<string>> _handler;
+    private readonly Func<AIFunctionArguments, bool>? _keepWholeOutput;
 
     public ToolFunction(
         string name,
@@ -25,7 +26,8 @@ public sealed class ToolFunction : AIFunction
         IReadOnlyList<string>? pathArgs = null,
         bool managesOwnTimeout = false,
         bool preserveSuccessfulResult = false,
-        Action<FunctionInvocationContext, object?>? invocationCompleted = null)
+        Action<FunctionInvocationContext, object?>? invocationCompleted = null,
+        Func<AIFunctionArguments, bool>? keepWholeOutput = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(schemaJson);
@@ -41,6 +43,7 @@ public sealed class ToolFunction : AIFunction
         ManagesOwnTimeout = managesOwnTimeout;
         PreserveSuccessfulResult = preserveSuccessfulResult;
         InvocationCompleted = invocationCompleted;
+        _keepWholeOutput = keepWholeOutput;
         var properties = new Dictionary<string, object?> { [_AccessKey] = access };
         if (pathArgs is { Count: > 0 })
         {
@@ -60,6 +63,18 @@ public sealed class ToolFunction : AIFunction
 
     /// <summary>Keep successful output intact, including trailing whitespace, when composing hook context.</summary>
     public bool PreserveSuccessfulResult { get; }
+
+    /// <summary>
+    ///     True when a successful call with these arguments returns its output whole: the invoker neither truncates it to
+    ///     <c>tools.maxResultChars</c> nor spills it (<c>Read</c> with <c>full: true</c>, which bounds its own output). Unlike
+    ///     <see cref="PreserveSuccessfulResult" />, hook context is composed as for any other result.
+    /// </summary>
+    public bool KeepsWholeOutput(AIFunctionArguments arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        return _keepWholeOutput?.Invoke(arguments) == true;
+    }
 
     /// <summary>Optional transient coordination notified after the entire invocation pipeline completes.</summary>
     public Action<FunctionInvocationContext, object?>? InvocationCompleted { get; }

@@ -799,6 +799,11 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "readonlyprefixes", _nonEmptyStrings }
     });
 
+    private static readonly FrozenDictionary<string, Rule> _readToolRules = Rules(new()
+    {
+        { "maxfullchars", PositiveInt("") }
+    });
+
     private static readonly FrozenDictionary<string, Rule> _toolsRules = Rules(new()
     {
         { "maxresultchars", PositiveInt("") },
@@ -815,6 +820,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "timeoutseconds", _numberValue },
         { "bash", Object(_shellToolRules) },
         { "powershell", Object(_shellToolRules) },
+        { "read", Object(_readToolRules) },
         {
             "shell", (f, k, v) =>
             {
@@ -1785,7 +1791,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 MergeShellTool(l.Bash, h.Bash, (timeout, prefixes) => new BashToolSettings(timeout, prefixes)),
                 h.Shell ?? l.Shell,
                 MergeShellTool(l.PowerShell, h.PowerShell, (timeout, prefixes) => new PowerShellToolSettings(timeout, prefixes)),
-                h.MaxRepairs ?? l.MaxRepairs)),
+                h.MaxRepairs ?? l.MaxRepairs,
+                MergeObjects(l.Read, h.Read, (lr, hr) => new ReadToolSettings(hr.MaxFullChars ?? lr.MaxFullChars)))),
 
             // Hooks: lists concatenate in precedence order (higher first, then lower)
             MergeHooksInternal(lower.Hooks, higher.Hooks),

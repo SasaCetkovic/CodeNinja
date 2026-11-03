@@ -607,9 +607,11 @@ public sealed class ToolInvoker
             ? await CheckSyntaxAsync(call.Function, call.Arguments, call.CancellationToken)
             : string.Empty;
 
-        // Only ordinary output is truncated/spilled; syntax feedback stays complete for hooks and the model.
+        // Only ordinary output is truncated/spilled; syntax feedback stays complete for hooks and the model. A tool that
+        // keeps this call's output whole bounds it itself.
         var preserve = succeeded && call.Function is ToolFunction { PreserveSuccessfulResult: true };
-        if (!preserve)
+        var whole = succeeded && call.Function is ToolFunction tool && tool.KeepsWholeOutput(call.Arguments);
+        if (!preserve && !whole)
         {
             output = Truncate(output, call.Context.CallContent?.CallId);
         }

@@ -997,6 +997,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `tools.bash.readOnlyPrefixes` | `git log`, `git diff`, `git show`, `git status`, `git blame`, `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `grep`, `rg` | Array of non-blank strings. Commands `Bash` may run in ask and plan [modes](#modes); edit mode runs any command. A command qualifies when its first words, after quotes are removed, equal the words of one prefix (case-sensitive), and it has no `$(` or backtick anywhere, no unquoted `;`, `\|`, `&`, `>`, `<` or line break, and no unterminated quote. `[]` blocks every `Bash` call in ask and plan modes. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. Sub-agents use the same list. The check is a convenience, not a security boundary: it looks at a command's leading words, not at the options and arguments that follow them; for example, under default settings `git diff --output=<file>` writes a file and `rg --pre <program>` runs a command. |
 | `tools.powershell.timeout` | `600` | Positive integer. Longest a `PowerShell` call may run, in seconds, as `tools.bash.timeout` is for `Bash`. |
 | `tools.powershell.readOnlyPrefixes` | `git log`, `git diff`, `git show`, `git status`, `git blame`, `Get-ChildItem`, `Get-Content`, `Get-Item`, `Get-Location`, `Select-String`, `Test-Path`, `Resolve-Path`, `ls`, `dir`, `cat`, `pwd`, `rg` | Array of non-blank strings. Commands `PowerShell` may run in ask and plan [modes](#modes); edit mode runs any command. A command qualifies when its first words, split at spaces and tabs with quotes removed by PowerShell's rules (inside single quotes `''` is a quote and `$` is literal; inside double quotes `""` is a quote), equal the words of one prefix, ignoring case, and it has no backtick, line break, curly quote (`‘ ’ ‚ ‛ “ ” „`) or `--%` (PowerShell's stop-parsing token, with any of its dashes) anywhere, quoted or not, no `$` outside single quotes, no unquoted `;`, `\|`, `&`, `>`, `<`, `(`, `)`, `{` or `}`, and no unterminated quote. `[]` blocks every `PowerShell` call in ask and plan modes. A higher layer's list replaces the lower one. Sub-agents use the same list. Like the `Bash` check, it is a convenience, not a security boundary. |
+| `tools.read.maxFullChars` | `100000` | Positive integer. Longest result, in characters (UTF-16 code units), of a `Read` call with `full: true`, which `tools.maxResultChars` does not cut; a longer one is an `error:` result (see [Tool output truncation](#tool-output-truncation)). |
 | `search.respectIgnore` | `false` | Boolean. Default for the `respectIgnore` argument of `Grep`, `Glob` and the text search of `Search`. `false` also searches files that repository ignore files such as `.gitignore` exclude; `true` skips them, though `.gitignore` applies only inside a git repository. The global gitignore is never applied, hidden files are always searched and `.git` directories never are. `Search` symbol discovery honors ignore rules either way. |
 | `search.sensitiveFiles` | none | Array of non-blank strings, none starting with `!`. Patterns added to the built-in [sensitive-file](#sensitive-files) denylist, whose results `Grep`, `Glob` and `Search` withhold. The lists of all layers are joined, so a project can add patterns but cannot remove the defaults or a pattern from user settings. |
 | `codeIntel.repoMapTokens` | `4096` | Integer. Size budget of the repository map in the system prompt, in tokens by CodeNinja's estimate: one token per four UTF-8 bytes, rounded up, not the model's tokenizer. By that estimate the map, heading included, never exceeds it, though the model's own token count for the map can be higher; definitions that do not fit are left out; with `0` or less, or when nothing fits, the prompt has no map. It is one global setting: it applies to every profile and to the sub-agents that share the map, and profiles have no budget of their own. Earlier versions counted UTF-8 bytes, so the same value now gives a map about four times larger; `1024` gives about the old size. Resuming a session always rebuilds the map, and when the map differs, the `prefix changed:` notice names `repoMap`. |
@@ -1056,7 +1057,7 @@ session at once (`Applied now.`); every other key applies from the next start (`
 including `context.handoffPercent` and `context.maxHandoffs`, which only one-shot runs read. The configurable keys are
 `defaultProfile`, `tools.maxResultChars`, `tools.maxIterations`, `tools.timeoutSeconds`, `tools.maxRepairs`,
 `tools.shell`, `tools.bash.timeout`, `tools.bash.readOnlyPrefixes`, `tools.powershell.timeout`,
-`tools.powershell.readOnlyPrefixes`, `hooks.askDefault`, `hooks.maxStopContinuations`, `jev.enabled`,
+`tools.powershell.readOnlyPrefixes`, `tools.read.maxFullChars`, `hooks.askDefault`, `hooks.maxStopContinuations`, `jev.enabled`,
 `jev.timeout`, `jev.preview`, `jev.model`, `jev.<point>.enabled` and `jev.<point>.threshold` for `search.rerank`,
 `subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`, `lsp.timeout`,
 `search.respectIgnore`, `search.sensitiveFiles`, `claude.hooks`, `claude.skills`, `claude.agents`,
@@ -1864,10 +1865,38 @@ out) ends with the same line. `Glob` and `Search` read their whole output.
 The rule applies to the output a tool itself returns, including an `error:` result the tool returns, MCP tool results
 and the final answer an `Agent` child returns. Messages CodeNinja produces itself are never cut: invalid arguments,
 mode-gate and `PreToolUse` blocks, conflicting `updatedInput`, exceptions, timeouts and cancellation. A child's own
-tool calls spill under the child's session id. The one exception is a successful `Skill` activation, which returns
-the complete body (see [Skills](#skills)). Syntax-check feedback after `Write` or `Edit`, a `PostToolUse` block
+tool calls spill under the child's session id. The exceptions are a successful `Skill` activation, which returns
+the complete body (see [Skills](#skills)), and a successful `Read` with `full: true`, bounded by
+`tools.read.maxFullChars` instead. Syntax-check feedback after `Write` or `Edit`, a `PostToolUse` block
 reason and hook additional context are appended after the cut, so they are never cut off. `PostToolUse` hooks
 receive the truncated result.
+
+Before that cut, `Read` limits its own output. Without `limit` it returns at most 2000 lines from `offset`, and when
+lines are left it ends with `(file continues: <n> more lines; use offset to read more)`. A line longer than 2000
+characters (UTF-16 code units) keeps its first 2000, or 1999 when the 2000th and 2001st are a surrogate pair, followed
+by this marker, where `<n>` counts the characters left out:
+
+```text
+ [... <n> more characters on this line; Read with full: true for whole lines]
+```
+
+With `full: true`, `Read` cuts no line, an omitted `limit` reads every line from `offset`, and its result is neither
+truncated nor spilled at `tools.maxResultChars`. `tools.read.maxFullChars` (default `100000`) bounds it instead,
+whatever `tools.maxResultChars` is. A result that would be longer is refused with an `error:` result that holds no file
+text and spills nothing, and says how many of the selected lines fit, counting the `(file continues: …)` line a read of
+just them ends with:
+
+```text
+error: with full: true the result would be longer than <max> characters, the limit set by tools.read.maxFullChars; the first <k> lines from line <n> fit (offset <n>, limit <k>); read the rest from later offsets, or find the text you need with Grep
+```
+
+When not even the first selected line fits, it is:
+
+```text
+error: with full: true line <n> alone would come to more than <max> characters, the limit set by tools.read.maxFullChars; find the text you need in it with Grep
+```
+
+`(file is empty)` and `(no lines at offset <n>; the file has <total> lines)` are returned whatever the limit.
 
 ### Sensitive files
 

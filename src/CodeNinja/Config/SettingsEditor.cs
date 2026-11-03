@@ -662,6 +662,7 @@ public sealed partial class SettingsEditor
             new("tools.bash.readOnlyPrefixes", Live: false, Json(BashToolSettings.DefaultReadOnlyPrefixes)),
             new("tools.powershell.timeout", Live: false, Json(PowerShellToolSettings.DefaultTimeoutSeconds)),
             new("tools.powershell.readOnlyPrefixes", Live: false, Json(PowerShellToolSettings.DefaultReadOnlyPrefixes)),
+            new("tools.read.maxFullChars", Live: false, Json(ReadToolSettings.DefaultMaxFullChars)),
             new("hooks.askDefault", Live: false, Json(hooks.AskDefault)),
             new("hooks.maxStopContinuations", Live: true, Json(hooks.MaxStopContinuations)),
             new("jev.enabled", Live: false, Json(false)),

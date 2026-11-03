@@ -48,6 +48,31 @@ public sealed class BuiltInToolSetTests
     }
 
     [Fact]
+    public async Task Read_TakesItsFullReadLimitFromToolsReadMaxFullChars()
+    {
+        // 1,500 lines of 100 characters: 150,000, over the 100,000 default and under a 200,000 setting.
+        string file = Path.Combine(Path.GetTempPath(), "cn-read-limit-" + Guid.NewGuid().ToString("N") + ".txt");
+        File.WriteAllLines(file, Enumerable.Range(1, 1500).Select(i => $"line{i:D4}".PadRight(100, '-')));
+        try
+        {
+            async Task<string> FullRead(ToolSettings tools)
+            {
+                var read = (AIFunction)BuiltInTools.Create("/tmp/repo", new Settings(Tools: tools)).Single(t => t.Name == ReadTool.Name);
+                return Assert.IsType<string>(await read.InvokeAsync(new AIFunctionArguments { ["file_path"] = file, ["full"] = true }, CancellationToken.None));
+            }
+
+            Assert.StartsWith("error:", await FullRead(new ToolSettings()));
+            var whole = await FullRead(new ToolSettings(Read: new ReadToolSettings(MaxFullChars: 200_000)));
+            Assert.Equal(1500, whole.TrimEnd('\n').Split('\n').Length);
+            Assert.EndsWith("  1500\tline1500".PadRight(107, '-') + "\n", whole);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
     public void TwoBuilds_AreByteStable_AndHashTheSame()
     {
         var first = Build();

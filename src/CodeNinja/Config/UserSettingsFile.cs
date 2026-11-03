@@ -13,7 +13,7 @@ namespace CodeNinja.Config;
 ///     <c>providers</c> (the shipped definitions stay the defaults layer), <c>mcp.servers</c>, <c>lsp.servers</c>, the hook
 ///     event lists, <c>agents.runners</c>,
 ///     <c>agents.routing.deniedProviders</c> and <c>tools.shell</c> (whose default depends on the OS), with the
-///     constant-backed values (<c>tools.bash.*</c>, <c>tools.powershell.*</c>, <c>tools.maxRepairs</c>,
+///     constant-backed values (<c>tools.bash.*</c>, <c>tools.powershell.*</c>, <c>tools.read.maxFullChars</c>, <c>tools.maxRepairs</c>,
 ///     <c>context.warnPercent</c>, <c>handoff.testCommands</c>, <c>mcp.connectTimeout</c>, <c>lsp.timeout</c>,
 ///     <c>editor.variable</c>, <c>tmux.enabled</c>, <c>tmux.statusPane</c>, <c>chat.*</c>, <c>herdr.enabled</c>,
 ///     <c>agents.routing.policy</c>)
@@ -80,7 +80,8 @@ public static class UserSettingsFile
                 // tools.shell stays unwritten: its default depends on the OS.
                 PowerShell = new PowerShellToolSettings(
                     PowerShellToolSettings.DefaultTimeoutSeconds,
-                    PowerShellToolSettings.DefaultReadOnlyPrefixes)
+                    PowerShellToolSettings.DefaultReadOnlyPrefixes),
+                Read = new ReadToolSettings(ReadToolSettings.DefaultMaxFullChars)
             },
             Jev = (defaults.Jev ?? new JevSettings()) with { Enabled = false },
             Mcp = new McpSettings(ConnectTimeout: McpSettings.DefaultConnectTimeout),

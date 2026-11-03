@@ -22,7 +22,9 @@ public record ToolSettings(
     [property: JsonPropertyName("powershell")]
     PowerShellToolSettings? PowerShell = null,
     [property: JsonPropertyName("maxRepairs")]
-    int? MaxRepairs = null)
+    int? MaxRepairs = null,
+    [property: JsonPropertyName("read")]
+    ReadToolSettings? Read = null)
 {
     /// <summary><c>tools.maxResultChars</c> when unset.</summary>
     public const int DefaultMaxResultChars = 10000;
@@ -47,6 +49,22 @@ public record ToolSettings(
     /// <summary>The effective per-call timeout: a positive <see cref="TimeoutSeconds" />, else <see cref="DefaultTimeoutSeconds" />.</summary>
     [JsonIgnore]
     public int EffectiveTimeoutSeconds => TimeoutSeconds is > 0 and var value ? value : DefaultTimeoutSeconds;
+}
+
+/// <summary>
+///     Settings of the <c>Read</c> tool (<c>tools.read.*</c>).
+/// </summary>
+public record ReadToolSettings([property: JsonPropertyName("maxFullChars")] int? MaxFullChars = null)
+{
+    /// <summary>
+    ///     Longest result, in characters (UTF-16 units), of a <c>Read</c> call with <c>full: true</c> when
+    ///     <c>tools.read.maxFullChars</c> is unset.
+    /// </summary>
+    public const int DefaultMaxFullChars = 100_000;
+
+    /// <summary>The effective bound: a positive <see cref="MaxFullChars" />, else <see cref="DefaultMaxFullChars" />.</summary>
+    [JsonIgnore]
+    public int EffectiveMaxFullChars => MaxFullChars is > 0 and var value ? value : DefaultMaxFullChars;
 }
 
 /// <summary>The keys the shell tools' settings (<c>tools.bash</c>, <c>tools.powershell</c>) share.</summary>

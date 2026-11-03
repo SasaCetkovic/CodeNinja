@@ -62,7 +62,9 @@ Field notes:
   response is unknown to it: after the repair attempts it is recorded, and streamed, as an `InvalidToolCall` call whose
   `input` names the tool the model asked for (`{"name": "Read", "raw": …}`). A turn canceled or failed before any
   call of its last response ran does not save that response, so those calls get no events. `result` is the whole text
-  the model got: truncated to `tools.maxResultChars` with the spill-file note, followed by any syntax report and hook
+  the model got: truncated to `tools.maxResultChars` with the spill-file note (a successful `Skill` activation and a
+  successful `Read` with `full: true` are not cut; see
+  [Tool output truncation](../README.md#tool-output-truncation)), followed by any syntax report and hook
   context, then, on a line of its own, the agent's unread [session chat](../README.md#session-chat) messages as a
   `<cn-context kind="chat">` block when it had any. That holds for every result a tool call returned, whatever its
   outcome; a `notExecuted` call's `result` is only `error: not executed`, and the messages stay unread for the agent's

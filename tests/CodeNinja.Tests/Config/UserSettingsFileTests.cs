@@ -107,7 +107,7 @@ public class UserSettingsFileTests : IDisposable
     }
 
     // The seeded file holds the shipped profiles and the built-in defaults with the constant-backed ones (tools.bash.*,
-    // tools.powershell.*, tools.maxRepairs, context.warnPercent, context.handoffPercent, context.maxHandoffs,
+    // tools.powershell.*, tools.read.maxFullChars, tools.maxRepairs, context.warnPercent, context.handoffPercent, context.maxHandoffs,
     // handoff.testCommands, mcp.connectTimeout, lsp.timeout, jev.enabled, editor.variable, tmux.enabled, tmux.statusPane,
     // chat.*, herdr.enabled, agents.routing.policy, agents.claude.*) spelled out; the in-memory default tree leaves those null and every consumer falls
     // back to the same constant. So the loaded tree equals the no-user-file tree with the shipped profiles added and
@@ -137,7 +137,8 @@ public class UserSettingsFileTests : IDisposable
                     ReadOnlyPrefixes: BashToolSettings.DefaultReadOnlyPrefixes),
                 PowerShell = new PowerShellToolSettings(
                     Timeout: PowerShellToolSettings.DefaultTimeoutSeconds,
-                    ReadOnlyPrefixes: PowerShellToolSettings.DefaultReadOnlyPrefixes)
+                    ReadOnlyPrefixes: PowerShellToolSettings.DefaultReadOnlyPrefixes),
+                Read = new ReadToolSettings(MaxFullChars: ReadToolSettings.DefaultMaxFullChars)
             },
             Jev = bare.Jev! with { Enabled = false },
             Mcp = new McpSettings(ConnectTimeout: McpSettings.DefaultConnectTimeout),

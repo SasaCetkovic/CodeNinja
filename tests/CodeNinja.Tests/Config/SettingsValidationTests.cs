@@ -37,6 +37,9 @@ public class SettingsValidationTests
     [InlineData("""{ "context": { "warnPercent": 101 } }""", "context.warnPercent")]
     [InlineData("""{ "tools": { "maxResultChars": 0 } }""", "tools.maxResultChars")]
     [InlineData("""{ "tools": { "maxRepairs": -1 } }""", "tools.maxRepairs")]
+    [InlineData("""{ "tools": { "read": { "maxFullChars": 0 } } }""", "tools.read.maxFullChars")]
+    [InlineData("""{ "tools": { "read": { "maxFullChars": "x" } } }""", "tools.read.maxFullChars")]
+    [InlineData("""{ "tools": { "read": { "maxChars": 1 } } }""", "tools.read.maxChars")]
     // A list of commands holding an empty one.
     [InlineData("""{ "handoff": { "testCommands": [""] } }""", "handoff.testCommands")]
     // Not one of the allowed values, also as an entry of a named map.

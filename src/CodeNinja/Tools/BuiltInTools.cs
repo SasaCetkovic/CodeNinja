@@ -41,7 +41,7 @@ public static class BuiltInTools
         return
         [
             ShellTool(projectRoot, settings.Tools),
-            ReadTool.Create(),
+            ReadTool.Create(settings.Tools?.Read?.EffectiveMaxFullChars ?? ReadToolSettings.DefaultMaxFullChars),
             new GrepTool(projectRoot, respectIgnore, sensitiveFiles).Create(),
             new GlobTool(projectRoot, respectIgnore, sensitiveFiles).Create(),
             CreateSearch(projectRoot, settings, searchRanker, symbolIndex, sensitiveFiles),

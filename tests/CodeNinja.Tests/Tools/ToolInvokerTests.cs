@@ -279,6 +279,66 @@ public sealed class ToolInvokerTests : IDisposable
     }
 
     [Fact]
+    public async Task ReadWithFull_OverMaxResultChars_IsNeitherCutNorSpilled_ButWithoutFullStillIs()
+    {
+        string longLine = string.Concat(Enumerable.Range(0, 1500).Select(i => $"word{i:D5} "));
+        string oneLine = Path.Combine(_bashRoot, "one-line.txt");
+        File.WriteAllText(oneLine, longLine + "\n");
+        var lines = Enumerable.Range(1, 400).Select(i => $"line {i:D4} ".PadRight(40, '.')).ToList();
+        string large = Path.Combine(_bashRoot, "large.txt");
+        File.WriteAllLines(large, lines);
+        var read = ReadTool.Create();
+        var invoker = CreateInvoker();
+
+        Assert.Equal("     1\t" + longLine + "\n", await invoker.InvokeAsync(
+            Context(read, "full_line", new Dictionary<string, object?> { ["file_path"] = oneLine, ["full"] = true }), CancellationToken.None));
+        var whole = Assert.IsType<string>(await invoker.InvokeAsync(
+            Context(read, "full_file", new Dictionary<string, object?> { ["file_path"] = large, ["full"] = true }), CancellationToken.None));
+        Assert.True(whole.Length > 10000);
+        Assert.Equal(lines.Select((line, i) => $"{i + 1,6}\t{line}"), whole.TrimEnd('\n').Split('\n'));
+
+        // As a model sends it, full is a JSON true.
+        Assert.Equal(whole, await invoker.InvokeAsync(
+            Context(read, "json_full", JsonArgs($$"""{"file_path": {{JsonSerializer.Serialize(large, TestJson.Options)}}, "full": true}""")), CancellationToken.None));
+
+        // Over tools.read.maxFullChars, a full read is an error with nothing spilled.
+        var refused = Assert.IsType<string>(await CreateInvoker().InvokeAsync(
+            Context(ReadTool.Create(maxFullChars: 12000), "too_long", new Dictionary<string, object?> { ["file_path"] = large, ["full"] = true }), CancellationToken.None));
+        Assert.StartsWith("error:", refused);
+        Assert.Contains("tools.read.maxFullChars", refused);
+        Assert.False(Directory.Exists(SpillFolder));
+
+        // Without full, or with full: false, the result is cut to tools.maxResultChars and spilled.
+        foreach (var (callId, args) in new[]
+                 {
+                     ("plain", new Dictionary<string, object?> { ["file_path"] = large }),
+                     ("not_full", new Dictionary<string, object?> { ["file_path"] = large, ["full"] = false })
+                 })
+        {
+            var cut = Assert.IsType<string>(await invoker.InvokeAsync(Context(read, callId, args), CancellationToken.None));
+            Assert.Contains("\n[output truncated: showing 10000 of", cut);
+            Assert.Equal(whole, File.ReadAllText(Path.Combine(SpillFolder, callId + ".txt")));
+        }
+    }
+
+    [Fact]
+    public async Task ReadWithFull_PostToolUseHookAndModelGetTheWholeLine()
+    {
+        string longLine = string.Concat(Enumerable.Range(0, 1500).Select(i => $"word{i:D5} "));
+        string file = Path.Combine(_bashRoot, "one-line.txt");
+        File.WriteAllText(file, longLine + "\n");
+        var mock = HookOutput(_ => new { additionalContext = "context" });
+        var invoker = HookedInvoker(new HookSettings(PostToolUse: [new(Matcher: "Read", Hooks: [new(Command: "post.sh")])]), mock);
+
+        var result = await invoker.InvokeAsync(Context(ReadTool.Create(), "c1", new Dictionary<string, object?> { ["file_path"] = file, ["full"] = true }), CancellationToken.None);
+
+        Assert.Equal("     1\t" + longLine + "\ncontext", result);
+        using var post = JsonDocument.Parse(Assert.Single(mock.Invocations).StdinPayload);
+        Assert.Equal("     1\t" + longLine + "\n", post.RootElement.GetProperty("tool_response").GetString());
+        Assert.False(Directory.Exists(SpillFolder));
+    }
+
+    [Fact]
     public async Task Gate_BlockedCall_ToolNotInvoked_ReturnsGateError()
     {
         bool invoked = false;

@@ -28,6 +28,8 @@ public sealed class SettingsCatalogTests
         Assert.Equal("20", SettingsEditor.Find("chat.maxDeliveryMessages")!.Default);
         Assert.Equal("10", SettingsEditor.Find("chat.maxWakeRuns")!.Default);
         Assert.False(SettingsEditor.Find("chat.maxWakeRuns")!.Live);
+        Assert.Equal("100000", SettingsEditor.Find("tools.read.maxFullChars")!.Default);
+        Assert.False(SettingsEditor.Find("tools.read.maxFullChars")!.Live);
         Assert.Equal("true", SettingsEditor.Find("herdr.enabled")!.Default);
         Assert.False(SettingsEditor.Find("herdr.enabled")!.Live);
         Assert.Equal("\"balanced\"", SettingsEditor.Find("agents.routing.policy")!.Default);
