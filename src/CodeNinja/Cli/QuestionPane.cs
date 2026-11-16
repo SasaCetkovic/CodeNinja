@@ -4,8 +4,9 @@ namespace CodeNinja.Cli;
 
 /// <summary>
 ///     The text of a question pane, where the user answers a sub-agent's question the fork of main wanted the user to
-///     answer: its title, the stderr line while it is open, its feed, how a typed line becomes the answer, the results the
-///     asking child gets and the <c>question</c> diagnostic's details. Pure, so it is tested on its own.
+///     answer: its title, the stderr line while it is open, its feed (with main's replies to follow-ups), how a typed line
+///     becomes the answer, the results the asking child gets and the <c>question</c> diagnostic's details. Pure, so it is
+///     tested on its own.
 /// </summary>
 internal static class QuestionPane
 {
@@ -28,11 +29,21 @@ internal static class QuestionPane
     }
 
     /// <summary>
+    ///     The pane's feed line when main could not reply to a follow-up (a failed or empty fork reply).
+    /// </summary>
+    public const string NoReplyLine = "main could not reply; type an option number or your own answer.";
+
+    /// <summary>The <c>question</c> diagnostic's detail when <c>input.escalate</c> kept the recommended option.</summary>
+    public const string EscalateDetail = "input.escalate kept the default";
+
+    /// <summary>
     ///     The pane's feed: <c>Question #&lt;id&gt; from agent-&lt;n&gt; (&lt;description&gt;)</c>, the question line by
     ///     line, each option as <c>  N. text</c>, <c>Recommended: N. text</c> (or <c>none</c>) and how to answer, with
-    ///     what happens after <paramref name="timeoutMinutes" /> without an answer. Every line is made safe to show.
+    ///     what happens after <paramref name="timeoutMinutes" /> without an answer; with <paramref name="followUps" />
+    ///     (<c>input.reply</c> can ask), how to ask main about it too. Every line is made safe to show.
     /// </summary>
-    public static IReadOnlyList<string> FeedLines(long? recordId, string agent, string description, QuestionVerdict verdict, int timeoutMinutes)
+    public static IReadOnlyList<string> FeedLines(long? recordId, string agent, string description, QuestionVerdict verdict, int timeoutMinutes,
+        bool followUps = false)
     {
         ArgumentNullException.ThrowIfNull(agent);
         ArgumentNullException.ThrowIfNull(description);
@@ -47,33 +58,55 @@ internal static class QuestionPane
             : "none";
         lines.Add(DisplayText.Safe("Recommended: " + recommended));
         var then = verdict.Default is null ? "decides itself" : "proceeds with the recommended option";
-        lines.Add($"Type an option number or your own answer, then Enter. With no answer within {Minutes(timeoutMinutes)}, {agent} {then}.");
+        var how = followUps ? "Type an option number or your own answer, or ask main about it, then Enter." : "Type an option number or your own answer, then Enter.";
+        lines.Add($"{how} With no answer within {Minutes(timeoutMinutes)}, {agent} {then}.");
 
         return lines;
     }
 
     /// <summary>
-    ///     The answer a line typed in the pane gives: the text of the option a line of only digits names (1 to the number of
-    ///     <paramref name="options" />, A8), else the line trimmed; null for a blank line, which answers nothing.
+    ///     The feed lines of main's reply to a follow-up: <c>main: &lt;first line&gt;</c>, each later line indented two
+    ///     spaces (a blank one left empty), the reply trimmed and every line made safe to show.
+    /// </summary>
+    public static IReadOnlyList<string> ReplyFeedLines(string reply)
+    {
+        ArgumentNullException.ThrowIfNull(reply);
+
+        var lines = reply.Trim().ReplaceLineEndings("\n").Split('\n');
+
+        var later = lines[1..].Select(line => line.Trim().Length == 0 ? string.Empty : DisplayText.Safe("  " + line.TrimEnd()));
+
+        return [DisplayText.Safe("main: " + lines[0].TrimEnd()), .. later];
+    }
+
+    /// <summary>
+    ///     The answer a line typed in the pane gives: the text of the option a line of only digits names
+    ///     (<see cref="Option" />, A8), else the line trimmed; null for a blank line, which answers nothing.
     /// </summary>
     public static string? Answer(string line, IReadOnlyList<string> options)
     {
         ArgumentNullException.ThrowIfNull(line);
         ArgumentNullException.ThrowIfNull(options);
         var trimmed = line.Trim();
-        if (trimmed.Length == 0)
-        {
-            return null;
-        }
 
-        if (trimmed.All(char.IsAsciiDigit) &&
-            int.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out var number) &&
-            number >= 1 && number <= options.Count)
-        {
-            return options[number - 1];
-        }
+        return trimmed.Length == 0 ? null : Option(trimmed, options) ?? trimmed;
+    }
 
-        return trimmed;
+    /// <summary>
+    ///     The text of the option a typed line of only digits (spaces around it aside) names, 1 to the number of
+    ///     <paramref name="options" /> (A8); null for any other line.
+    /// </summary>
+    public static string? Option(string line, IReadOnlyList<string> options)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        ArgumentNullException.ThrowIfNull(options);
+        var trimmed = line.Trim();
+
+        return trimmed.Length > 0 && trimmed.All(char.IsAsciiDigit) &&
+               int.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out var number) &&
+               number >= 1 && number <= options.Count
+            ? options[number - 1]
+            : null;
     }
 
     /// <summary>The result of a question the user answered in its pane: <c>The user answered: &lt;answer&gt;</c>.</summary>
@@ -82,6 +115,17 @@ internal static class QuestionPane
         ArgumentNullException.ThrowIfNull(answer);
 
         return "The user answered: " + answer;
+    }
+
+    /// <summary>
+    ///     The result when <c>input.escalate</c> kept the fork's recommended option instead of asking the user:
+    ///     <c>The user was not asked; proceed with the default: &lt;option&gt;</c>.
+    /// </summary>
+    public static string KeptDefaultResult(string option)
+    {
+        ArgumentNullException.ThrowIfNull(option);
+
+        return "The user was not asked; proceed with the default: " + option;
     }
 
     /// <summary>

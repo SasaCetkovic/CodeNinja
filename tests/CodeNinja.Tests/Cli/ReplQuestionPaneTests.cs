@@ -7,6 +7,7 @@ using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
+using CodeNinja.Tests.Search;
 using static CodeNinja.Tests.Cli.HerdrReporterTests;
 
 namespace CodeNinja.Tests.Cli;
@@ -18,8 +19,9 @@ namespace CodeNinja.Tests.Cli;
 /// typed text, a number that is no option), blank lines only restart its timer, and no line within the shortened timeout
 /// leaves the default or "decide yourself"; the pane is killed and its files deleted as it settles. The budget per window,
 /// a failed split, Ctrl+C, two panes at once, a question with no record, stderr, Herdr and the REPL without tmux panes.
+/// The conversation in the pane and the question decision points are in <c>ReplQuestionConversationTests.cs</c>.
 /// </summary>
-public sealed class ReplQuestionPaneTests : IDisposable
+public sealed partial class ReplQuestionPaneTests : IDisposable
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(15);
     private const string Question = "Which port should the dev server use?";
@@ -42,12 +44,14 @@ public sealed class ReplQuestionPaneTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, true);
 
-    private static Settings Settings(int? maxPerWindow = null, int? timeoutMinutes = null, bool tmux = true) => new(
+    /// <summary>The test's settings; <paramref name="jev"/> turns Jev on, for a test that passes a fake decision engine.</summary>
+    private static Settings Settings(int? maxPerWindow = null, int? timeoutMinutes = null, bool tmux = true, bool jev = false) => new(
         DefaultProfile: "parent", Profiles: [
             new("parent", Model: "parent-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm")
         ],
-        // Hermetic: the default router is Jev; an empty key keeps it offline even when TYPESAFE_API_KEY is set.
-        Jev: new JevSettings(ApiKey: ""),
+        // Hermetic: the default router is Jev; an empty key keeps it offline even when TYPESAFE_API_KEY is set, and a test
+        // that turns Jev on answers it with a fake engine.
+        Jev: new JevSettings(ApiKey: "", Enabled: jev ? true : null),
         Tmux: tmux ? new TmuxSettings(true) : null,
         Agents: new AgentsSettings(Questions: new QuestionSettings(timeoutMinutes, maxPerWindow)));
 
@@ -69,7 +73,7 @@ public sealed class ReplQuestionPaneTests : IDisposable
     };
 
     private async Task<Repl> CreateAsync(Handler[] handlers, FakeTmux? tmux, ITerminal terminal, Settings? settings = null,
-        TimeSpan? minute = null, FakeHerdr? herdr = null)
+        TimeSpan? minute = null, FakeHerdr? herdr = null, RecordingDecisionEngine? engine = null)
     {
         settings ??= Settings();
         var queue = new Queue<Handler>(handlers);
@@ -87,7 +91,8 @@ public sealed class ReplQuestionPaneTests : IDisposable
                 TmuxEnvironment = tmux is null ? _ => null : InsideTmux,
                 QuestionMinute = minute,
                 HerdrEnvironment = herdr is null ? null : InsideHerdr,
-                HerdrRunner = herdr
+                HerdrRunner = herdr,
+                DecisionEngine = engine
             });
     }
 

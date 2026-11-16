@@ -143,6 +143,39 @@ public sealed class CommandLineQuestionTests : IDisposable
             Field(note, "message"));
     }
 
+    /// <summary>
+    /// A one-shot run asks nobody, so neither question decision point runs, even with Jev on (a user opt-in with no key,
+    /// which a skill's <c>skill.hint</c> decision shows as <c>no-key</c>): no <c>input.escalate</c> record, and the jsonl
+    /// events and results are those of a run without Jev.
+    /// </summary>
+    [Fact]
+    public async Task InAOneShotRun_WithJevOn_TheQuestionDecisionPointsDoNotRun()
+    {
+        string userRoot = Path.Combine(_root, "user");
+        Directory.CreateDirectory(Path.Combine(userRoot, "config", "codeninja"));
+        File.WriteAllText(Path.Combine(userRoot, "config", "codeninja", "settings.json"), """{ "jev": { "enabled": true, "apiKey": "" } }""");
+        string skill = Path.Combine(_projectRoot, ".agents", "skills", "ports");
+        Directory.CreateDirectory(skill);
+        File.WriteAllText(Path.Combine(skill, "SKILL.md"), "---\nname: ports\ndescription: Picks dev server ports.\n---\nBODY");
+        var client = new ScriptedClient("ASK USER: " + Question + "\n1. 8080\n2. 9090\nDEFAULT: 2");
+
+        var run = await ProgramHarness.RunAsync(["-p", "go", "--output-format", "jsonl"], clientFactory: _ => client, userRoot: userRoot, stateHome: _stateHome);
+
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        Assert.Equal("The user cannot be asked; proceed with the default: 9090", client.ToolResult("ask"));
+        var events = run.Stdout[..^1].Split('\n').Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
+        var resolved = Assert.Single(events, e => Type(e) == "questionResolved");
+        Assert.Equal(("default", "9090"), (Field(resolved, "source"), Field(resolved, "answer")));
+        string folder = SessionPaths.GetSessionFolder(_projectRoot, _stateHome);
+        var jev = Directory.GetFiles(folder, "*.log.jsonl").SelectMany(SessionFiles.Lines).Where(l => l.GetProperty("kind").GetString() == "jev").ToArray();
+        Assert.Contains(jev, l => Field(l, "point") == "skill.hint" && Field(l, "fallbackReason") == "no-key");
+        Assert.DoesNotContain(jev, l => Field(l, "point") is "input.escalate" or "input.reply");
+        string sessionId = events[0].GetProperty("sessionId").GetString()!;
+        var record = Assert.Single(SessionFiles.Lines(Path.Combine(folder, sessionId + ".log.jsonl")), l => l.GetProperty("kind").GetString() == "question");
+        Assert.Equal(JsonValueKind.Null, record.GetProperty("escalate").ValueKind);
+        Assert.Equal(JsonValueKind.Null, record.GetProperty("followUps").ValueKind);
+    }
+
     [Fact]
     public async Task AfterResume_TheSameQuestionsForkRequest_ListsTheEarlierRecord()
     {

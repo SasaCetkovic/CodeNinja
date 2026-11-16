@@ -12,6 +12,8 @@ public static class DecisionPointIdExtensions
             DecisionPointId.SkillHint => "skill.hint",
             DecisionPointId.HookAskBrake => "hook.askBrake",
             DecisionPointId.ClaudeDialog => "claude.dialog",
+            DecisionPointId.InputEscalate => "input.escalate",
+            DecisionPointId.InputReply => "input.reply",
             _ => throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown decision point.")
         };
     }
@@ -38,6 +40,8 @@ public static class DecisionPointIdExtensions
             DecisionPointId.SkillHint => settings?.Skill?.Hint,
             DecisionPointId.HookAskBrake => settings?.Hook?.AskBrake,
             DecisionPointId.ClaudeDialog => settings?.Claude?.Dialog,
+            DecisionPointId.InputEscalate => settings?.Input?.Escalate,
+            DecisionPointId.InputReply => settings?.Input?.Reply,
             _ => throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown decision point.")
         };
     }

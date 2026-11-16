@@ -134,6 +134,8 @@ public class DecisionRunnerTests
             DecisionPointId.SkillHint => settings with { Skill = new JevSkillSettings(pointSettings) },
             DecisionPointId.HookAskBrake => settings with { Hook = new JevHookSettings(pointSettings) },
             DecisionPointId.ClaudeDialog => settings with { Claude = new JevClaudeSettings(pointSettings) },
+            DecisionPointId.InputEscalate => settings with { Input = new JevInputSettings(Escalate: pointSettings) },
+            DecisionPointId.InputReply => settings with { Input = new JevInputSettings(Reply: pointSettings) },
             _ => throw new ArgumentOutOfRangeException(nameof(point))
         };
     }
@@ -178,13 +180,15 @@ public class DecisionRunnerTests
         }
     }
 
-    /// <summary>Each point has its own threshold (all five differ); without one the default 0.7 applies.</summary>
+    /// <summary>Each point has its own threshold (all seven differ); without one the default 0.7 applies.</summary>
     [Theory]
     [InlineData(DecisionPointId.SearchRerank, 0.61, true)]
     [InlineData(DecisionPointId.SubagentRoute, 0.62, true)]
     [InlineData(DecisionPointId.SkillHint, 0.63, true)]
     [InlineData(DecisionPointId.HookAskBrake, 0.64, true)]
     [InlineData(DecisionPointId.ClaudeDialog, 0.65, true)]
+    [InlineData(DecisionPointId.InputEscalate, 0.66, true)]
+    [InlineData(DecisionPointId.InputReply, 0.67, true)]
     [InlineData(DecisionPointId.SubagentRoute, 0.7, false)]
     public async Task Run_ConfidenceAtThePointsThreshold_IsUsed_AndJustBelowFallsBackAsLowConfidence(DecisionPointId point,
         double threshold, bool configured)
@@ -195,7 +199,8 @@ public class DecisionRunnerTests
                 Subagent: new JevSubagentSettings(new JevDecisionPointSettings(0.62)),
                 Skill: new JevSkillSettings(new JevDecisionPointSettings(0.63)),
                 Hook: new JevHookSettings(new JevDecisionPointSettings(0.64)),
-                Claude: new JevClaudeSettings(new JevDecisionPointSettings(0.65)))
+                Claude: new JevClaudeSettings(new JevDecisionPointSettings(0.65)),
+                Input: new JevInputSettings(new JevDecisionPointSettings(0.66), new JevDecisionPointSettings(0.67)))
             : null;
         var diagnostics = new CapturingDiagnostics();
 
@@ -223,6 +228,8 @@ public class DecisionRunnerTests
     [InlineData(DecisionPointId.SkillHint, "skill.hint")]
     [InlineData(DecisionPointId.HookAskBrake, "hook.askBrake")]
     [InlineData(DecisionPointId.ClaudeDialog, "claude.dialog")]
+    [InlineData(DecisionPointId.InputEscalate, "input.escalate")]
+    [InlineData(DecisionPointId.InputReply, "input.reply")]
     public async Task Run_PointDisabled_FallsBackWithoutRequestAndLogsDisabled(DecisionPointId point, string name)
     {
         var settings = WithPointEnabled(point, false);
@@ -277,7 +284,8 @@ public class DecisionRunnerTests
             Skill: new JevSkillSettings(new JevDecisionPointSettings(Enabled: true)),
             Hook: new JevHookSettings(new JevDecisionPointSettings(Enabled: true)),
             Enabled: enabled,
-            Claude: new JevClaudeSettings(new JevDecisionPointSettings(Enabled: true)));
+            Claude: new JevClaudeSettings(new JevDecisionPointSettings(Enabled: true)),
+            Input: new JevInputSettings(new JevDecisionPointSettings(Enabled: true), new JevDecisionPointSettings(Enabled: true)));
         var decisions = new DecisionRunner(Client(handler), settings, diagnostics.LoggerFor<DecisionRunner>(), TimeProvider.System);
 
         foreach (var point in Enum.GetValues<DecisionPointId>())
@@ -295,7 +303,7 @@ public class DecisionRunnerTests
 
         Assert.Equal(0, handler.RequestCount);
         Assert.Equal(0, builds);
-        Assert.Equal(["search.rerank", "subagent.route", "skill.hint", "hook.askBrake", "claude.dialog"],
+        Assert.Equal(["search.rerank", "subagent.route", "skill.hint", "hook.askBrake", "claude.dialog", "input.escalate", "input.reply"],
             diagnostics.Events.Select(e => Assert.IsType<DecisionLogEntry>(e.Fields).Point));
         Assert.All(diagnostics.Events, e =>
         {
@@ -451,6 +459,42 @@ public class DecisionRunnerTests
         Assert.Equal(DecisionFallbackReasons.Canceled, diagnostics.Single().FallbackReason);
     }
 
+    /// <summary>
+    /// <see cref="DecisionRunner.CanAsk"/> says whether a decision would send a request now: only with Jev on, the point
+    /// on, an engine (a usable key) and no backoff; it sends and logs nothing itself.
+    /// </summary>
+    [Fact]
+    public async Task CanAsk_NeedsThePointOn_AnEngine_AndNoBackoff()
+    {
+        var clock = new FakeClock();
+        var diagnostics = new CapturingDiagnostics();
+        var point = new TestPoint(DecisionPointId.InputReply);
+        var working = FakeJevHandler.Json(ChoiceResponse(0.9));
+
+        Assert.True(Runner(working, diagnostics).CanAsk(point));
+        Assert.False(new DecisionRunner(null, OptedIn(), diagnostics.LoggerFor<DecisionRunner>(), TimeProvider.System).CanAsk(point));
+        Assert.False(new DecisionRunner(Client(working), new JevSettings(), diagnostics.LoggerFor<DecisionRunner>(), TimeProvider.System).CanAsk(point));
+        Assert.False(Runner(working, diagnostics, WithPointEnabled(DecisionPointId.InputReply, false)).CanAsk(point));
+        Assert.True(Runner(working, diagnostics, WithPointEnabled(DecisionPointId.InputEscalate, false)).CanAsk(point));
+        Assert.Equal(0, working.RequestCount);
+        Assert.Empty(diagnostics.Events);
+
+        // After a 401, for the rest of the runner's life, at every point.
+        var rejected = Runner(FakeJevHandler.Json("""{ "error": "x" }""", HttpStatusCode.Unauthorized), diagnostics, time: clock);
+        Assert.True(rejected.CanAsk(point));
+        await rejected.RunAsync(new TestPoint(), "x", CancellationToken.None);
+        clock.Advance(TimeSpan.FromDays(30));
+        Assert.False(rejected.CanAsk(point));
+        Assert.False(rejected.CanAsk(new TestPoint(DecisionPointId.InputEscalate)));
+
+        // After a 429, until its delay (30 s without Retry-After) has passed.
+        var limited = Runner(FakeJevHandler.Json("""{ "error": "x" }""", (HttpStatusCode)429), diagnostics, time: clock);
+        await limited.RunAsync(new TestPoint(), "x", CancellationToken.None);
+        Assert.False(limited.CanAsk(point));
+        clock.Advance(TimeSpan.FromSeconds(31));
+        Assert.True(limited.CanAsk(point));
+    }
+
     /// <summary>The fallback reasons of <paramref name="diagnostics"/>' decisions, in order.</summary>
     private static List<string?> Reasons(CapturingDiagnostics diagnostics) =>
         diagnostics.Events.Select(e => Assert.IsType<DecisionLogEntry>(e.Fields).FallbackReason).ToList();
@@ -480,7 +524,7 @@ public class DecisionRunnerTests
         Assert.Equal(DecisionFallbackReasons.HttpError, first.FallbackReason);
         Assert.All(later, d => Assert.Equal(("fallback", true, DecisionFallbackReasons.Backoff), (d.Value, d.FallbackUsed, d.FallbackReason)));
         Assert.Equal(1, handler.RequestCount);
-        Assert.Equal(["http-error", "backoff", "backoff", "backoff", "backoff", "backoff"], Reasons(diagnostics));
+        Assert.Equal(["http-error", .. Enumerable.Repeat("backoff", Enum.GetValues<DecisionPointId>().Length)], Reasons(diagnostics));
         Assert.All(diagnostics.Events.Skip(1), e =>
         {
             var log = Assert.IsType<DecisionLogEntry>(e.Fields);

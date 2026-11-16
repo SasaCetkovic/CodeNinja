@@ -43,5 +43,12 @@ public sealed class SettingsCatalogTests
         Assert.False(SettingsEditor.Find("agents.questions.maxPerWindow")!.Live);
         Assert.Equal("0.7", SettingsEditor.Find("jev.claude.dialog.threshold")!.Default);
         Assert.Equal("true", SettingsEditor.Find("jev.claude.dialog.enabled")!.Default);
+        foreach (string point in new[] { "input.escalate", "input.reply" })
+        {
+            Assert.Equal("0.7", SettingsEditor.Find($"jev.{point}.threshold")!.Default);
+            Assert.Equal("true", SettingsEditor.Find($"jev.{point}.enabled")!.Default);
+            Assert.False(SettingsEditor.Find($"jev.{point}.threshold")!.Live);
+            Assert.False(SettingsEditor.Find($"jev.{point}.enabled")!.Live);
+        }
     }
 }

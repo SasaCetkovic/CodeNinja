@@ -9,7 +9,7 @@ namespace CodeNinja.Cli;
 ///     (<see cref="TmuxPanes.OpenQuestionAsync" />): it prints the feed file (the chat, or the question, which CodeNinja
 ///     appends to it) to stdout as it grows, as <see cref="TmuxPaneCommand" /> does, and appends each line read from stdin
 ///     (the human typing in the pane) to the inbox file, which CodeNinja reads: the chat pane's lines it posts as
-///     <c>operator</c>, a question pane's it takes as the answer. Once process
+///     <c>operator</c>, a question pane's it takes as the answer or as a follow-up for main. Once process
 ///     <c>&lt;pid&gt;</c> is gone it prints the rest of the feed and exits 0. A feed it cannot read prints
 ///     <c>error: cannot read &lt;path&gt;: &lt;reason&gt;</c> to stderr and exits 1; an inbox it cannot write prints
 ///     <c>error: cannot write &lt;path&gt;: &lt;reason&gt;</c> and drops that line. It loads no settings and starts no session.

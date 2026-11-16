@@ -671,7 +671,7 @@ public sealed partial class SettingsEditor
             new("jev.model", Live: false, Json(jev.Model))
         };
 
-        foreach (var point in new[] { "search.rerank", "subagent.route", "skill.hint", "hook.askBrake", "claude.dialog" })
+        foreach (var point in new[] { "search.rerank", "subagent.route", "skill.hint", "hook.askBrake", "claude.dialog", "input.escalate", "input.reply" })
         {
             // An unset point is on once Jev is, at DecisionPoint.DefaultThreshold.
             keys.Add(new SettingsKey($"jev.{point}.enabled", Live: false, Json(true)));

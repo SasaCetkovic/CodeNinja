@@ -136,6 +136,11 @@ public sealed class DecisionRunner : IDecisionRunner
         return IsOptedIn && (point.Point.ConfiguredEnabled(_settings) ?? true);
     }
 
+    public bool CanAsk<TInput, TResult>(DecisionPoint<TInput, TResult> point)
+    {
+        return EnabledFor(point) && _engine != null && !InBackoff();
+    }
+
     /// <summary>
     ///     Runs one decision. When Jev is not enabled, or the point has <c>jev.&lt;point&gt;.enabled: false</c>, it returns
     ///     the fallback with reason <c>disabled</c> without building or sending a request, even with no key or with an

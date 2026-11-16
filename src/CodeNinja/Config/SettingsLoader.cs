@@ -323,7 +323,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             WarnIgnoredJevKey(filePath, "jev.apiKey", "set the Jev key", stderr, ignoredKeys);
         }
 
-        // Points in DecisionPointId order: search.rerank, subagent.route, skill.hint, hook.askBrake, claude.dialog.
+        // Points in DecisionPointId order: search.rerank, subagent.route, skill.hint, hook.askBrake, claude.dialog,
+        // input.escalate, input.reply.
         if (jev.Search?.Rerank?.Enabled == true)
         {
             jev = jev with { Search = jev.Search with { Rerank = jev.Search.Rerank with { Enabled = null } } };
@@ -352,6 +353,18 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         {
             jev = jev with { Claude = jev.Claude with { Dialog = jev.Claude.Dialog with { Enabled = null } } };
             WarnIgnoredJevKey(filePath, "jev.claude.dialog.enabled", "turn a Jev decision point on", stderr, ignoredKeys);
+        }
+
+        if (jev.Input?.Escalate?.Enabled == true)
+        {
+            jev = jev with { Input = jev.Input with { Escalate = jev.Input.Escalate with { Enabled = null } } };
+            WarnIgnoredJevKey(filePath, "jev.input.escalate.enabled", "turn a Jev decision point on", stderr, ignoredKeys);
+        }
+
+        if (jev.Input?.Reply?.Enabled == true)
+        {
+            jev = jev with { Input = jev.Input with { Reply = jev.Input.Reply with { Enabled = null } } };
+            WarnIgnoredJevKey(filePath, "jev.input.reply.enabled", "turn a Jev decision point on", stderr, ignoredKeys);
         }
 
         return ReferenceEquals(jev, settings.Jev) ? settings : settings with { Jev = jev };
@@ -985,7 +998,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "subagent", JevGroup("route") },
         { "skill", JevGroup("hint") },
         { "hook", JevGroup("askBrake") },
-        { "claude", JevGroup("dialog") }
+        { "claude", JevGroup("dialog") },
+        { "input", JevGroup("escalate", "reply") }
     });
 
     private static readonly FrozenDictionary<string, Rule> _mcpToolsRules = Rules(new()
@@ -1349,10 +1363,10 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     }
 
     /// <summary>
-    ///     A Jev point group (<c>jev.search</c>, ...): an object whose only key is <paramref name="point" />, matched
-    ///     ignoring case, holding the point's settings.
+    ///     A Jev point group (<c>jev.search</c>, ...): an object whose only keys are <paramref name="points" />, matched
+    ///     ignoring case, each holding that point's settings.
     /// </summary>
-    private static Rule JevGroup(string point)
+    private static Rule JevGroup(params string[] points)
     {
         return (f, k, v) =>
         {
@@ -1361,7 +1375,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             {
                 var key = $"{k}.{property.Name}";
 
-                if (!string.Equals(property.Name, point, StringComparison.OrdinalIgnoreCase))
+                if (!points.Any(point => string.Equals(property.Name, point, StringComparison.OrdinalIgnoreCase)))
                 {
                     throw new SettingsValidationException(f, key, $"Unknown key '{property.Name}'");
                 }
@@ -1999,7 +2013,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             Subagent: MergeObjects(l.Subagent, h.Subagent, (lg, hg) => new JevSubagentSettings(MergeJevPoint(lg.Route, hg.Route))),
             Skill: MergeObjects(l.Skill, h.Skill, (lg, hg) => new JevSkillSettings(MergeJevPoint(lg.Hint, hg.Hint))),
             Hook: MergeObjects(l.Hook, h.Hook, (lg, hg) => new JevHookSettings(MergeJevPoint(lg.AskBrake, hg.AskBrake))),
-            Claude: MergeObjects(l.Claude, h.Claude, (lg, hg) => new JevClaudeSettings(MergeJevPoint(lg.Dialog, hg.Dialog)))));
+            Claude: MergeObjects(l.Claude, h.Claude, (lg, hg) => new JevClaudeSettings(MergeJevPoint(lg.Dialog, hg.Dialog))),
+            Input: MergeObjects(l.Input, h.Input, (lg, hg) => new JevInputSettings(MergeJevPoint(lg.Escalate, hg.Escalate), MergeJevPoint(lg.Reply, hg.Reply)))));
     }
 
     private static JevDecisionPointSettings? MergeJevPoint(JevDecisionPointSettings? lower, JevDecisionPointSettings? higher)

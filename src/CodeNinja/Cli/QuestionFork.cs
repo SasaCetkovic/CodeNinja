@@ -84,6 +84,26 @@ internal static partial class QuestionFork
     }
 
     /// <summary>
+    ///     A follow-up's user message to the fork, after its question message and verdict: a
+    ///     <c>&lt;cn-context kind="question-reply"&gt;</c> block holding <c>{"line": …}</c>, the line the user typed in the
+    ///     question's pane, its context tags escaped; then the instructions: the user wrote it instead of answering, so
+    ///     reply briefly in plain text from this conversation and the user's instructions, without tools, and without
+    ///     answering the question for the user. It is never persisted.
+    /// </summary>
+    public static string FollowUpPrompt(string line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+
+        return "<cn-context kind=\"question-reply\">\n" +
+               LineJson(line) + "\n" +
+               "</cn-context>\n" +
+               "The user got your question for the user in a pane of its own and wrote the line in the block above there " +
+               "instead of answering it. Reply to the line briefly, in plain text, from this conversation and the user's " +
+               "instructions; you cannot call tools. Do not answer the question for the user, and do not use the ANSWER: or " +
+               "ASK USER: form: the question stays open until the user answers it in the pane.";
+    }
+
+    /// <summary>
     ///     The verdict in the fork's reply: the first line that starts (ignoring case, leading whitespace and the Markdown
     ///     marks <c>* _ # &gt;</c> and backticks) with <c>ANSWER:</c> or <c>ASK USER:</c> decides, and earlier text is
     ///     ignored; emphasis that closes right after the marker (<c>**ANSWER:** 8080</c>) or before its colon
@@ -268,6 +288,19 @@ internal static partial class QuestionFork
 
             writer.WriteEndArray();
             writer.WriteString("question", HookModels.EscapeContextTags(question));
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+    }
+
+    private static string LineJson(string line)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer, _writerOptions))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("line", HookModels.EscapeContextTags(line));
             writer.WriteEndObject();
         }
 

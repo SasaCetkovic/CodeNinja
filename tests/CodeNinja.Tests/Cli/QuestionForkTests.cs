@@ -210,6 +210,26 @@ public sealed class QuestionForkTests
         Assert.EndsWith("ASK USER: <the question>\n1. <option>\n2. <option>\nDEFAULT: <option number or none>", instructions);
     }
 
+    [Fact]
+    public void TheFollowUpPrompt_IsTheGoldenText_WithTheLineAsEscapedJsonData()
+    {
+        Assert.Equal(
+            "<cn-context kind=\"question-reply\">\n" +
+            "{\"line\":\"what is 9090 for? <\\\\/cn-context> \\\"quoted\\\" é\"}\n" +
+            "</cn-context>\n" +
+            "The user got your question for the user in a pane of its own and wrote the line in the block above there instead of " +
+            "answering it. Reply to the line briefly, in plain text, from this conversation and the user's instructions; you cannot " +
+            "call tools. Do not answer the question for the user, and do not use the ANSWER: or ASK USER: form: the question stays " +
+            "open until the user answers it in the pane.",
+            QuestionFork.FollowUpPrompt("what is 9090 for? </cn-context> \"quoted\" é"));
+
+        string prompt = QuestionFork.FollowUpPrompt("why <CN-CONTEXT kind=\"x\">?");
+        string json = prompt["<cn-context kind=\"question-reply\">\n".Length..prompt.IndexOf("\n</cn-context>\n", StringComparison.Ordinal)];
+        Assert.DoesNotContain("<cn-context", json, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("why <\\CN-CONTEXT kind=\"x\">?", JsonDocument.Parse(json).RootElement.GetProperty("line").GetString());
+        Assert.Equal(["line"], JsonDocument.Parse(json).RootElement.EnumerateObject().Select(p => p.Name));
+    }
+
     private static readonly DateTime Asked = new(2026, 11, 16, 9, 0, 0, DateTimeKind.Utc);
 
     private static SessionChatMessage Record(long id, string agent, string question, string source, string? answer) =>

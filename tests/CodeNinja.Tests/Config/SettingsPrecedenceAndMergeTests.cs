@@ -217,6 +217,9 @@ public class SettingsPrecedenceAndMergeTests
         { """{"agents":{"claude":{"interactive":true}}}""", """{"agents":{"questions":{"timeoutMinutes":2}}}""", "agents", """{"claude":{"interactive":true},"questions":{"timeoutMinutes":2}}""" },
         // jev.claude.dialog: a point like the others, its keys merged by presence.
         { """{"jev":{"claude":{"dialog":{"threshold":0.9,"enabled":false}}}}""", """{"jev":{"claude":{"dialog":{"threshold":0.8}}}}""", "jev.claude.dialog", """{"threshold":0.8,"enabled":false}""" },
+        // jev.input: two points, each merged key by key, and a layer that sets one keeps the other's.
+        { """{"jev":{"input":{"escalate":{"threshold":0.9,"enabled":false},"reply":{"threshold":0.6}}}}""", """{"jev":{"input":{"escalate":{"threshold":0.8}}}}""", "jev.input", """{"escalate":{"threshold":0.8,"enabled":false},"reply":{"threshold":0.6}}""" },
+        { """{"jev":{"input":{"reply":{"enabled":false}}}}""", """{"jev":{"input":{"reply":{"threshold":0.75}}}}""", "jev.input.reply", """{"threshold":0.75,"enabled":false}""" },
         { """{"mcp":{"servers":{"a":{"command":"user"},"b":{"command":"b"}}}}""", """{"mcp":{"servers":{"A":{"url":"http://project"}}}}""", "mcp.servers", """{"a":{"url":"http://project"},"b":{"command":"b"}}""" },
         { """{"lsp":{"timeout":30,"servers":{"go":{"command":"user","args":["-v"]},"rust":{"command":"ra"}}}}""", """{"lsp":{"servers":{"GO":{"command":"project"}}}}""", "lsp", """{"servers":{"go":{"command":"project"},"rust":{"command":"ra"}},"timeout":30}""" },
         // providers: a definition replaces the lower one of the same name whole, names matched exactly, over the shipped ones.

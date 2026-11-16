@@ -85,7 +85,9 @@ Field notes:
   recommended that option; `none`, there was no answer (no default, a reply without a verdict, or a failed fork
   request), so the child was told to decide itself; `canceled`, Ctrl+C canceled the call. The user answers only in a
   [question pane](../README.md#the-question-pane) of the interactive REPL, which writes no jsonl stream, so the source
-  `operator` (the user's answer) never appears here. These events came with sub-agent questions and left
+  `operator` (the user's answer) never appears here. Nor do the question decision points run in a one-shot run: no pane
+  is possible, so neither [`input.escalate`](jev.md#inputescalate) nor [`input.reply`](jev.md#inputreply) is consulted,
+  and these events are the same with Jev on or off. These events came with sub-agent questions and left
   `schemaVersion` at `1`.
 - `error.message` is the provider or turn error, `Turn canceled.` for a canceled turn, the hook's reason when a
   `UserPromptSubmit` hook blocks the prompt, or `Exited on Ctrl+C.` when Ctrl+C exits the run: a second Ctrl+C, or a

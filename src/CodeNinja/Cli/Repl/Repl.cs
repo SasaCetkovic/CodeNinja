@@ -196,7 +196,7 @@ public partial class Repl : IAsyncDisposable
         _logContext = options.LogContext ?? throw new ArgumentException("ReplFactory.CreateAsync sets the log context.", nameof(options));
 
         // One runner for the session and its children: each decision (search.rerank, subagent.route, skill.hint,
-        // hook.askBrake, claude.dialog) is logged in the scope of the session or child that asks.
+        // hook.askBrake, claude.dialog, input.escalate, input.reply) is logged in the scope of the session or child that asks.
         _decisions = options.DecisionEngine is { } engine
             ? services.Decisions.Create(engine, _settings.Jev)
             : services.Decisions.Create(_settings);

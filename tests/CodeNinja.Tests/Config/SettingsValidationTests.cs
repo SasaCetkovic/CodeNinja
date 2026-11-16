@@ -62,6 +62,12 @@ public class SettingsValidationTests
     [InlineData("""{ "agents": { "questions": { "timeout": 7 } } }""", "agents.questions.timeout")]
     [InlineData("""{ "jev": { "claude": { "dialog": { "threshold": 2 } } } }""", "jev.claude.dialog.threshold")]
     [InlineData("""{ "jev": { "claude": { "prompt": {} } } }""", "jev.claude.prompt")]
+    // jev.input holds exactly the two question points.
+    [InlineData("""{ "jev": { "input": { "escalate": { "threshold": -0.1 } } } }""", "jev.input.escalate.threshold")]
+    [InlineData("""{ "jev": { "input": { "reply": { "enabled": "yes" } } } }""", "jev.input.reply.enabled")]
+    [InlineData("""{ "jev": { "input": { "reply": { "timeout": 2 } } } }""", "jev.input.reply.timeout")]
+    [InlineData("""{ "jev": { "input": { "dialog": {} } } }""", "jev.input.dialog")]
+    [InlineData("""{ "jev": { "input": true } }""", "jev.input")]
     [InlineData("""{ "editor": { "variable": "visual" } }""", "editor.variable")]
     [InlineData("""{ "tmux": { "enabled": "yes" } }""", "tmux.enabled")]
     [InlineData("""{ "tmux": { "statusPane": 1 } }""", "tmux.statusPane")]

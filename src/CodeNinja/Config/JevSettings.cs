@@ -31,7 +31,9 @@ public record JevSettings(
     [property: JsonPropertyName("enabled")]
     bool? Enabled = null,
     [property: JsonPropertyName("claude")]
-    JevClaudeSettings? Claude = null);
+    JevClaudeSettings? Claude = null,
+    [property: JsonPropertyName("input")]
+    JevInputSettings? Input = null);
 
 /// <summary>
 ///     <c>jev.search.*</c> decision points.
@@ -57,6 +59,16 @@ public record JevHookSettings([property: JsonPropertyName("askBrake")] JevDecisi
 ///     <c>jev.claude.*</c> decision points.
 /// </summary>
 public record JevClaudeSettings([property: JsonPropertyName("dialog")] JevDecisionPointSettings? Dialog = null);
+
+/// <summary>
+///     <c>jev.input.*</c> decision points: <c>escalate</c> (whether a sub-agent's question needs the user) and <c>reply</c>
+///     (whether a line typed in a question pane is the answer or a follow-up).
+/// </summary>
+public record JevInputSettings(
+    [property: JsonPropertyName("escalate")]
+    JevDecisionPointSettings? Escalate = null,
+    [property: JsonPropertyName("reply")]
+    JevDecisionPointSettings? Reply = null);
 
 /// <summary>
 ///     Settings for an individual Jev decision point. <c>Threshold</c> is the minimum confidence in [0, 1];

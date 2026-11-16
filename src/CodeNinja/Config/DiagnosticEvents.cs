@@ -171,13 +171,18 @@ public static partial class DiagnosticEvents
     ///     <c>question</c>: a sub-agent's <c>RequestInput</c> question was settled, logged in the session's own (root) log:
     ///     the <c>questionId</c> of its session chat record (null when no record was stored), the asking <c>agent</c>
     ///     (<c>agent-&lt;n&gt;</c>), the call's id, the fork's <c>verdict</c> (<c>answer</c>, <c>askUser</c>,
-    ///     <c>unparsable</c> or <c>failed</c>; null when the call was canceled before one), the resolution <c>source</c>
-    ///     (<c>fork</c>, <c>default</c>, <c>none</c> or <c>canceled</c>) and a <c>detail</c>, the one-line error of a failed
-    ///     fork request. Never the question or answer text.
+    ///     <c>unparsable</c> or <c>failed</c>; null when the call was canceled before one), what <c>input.escalate</c>
+    ///     decided (<c>escalate</c>: <c>keepDefault</c> or <c>askUser</c>; null when it was not consulted or the call was canceled
+    ///     during it), the resolution
+    ///     <c>source</c> (<c>fork</c>, <c>operator</c>, <c>default</c>, <c>none</c> or <c>canceled</c>), the lines of the
+    ///     question's pane <c>input.reply</c> judged follow-ups (<c>followUps</c>; null when no pane opened) and a
+    ///     <c>detail</c>: the one-line error of a failed fork request, or why the user was not asked or did not answer.
+    ///     Never the question or answer text.
     /// </summary>
     [LoggerMessage(EventId = 28, EventName = "question", Level = LogLevel.Information,
-        Message = "question #{questionId} {agent} call {callId}: verdict {verdict}, source {source}: {detail}")]
-    public static partial void QuestionSettled(this ILogger logger, long? questionId, string agent, string? callId, string? verdict, string source, string? detail);
+        Message = "question #{questionId} {agent} call {callId}: verdict {verdict}, escalate {escalate}, source {source}, follow-ups {followUps}: {detail}")]
+    public static partial void QuestionSettled(this ILogger logger, long? questionId, string agent, string? callId, string? verdict, string? escalate,
+        string source, int? followUps, string? detail);
 }
 #pragma warning restore SYSLIB1015
 #pragma warning restore SYSLIB1025

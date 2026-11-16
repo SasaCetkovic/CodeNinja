@@ -755,7 +755,7 @@ public partial class Repl
     /// <summary>
     ///     Reads a pane's inbox (<paramref name="inboxPath" />) every 200 ms until <paramref name="cancellationToken" /> is
     ///     canceled, and hands each complete line, blank ones included, without its line break, to <paramref name="line" />:
-    ///     the chat pane posts it as <c>operator</c>, a question pane takes it as the answer. A failed read logs one
+    ///     the chat pane posts it as <c>operator</c>, a question pane takes it as an answer or a follow-up. A failed read logs one
     ///     <c>inboxFailed</c> record and is tried again.
     /// </summary>
     private async Task PollInboxAsync(string inboxPath, Action<string> line, CancellationToken cancellationToken)

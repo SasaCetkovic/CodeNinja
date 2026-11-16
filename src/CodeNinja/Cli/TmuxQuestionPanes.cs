@@ -13,7 +13,8 @@ internal sealed record TmuxQuestionOpening(TmuxQuestionPane? Pane, IReadOnlyList
 /// <summary>
 ///     The question panes: a sub-agent's question for the user gets a pane in the sub-agent column, placed as a feed pane
 ///     is, that runs the chat pane's viewer (<c>codeninja tmux-chat &lt;feed&gt; &lt;inbox&gt; &lt;pid&gt;</c>) over a feed
-///     with the question and an inbox the user's answer is appended to. It is split with <c>-d</c>, so it never takes
+///     with the question (and main's replies to follow-ups) and an inbox the user's lines, an answer or a follow-up for
+///     main, are appended to. It is split with <c>-d</c>, so it never takes
 ///     focus, and titled with <c>select-pane -T</c>; like a claude child's pane it is a split target for later panes, and
 ///     neither the finished-pane sweep nor <see cref="CloseAllAsync" /> closes it: its question does, once settled
 ///     (<see cref="CloseQuestionAsync" />).

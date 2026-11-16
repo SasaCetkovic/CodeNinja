@@ -252,6 +252,19 @@ internal sealed class ChatScheduler
     }
 
     /// <summary>
+    ///     Whether the window can still put a question to the user (<c>agents.questions.maxPerWindow</c>
+    ///     <paramref name="max" />), without taking a slot. The REPL checks and takes inside its one-at-a-time fork
+    ///     section, and a reset only frees budget, so a take that follows a true here succeeds.
+    /// </summary>
+    public bool HasQuestionLeft(int max)
+    {
+        lock (_lock)
+        {
+            return _windowQuestions < max;
+        }
+    }
+
+    /// <summary>
     ///     Takes one of the window's <paramref name="max" /> questions for the user (<c>agents.questions.maxPerWindow</c>):
     ///     true and counted while fewer were taken, false once the window has put <paramref name="max" /> to the user (0
     ///     included). A slot taken stays taken, whatever becomes of the question.

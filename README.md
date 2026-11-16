@@ -2059,15 +2059,17 @@ CodeNinja logs these `Debug` events, none of which carries prompt, response or t
 
 ## Jev decisions
 
-> **Data sent to TypeSafe.** Jev is off by default. It runs only after you turn it on with `"jev": { "enabled": true }` in your user settings file (`<config dir>/settings.json`, see [Settings](#settings)) and a key is available, by default a nonblank `TYPESAFE_API_KEY`. Exporting the key alone sends nothing. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text; never from [sensitive files](#sensitive-files)), skill names and descriptions, delegated task text, agent type names, the screen text of an interactive claude child's start-up dialog with the child's task description and mode, the parent profile name, the routing policy and every candidate profile's name, type, provider, model, effort, cost and description, tool names, tool inputs (for example shell commands and file contents a tool would write; for an input whose `file_path` is a sensitive file, only that path) and the free-text reasons hooks give. Project settings (`.codeninja/settings.json` and `.codeninja/settings.local.json`) can only turn Jev off, with `jev.enabled: false`, `jev.<point>.enabled: false` or `"apiKey": ""`. A project file that sets `jev.enabled: true`, `jev.<point>.enabled: true` or a non-empty `jev.apiKey` has no effect: CodeNinja prints one warning per such key on stderr, naming the file and the key, and for `jev.enabled: true` one hint line saying the project recommends Jev and naming the user settings file where you can turn it on. To turn Jev off again, remove the opt-in or set `jev.enabled: false`, or turn off individual points with `jev.<point>.enabled: false`.
+> **Data sent to TypeSafe.** Jev is off by default. It runs only after you turn it on with `"jev": { "enabled": true }` in your user settings file (`<config dir>/settings.json`, see [Settings](#settings)) and a key is available, by default a nonblank `TYPESAFE_API_KEY`. Exporting the key alone sends nothing. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text; never from [sensitive files](#sensitive-files)), skill names and descriptions, delegated task text, agent type names, the screen text of an interactive claude child's start-up dialog with the child's task description and mode, a sub-agent's question for you with its options, recommended option and the sub-agent's task description and mode, the lines you type in its question pane with your earlier follow-ups and main's replies to them, the parent profile name, the routing policy and every candidate profile's name, type, provider, model, effort, cost and description, tool names, tool inputs (for example shell commands and file contents a tool would write; for an input whose `file_path` is a sensitive file, only that path) and the free-text reasons hooks give. Project settings (`.codeninja/settings.json` and `.codeninja/settings.local.json`) can only turn Jev off, with `jev.enabled: false`, `jev.<point>.enabled: false` or `"apiKey": ""`. A project file that sets `jev.enabled: true`, `jev.<point>.enabled: true` or a non-empty `jev.apiKey` has no effect: CodeNinja prints one warning per such key on stderr, naming the file and the key, and for `jev.enabled: true` one hint line saying the project recommends Jev and naming the user settings file where you can turn it on. To turn Jev off again, remove the opt-in or set `jev.enabled: false`, or turn off individual points with `jev.<point>.enabled: false`.
 
-Jev, the TypeSafe System One model, provides five fail-open decisions. When Jev is disabled, slow, failing, or insufficiently confident, CodeNinja falls back to its default behavior. After Jev rejects the key (HTTP 401 or 403), CodeNinja sends it no more requests until it exits, and after a rate limit or overload (429 or 529) none until the `Retry-After` delay has passed (30 s without the header, clamped to 1 s–10 min; see [docs/jev.md](docs/jev.md#requests)); it never waits or retries, and each decision it skips falls back with reason `backoff`:
+Jev, the TypeSafe System One model, provides seven fail-open decisions. When Jev is disabled, slow, failing, or insufficiently confident, CodeNinja falls back to its default behavior. After Jev rejects the key (HTTP 401 or 403), CodeNinja sends it no more requests until it exits, and after a rate limit or overload (429 or 529) none until the `Retry-After` delay has passed (30 s without the header, clamped to 1 s–10 min; see [docs/jev.md](docs/jev.md#requests)); it never waits or retries, and each decision it skips falls back with reason `backoff`:
 
 - `search.rerank`: reorders `Search` hits and can flag when no hit answers the query; otherwise falls back to Grep order.
 - `subagent.route`: picks a profile for a delegated child under `agents.routing.policy` when the call and agent type name none; otherwise falls back to the parent's profile (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)).
 - `skill.hint`: adds a hint naming a skill that fits the user's prompt; otherwise provides no hint (see [Skills](#skills)).
 - `hook.askBrake`: turns a hook's `ask` that `hooks.askDefault` resolved to allow into a deny when Jev judges the action likely to destroy or corrupt data, leak secrets, change systems outside the project, or cause other harm that is hard to undo, naming that hazard in the deny reason; otherwise allows the action to proceed.
 - `claude.dialog`: picks the option of a dialog an [interactive claude child](#interactive-claude-children) shows before it starts, such as the workspace trust question; otherwise leaves the dialog to you in the child's pane.
+- `input.escalate`: keeps the recommended option of a sub-agent's question that main's fork wants you to answer, without opening a question pane, when Jev judges you would accept it; otherwise the pane opens (see [Asking questions](#asking-questions)).
+- `input.reply`: tells whether a line you type in a question pane is your answer or a follow-up question, which main answers in the pane while the question stays open; otherwise the line is your answer (see [The question pane](#the-question-pane)).
 
 In your user settings file, this enables Jev with the skill hint off:
 
@@ -2266,9 +2268,9 @@ main's last request was, unless `/profile` switched since. On Chat Completions i
 on Anthropic Messages, the thinking of main's current turn is not sent back once the question is the last user message,
 and the `tool_choice` differs, so at most the system prompt and the tools come from the cache. The request runs no hook, no skill hint and no tool, is never
 committed to main's transcript or session file, and leaves main's context meter alone; main's turn is not interrupted.
-Fork requests run one at a time per session: a second child's question waits for the first's fork request, and for
-its resolution when it gets no question pane, so its request lists the first's resolved record; a question waiting in
-a [question pane](#the-question-pane) does not hold up the others. When an earlier resolution settles the question, the fork answers with it;
+Fork requests run one at a time per session, the [follow-ups](#the-question-pane) of a question pane included: a second
+child's question waits for the first's fork request, and for its resolution when it gets no question pane, so its request
+lists the first's resolved record; a question waiting in a [question pane](#the-question-pane) does not hold up the others. When an earlier resolution settles the question, the fork answers with it;
 it is told that only an answer labelled `the user's decision` carries the user's authority (main's side answer, a
 default and no answer do not). Otherwise it answers when main's context and the user's instructions settle the
 question, with an answer that stands on its own since the child sees none of main's conversation, and else asks for
@@ -2295,17 +2297,24 @@ count goes on across a session switch, as the [wake budget](#session-chat)'s doe
 window before its pane opens, and keeps it when the pane does not open. Nobody is asked in a one-shot run or in the
 REPL without tmux panes: the first question of a run that needs the user then logs one `startup-note`, `a sub-agent
 question needs the user, but this is a one-shot run, so the fork's recommended default stands, or the sub-agent decides
-itself` (`tmux panes are off` in the REPL). The call's result states the answer and where it came from:
+itself` (`tmux panes are off` in the REPL). When a pane is possible and the window has a question left, a question with a
+recommended option first goes to the [Jev decision](#jev-decisions) `input.escalate`, which judges, from the question,
+its options, the recommended one and the child's `Agent` description and mode, whether it needs your own answer or the
+recommended option is one you would accept: when Jev is confident you would accept it, no pane opens, the question takes
+no place in the window, and the child proceeds with the default. It never runs for a question without a recommended
+option, a question the fork answered, or in a one-shot run; when Jev is off, unsure or failing, the pane opens. The
+call's result states the answer and where it came from:
 
 | Outcome | Result |
 |---|---|
 | The fork answers (`ANSWER: <text>`, the text may span lines) | `Answered on main's behalf: <text>` |
-| You answer in the question pane: a line of only the number of an option names it, any other non-blank line is the answer, trimmed | `The user answered: <answer>` |
+| You answer in the question pane: a line of only the number of an option names it, any other non-blank line is the answer, trimmed, unless `input.reply` judges it a [follow-up](#the-question-pane) | `The user answered: <answer>` |
 | No line in the question pane within `agents.questions.timeoutMinutes` (7 by default), with a default | `No answer within 7 minutes; proceed with the default: <option>` (`1 minute` for 1) |
 | No line in the question pane within that time, without a default | `No answer within 7 minutes; decide yourself and state the assumption in your final answer.` |
+| `input.escalate` judges that you would accept the recommended option | `The user was not asked; proceed with the default: <option>` |
 | The fork wants the user, who cannot be asked (a one-shot run, no tmux panes, the window's questions used up, or a pane that did not open), with a default that names one of its options | `The user cannot be asked; proceed with the default: <option>` |
 | The same without a default (`DEFAULT: none`, no `DEFAULT:` line, or a number that is no option), the fork's reply has neither marker or an empty `ANSWER:`, or the request fails | `No answer is available; decide yourself and state the assumption in your final answer.` |
-| Ctrl+C while the call waits for its turn, for the fork or for your answer, or the session ends while a question pane is open | `error: canceled` |
+| Ctrl+C while the call waits for its turn, for the fork, for `input.escalate` or for your answer (a follow-up in flight included), or the session ends while a question pane is open | `error: canceled` |
 
 Your answer in a question pane is the user's decision. A fork answer is main's side answer and a default is a default;
 neither overrides the user's instructions.
@@ -2325,11 +2334,14 @@ holds `chat.maxMessages`, or its line cannot be written) never changes the call'
 Each question writes a `question` diagnostic to the session's own (root) log: the `questionId` of its chat record (null
 when none was stored), the asking `agent` (`agent-<n>`), the
 `callId`, the fork's `verdict` (`answer`, `askUser`, `unparsable`, `failed`, or null when the call was canceled first),
-the resolution `source` (`fork`, `operator`, `default`, `none` or `canceled`) and a `detail`: the one-line error of a
-failed request, or, for an `askUser` verdict settled without you, why: `the user cannot be asked: this is a one-shot
-run` (or `tmux panes are off`), `agents.questions.maxPerWindow (3) used up in this window`, `the question pane did not
-open` or `no answer within 7 minutes`; null for your answer and a cancellation. It never holds the question or the
-answer. The fork request's own `provider` record goes to the asking child's log,
+what `input.escalate` decided (`escalate`: `keepDefault` or `askUser`, also when Jev is off and its fallback stands;
+null when it was not consulted or the call was canceled during it), the resolution `source` (`fork`, `operator`,
+`default`, `none` or `canceled`), the lines of the question pane `input.reply` judged follow-ups (`followUps`; null
+when no pane opened) and a `detail`: the one-line error of a failed request, or, for an `askUser` verdict settled without you, why: `the user cannot be asked:
+this is a one-shot run` (or `tmux panes are off`), `agents.questions.maxPerWindow (3) used up in this window`,
+`input.escalate kept the default`, `the question pane did not open` or `no answer within 7 minutes`; null for your
+answer and a cancellation. It never holds the question or the answer. The two decisions' `jev` records go to the asking
+child's log, as does the fork request's own `provider` record,
 and with `--output-format jsonl` the stream gets `questionAsked`, the fork's `usage` and `questionResolved`, tagged with
 the child's `agentId`, inside the child's `RequestInput` call (see [JSON Lines output](docs/jsonl-output.md)).
 
@@ -3043,10 +3055,34 @@ Type an option number or your own answer, then Enter. With no answer within 7 mi
 
 Without a recommended option it says `Recommended: none` and `…, agent-1 decides itself.`; the description in the first
 line is the child's `Agent` description. Click into the pane (or move to it) to answer: a line of only the number of an
-option answers with that option, any other line is your answer as typed, trimmed, and an empty line answers nothing.
+option answers with that option at once, any other line is your answer as typed, trimmed, and an empty line answers
+nothing.
+
+With [Jev](#jev-decisions) on, you can also ask main about the question first, when the pane opens while `input.reply`
+can ask Jev (it is not turned off, the key is usable and no backoff after a rejected key or a rate limit holds requests
+back). The last line then reads `Type an option number or your own answer, or ask main about it, then Enter. …`, and each line that is not an option number goes, in the
+order you typed them, to the Jev decision `input.reply`, which judges from the question, its options, your earlier
+follow-ups with main's replies and the line whether it is your answer (picking or naming an option, giving a value, a
+decision or an instruction, or declining to choose) or a follow-up (asking for information, an explanation or a
+comparison). An answer settles the question. A follow-up gets one more request to the fork of main, after its question
+and verdict and your earlier follow-ups with their replies, which replies briefly in plain text, without tools and
+without answering the question for you; the reply appears in the pane and the question stays open:
+
+```text
+Type an option number or your own answer, or ask main about it, then Enter. With no answer within 7 minutes, agent-1 proceeds with the recommended option.
+main: 9090 is the port the staging proxy expects;
+  8080 is taken by the local API.
+```
+
+A failed or empty reply shows `main could not reply; type an option number or your own answer.` instead. Follow-ups
+never settle the question, never reach main's transcript or session file and are not chat records. When Jev is off,
+unsure or failing, the line is your answer, as above. An option number typed while a line is being judged or answered
+settles the question at once and cancels that work, as the timeout, Ctrl+C and the session's end do.
+
 The wait is `agents.questions.timeoutMinutes` (7 by default), counted from the pane's opening and started again by every
-line you enter, an empty one too; after it, the child gets the recommended option as a default, or is told to decide
-itself (see [Asking questions](#asking-questions) for the results). While the pane is open, stderr shows
+line you enter, an empty one too, and by each reply of main's written to the pane; after it, the child gets the
+recommended option as a default, or is told to decide itself (see [Asking questions](#asking-questions) for the
+results). While the pane is open, stderr shows
 `Question #<id> (agent-<n>): answer in its pane` once (`Question (agent-<n>): …` without a record), and [Herdr](#herdr)
 shows `blocked` with the question. Several panes can be open at once, one per question: the fork requests still run one
 at a time, but a question waiting for you holds up neither the others nor the agents.

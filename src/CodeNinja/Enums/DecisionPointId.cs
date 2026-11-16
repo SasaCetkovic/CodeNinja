@@ -9,5 +9,7 @@ public enum DecisionPointId
     SubagentRoute,
     SkillHint,
     HookAskBrake,
-    ClaudeDialog
+    ClaudeDialog,
+    InputEscalate,
+    InputReply
 }

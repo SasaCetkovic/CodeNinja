@@ -115,6 +115,8 @@ public sealed class JevProjectBrakeTests : IDisposable
         "skill.hint" => jev.Skill?.Hint,
         "hook.askBrake" => jev.Hook?.AskBrake,
         "claude.dialog" => jev.Claude?.Dialog,
+        "input.escalate" => jev.Input?.Escalate,
+        "input.reply" => jev.Input?.Reply,
         _ => throw new ArgumentOutOfRangeException(nameof(point))
     };
 
@@ -136,6 +138,10 @@ public sealed class JevProjectBrakeTests : IDisposable
     [InlineData("hook.askBrake", "local")]
     [InlineData("claude.dialog", "project")]
     [InlineData("claude.dialog", "local")]
+    [InlineData("input.escalate", "project")]
+    [InlineData("input.escalate", "local")]
+    [InlineData("input.reply", "project")]
+    [InlineData("input.reply", "local")]
     public void ProjectEnablesPoint_KeepsTheUsersFalse_WarnsNamingThePoint(string point, string layer)
     {
         string user = PointJson(point, "\"enabled\": false", jevKeys: "\"enabled\": true,");
