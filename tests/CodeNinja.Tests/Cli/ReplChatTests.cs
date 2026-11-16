@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Cli;
@@ -14,8 +15,9 @@ namespace CodeNinja.Tests.Cli;
 /// The session chat through <see cref="TestRepl"/>, with a scripted provider per session and child: delivery between
 /// siblings in tool results (and the jsonl <c>toolResult</c>), a child's mention reaching <c>main</c> in its
 /// <c>Agent</c> result, the new child's note, a finished child's wake run and the root's wake turn before the prompt, a
-/// fresh chat after <c>/clear</c> and <c>/handoff</c>, the chat restored by a resume, a one-shot run that ends only
-/// after its wake runs, and an operator line from the chat pane's inbox preempting a prompt read, whose draft comes back.
+/// fresh chat after <c>/clear</c>, the chat carried by <c>/handoff</c> and the automatic handoff, the chat restored by a
+/// resume, a one-shot run that ends only after its wake runs, and an operator line from the chat pane's inbox preempting
+/// a prompt read, whose draft comes back.
 /// </summary>
 public sealed class ReplChatTests : IDisposable
 {
@@ -349,16 +351,13 @@ public sealed class ReplChatTests : IDisposable
         Assert.Contains(log, l => l.GetProperty("event").GetString() == "wakeBudget" && l.GetProperty("agent").GetString() == "main");
     }
 
-    [Theory]
-    [InlineData("/clear")]
-    [InlineData("/handoff")]
-    public async Task ClearAndHandoff_StartAFreshChat_WithNoFileUntilAPost_AndDisposeTheOldChildren(string command)
+    [Fact]
+    public async Task Clear_StartsAFreshChat_WithNoFileUntilAPost_AndDisposesTheOldChildren()
     {
-        var parent = new Handler(Call("ChatPost", new { text = "before" }, "p1"), Text("ok"), Agent(), Text("ok 2"), Text("## Notes\nnothing"));
+        var parent = new Handler(Call("ChatPost", new { text = "before" }, "p1"), Text("ok"), Agent(), Text("ok 2"));
         var child = new Handler(Text("child answer"));
         var fresh = new Handler(Call("ChatRead", new { }, "read"), Text("read done"));
-        string lines = command == "/handoff" ? "post\ndelegate\n/handoff\ny\nread it\n" : "post\ndelegate\n/clear\nread it\n";
-        var terminal = new ConsoleTerminal(new StringReader(lines), _stdout, _stderr, onExit: _ => { }, width: 200);
+        var terminal = new ConsoleTerminal(new StringReader("post\ndelegate\n/clear\nread it\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
         string oldId;
         bool childDisposedBeforeTheEnd;
         await using (var repl = await CreateAsync([parent, child, fresh], terminal))
@@ -371,9 +370,235 @@ public sealed class ReplChatTests : IDisposable
         Assert.True(childDisposedBeforeTheEnd);
         string read = ToolResult(fresh.Requests[1], "read");
         Assert.Equal("Agents: main (you, running)\nThe session chat has no messages yet.", read);
+        Assert.DoesNotContain("You are main.", LastUser(fresh.Requests[0]));
         string freshId = SessionFiles.All(Sessions).Select(SessionFiles.IdOf).Single(id => id != oldId);
         Assert.False(File.Exists(SessionChat.PathFor(Chats, freshId)));
         Assert.True(File.Exists(SessionChat.PathFor(Chats, oldId)));
+    }
+
+    [Fact]
+    public async Task Handoff_CarriesTheChat_IntoTheFreshSessionsOwnFile_NumbersNewChildrenAboveIt_AndLeavesTheOldFileAsItWas()
+    {
+        var parent = new Handler(Call("ChatPost", new { text = "before" }, "p1"), Text("ok"), Agent(), Text("ok 2"), Text("## Notes\nnothing"));
+        var child = new Handler(Call("ChatPost", new { text = "child note" }, "cp"), Text("child answer"));
+        var fresh = new Handler(Call("ChatRead", new { }, "read"), Call("ChatPost", new { text = "after" }, "after"), Agent(id: "spawn-2"), Text("fresh done"));
+        var freshChild = new Handler(Text("child 2 answer"));
+        var cleared = new Handler(Call("ChatRead", new { }, "read-cleared"), Text("cleared done"));
+        string? oldId = null;
+        string? freshId = null;
+        byte[]? oldBytes = null;
+        var freshFileAtSwitch = false;
+        var childReleasedAtSwitch = false;
+        var input = new ScriptedInput(["post", "delegate", "/handoff", "y", "read it", "/clear", "read again"], line =>
+        {
+            if (line == "/handoff")
+            {
+                oldId = SessionFiles.IdOf(SessionFiles.Single(Sessions));
+                oldBytes = ReadBytesShared(SessionChat.PathFor(Chats, oldId));
+            }
+            else if (line == "read it")
+            {
+                freshId = SessionFiles.All(Sessions).Select(SessionFiles.IdOf).Single(id => id != oldId);
+                freshFileAtSwitch = File.Exists(SessionChat.PathFor(Chats, freshId));
+                childReleasedAtSwitch = child.Disposed;
+            }
+        });
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child, fresh, freshChild, cleared], terminal))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        Assert.NotNull(oldId);
+        Assert.NotNull(freshId);
+        Assert.True(freshFileAtSwitch);
+        Assert.True(childReleasedAtSwitch);
+        Assert.Equal(oldBytes, File.ReadAllBytes(SessionChat.PathFor(Chats, oldId)));
+
+        // The fresh session's first prompt tells main of the carried messages, and delivers none of them.
+        string first = LastUser(fresh.Requests[0]);
+        Assert.Contains("<cn-context kind=\"chat\">\nSession chat messages for main,", first);
+        Assert.Contains("\nAgents: main (you, running)\nYou are main. The session chat holds 2 earlier messages; ChatRead returns them.\n</cn-context>", first);
+        Assert.Single(first.Split("<cn-context kind=\"chat\">").Skip(1));
+        Assert.True(first.IndexOf("<cn-context kind=\"handoff\">", StringComparison.Ordinal) < first.IndexOf("<cn-context kind=\"chat\">", StringComparison.Ordinal), first);
+        Assert.DoesNotContain("\"text\":\"child note\"", first);
+        Assert.EndsWith("read it", first);
+
+        string read = ToolResult(fresh.Requests[1], "read");
+        Assert.StartsWith("Agents: main (you, running)\n{\"id\":1,", read);
+        Assert.Contains("\"sender\":\"main\",\"mentions\":[],\"text\":\"before\"", read);
+        Assert.Contains("{\"id\":2,", read);
+        Assert.Contains("\"sender\":\"agent-1\",\"mentions\":[],\"text\":\"child note\"", read);
+        Assert.Equal("posted message #3 as main; it is stored, not yet read.", ToolResult(fresh.Requests[2], "after"));
+
+        // The new child counts on from the carried agent-1.
+        Assert.True(File.Exists(Path.Combine(Sessions, freshId + ".2.jsonl")));
+        Assert.False(File.Exists(Path.Combine(Sessions, freshId + ".1.jsonl")));
+        Assert.Contains("You are agent-2. The session chat holds 3 earlier messages; ChatRead returns them.", LastUser(freshChild.Requests[0]));
+
+        // The fresh file: a version-1 chat of its own session, with the carried messages, main's cursor and the later post.
+        var lines = SessionFiles.Lines(SessionChat.PathFor(Chats, freshId));
+        Assert.Equal(["header", "msg", "msg", "cursor", "msg"], lines.Select(l => l.GetProperty("t").GetString()).Take(5));
+        Assert.Equal(1, lines[0].GetProperty("version").GetInt32());
+        Assert.All(lines.Where(l => l.TryGetProperty("sessionId", out _)), l => Assert.Equal(freshId, l.GetProperty("sessionId").GetString()));
+        Assert.Equal(2, lines[3].GetProperty("id").GetInt64());
+
+        // /clear afterwards: an empty chat with no file, and no join block.
+        string clearedId = SessionFiles.All(Sessions).Select(SessionFiles.IdOf).Single(id => id != oldId && id != freshId);
+        Assert.Equal("Agents: main (you, running)\nThe session chat has no messages yet.", ToolResult(cleared.Requests[1], "read-cleared"));
+        Assert.DoesNotContain("You are main.", LastUser(cleared.Requests[0]));
+        Assert.False(File.Exists(SessionChat.PathFor(Chats, clearedId)));
+
+        // The old session resumes with its own messages only.
+        var resumed = new Handler(Call("ChatRead", new { }, "read-old"), Text("done"));
+        await using (var second = await CreateAsync([new Handler(), resumed]))
+        {
+            Assert.True(await second.ResumeAsync(oldId, null));
+            Assert.Equal(0, await second.RunOneShotAsync("check"));
+        }
+
+        string old = ToolResult(resumed.Requests[1], "read-old");
+        Assert.Equal([1L, 2L], old.Split('\n').Skip(1).Select(l => JsonDocument.Parse(l).RootElement.GetProperty("id").GetInt64()));
+        Assert.DoesNotContain("\"text\":\"after\"", old);
+        Assert.Equal(oldBytes, File.ReadAllBytes(SessionChat.PathFor(Chats, oldId)));
+    }
+
+    [Fact]
+    public async Task AResumeBeforeTheFirstPrompt_DropsTheCarriedChatsJoinBlock()
+    {
+        await using (var first = await CreateAsync([new Handler(Text("hi"))]))
+        {
+            Assert.Equal(0, await first.RunOneShotAsync("hello"));
+        }
+
+        string recorded = ParentId;
+        var parent = new Handler(Call("ChatPost", new { text = "before" }, "p1"), Text("ok"), Text("## Notes\nnothing"));
+        var resumed = new Handler(Text("resumed"));
+        var terminal = new ConsoleTerminal(new StringReader($"post\n/handoff\ny\n/resume {recorded}\ncheck\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, new Handler(), resumed], terminal))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        Assert.Single(resumed.Requests);
+        string prompt = LastUser(resumed.Requests[0]);
+        Assert.EndsWith("check", prompt);
+        Assert.DoesNotContain("You are main.", prompt);
+    }
+
+    [Fact]
+    public async Task ResumingAHandoffsFreshSession_RestoresTheCarriedChatAndMainsCursor_AndNumbersChildrenAboveIt()
+    {
+        var parent = new Handler(Agent(), Text("ok"), Text("## Notes\nnothing"));
+        var child = new Handler(Call("ChatPost", new { text = "child note" }, "cp"), Text("child answer"));
+        var fresh = new Handler(Call("ChatPost", new { text = "later" }, "later"), Text("posted"));
+        string? oldId = null;
+        var input = new ScriptedInput(["delegate", "/handoff", "y", "post it"], line =>
+        {
+            if (line == "/handoff") oldId = SessionFiles.IdOf(SessionFiles.Single(Sessions));
+        });
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child, fresh], terminal))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        string freshId = SessionFiles.All(Sessions).Select(SessionFiles.IdOf).Single(id => id != oldId);
+        Assert.Equal("posted message #2 as main; it is stored, not yet read.", ToolResult(fresh.Requests[1], "later"));
+
+        var resumed = new Handler(Call("ChatRead", new { }, "read"), Agent(id: "spawn-2"), Text("done"));
+        var resumedChild = new Handler(Text("child 2 answer"));
+        await using (var second = await CreateAsync([new Handler(), resumed, resumedChild]))
+        {
+            Assert.True(await second.ResumeAsync(freshId, null));
+            Assert.Equal(0, await second.RunOneShotAsync("check"));
+        }
+
+        // main's cursor came back past the carried agent-1 message: nothing is delivered, and no join block either.
+        string prompt = LastUser(resumed.Requests[0]);
+        Assert.DoesNotContain("<cn-context kind=\"chat\">", prompt);
+        Assert.EndsWith("check", prompt);
+        string read = ToolResult(resumed.Requests[1], "read");
+        Assert.Equal([1L, 2L], read.Split('\n').Skip(1).Select(l => JsonDocument.Parse(l).RootElement.GetProperty("id").GetInt64()));
+        Assert.Contains("\"sender\":\"agent-1\",\"mentions\":[],\"text\":\"child note\"", read);
+        Assert.Contains("\"sender\":\"main\",\"mentions\":[],\"text\":\"later\"", read);
+        // No child of the fresh session is on disk: the loaded chat's agent-1 makes the next one .2.
+        Assert.True(File.Exists(Path.Combine(Sessions, freshId + ".2.jsonl")));
+        Assert.False(File.Exists(Path.Combine(Sessions, freshId + ".1.jsonl")));
+    }
+
+    [Fact]
+    public async Task AHandoffFromAnEmptyChat_CarriesNothing_NoFileAndNoJoinBlock()
+    {
+        var parent = new Handler(Text("hi"), Text("## Notes\nnothing"));
+        var fresh = new Handler(Call("ChatRead", new { }, "read"), Text("done"));
+        var terminal = new ConsoleTerminal(new StringReader("hello\n/handoff\ny\nread it\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, fresh], terminal))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        Assert.Equal(2, SessionFiles.All(Sessions).Count);
+        Assert.DoesNotContain("<cn-context kind=\"chat\">", LastUser(fresh.Requests[0]));
+        Assert.Equal("Agents: main (you, running)\nThe session chat has no messages yet.", ToolResult(fresh.Requests[1], "read"));
+        Assert.False(Directory.Exists(Chats) && Directory.EnumerateFiles(Chats, "*.jsonl").Any());
+    }
+
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task AHandoffWhoseChatCannotBeSaved_StillSwitches_KeepsTheChat_AndTheNextPostWritesIt()
+    {
+        // Windows has no folder mode.
+        if (OperatingSystem.IsWindows()) return;
+        var parent = new Handler(Call("ChatPost", new { text = "before" }, "p1"), Text("ok"), Text("## Notes\nnothing"));
+        var fresh = new Handler(Call("ChatRead", new { }, "read"), Call("ChatPost", new { text = "after" }, "after"), Text("done"));
+        string? oldId = null;
+        string? freshId = null;
+        UnixFileMode? mode = null;
+        var writable = true;
+        // From /handoff until the fresh session's first prompt, no new file can be created in the chat folder.
+        var input = new ScriptedInput(["post", "/handoff", "y", "read it"], line =>
+        {
+            if (line == "/handoff")
+            {
+                oldId = SessionFiles.IdOf(SessionFiles.Single(Sessions));
+                mode = File.GetUnixFileMode(Chats);
+                File.SetUnixFileMode(Chats, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                writable = FolderProbe.CanWrite(Chats);
+            }
+            else if (line == "read it" && mode is { } original)
+            {
+                freshId = SessionFiles.All(Sessions).Select(SessionFiles.IdOf).Single(id => id != oldId);
+                // As root the folder mode is ignored and the save succeeds; the test then checks nothing.
+                if (!writable) Assert.False(File.Exists(SessionChat.PathFor(Chats, freshId)));
+                File.SetUnixFileMode(Chats, original);
+                mode = null;
+            }
+        });
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        try
+        {
+            await using var repl = await CreateAsync([parent, fresh], terminal);
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+        finally
+        {
+            if (mode is { } original) File.SetUnixFileMode(Chats, original);
+        }
+
+        if (writable) return; // Running as root: permissions do not apply.
+        Assert.NotNull(freshId);
+        string path = SessionChat.PathFor(Chats, freshId);
+        Assert.Single(_stderr.ToString().Split('\n'), l => l.StartsWith($"warning: chat {path}: cannot save the carried chat: ", StringComparison.Ordinal));
+        var log = SessionFiles.Lines(Path.Combine(Sessions, freshId + ".log.jsonl")).Where(l => l.GetProperty("kind").GetString() == "chat");
+        Assert.Contains(log, l => l.GetProperty("event").GetString() == "writeFailed" &&
+                                  (!l.TryGetProperty("agent", out var agent) || agent.ValueKind == JsonValueKind.Null));
+
+        Assert.StartsWith("Agents: main (you, running)\n{\"id\":1,", ToolResult(fresh.Requests[1], "read"));
+        Assert.Equal("posted message #2 as main; it is stored, not yet read.", ToolResult(fresh.Requests[2], "after"));
+        var lines = SessionFiles.Lines(path);
+        Assert.Equal(["header", "msg", "cursor", "msg"], lines.Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal([1L, 2L], lines.Where(l => l.GetProperty("t").GetString() == "msg").Select(l => l.GetProperty("id").GetInt64()));
     }
 
     [Fact]
@@ -845,7 +1070,7 @@ public sealed class ReplChatTests : IDisposable
     }
 
     [Fact]
-    public async Task AnAutomaticHandoff_EndsTheWakeRunsFirst_CarriesTheBudgetWindowOver_AndStartsAFreshChat()
+    public async Task AnAutomaticHandoff_EndsTheWakeRunsFirst_CarriesTheBudgetWindowOver_AndCarriesTheChat()
     {
         var parent = new Handler(Agent(), Call("ChatPost", new { text = "go", mentions = new[] { "agent-1" } }, "go"), Reject);
         var child = new Handler(async (number, _, token) =>
@@ -854,7 +1079,7 @@ public sealed class ReplChatTests : IDisposable
             await Task.Delay(Timeout.InfiniteTimeSpan, token);
             return Text("MUST NOT SHOW");
         });
-        var fresh = new Handler(Call("ChatRead", new { }, "read"), Agent(), Call("ChatPost", new { text = "again", mentions = new[] { "agent-1" } }, "again"), Text("final"));
+        var fresh = new Handler(Call("ChatRead", new { }, "read"), Agent(), Call("ChatPost", new { text = "again", mentions = new[] { "agent-2" } }, "again"), Text("final"));
         var freshChild = new Handler(Text("ready 2"));
         var jsonLines = new JsonLinesOutput(_stdout);
         await using (var repl = await CreateAsync([parent, child, fresh, freshChild], jsonLines: jsonLines, settings: Settings(maxWakeRuns: 1)))
@@ -871,7 +1096,15 @@ public sealed class ReplChatTests : IDisposable
         int wakeFinish = events.FindLastIndex(e => e.GetProperty("type").GetString() == "subagentFinish" && e.GetProperty("agentId").GetString() == wakeAgent);
         Assert.True(wakeFinish < handoff);
         Assert.Equal("canceled", events[wakeFinish].GetProperty("outcome").GetString());
-        Assert.Equal("Agents: main (you, running)\nThe session chat has no messages yet.", ToolResult(fresh.Requests[1], "read"));
+        // The fresh session continues the chat: main is told of it, ChatRead returns it, and the new child is agent-2.
+        Assert.Contains("You are main. The session chat holds 1 earlier message; ChatRead returns them.", LastUser(fresh.Requests[0]));
+        string read = ToolResult(fresh.Requests[1], "read");
+        Assert.StartsWith("Agents: main (you, running)\n{\"id\":1,", read);
+        Assert.Contains("\"sender\":\"main\",\"mentions\":[\"agent-1\"],\"text\":\"go\"", read);
+        string freshId = events[handoff].GetProperty("to").GetString()!;
+        Assert.Contains(events, e => e.GetProperty("type").GetString() == "subagentStart" && e.GetProperty("agentId").GetString() == freshId + ".2");
+        Assert.Contains("You are agent-2. The session chat holds 1 earlier message; ChatRead returns them.", LastUser(freshChild.Requests[0]));
+        Assert.Equal("posted message #2 as main; it is stored, not yet read.", ToolResult(fresh.Requests[3], "again"));
         // The run is one window: the fresh session's mention is over the budget.
         Assert.Single(_stderr.ToString().Split('\n'), l => l.Contains("woken by chat message", StringComparison.Ordinal));
         Assert.Contains("chat: wake budget used up (chat.maxWakeRuns = 1); mentions wake no agent for the rest of the run", _stderr.ToString());
@@ -970,6 +1203,28 @@ public sealed class ReplChatTests : IDisposable
         {
             if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met");
             await Task.Delay(20);
+        }
+    }
+
+    private static byte[] ReadBytesShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var bytes = new MemoryStream();
+        stream.CopyTo(bytes);
+        return bytes.ToArray();
+    }
+
+    /// <summary>Input that gives its lines in order, calling <c>onRead</c> with each as it is read; then the end of input.</summary>
+    private sealed class ScriptedInput(string[] lines, Action<string> onRead) : TextReader
+    {
+        private int _next;
+
+        public override string? ReadLine()
+        {
+            if (_next >= lines.Length) return null;
+            string line = lines[_next++];
+            onRead(line);
+            return line;
         }
     }
 

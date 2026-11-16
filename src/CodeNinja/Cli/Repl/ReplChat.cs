@@ -16,9 +16,10 @@ namespace CodeNinja.Cli;
 ///     its next tool result, or its next user message. A mention wakes an idle agent for one wake run
 ///     (<see cref="ChatScheduler" />): a child's starts at once, the root's at the REPL's input prompt, preempting a prompt
 ///     read in progress. Children stay alive, idle, until their session ends. A session switch or the REPL's end cancels
-///     and awaits the wake runs, closes the chat and disposes its children; the next session gets a chat of its own. With
-///     tmux panes on, the interactive REPL shows the chat in a pane of its own, and posts each line typed there as
-///     <c>operator</c>.
+///     and awaits the wake runs, closes the chat and disposes its children. The next session gets a chat of its own: a
+///     resumed one its saved chat, <c>/clear</c>'s an empty one, and a handoff's (<c>/handoff</c> or the automatic one) a
+///     copy of the closed chat that continues it in the new session's own file, the old file untouched. With tmux panes on,
+///     the interactive REPL shows the chat in a pane of its own, and posts each line typed there as <c>operator</c>.
 /// </summary>
 public partial class Repl
 {
@@ -76,6 +77,14 @@ public partial class Repl
         _terminal.SetWakeCancellation(() => _chat.Room.Scheduler.CancelAll());
     }
 
+    /// <summary>The <c>chat.*</c> limits a session chat enforces.</summary>
+    private SessionChatLimits ChatStoreLimits()
+    {
+        var settings = ChatLimits;
+
+        return new SessionChatLimits(settings.EffectiveMaxMessageChars, settings.EffectiveMaxMessages, settings.EffectiveMaxDeliveryMessages);
+    }
+
     /// <summary>
     ///     The chat of <paramref name="sessionId" />: its file loaded when it has one (a resume), otherwise empty. Skipped
     ///     unreadable lines print one warning and log one <c>loadSkipped</c>; a file that cannot be read at all prints one
@@ -83,9 +92,8 @@ public partial class Repl
     /// </summary>
     private ChatState OpenChat(string sessionId)
     {
-        var settings = ChatLimits;
         var folder = SessionChat.FolderFor(_projectRoot);
-        var limits = new SessionChatLimits(settings.EffectiveMaxMessageChars, settings.EffectiveMaxMessages, settings.EffectiveMaxDeliveryMessages);
+        var limits = ChatStoreLimits();
         SessionChat chat;
         try
         {
@@ -103,7 +111,38 @@ public partial class Repl
             LogChat("loadSkipped", null, null, $"{chat.FilePath}: {DisplayText.OneLine(ex.Message)}");
         }
 
-        var room = new ChatRoom(chat, settings.EffectiveMaxWakeRuns, _lifetime.Token);
+        return CreateChatState(chat);
+    }
+
+    /// <summary>
+    ///     A handoff's chat for <paramref name="sessionId" />: <paramref name="previous" />, already closed, continued
+    ///     (<see cref="SessionChat.ContinueFrom" />) and saved to its own file at once. A save that fails prints
+    ///     <c>warning: chat &lt;path&gt;: cannot save the carried chat: &lt;reason&gt;</c> and logs a <c>writeFailed</c>; the
+    ///     chat keeps its messages, and its next post writes them. An empty chat writes nothing.
+    /// </summary>
+    private ChatState CarryChat(SessionChat previous, string sessionId)
+    {
+        var chat = SessionChat.ContinueFrom(previous, sessionId, ChatStoreLimits());
+        try
+        {
+            chat.Save();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            _terminal.WriteError(DisplayText.Safe($"warning: chat {chat.FilePath}: cannot save the carried chat: {ex.Message}"));
+            LogChat("writeFailed", null, null, DisplayText.OneLine(ex.Message));
+        }
+
+        return CreateChatState(chat);
+    }
+
+    /// <summary>
+    ///     <paramref name="chat" /> in a room of its own: its scheduler (the root's wakes as the REPL allows them), and the
+    ///     wake budget's line, the <c>writeFailed</c> records and the chat pane's feed wired to it.
+    /// </summary>
+    private ChatState CreateChatState(SessionChat chat)
+    {
+        var room = new ChatRoom(chat, ChatLimits.EffectiveMaxWakeRuns, _lifetime.Token);
         room.Scheduler.RootWakes = _rootWakes;
         var state = new ChatState(room);
         room.Scheduler.BudgetExhausted += (agent, messageId) => ReportWakeBudget(agent, messageId);
@@ -116,16 +155,17 @@ public partial class Repl
 
     /// <summary>
     ///     The chat side of a session switch (<see cref="SwitchSession" />), whose wake runs <see cref="StopChatWakeRunsAsync" />
-    ///     has already ended: the old chat is closed and its idle children disposed, and <paramref name="sessionId" />'s chat,
-    ///     loaded from its file when there is one, takes its place. The root stays running when it was, and the wake budget's
-    ///     window goes on.
+    ///     has already ended: the old chat is closed and its idle children disposed. With <paramref name="carry" /> (a
+    ///     handoff), the closed chat continues as <paramref name="sessionId" />'s (<see cref="CarryChat" />), so no post can
+    ///     land in the old one after the copy; otherwise <paramref name="sessionId" />'s chat, loaded from its file when there
+    ///     is one, takes its place. The root stays running when it was, and the wake budget's window goes on.
     /// </summary>
-    private void SwapChat(string sessionId)
+    private void SwapChat(string sessionId, bool carry)
     {
         var previous = _chat;
         var rootRunning = previous.Room.Scheduler.IsRunning(SessionChat.MainAgent);
         CloseChat(previous);
-        _chat = OpenChat(sessionId);
+        _chat = carry ? CarryChat(previous.Room.Chat, sessionId) : OpenChat(sessionId);
         _chat.Room.Scheduler.ContinueWindow(previous.Room.Scheduler);
         if (rootRunning)
         {

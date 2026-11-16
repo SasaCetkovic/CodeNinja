@@ -1020,7 +1020,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `tmux.enabled` | `false` | Boolean. Gives each sub-agent a tmux pane of its own that shows its live output, and the interactive REPL a pane that shows the [session chat](#session-chat), when CodeNinja runs inside tmux or psmux (see [Sub-agents in tmux panes](#sub-agents-in-tmux-panes)). It is read once at startup, so a change applies from the next start. |
 | `tmux.statusPane` | `false` | Boolean. Gives the interactive REPL a two-line strip at the bottom of its tmux window that shows the session's time, profile, mode, whether CodeNinja is working, the context fill, the turns and the running sub-agents, when CodeNinja runs inside tmux or psmux (see [The tmux status pane](#the-tmux-status-pane)). It works with `tmux.enabled` on or off. It is read once at startup, so a change applies from the next start. |
 | `chat.maxMessageChars` | `4000` | Positive integer. The longest text one [session chat](#session-chat) message may have; a longer post fails. Applies from the next start. |
-| `chat.maxMessages` | `500` | Positive integer. The most messages one session's chat stores; a post beyond that fails. Applies from the next start. |
+| `chat.maxMessages` | `500` | Positive integer. The most messages one session's chat stores, counting those a [handoff](#handoff) carried into it; a post beyond that fails until `/clear` (or a new session) starts an empty chat. Applies from the next start. |
 | `chat.maxDeliveryMessages` | `20` | Positive integer. The most unread chat messages one tool result or user message delivers; the rest wait for the next one. Applies from the next start. |
 | `chat.maxWakeRuns` | `10` | Integer from 0 to 1000. The most wake runs mentions start per window (each line typed at the prompt, each operator post, a one-shot run); `0` means mentions never wake an agent. Applies from the next start. |
 | `herdr.enabled` | `true` | Boolean. Lets the interactive REPL report its state to the [Herdr](#herdr) pane it runs in (working, idle at its prompt, blocked at an offer), when the `HERDR_*` variables say it runs inside Herdr. It is read once at startup, so a change applies from the next start. |
@@ -1659,13 +1659,13 @@ handoff file stays in `.agents/handoffs/` for later use. There is no `/clear` in
 `-p "/clear"` is sent to the model as a prompt.
 
 The fresh session gets a new id, the same profile and mode, the same system prompt and tools (not rebuilt, so the
-provider cache stays warm) and the current repository map. It records its own [`/diff`](#session-diff) baseline,
-starts with an unreported context fill and an armed context warning, and runs `SessionStart` hooks with source
-`clear`. It has no [goal](#goals) and no last achieved goal. It starts with an empty [session chat](#session-chat) (no
-file until its first post): the old session's wake runs are canceled, its chat is closed, its sub-agents are released
-and, with tmux panes on, its chat pane is replaced. On an interactive terminal (stdin and stdout a terminal,
-`TERM` not `dumb`; see [Interactive input](#interactive-input)) the screen is cleared with `ESC[H` `ESC[2J` (not
-`ESC[3J`, so most terminals keep the scrollback); then the REPL prints
+provider cache stays warm) and the current repository map. It records its own [`/diff`](#session-diff) baseline, starts
+with an unreported context fill and an armed context warning, and runs `SessionStart` hooks with source `clear`. It has
+no [goal](#goals) and no last achieved goal. It starts with an empty [session chat](#session-chat) (no messages, even
+when a handoff carried the old session's chat, and no file until its first post): the old session's wake runs are
+canceled, its chat is closed, its sub-agents are released and, with tmux panes on, its chat pane is replaced. On an
+interactive terminal (stdin and stdout a terminal, `TERM` not `dumb`; see [Interactive input](#interactive-input)) the
+screen is cleared with `ESC[H` `ESC[2J` (not `ESC[3J`, so most terminals keep the scrollback); then the REPL prints
 `Cleared: started session <new id> (profile '<p>', mode '<m>'). /resume <old id> returns to the previous one.` It does
 not run a turn by itself: your next prompt is sent after the system prompt as the only user message, with the `mode`
 block (and any hook context) before it, and nothing of the old conversation.
@@ -1761,12 +1761,22 @@ Then the REPL asks `Start a fresh session from it? [Y/e/n]`:
 The fresh session gets a new id, the same profile and mode, the same system prompt and tools (not rebuilt, so the
 provider cache stays warm) and the current repository map. It records its own `/diff` baseline, starts with an
 unreported context fill and an armed context warning, and runs `SessionStart` hooks with source `startup`. An active
-[goal](#goals) carries over with its turn count and time, and the `goal` block of the goal set when your next prompt
-is sent follows the `handoff` block. The REPL
-prints `Started session <id> from <path> (profile '<p>', mode '<m>'). Your next prompt carries the handoff.` It does
-not run a turn by itself: your next prompt is sent with the `mode` block, then the file's text, as read when you
-answered, in a `<cn-context kind="handoff">` block (any `<cn-context` or `</cn-context` inside it escaped), then your
-prompt. The handoff never enters the system prompt.
+[goal](#goals) carries over with its turn count and time, and the `goal` block of the goal set when your next prompt is
+sent follows the `handoff` block. The REPL prints `Started session <id> from <path> (profile '<p>', mode '<m>'). Your
+next prompt carries the handoff.` It does not run a turn by itself: your next prompt is sent with the `mode` block, then
+the file's text, as read when you answered, in a `<cn-context kind="handoff">` block (any `<cn-context` or
+`</cn-context` inside it escaped), then the `goal` block when a goal is set and the chat block below when there is one,
+then your prompt. The handoff never enters the system prompt.
+
+The fresh session continues the old session's [session chat](#session-chat) rather than starting an empty one. Once the
+old session's wake runs have ended and its chat is closed, its messages, with their ids, senders, times and mentions,
+are saved at once to the fresh session's own chat file (see [the chat file](#session-chat)), so the next post gets the
+next id and `ChatRead` returns the earlier ones. `main` starts with nothing unread: your next prompt carries `main`'s
+chat block instead, the one a joining sub-agent gets, saying `You are main. The session chat holds <n> earlier messages;
+ChatRead returns them.` The old session's sub-agents are released and are not members of the carried chat, and new ones
+count on above the highest `agent-<n>` the carried chat names as a sender or a mention, and from 1 when it names none.
+An old chat with no messages carries nothing: no file until the first post, and no chat block. The handoff never writes
+the old session's chat file, so `/resume <old id>` loads it as it was.
 
 The two sessions are linked in their session files by the same event,
 `{"t":"event","ts":"…","kind":"handoff","from":"<old id>","to":"<new id>","file":"<path>"}`. The fresh session's file is
@@ -1796,8 +1806,9 @@ The automatic handoff writes the same file as `/handoff`, with `reviewed: false`
 skips the notes request when the handoff came from a rejection, or when the last prompt tokens already reach the
 `contextWindow`, since that request would carry the same history; the notes then say `The model's notes are missing:
 the context is too full for the model to write them`. The run then switches to a fresh session as `Y` does above: a
-new id, the `handoff` event in both session files, its own baseline and `SessionStart` with source `startup`. The fresh
-session runs this prompt, with the `mode` block, the handoff block and any `SessionStart` context in its user message:
+new id, the `handoff` event in both session files, its own baseline, the old session's [chat](#session-chat) carried
+over and `SessionStart` with source `startup`. The fresh session runs this prompt, with the `mode` block, the handoff
+block, the chat block when the carried chat holds messages and any `SessionStart` context in its user message:
 
 ```text
 Continue the original task from the handoff above. When it is done, give your final answer.
@@ -2212,7 +2223,7 @@ Several `Agent` calls in one assistant batch run concurrently, alongside the par
 
 `Agent` is exempt from the per-tool `tools.timeoutSeconds` limit, and a child has no wall-clock bound: it runs until it gives a final answer, limited only by tool-call rounds, provider request timeouts and Ctrl+C. The child's turn and each `SubagentStop` continuation (up to `hooks.maxStopContinuations`) each get up to `tools.maxIterations` tool-call rounds. In CI or other unattended runs, wrap `codeninja` in an external timeout, for example `timeout 30m codeninja ...`.
 
-Once initialized, each child writes two status lines to stderr, each written whole, so parallel children never interleave mid-line: one when it starts (description and profile) and one when it finishes (`completed`, `canceled` or `failed`, with its tool-call count, such as `completed (0 tool calls)`, `completed (1 tool call)` or `completed (32 tool calls)`); nothing is written for each tool call. Each line starts with `Agent <n>:`, where `<n>` is the number at the end of the child's id `<parentId>.<n>`, the part that tells one session's children apart and the one its [chat](#session-chat) id `agent-<n>` uses: `Agent 11: started: …`, then `Agent 11: completed (3 tool calls)`. The numbers run on within a session, so after ten children the next batch starts at 11, but they are unique only within one session: after `/clear`, `/handoff`'s fresh session, `/resume` or a one-shot run's [automatic handoff](#automatic-handoff), the new session's children count from 1 again. The full id, which tells sessions apart, stays in the `--output-format jsonl` events' `agentId`, the child's file names, the hooks' `agent_id` and the diagnostics logs. Child answers and reasoning are kept out of the terminal (with [`tmux.enabled`](#sub-agents-in-tmux-panes), each child shows its output in a tmux pane of its own instead), and one-shot stdout contains the root answer. With `--output-format jsonl`, one-shot stdout also gets `subagentStart` and `subagentFinish` events and the child's tool and usage events, each tagged with the child's id (see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels every active child, including queued tools, and each canceled `Agent` call returns `error: canceled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with the parent's session id and the id of the `Agent` call that spawned it; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
+Once initialized, each child writes two status lines to stderr, each written whole, so parallel children never interleave mid-line: one when it starts (description and profile) and one when it finishes (`completed`, `canceled` or `failed`, with its tool-call count, such as `completed (0 tool calls)`, `completed (1 tool call)` or `completed (32 tool calls)`); nothing is written for each tool call. Each line starts with `Agent <n>:`, where `<n>` is the number at the end of the child's id `<parentId>.<n>`, the part that tells one session's children apart and the one its [chat](#session-chat) id `agent-<n>` uses: `Agent 11: started: …`, then `Agent 11: completed (3 tool calls)`. The numbers run on within a session, so after ten children the next batch starts at 11, but they are unique only within one session: after `/clear` the fresh session's children count from 1 again. After `/handoff` or a one-shot run's [automatic handoff](#automatic-handoff), the fresh session's children count on above the highest `agent-<n>` the carried [chat](#session-chat) names as a sender or a mention, and from 1 when it names none, so one chat id never names two agents. After `/resume`, they count on above the resumed session's own children on disk and, when its chat names agents, above the highest `agent-<n>` it names as a sender or a mention. The full id, which tells sessions apart, stays in the `--output-format jsonl` events' `agentId`, the child's file names, the hooks' `agent_id` and the diagnostics logs. Child answers and reasoning are kept out of the terminal (with [`tmux.enabled`](#sub-agents-in-tmux-panes), each child shows its output in a tmux pane of its own instead), and one-shot stdout contains the root answer. With `--output-format jsonl`, one-shot stdout also gets `subagentStart` and `subagentFinish` events and the child's tool and usage events, each tagged with the child's id (see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels every active child, including queued tools, and each canceled `Agent` call returns `error: canceled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with the parent's session id and the id of the `Agent` call that spawned it; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
 
 A CodeNinja child does not end with its `Agent` call: it stays alive, idle, until its session ends (`/clear`, a
 handoff, a resume of another session, the end of CodeNinja), holding its session file and its provider client, so a
@@ -2779,13 +2790,14 @@ you reach the agents only through your prompts. Two tools use it, in every [mode
   first unread one, the caller's cursor moves past the last message returned, so those are not delivered again.
 
 The members are `main` (the root agent) and `agent-<n>` for each CodeNinja child spawned since the session started or
-was resumed in this process, `<n>` being the number in its id `<parentId>.<n>`, and each
+was resumed in this process, `<n>` being the number in its id `<parentId>.<n>` (a handoff's fresh session starts with
+`main` alone: the old session's children are not members, though their messages stay in the carried chat), and each
 [interactive claude child](#interactive-claude-children), which uses the chat through hooks and the `codeninja-chat`
-shell commands instead of the tools. Other [runner](#external-runners-claude-agy-codex-and-opencode)
-children are not members. You post as `operator`, a sender but not a member. The harness fills in the sender, the id
-(1, 2, … per chat) and the time; no argument names a sender. A mention must name a member exactly (a leading `@` is
-dropped, duplicates too), else the post fails with `error: unknown mention '<mention>'; the session's agents are: main,
-agent-1`. A post also fails, storing nothing, when its text is blank (`error: the message text is empty`), longer than
+shell commands instead of the tools. Other [runner](#external-runners-claude-agy-codex-and-opencode) children are not
+members. You post as `operator`, a sender but not a member. The harness fills in the sender, the id (1, 2, … per chat)
+and the time; no argument names a sender. A mention must name a member exactly (a leading `@` is dropped, duplicates
+too), else the post fails with `error: unknown mention '<mention>'; the session's agents are: main, agent-1`. A post
+also fails, storing nothing, when its text is blank (`error: the message text is empty`), longer than
 `chat.maxMessageChars` (`error: the message has <n> characters; chat.maxMessageChars allows <m>`), when the chat already
 holds `chat.maxMessages` (`error: the session chat is full (chat.maxMessages = <m>)`), or when the chat file cannot be
 written (`error: cannot save the chat message: <reason>`, and a `chat` diagnostic). An agent type whose `tools` list
@@ -2803,7 +2815,7 @@ unread messages, oldest first, and says how many remain; concurrent calls never 
 the roster line, and one JSON object per message (`id`, `ts`, `sender`, `mentions`, `text`, with `<cn-context` and
 `</cn-context>` in the text escaped). A child that joins a chat that already has messages starts with nothing unread,
 and its task message carries a chat block saying it is `agent-<n>`, how many earlier messages exist, and that
-`ChatRead` returns them.
+`ChatRead` returns them; `main` gets the same block in the first user message of a [handoff](#handoff)'s fresh session.
 
 **Wakes.** An agent is running during a root turn (`main`) or its `Agent` run or a wake run (a child), and idle
 otherwise. A mention gives the member one pending wakeup and never interrupts a running agent. When an idle member has
@@ -2834,16 +2846,23 @@ message, so an empty chat leaves no file; creating the folder also writes a `.gi
 exists. Each line is one JSON object written and flushed whole: a `header` (`schema` `codeninja.chat`, `version` 1,
 `sessionId`), each `msg` (`sessionId`, `id`, `sender`, `text`, `mentions`) and a `cursor` line (`agent` `main`, `id`)
 each time `main`'s cursor moves; the children's cursors are not saved. The session keeps the file open, and other
-programs can read it. `/clear`, `/handoff`'s fresh session and an automatic handoff start a fresh, empty chat;
-`--resume` and `/resume` load the session's chat (its messages, next id and `main`'s cursor, so `main` gets what it had
-not read with its first message), but bring back none of its earlier children. Loading drops a torn last line; any
-other unreadable line is skipped with one line `warning: chat <path>: skipped <n> unreadable lines` and a `chat`
-diagnostic. Leaving a session cancels and awaits its wake runs, drops its pending wakeups, closes its chat (a late post
-gets `error: the session chat is closed`) and releases its children.
+programs can read it. `/clear` starts a fresh, empty chat. `/handoff`'s fresh session and an automatic handoff carry the
+old chat over: once it is closed, its messages are written at once to the fresh session's own file, as one write of a
+`header` and `msg` lines with the new `sessionId` and a `cursor` line for `main` at the last id, while the old session's
+file is left as it was; an empty old chat writes nothing until the first post. When the fresh file cannot be written,
+the handoff still completes: CodeNinja prints `warning: chat <path>: cannot save the carried chat: <reason>`, logs a
+`chat` diagnostic `writeFailed` without an agent, and keeps the messages in memory; the next post that can be written
+writes them, `main`'s cursor and itself. The carried messages count toward `chat.maxMessages`, so a full chat stays full
+across handoffs until `/clear` (or a new session) starts an empty one. `--resume` and `/resume` load the session's chat
+(its messages, next id and `main`'s cursor, so `main` gets what it had not read with its first message), but bring back
+none of its earlier children. Loading drops a torn last line; any other unreadable line is skipped with one line
+`warning: chat <path>: skipped <n> unreadable lines` and a `chat` diagnostic. Leaving a session cancels and awaits its
+wake runs, drops its pending wakeups, closes its chat (a late post gets `error: the session chat is closed`) and
+releases its children.
 
-The `chat` diagnostic, in the session's log, has the fields `event` (`wake`, `wakeBudget`, `writeFailed`,
-`inboxFailed`, `loadSkipped`, or for an interactive claude child `closed` and `reopenFailed`), `agent`, `messageId` and
-`detail`.
+The `chat` diagnostic, in the session's log, has the fields `event` (`wake`, `wakeBudget`, `writeFailed` for a post, a
+cursor or a carried chat that could not be saved, `inboxFailed`, `loadSkipped`, or for an interactive claude child
+`closed` and `reopenFailed`), `agent`, `messageId` and `detail`.
 
 ### The chat pane
 

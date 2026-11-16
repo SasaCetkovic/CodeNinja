@@ -5,8 +5,9 @@ namespace CodeNinja.Cli;
 /// <summary>
 ///     <c>/clear</c>: drops the conversation by switching to a fresh session with an empty history, through the same
 ///     switch as <c>/handoff</c>'s fresh session but without a handoff file, links between the session files, a model
-///     request or the goal. The old session file stays exactly as it was, so <c>/resume &lt;old id&gt;</c> returns to
-///     it. An interactive terminal's screen is cleared once the switch commits.
+///     request or the goal. Its session chat starts empty, even when a handoff carried the old one. The old session file
+///     stays exactly as it was, so <c>/resume &lt;old id&gt;</c> returns to it. An interactive terminal's screen is cleared
+///     once the switch commits.
 /// </summary>
 public partial class Repl
 {

@@ -38,7 +38,9 @@ public sealed record ChatDelivery(IReadOnlyList<SessionChatMessage> Messages, in
 ///     never get one message twice. A post counts only once its line is written and flushed; the file is created with the
 ///     first message (and, when the folder has none, a <c>.gitignore</c> holding <c>*</c>), and stays open for writing
 ///     while other processes may still read it. Each move of <c>main</c>'s cursor writes a <c>cursor</c> line, so a resume
-///     restores it; the sub-agents' cursors are not saved. Once <see cref="Close" />d, the chat accepts no post and
+///     restores it; the sub-agents' cursors are not saved. A handoff's fresh session continues the old chat
+///     (<see cref="ContinueFrom" />): the same messages under the new session id in a file of its own, written at once by
+///     <see cref="Save" /> or, when that failed, with the next post. Once <see cref="Close" />d, the chat accepts no post and
 ///     delivers nothing. It knows nothing of running agents: the caller formats the roster's states.
 /// </summary>
 /// <remarks>
@@ -113,6 +115,31 @@ public sealed class SessionChat : IDisposable
             lock (_lock)
             {
                 return _messages.Count == 0 ? 0 : _messages[^1].Id;
+            }
+        }
+    }
+
+    /// <summary>
+    ///     The highest <c>&lt;n&gt;</c> of an <c>agent-&lt;n&gt;</c> (digits only) that sent or is mentioned by a stored
+    ///     message; 0 when none does.
+    /// </summary>
+    public long HighestAgentNumber
+    {
+        get
+        {
+            lock (_lock)
+            {
+                long highest = 0;
+                foreach (var message in _messages)
+                {
+                    highest = Math.Max(highest, AgentNumber(message.Sender));
+                    foreach (var mention in message.Mentions)
+                    {
+                        highest = Math.Max(highest, AgentNumber(mention));
+                    }
+                }
+
+                return highest;
             }
         }
     }
@@ -193,6 +220,54 @@ public sealed class SessionChat : IDisposable
             stream.Dispose();
 
             throw;
+        }
+    }
+
+    /// <summary>
+    ///     A chat of <paramref name="sessionId" />, in <paramref name="source" />'s folder, that continues
+    ///     <paramref name="source" /> (open or closed): its messages, with their ids, senders, times and mentions, stamped
+    ///     with <paramref name="sessionId" />, and <c>main</c>'s cursor at the last one, so <c>main</c> has nothing unread.
+    ///     Its roster is <c>main</c> only. Nothing is written: <see cref="Save" /> writes its file, and
+    ///     <paramref name="source" />'s file is never touched.
+    /// </summary>
+    public static SessionChat ContinueFrom(SessionChat source, string sessionId, SessionChatLimits limits)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var chat = new SessionChat(source.Folder, sessionId, limits);
+        foreach (var message in source.Messages)
+        {
+            chat._messages.Add(message with { SessionId = sessionId });
+        }
+
+        if (chat._messages.Count > 0)
+        {
+            chat._cursors[MainAgent] = chat._messages[^1].Id;
+        }
+
+        return chat;
+    }
+
+    /// <summary>
+    ///     Writes the file of a chat that holds messages but has none yet (<see cref="ContinueFrom" />): the header, every
+    ///     message and <c>main</c>'s cursor, in one write and a flush. Does nothing when the chat has no messages, its file
+    ///     was written or it is closed. On a failure nothing counts as written, so the next post writes them all before its
+    ///     own line.
+    /// </summary>
+    /// <exception cref="IOException">The file cannot be created or written.</exception>
+    /// <exception cref="UnauthorizedAccessException">The folder or the file cannot be written.</exception>
+    public void Save()
+    {
+        lock (_lock)
+        {
+            if (_closed || _headerWritten || _messages.Count == 0)
+            {
+                return;
+            }
+
+            using var lines = new MemoryStream();
+            WriteOpening(lines, DateTime.UtcNow);
+            WriteAll(EnsureFile(), lines);
+            _headerWritten = true;
         }
     }
 
@@ -535,22 +610,52 @@ public sealed class SessionChat : IDisposable
     }
 
     /// <summary>
-    ///     Writes the message's <c>msg</c> line, after the header when the file is new, in one write and a flush. Callers hold
-    ///     the lock.
+    ///     Writes the message's <c>msg</c> line, in one write and a flush, after the file's opening when it has none yet
+    ///     (<see cref="WriteOpening" />: just the header for a new chat). Callers hold the lock.
     /// </summary>
     private void AppendMessage(SessionChatMessage message)
     {
         using var lines = new MemoryStream();
         if (!_headerWritten)
         {
-            WriteLine(lines, "header", message.Timestamp, writer =>
-            {
-                writer.WriteString("schema", Schema);
-                writer.WriteNumber("version", Version);
-                writer.WriteString("sessionId", SessionId);
-            });
+            WriteOpening(lines, message.Timestamp);
         }
 
+        WriteMessage(lines, message);
+        WriteAll(EnsureFile(), lines);
+        _headerWritten = true;
+    }
+
+    /// <summary>
+    ///     A file's opening: the header, then the messages already held (a continued chat's, <see cref="ContinueFrom" />) and
+    ///     <c>main</c>'s cursor among them. Callers hold the lock.
+    /// </summary>
+    private void WriteOpening(MemoryStream lines, DateTime time)
+    {
+        WriteLine(lines, "header", time, writer =>
+        {
+            writer.WriteString("schema", Schema);
+            writer.WriteNumber("version", Version);
+            writer.WriteString("sessionId", SessionId);
+        });
+
+        foreach (var message in _messages)
+        {
+            WriteMessage(lines, message);
+        }
+
+        if (_messages.Count > 0 && _cursors.GetValueOrDefault(MainAgent) is var cursor and > 0)
+        {
+            WriteLine(lines, "cursor", time, writer =>
+            {
+                writer.WriteString("agent", MainAgent);
+                writer.WriteNumber("id", cursor);
+            });
+        }
+    }
+
+    private static void WriteMessage(MemoryStream lines, SessionChatMessage message)
+    {
         WriteLine(lines, "msg", message.Timestamp, writer =>
         {
             writer.WriteString("sessionId", message.SessionId);
@@ -559,9 +664,15 @@ public sealed class SessionChat : IDisposable
             writer.WriteString("text", message.Text);
             WriteMentions(writer, message.Mentions);
         });
+    }
 
-        WriteAll(EnsureFile(), lines);
-        _headerWritten = true;
+    /// <summary>The <c>&lt;n&gt;</c> of <c>agent-&lt;n&gt;</c> (digits only); 0 for any other id.</summary>
+    private static long AgentNumber(string id)
+    {
+        return id.StartsWith(AgentPrefix, StringComparison.Ordinal) &&
+               long.TryParse(id.AsSpan(AgentPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+            ? number
+            : 0;
     }
 
     /// <summary>

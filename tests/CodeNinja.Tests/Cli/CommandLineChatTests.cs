@@ -8,7 +8,8 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// The session chat across processes through <see cref="ProgramHarness"/>: a <c>-p</c> run posts with <c>ChatPost</c>,
-/// and <c>codeninja --resume &lt;id&gt;</c> in a REPL gets the full history back from <c>ChatRead</c>.
+/// and <c>codeninja --resume &lt;id&gt;</c> in a REPL gets the full history back from <c>ChatRead</c>; a REPL's
+/// <c>/handoff</c> carries the chat into the fresh session, whose own resume gets it back too.
 /// </summary>
 [Collection("SequentialCli")]
 public sealed class CommandLineChatTests : IDisposable
@@ -61,6 +62,74 @@ public sealed class CommandLineChatTests : IDisposable
         string read = client.ToolResult("read-1");
         Assert.StartsWith("Agents: main (you, running)\n{\"id\":1,", read);
         Assert.Contains("\"sender\":\"main\",\"mentions\":[],\"text\":\"remember me\"", read);
+    }
+
+    [Fact]
+    public async Task Handoff_CarriesTheChat_AndResumingTheFreshSession_StillReturnsIt()
+    {
+        var client = new ScriptedClient(
+            new FunctionCallContent("post-1", "ChatPost", new Dictionary<string, object?> { ["text"] = "carry me" }),
+            "posted",
+            "## Notes\nnothing",
+            new FunctionCallContent("read-1", "ChatRead", new Dictionary<string, object?>()),
+            "read");
+
+        string sessionFolder = SessionPaths.GetSessionFolder(_projectRoot, _stateHome);
+        string chats = SessionChat.FolderFor(_projectRoot);
+        string? oldChat = null;
+        byte[]? oldBytes = null;
+        // The old chat file's bytes as /handoff starts.
+        var input = new ScriptedInput(["post it", "/handoff", "y", "read it"], line =>
+        {
+            if (line != "/handoff") return;
+            oldChat = SessionChat.PathFor(chats, SessionFiles.IdOf(SessionFiles.Single(sessionFolder)));
+            oldBytes = ReadShared(oldChat);
+        });
+
+        var first = await ProgramHarness.RunAsync([], terminalInput: _ => input, clientFactory: _ => client, stateHome: _stateHome);
+        Assert.True(first.ExitCode == 0, first.Stderr);
+        Assert.NotNull(oldChat);
+        Assert.Equal(oldBytes, File.ReadAllBytes(oldChat));
+        string read = client.ToolResult("read-1");
+        Assert.StartsWith("Agents: main (you, running)\n{\"id\":1,", read);
+        Assert.Contains("\"sender\":\"main\",\"mentions\":[],\"text\":\"carry me\"", read);
+
+        var ids = SessionFiles.All(sessionFolder).Select(SessionFiles.IdOf).ToList();
+        Assert.Equal(2, ids.Count);
+        string freshId = SessionFiles.IdOf(SessionFiles.Latest(sessionFolder));
+        Assert.True(File.Exists(SessionChat.PathFor(chats, freshId)));
+        Assert.Equal(oldChat, SessionChat.PathFor(chats, ids.Single(id => id != freshId)));
+
+        var resumed = new ScriptedClient(new FunctionCallContent("read-2", "ChatRead", new Dictionary<string, object?>()), "read again");
+        var second = await ProgramHarness.RunAsync(["--resume", freshId], typedLines: ["read it again"], clientFactory: _ => resumed, stateHome: _stateHome);
+
+        Assert.True(second.ExitCode == 0, second.Stderr);
+        string again = resumed.ToolResult("read-2");
+        Assert.StartsWith("Agents: main (you, running)\n{\"id\":1,", again);
+        Assert.Contains("\"text\":\"carry me\"", again);
+        Assert.Equal(oldBytes, File.ReadAllBytes(oldChat));
+    }
+
+    private static byte[] ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var bytes = new MemoryStream();
+        stream.CopyTo(bytes);
+        return bytes.ToArray();
+    }
+
+    /// <summary>Input that gives its lines in order, calling <c>onRead</c> with each as it is read; then the end of input.</summary>
+    private sealed class ScriptedInput(string[] lines, Action<string> onRead) : TextReader
+    {
+        private int _next;
+
+        public override string? ReadLine()
+        {
+            if (_next >= lines.Length) return null;
+            string line = lines[_next++];
+            onRead(line);
+            return line;
+        }
     }
 
     /// <summary>

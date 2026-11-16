@@ -6,7 +6,8 @@ namespace CodeNinja.Tests.Session;
 /// <summary>
 /// The session chat store: posts and every rejected post, ids, roster and mentions, cursors and unread delivery with its
 /// cap, reads, escaping, the file (lazy creation, its .gitignore, header, msg and cursor lines), loading (torn and bad
-/// lines, the main cursor) and the closed chat.
+/// lines, the main cursor), the closed chat, and a chat continued by a handoff (its saved file, a failed save repaired by
+/// the next post, the highest agent number).
 /// </summary>
 public sealed class SessionChatTests : IDisposable
 {
@@ -305,6 +306,114 @@ public sealed class SessionChatTests : IDisposable
         Assert.Null(chat.TakeUnread("main"));
         Assert.False(chat.HasUnread("main"));
         Assert.Null(chat.Read("main", 0, 50));
+    }
+
+    private const string NewId = "0199f3a2-0000-7000-8000-0000000000aa";
+
+    private static SessionChatLimits Limits => new(4000, 500, 20);
+
+    [Fact]
+    public void ContinueFrom_AndSave_CarryTheMessagesIntoANewFile_LeavingTheSourceFileUnchanged()
+    {
+        var source = New();
+        source.AddMember("agent-1", "a");
+        source.Post("main", "plan", null);
+        source.Post("agent-1", "found it", ["main"]);
+        source.Post("operator", "thanks", ["agent-1"]);
+        source.TakeUnread("main");
+        source.Close();
+        byte[] before = File.ReadAllBytes(source.FilePath);
+
+        using var carried = SessionChat.ContinueFrom(source, NewId, Limits);
+        Assert.False(File.Exists(carried.FilePath));
+        carried.Save();
+
+        Assert.Equal(SessionChat.PathFor(Folder, NewId), carried.FilePath);
+        Assert.Equal(NewId, carried.SessionId);
+        Assert.Equal(source.Messages.Select(m => (m.Id, m.Sender, m.Timestamp, m.Text, string.Join(',', m.Mentions))),
+            carried.Messages.Select(m => (m.Id, m.Sender, m.Timestamp, m.Text, string.Join(',', m.Mentions))));
+        Assert.All(carried.Messages, m => Assert.Equal(NewId, m.SessionId));
+        Assert.Equal(["main"], carried.Members.Select(m => m.Id));
+        Assert.Null(carried.TakeUnread("main"));
+        Assert.Equal(before, File.ReadAllBytes(source.FilePath));
+
+        var lines = Lines(carried.FilePath);
+        Assert.Equal(["header", "msg", "msg", "msg", "cursor"], lines.Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal(1, lines[0].GetProperty("version").GetInt32());
+        Assert.Equal(NewId, lines[0].GetProperty("sessionId").GetString());
+        Assert.All(lines.Skip(1).Take(3), l => Assert.Equal(NewId, l.GetProperty("sessionId").GetString()));
+        Assert.Equal([1L, 2L, 3L], lines.Skip(1).Take(3).Select(l => l.GetProperty("id").GetInt64()));
+        Assert.Equal("main", lines[4].GetProperty("agent").GetString());
+        Assert.Equal(3, lines[4].GetProperty("id").GetInt64());
+
+        // Saving again writes nothing more; the next post is #4.
+        carried.Save();
+        Assert.Equal(5, Lines(carried.FilePath).Count);
+        Assert.Equal(4, carried.Post("main", "next", null).Message!.Id);
+        carried.Close();
+
+        using var reloaded = SessionChat.Open(Folder, NewId, Limits, out var skipped);
+        Assert.Equal(0, skipped);
+        Assert.Equal(carried.Messages, reloaded.Messages, (a, b) =>
+            a.SessionId == b.SessionId && a.Id == b.Id && a.Sender == b.Sender && SessionChat.Timestamp(a.Timestamp) == SessionChat.Timestamp(b.Timestamp) &&
+            a.Text == b.Text && a.Mentions.SequenceEqual(b.Mentions));
+        // main's cursor came back at #3: only its own #4 is after it, so nothing is unread.
+        Assert.Null(reloaded.TakeUnread("main"));
+        Assert.Equal(before, File.ReadAllBytes(source.FilePath));
+    }
+
+    [Fact]
+    public void AFailedSave_KeepsTheMessages_AndTheNextPostWritesThemAll()
+    {
+        var source = New();
+        source.Post("main", "one", null);
+        source.Post("operator", "two", null);
+        source.Close();
+        using var carried = SessionChat.ContinueFrom(source, NewId, Limits);
+        // A folder where the new file should be: it cannot be created.
+        Directory.CreateDirectory(carried.FilePath);
+
+        var error = Record.Exception(carried.Save);
+
+        Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+        Assert.Equal([1L, 2L], carried.Messages.Select(m => m.Id));
+        Directory.Delete(carried.FilePath);
+        Assert.Equal(3, carried.Post("main", "three", null).Message!.Id);
+        var lines = Lines(carried.FilePath);
+        Assert.Equal(["header", "msg", "msg", "cursor", "msg"], lines.Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal([1L, 2L, 3L], lines.Where(l => l.GetProperty("t").GetString() == "msg").Select(l => l.GetProperty("id").GetInt64()));
+        Assert.Equal(2, lines[3].GetProperty("id").GetInt64());
+        Assert.All(lines.Where(l => l.TryGetProperty("sessionId", out _)), l => Assert.Equal(NewId, l.GetProperty("sessionId").GetString()));
+    }
+
+    [Fact]
+    public void Save_OfAnEmptyChat_WritesNothing_AndItsFirstPostWritesJustTheHeaderBeforeIt()
+    {
+        var source = New();
+        source.Close();
+
+        using var carried = SessionChat.ContinueFrom(source, NewId, Limits);
+        carried.Save();
+
+        Assert.False(Directory.Exists(Folder));
+        Assert.Null(carried.TakeUnread("main"));
+        carried.Post("main", "first", null);
+        Assert.Equal(["header", "msg"], Lines(carried.FilePath).Select(l => l.GetProperty("t").GetString()));
+    }
+
+    [Fact]
+    public void HighestAgentNumber_IsTheHighestAgentNamedBySendersAndMentions()
+    {
+        using var chat = New();
+        Assert.Equal(0, chat.HighestAgentNumber);
+        chat.AddMember("agent-2", "b");
+        chat.AddMember("agent-7", "g");
+        chat.AddMember("agent-x", "x");
+        chat.AddMember("agent-", "empty");
+        chat.Post("agent-2", "hi", ["agent-x", "agent-"]);
+        Assert.Equal(2, chat.HighestAgentNumber);
+        chat.Post("operator", "ping", ["agent-7", "main"]);
+        Assert.Equal(7, chat.HighestAgentNumber);
     }
 
     [Fact]

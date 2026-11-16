@@ -273,8 +273,9 @@ public partial class Repl
         _currentPrefix = deferred.Prefix;
         _announcedMode = recordedMode;
 
-        // A handoff not yet sent belongs to the session it started, not to the resumed one.
+        // A handoff not yet sent belongs to the session it started, not to the resumed one, and so does its chat note.
         _pendingHandoffContext = null;
+        _pendingChatJoin = 0;
 
         // The goal is the resumed session's own: the one it recorded as still active, if any.
         RestoreGoal(request.Opened.Session.Goal);

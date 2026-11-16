@@ -339,8 +339,11 @@ public partial class Repl
     ///     block, and <c>SessionStart</c> runs with source <c>startup</c>. For <c>/clear</c>, nothing is written to either
     ///     file (the fresh one is created by its first prompt, as a new session's is, with a header built then), the fresh
     ///     session starts without a goal, and <c>SessionStart</c> runs with source <c>clear</c>. Either way the old session's
-    ///     wake runs end, its chat closes and its children are disposed, and the fresh session starts with an empty chat (and,
-    ///     in the REPL with tmux panes on, a new chat pane).
+    ///     wake runs end, its chat closes and its children are released (they are not members of the next chat), and, in the
+    ///     REPL with tmux panes on, a new chat pane opens. For a handoff, the fresh session's chat continues the closed one
+    ///     (<see cref="CarryChat" />: the same messages and ids, saved at once to its own file, the old file untouched), and
+    ///     its first user message carries <c>main</c>'s join block when that chat holds messages; for <c>/clear</c>, it starts
+    ///     empty.
     /// </summary>
     /// <param name="handoff">The handoff file the fresh session carries; null for <c>/clear</c>.</param>
     /// <param name="announce">
@@ -399,14 +402,16 @@ public partial class Repl
             await StopChatWakeRunsAsync();
             SwitchSession(store, session, callIds, hashes, bound, ref committed, () =>
             {
-                // Its first prompt announces the mode, then carries the handoff; a cleared session has none, nor a goal.
+                // Its first prompt announces the mode, then carries the handoff and the carried chat's join block; a
+                // cleared session has none of them, nor a goal.
                 _announcedMode = null;
                 _pendingHandoffContext = handoffContext;
+                _pendingChatJoin = handoff is null ? 0 : _chat.Room.Chat.Messages.Count;
                 if (handoff is null)
                 {
                     RestoreGoal(null);
                 }
-            });
+            }, carryChat: handoff != null);
         }
         catch (Exception ex) when (!committed && ex is not OperationCanceledException)
         {

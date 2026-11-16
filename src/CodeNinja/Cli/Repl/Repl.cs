@@ -133,6 +133,9 @@ public partial class Repl : IAsyncDisposable
 
     // The <cn-context kind="handoff"> block a session started by /handoff carries in its first user message.
     private string? _pendingHandoffContext;
+
+    // How many messages a handoff carried into the session chat: its first user message tells main of them; 0 for none.
+    private int _pendingChatJoin;
     private string? _pendingSessionStartContext;
     private PrefixParts _prefixParts;
     private IChatClient _provider;
@@ -1223,6 +1226,13 @@ public partial class Repl : IAsyncDisposable
             }
         }
 
+        // A chat a handoff carried: main learns of its earlier messages as a joining child does.
+        if (_pendingChatJoin > 0)
+        {
+            contextBlocks.Add(SessionChat.JoinBlock(SessionChat.MainAgent, _chat.Room.RosterLine(SessionChat.MainAgent), _pendingChatJoin));
+            _pendingChatJoin = 0;
+        }
+
         if (!string.IsNullOrEmpty(_pendingSessionStartContext))
         {
             contextBlocks.Add(_pendingSessionStartContext);
@@ -1669,8 +1679,9 @@ public partial class Repl : IAsyncDisposable
     ///     <paramref name="bound" /> pipeline, then a fill that starts unreported and an armed warning. Then
     ///     <paramref name="committed" /> turns true, the root log context binds the new session's log (closing the old one,
     ///     after which the lines go to the new file), the old session's chat closes and the new one's is opened (loaded from
-    ///     its file when it has one), <paramref name="adopt" /> sets the caller's own fields, and the old store and the
-    ///     provider it replaced are released. The caller has ended the old chat's wake runs (<see cref="StopChatWakeRunsAsync" />).
+    ///     its file when it has one, or, with <paramref name="carryChat" />, continuing the closed one), <paramref name="adopt" />
+    ///     sets the caller's own fields, and the old store and the provider it replaced are released. The caller has ended
+    ///     the old chat's wake runs (<see cref="StopChatWakeRunsAsync" />).
     /// </summary>
     private void SwitchSession(
         SessionStore store,
@@ -1679,7 +1690,8 @@ public partial class Repl : IAsyncDisposable
         PrefixHashes hashes,
         BoundSession bound,
         ref bool committed,
-        Action? adopt = null)
+        Action? adopt = null,
+        bool carryChat = false)
     {
         var previousStore = _store;
         var previousProvider = _provider;
@@ -1704,7 +1716,7 @@ public partial class Repl : IAsyncDisposable
         }
 
         // The old session's chat closes (its wake runs have ended), and the new one's takes its place.
-        SwapChat(session.SessionId);
+        SwapChat(session.SessionId, carryChat);
         adopt?.Invoke();
 
         previousStore.Dispose();

@@ -703,7 +703,9 @@ public partial class Repl
                         ? number
                         : 0).DefaultIfEmpty().Max();
 
-                _childNumbers[parentId] = highest = Math.Max(highest, diskHighest);
+                // A chat a handoff carried names earlier agents whose files belong to the old session: never reuse them.
+                var chatHighest = _chat?.Room.Chat is { } chat && chat.SessionId == parentId ? chat.HighestAgentNumber : 0;
+                _childNumbers[parentId] = highest = Math.Max(highest, Math.Max(diskHighest, chatHighest));
                 _childNumbersToRefresh.Remove(parentId);
             }
 
