@@ -22,7 +22,10 @@ public partial class Repl
 
     private const string _DefaultSubagentPrompt = "You are a fresh sub-agent working on an independent delegated task. " +
                                                   "You have no parent conversation history. Complete the task using the available tools and return a final answer " +
-                                                  "for the parent agent. Respect the supplied mode and write scope. You cannot spawn further sub-agents.";
+                                                  "for the parent agent. Respect the supplied mode and write scope. You cannot spawn further sub-agents. " +
+                                                  "When a decision blocks the task and neither the task, the code nor your instructions settle it, call " +
+                                                  "RequestInput with a self-contained question and continue with its answer instead of guessing. State in your " +
+                                                  "final answer the defaults and assumptions you proceeded on.";
 
     private readonly Lock _childAllocationLock = new();
     private readonly Dictionary<string, long> _childNumbers = new(StringComparer.Ordinal);
@@ -472,7 +475,7 @@ public partial class Repl
         }
 
         ShowCallsInPane(invoker, childScope);
-        var tools = CreateChildTools(plan.Parent.Catalog, childScope, agent, room);
+        var tools = CreateChildTools(plan, childScope, agent, room);
         var client = CreateClient(
             profile,
             SeedCallIds(child.ExchangeUnits),
@@ -492,11 +495,13 @@ public partial class Repl
 
     /// <summary>
     ///     The child's tools: the same schemas and shared MCP handles are retained; only the stateful Skill delegate (over
-    ///     <paramref name="catalog" />) and the chat tools, bound to <paramref name="agent" />, are replaced. The Search tool's
-    ///     ranker logs in the scope it runs in, the child's.
+    ///     the <paramref name="plan" />'s catalog) and the chat tools and <c>RequestInput</c>, bound to <paramref name="agent" />
+    ///     (<c>RequestInput</c> also to the child's session and its <c>Agent</c> call), are replaced. The Search tool's ranker
+    ///     logs in the scope it runs in, the child's.
     /// </summary>
-    private IReadOnlyList<AITool> CreateChildTools(SkillCatalog catalog, ChildScope childScope, string agent, ChatRoom room)
+    private IReadOnlyList<AITool> CreateChildTools(ChildPlan plan, ChildScope childScope, string agent, ChatRoom room)
     {
+        var catalog = plan.Parent.Catalog;
         var child = childScope.Child;
         // A child's body-size warning is logged (in its scope), never printed.
         var skillTool = SkillToolFactory.Create(
@@ -505,12 +510,14 @@ public partial class Repl
             Tools.FirstOrDefault(t => t.Name == SkillActivation.Name)?.Description);
         var post = ChatTools.Post(agent, () => room);
         var read = ChatTools.Read(agent, () => room);
+        var requestInput = ChildRequestInputTool(agent, child.SessionId, plan.Call.Description, plan.Call.Prompt);
 
         return PromptAssembler.BuildToolsParameter(Tools.Select(t => t.Name switch
         {
             SkillActivation.Name => skillTool,
             ChatTools.PostName => post,
             ChatTools.ReadName => read,
+            RequestInputTool.Name => requestInput,
             _ => t
         }));
     }

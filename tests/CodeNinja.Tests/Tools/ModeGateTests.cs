@@ -36,6 +36,48 @@ public sealed class ModeGateTests : IDisposable
         Assert.Null(new ModeGate(_root).Check(ReadTool.Create(), Args()));
     }
 
+    [Theory]
+    [InlineData(AgentMode.Ask)]
+    [InlineData(AgentMode.Plan)]
+    [InlineData(AgentMode.Edit)]
+    public void RequestInput_IsBlockedForTheRoot_AndAllowedForAChild_EvenWhenItsTypesToolsLeaveItOut(AgentMode mode)
+    {
+        var tool = RequestInputTool.Create((_, _) => Task.FromResult("answer"));
+        var args = Args(("question", "Which port?"));
+
+        Assert.Equal("tool call blocked: only sub-agents can call RequestInput; ask the user in your final answer instead",
+            new ModeGate(_root) { Mode = mode }.Check(tool, args));
+        // A typed root gate (never built today) still blocks it.
+        Assert.Equal(RequestInputTool.RootBlockedResult, new ModeGate(_root, allowedTools: [RequestInputTool.Name]) { Mode = mode }.Check(tool, args));
+        Assert.Null(new ModeGate(_root, delegationDepth: 1) { Mode = mode }.Check(tool, args));
+        var typed = new ModeGate(_root, delegationDepth: 1, allowedTools: ["Read"]) { Mode = mode };
+        Assert.Null(typed.Check(tool, args));
+        Assert.Null(new ModeGate(_root, delegationDepth: 1, allowedTools: []) { Mode = mode }.Check(tool, args));
+        // The exemption is for RequestInput alone.
+        Assert.NotNull(typed.Check(Custom(ToolAccess.Read, name: "Glob"), Args()));
+    }
+
+    [Fact]
+    public async Task RequestInput_RejectsABlankQuestion_WithoutAsking_AndIsAReadToolThatManagesItsOwnTimeout()
+    {
+        int asked = 0;
+        var tool = RequestInputTool.Create((question, _) =>
+        {
+            asked++;
+            return Task.FromResult("got " + question);
+        });
+
+        Assert.Equal("error: RequestInput question must be nonempty", await tool.InvokeAsync(Args(("question", " \n\t "))));
+        Assert.Equal(0, asked);
+        Assert.Equal("got Which port?", await tool.InvokeAsync(Args(("question", "Which port?"))));
+        Assert.Equal(ToolAccess.Read, ToolFunction.GetAccess(tool));
+        Assert.True(tool.ManagesOwnTimeout);
+        Assert.Equal(RequestInputTool.Name, tool.Name);
+        // Through the choke point, the root's call is blocked by the gate before the handler runs.
+        Assert.Equal(RequestInputTool.RootBlockedResult, await InvokeThroughChokePoint(Gate(AgentMode.Edit), tool, Args(("question", "Which port?"))));
+        Assert.Equal(1, asked);
+    }
+
     private ModeGate Gate(AgentMode mode) => new(_root) { Mode = mode };
 
     private static AIFunctionArguments Args(params (string Key, object? Value)[] pairs) =>

@@ -25,7 +25,7 @@ public static partial class DiagnosticEvents
     {
         "jev", "hook", "retry", "provider", "cache", "mcp", "settings-warning", "baseline-warning", "startupLoadFailed",
         "skill-warning", "agent-warning", "agent-resolution", "agent-runner", "agent-route", "repoMapFailed", "startup-note",
-        "loop", "serialization-fallback", "tmux", "chat", "herdr"
+        "loop", "serialization-fallback", "tmux", "chat", "herdr", "question"
     }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary><c>jev</c>: one decision of a decision point (<c>DecisionLogEntry</c>); the kind keeps its name.</summary>
@@ -166,6 +166,17 @@ public static partial class DiagnosticEvents
     /// </summary>
     [LoggerMessage(EventId = 27, EventName = "herdr", Level = LogLevel.Warning, Message = "herdr {command} failed: {error}")]
     public static partial void HerdrReportFailed(this ILogger logger, string command, string error);
+
+    /// <summary>
+    ///     <c>question</c>: a sub-agent's <c>RequestInput</c> question was settled, logged in the session's own (root) log:
+    ///     the asking <c>agent</c> (<c>agent-&lt;n&gt;</c>), the call's id, the fork's <c>verdict</c> (<c>answer</c>,
+    ///     <c>askUser</c>, <c>unparsable</c> or <c>failed</c>; null when the call was canceled before one), the resolution
+    ///     <c>source</c> (<c>fork</c>, <c>default</c>, <c>none</c> or <c>canceled</c>) and a <c>detail</c>, the one-line
+    ///     error of a failed fork request. Never the question or answer text.
+    /// </summary>
+    [LoggerMessage(EventId = 28, EventName = "question", Level = LogLevel.Information,
+        Message = "question {agent} call {callId}: verdict {verdict}, source {source}: {detail}")]
+    public static partial void QuestionSettled(this ILogger logger, string agent, string? callId, string? verdict, string source, string? detail);
 }
 #pragma warning restore SYSLIB1015
 #pragma warning restore SYSLIB1025

@@ -63,6 +63,24 @@ public sealed class JsonLinesOutputTests
     }
 
     [Fact]
+    public void QuestionEvents_CarryTheChildsIdTheCallTheQuestionTheSourceAndTheAnswer()
+    {
+        var output = new JsonLinesOutput(_stdout);
+        output.Start("s", "p", AgentMode.Ask);
+        output.QuestionAsked("s.1", "ask", "Which <port>?\nSay so.");
+        output.QuestionResolved("s.1", "ask", "fork", "use 8080");
+        output.QuestionResolved("s.2", "ask-2", "none", null);
+
+        var lines = Lines();
+        Assert.Equal("""{"type":"questionAsked","agentId":"s.1","callId":"ask","question":"Which <port>?\nSay so."}""",
+            _stdout.ToString().Split('\n')[1]);
+        Assert.Equal(["start", "questionAsked", "questionResolved", "questionResolved"], Types(lines));
+        Assert.Equal("""{"type":"questionResolved","agentId":"s.1","callId":"ask","source":"fork","answer":"use 8080"}""", lines[2].GetRawText());
+        Assert.Equal("none", lines[3].GetProperty("source").GetString());
+        Assert.Equal(JsonValueKind.Null, lines[3].GetProperty("answer").ValueKind);
+    }
+
+    [Fact]
     public async Task ConcurrentWriters_NeverInterleaveLines()
     {
         var output = new JsonLinesOutput(_stdout);

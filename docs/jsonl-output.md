@@ -46,6 +46,8 @@ codeninja -p "Read README.md and tell me its first heading" --output-format json
 | `error` | `message`, `canceled` (`true` for a cancellation) | Last, when the run fails or is canceled. |
 | `handoff` | `file` (the project-relative handoff file), `from` (the session the run leaves), `to` (the fresh session it continues in) | When the run hands off automatically (see [Automatic handoff](../README.md#automatic-handoff)), once both session files record the link and before any event of the fresh session. |
 | `goal` | `verdict` (`met`, `notMet` or `impossible`), `reason` (the check's reason; possibly empty), `turns` (the turns checked since the goal was set, this one included) | Once per goal check that gives a verdict (see [`goal`](#goal)), after the checked turn's events and the check's `usage`. |
+| `questionAsked` | `agentId` (the asking child's), `callId` (the id of its `RequestInput` call), `question` (the question as the child asked it) | When a sub-agent's [`RequestInput`](../README.md#asking-questions) call puts its question to a fork of main, before the call waits for its turn. |
+| `questionResolved` | `agentId`, `callId`, `source` (`fork`, `default`, `none` or `canceled`), `answer` (the fork's answer for `fork`, the recommended option's text for `default`; `null` for `none` and `canceled`) | When that question is settled, on every path, before the call's `toolResult`. |
 
 Field notes:
 
@@ -71,7 +73,15 @@ Field notes:
   next result or message.
 - `usage` fields are what the provider reported for that request. A count the provider did not report is `null`.
   `model` is the model id the request was sent with. `outcome` is `error` when the request failed. A request cut off by
-  Ctrl+C writes no `usage`. A goal check's request writes a `usage` too, but no `assistant`.
+  Ctrl+C writes no `usage`. A goal check's request writes a `usage` too, but no `assistant`. So does the fork request
+  that answers a sub-agent's question: its `usage` carries the asking child's `agentId`, while its `model` is main's,
+  since the request runs on main's profile.
+- `questionAsked` and `questionResolved` belong to a child's `RequestInput` call: `agentId` is the child's full id and
+  `callId` the call's `id`, as on its `toolCall` and `toolResult`. `source` says where the answer came from: `fork`, a
+  fork of main answered on main's behalf; `default`, the fork wanted the user, who cannot be asked yet, and recommended
+  that option; `none`, there was no answer (no default, a reply without a verdict, or a failed fork request), so the
+  child was told to decide itself; `canceled`, Ctrl+C canceled the call. These events came with sub-agent questions and
+  left `schemaVersion` at `1`.
 - `error.message` is the provider or turn error, `Turn canceled.` for a canceled turn, the hook's reason when a
   `UserPromptSubmit` hook blocks the prompt, or `Exited on Ctrl+C.` when Ctrl+C exits the run: a second Ctrl+C, or a
   first one while no turn is running to cancel (during a `UserPromptSubmit` hook, for example). For an automatic handoff
@@ -89,7 +99,8 @@ Field notes:
 ### Root and child events
 
 Root events have no `agentId` key. Every `toolCall`, `toolResult` and `usage` of a sub-agent carries `agentId`, the
-child's full session id (`<parentId>.<n>`). The stderr status lines name the child by its `<n>` alone (`Agent <n>:`),
+child's full session id (`<parentId>.<n>`), and so do `questionAsked`, `questionResolved` and the `usage` of the fork
+request that answers its question. The stderr status lines name the child by its `<n>` alone (`Agent <n>:`),
 so match them to the events by that suffix of `agentId`. That number is unique only within one session: after an
 automatic handoff the fresh session's children count on above the highest `agent-<n>` its carried
 [session chat](../README.md#session-chat) names as a sender or a mention, and from 1 when it names none, not above
@@ -109,6 +120,11 @@ the stream as the `result` of the parent's `Agent` call.
   code 0, as text mode does after it printed the answer. A Ctrl+C after `error` writes nothing either and exits with
   code 1.
 - A call's `toolCall` comes before its `toolResult`.
+- A child's `RequestInput` call: its `toolCall`, then `questionAsked`, then the fork request's `usage` (none when Ctrl+C
+  cuts it off), then `questionResolved`, then the call's `toolResult`, all with the child's `agentId`. Questions of
+  several children are settled one fork request at a time, so a second child's `questionAsked` can come before the first
+  one's `questionResolved`, and other children's events can come between them. A blank question gets neither event, and
+  a root call, which the mode gate blocks, neither.
 - The `notExecuted` calls of a response come after the events of its calls that ran, in the order the model made
   them; a child's come before its `subagentFinish`.
 - A request's `usage` is written when its response has finished streaming, before the tool calls of that response

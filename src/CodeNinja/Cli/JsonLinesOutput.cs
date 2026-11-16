@@ -274,6 +274,37 @@ public sealed class JsonLinesOutput
         });
     }
 
+    /// <summary>
+    ///     A child's <c>RequestInput</c> call put its <paramref name="question" /> to a fork of main:
+    ///     <paramref name="agentId" /> is the child's full id and <paramref name="callId" /> the call's id.
+    /// </summary>
+    public void QuestionAsked(string agentId, string? callId, string question)
+    {
+        Write(new JsonObject
+        {
+            ["type"] = "questionAsked",
+            ["agentId"] = agentId,
+            ["callId"] = callId,
+            ["question"] = question
+        });
+    }
+
+    /// <summary>
+    ///     A child's question was settled: its <paramref name="source" /> (<c>fork</c>, <c>default</c>, <c>none</c> or
+    ///     <c>canceled</c>) and the <paramref name="answer" /> the child got, null for <c>none</c> and <c>canceled</c>.
+    /// </summary>
+    public void QuestionResolved(string agentId, string? callId, string source, string? answer)
+    {
+        Write(new JsonObject
+        {
+            ["type"] = "questionResolved",
+            ["agentId"] = agentId,
+            ["callId"] = callId,
+            ["source"] = source,
+            ["answer"] = answer
+        });
+    }
+
     /// <summary>The final answer text mode prints; it closes the stream.</summary>
     public void Result(string text)
     {

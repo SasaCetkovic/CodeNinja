@@ -202,6 +202,7 @@ public sealed class ToolActivityRenderer
             "Agent" => ToolArgs.GetString(arguments, "description"),
             ChatTools.PostName => ChatPostArgument(arguments),
             ChatTools.ReadName => "after_id " + (ToolArgs.GetInt(arguments, "after_id") ?? 0).ToString(CultureInfo.InvariantCulture),
+            RequestInputTool.Name => FirstLine(ToolArgs.GetString(arguments, "question")?.TrimStart()),
 
             // MCP tools (mcp__…) and any other tool, such as InvalidToolCall.
             _ => FirstArgument(arguments)

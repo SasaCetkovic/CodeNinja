@@ -536,7 +536,8 @@ public partial class Repl : IAsyncDisposable
 
     /// <summary>
     ///     The session's tools parameter: the built-in tools, the Skill tool, the Agent tool for the agent types (discovered
-    ///     now into <see cref="_agentCatalog" />, unless the start uses placeholders), the chat tools and the MCP servers' tools.
+    ///     now into <see cref="_agentCatalog" />, unless the start uses placeholders), the chat tools, the MCP servers' tools
+    ///     and <c>RequestInput</c>.
     /// </summary>
     private IReadOnlyList<AITool> BuildStartupTools(bool placeholders)
     {
@@ -550,7 +551,7 @@ public partial class Repl : IAsyncDisposable
         var builtInTools = BuiltInTools.Create(_projectRoot, _settings, CurrentProfile.EditFormat, searchRanker, _symbolIndex, _lspManager);
 
         return PromptAssembler.BuildToolsParameter(builtInTools.Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(RootChatTools())
-            .Concat(McpTools.Create(_mcpConnections)));
+            .Concat(McpTools.Create(_mcpConnections)).Append(RootRequestInputTool()));
     }
 
     /// <summary>

@@ -768,7 +768,8 @@ through the Codex CLI. When Codex's `config.toml` sets `cli_auth_credentials_sto
 ### Modes
 
 A session runs in ask, plan or edit mode, and the mode decides what tools may do. `Read`, `Grep`, `Glob`, `Search`,
-`Symbols`, [`LSP`](#lsp), `Skill`, `Agent`, and the [session chat](#session-chat)'s `ChatPost` and `ChatRead` are read tools, `Write`, `Edit` and `Delete` are write tools, and the session's
+`Symbols`, [`LSP`](#lsp), `Skill`, `Agent`, the [session chat](#session-chat)'s `ChatPost` and `ChatRead`, and a
+sub-agent's [`RequestInput`](#asking-questions) are read tools, `Write`, `Edit` and `Delete` are write tools, and the session's
 [shell tool](#shell-tool), `Bash` or `PowerShell`, is an exec tool. MCP tools get their access as
 [docs/mcp.md](docs/mcp.md) describes. `Delete` removes one file by absolute `file_path`: a symbolic link is removed
 itself, not its target, and a directory is refused with `error: <path> is a directory; Delete removes files only`
@@ -1133,7 +1134,7 @@ and each command has a `command` and an optional `type` and `timeout`. This sett
 
 - `matcher`: a string compared with the tool name for `PreToolUse` and `PostToolUse` (`Read`, `Write`, `Edit`,
   `Delete`, `Bash` or `PowerShell` (the session's [shell tool](#shell-tool)), `Grep`, `Glob`, `Search`, `Symbols`,
-  `LSP`, `Skill`, `Agent`, `ChatPost`, `ChatRead`, or `mcp__<server>__<tool>` for an MCP tool; see [docs/mcp.md](docs/mcp.md)), with `startup` (a new session), `resume` (a resumed one) or `clear` (one started by [`/clear`](#clear)) for `SessionStart`, and
+  `LSP`, `Skill`, `Agent`, `ChatPost`, `ChatRead`, `RequestInput`, or `mcp__<server>__<tool>` for an MCP tool; see [docs/mcp.md](docs/mcp.md)), with `startup` (a new session), `resume` (a resumed one) or `clear` (one started by [`/clear`](#clear)) for `SessionStart`, and
   with the agent type for `SubagentStop` (an empty string for an unnamed child). `UserPromptSubmit` and `Stop`
   entries run whatever their matcher. A missing or blank matcher, or `*`, matches everything. Any other matcher is a
   regular expression that must match the whole name, ignoring case, so `Write|Edit` matches either tool. A matcher
@@ -1275,6 +1276,7 @@ main argument, or the tool name alone when there is none.
 | `Agent` | `description` |
 | `ChatPost` | Its mentions, each with its `@`, then the first line of `text`, for example `ChatPost @main Parser.cs:88 drops the BOM`. |
 | `ChatRead` | `after_id <n>`, `0` when the call has none. |
+| `RequestInput` | The first line of `question`, without its leading whitespace. |
 | MCP tools and any other tool | The call's first argument, in the order the model sent them: a string as its text, any other value as compact JSON. |
 
 The line is printed after validation, the mode gate and `PreToolUse` hooks, so it shows the input that actually runs,
@@ -1983,10 +1985,10 @@ The **session diagnostics log** is always on: `<sessionId>.log.jsonl` next to ea
 and `<parentId>.<n>.log.jsonl` for each sub-agent. Each line is one JSON object, `{"ts", "session", "kind", …fields}`,
 for one diagnostics event: `jev`, `hook`, `retry`, `provider`, `cache`, `mcp`, `settings-warning`, `baseline-warning`,
 `startupLoadFailed`, `skill-warning`, `agent-warning`, `agent-resolution`, `agent-runner`, `agent-route`,
-`repoMapFailed`, `startup-note`, `loop`, `serialization-fallback`, `tmux`, `chat` and `herdr`, each described where its feature is. All of them
+`repoMapFailed`, `startup-note`, `loop`, `serialization-fallback`, `tmux`, `chat`, `herdr` and `question`, each described where its feature is. All of them
 are `Information` or higher, and the log takes exactly those, whatever `logging.logLevel` says. A sub-agent's own
 events go to its log, and `agent-route` to its parent's; `serialization-fallback` always goes to the session's own
-(root) log, also for a value a sub-agent sent. What is logged before the first session exists (settings warnings, the
+(root) log, also for a value a sub-agent sent, and so does `question`, for a sub-agent's [question](#asking-questions). What is logged before the first session exists (settings warnings, the
 start note, MCP startup; at most 1000 lines) goes to that session's log, and is lost when no session starts, after a
 failed `--resume` for example. After a resume or [handoff](#handoff) the lines go to the new session's log. Work started
 inside a session or sub-agent (an MCP server's stderr reader, a late hook) can still write to its log after it ends, each
@@ -2103,7 +2105,7 @@ In the interactive REPL you can run a skill yourself with `/<skill-name> [text]`
 
 ## Delegating to a sub-agent
 
-The model can call `Agent` to delegate a task. Supply `description` (a short status label) and `prompt` (the complete task). By default, a fresh child receives no parent conversation history. It uses the same turn loop and tools, project/user instructions, frozen skill catalog and repository map, with a git status snapshot in its task. Its final assistant text becomes the parent tool result and follows the normal [output truncation and spill rules](#tool-output-truncation).
+The model can call `Agent` to delegate a task. Supply `description` (a short status label) and `prompt` (the complete task). By default, a fresh child receives no parent conversation history. It uses the same turn loop and tools, project/user instructions, frozen skill catalog and repository map, with a git status snapshot in its task. A fresh child without an agent type is told to call [`RequestInput`](#asking-questions) when a decision blocks it that neither its task, the code nor its instructions settle, and to state in its final answer the defaults and assumptions it proceeded on. Its final assistant text becomes the parent tool result and follows the normal [output truncation and spill rules](#tool-output-truncation).
 
 Optional arguments:
 
@@ -2113,7 +2115,7 @@ Optional arguments:
 - `writeScope`: an array of project-relative globs, such as `["src/**", ".agents/plans/review.md"]`. Writes must satisfy the child and parent scopes, including in plan mode. An empty array permits no path-based writes.
 - `subagent_type`: a discovered reusable agent type name, advertised with its description in the Agent tool. Matching is exact and case-sensitive, unlike `model`: `Reviewer` does not select `reviewer`. Unknown names return an error before a child is allocated.
 
-Children inherit the parent's [ask, plan or edit mode](#modes) and cannot spawn further children. All tool schemas remain visible; the gate blocks recursive delegation. Path scopes apply to write tools and are workflow restrictions; shell commands are not confined by them. Child tasks and continuations do not run `UserPromptSubmit` or root `Stop` hooks; tool hooks still run and, like `SubagentStop`, receive the parent `session_id`/`transcript_path` plus the child `agent_id`/`agent_transcript_path`/`agent_type`. Root-session tool hooks omit the `agent_*` fields, so the presence of `agent_id` marks a child call (an unnamed child sends `agent_type: ""`). After each successful final child answer, `SubagentStop` runs with parent `session_id`/`transcript_path`, child `agent_id`/`agent_transcript_path`, `agent_type`, cwd and effective child permission mode. Matchers select the named type, or the empty string for unnamed children (for example, `^$` matches unnamed children). Blocking hooks continue only that child with their reason and hook additional context while preserving its mode, scopes and stable prefix. `stop_hook_active` is false initially and true on subsequent completions. `hooks.maxStopContinuations` bounds extra turns (default 3); reaching the cap logs a diagnostic and returns the latest final answer. Cancellation, failure and tool iteration exhaustion do not trigger child stop hooks.
+Children inherit the parent's [ask, plan or edit mode](#modes) and cannot spawn further children. All tool schemas remain visible; the gate blocks recursive delegation, and blocks [`RequestInput`](#asking-questions) for the root. Path scopes apply to write tools and are workflow restrictions; shell commands are not confined by them. Child tasks and continuations do not run `UserPromptSubmit` or root `Stop` hooks; tool hooks still run and, like `SubagentStop`, receive the parent `session_id`/`transcript_path` plus the child `agent_id`/`agent_transcript_path`/`agent_type`. Root-session tool hooks omit the `agent_*` fields, so the presence of `agent_id` marks a child call (an unnamed child sends `agent_type: ""`). After each successful final child answer, `SubagentStop` runs with parent `session_id`/`transcript_path`, child `agent_id`/`agent_transcript_path`, `agent_type`, cwd and effective child permission mode. Matchers select the named type, or the empty string for unnamed children (for example, `^$` matches unnamed children). Blocking hooks continue only that child with their reason and hook additional context while preserving its mode, scopes and stable prefix. `stop_hook_active` is false initially and true on subsequent completions. `hooks.maxStopContinuations` bounds extra turns (default 3); reaching the cap logs a diagnostic and returns the latest final answer. Cancellation, failure and tool iteration exhaustion do not trigger child stop hooks.
 
 Fork tasks announce the effective mode and the intersection of child, inherited and mode write scopes. Inherited exchanges are persisted before the child task in its own transcript; sibling forks share the same inherited history and keep their tasks and results isolated.
 
@@ -2215,13 +2217,13 @@ no opinion. A child's own `search.rerank` and `hook.askBrake` Jev decisions are 
 (`<sessionId>.log.jsonl` with the child's id), while `subagent.route` stays in the parent session log because the
 parent decides it before the child exists.
 
-Explicit call `context`, `model`, `effort`, and `writeScope` override the type's corresponding defaults. Omitted values use the type default, then the ordinary child defaults. A type's mode can only restrict the parent mode. Its `tools` is an additional exact-name, case-sensitive allow-list, including reads, while every tool schema stays available; `skills` names match [discovered skill names](#skills) the same way. A name that matches nothing, such as `read` for `Read` or Claude's `Bash(git:*)`, writes a warning as an `agent-warning` diagnostic to the session log (`<sessionId>.log.jsonl`) at startup and on resume, naming the type, its file and the unknown tool or skill; it is not printed to the terminal. The definition is still loaded; an unknown tool is simply never allowed, and an unknown skill is omitted from the child's catalog. Shell tool names are matched the same way: in a session whose [shell tool](#shell-tool) is `PowerShell`, a type whose `tools` lists `Bash` but not `PowerShell` gets no shell tool, so a type meant for such sessions must list `PowerShell`. Omitted lists are unrestricted; `tools: []` denies all tools, `skills: []` gives fresh children no skills, and `writeScope: []` denies path-gated writes. Parent scopes always apply, even when a call overrides the type scope; hook-rewritten writes are checked again.
+Explicit call `context`, `model`, `effort`, and `writeScope` override the type's corresponding defaults. Omitted values use the type default, then the ordinary child defaults. A type's mode can only restrict the parent mode. Its `tools` is an additional exact-name, case-sensitive allow-list, including reads (it never blocks [`RequestInput`](#asking-questions)), while every tool schema stays available; `skills` names match [discovered skill names](#skills) the same way. A name that matches nothing, such as `read` for `Read` or Claude's `Bash(git:*)`, writes a warning as an `agent-warning` diagnostic to the session log (`<sessionId>.log.jsonl`) at startup and on resume, naming the type, its file and the unknown tool or skill; it is not printed to the terminal. The definition is still loaded; an unknown tool is simply never allowed, and an unknown skill is omitted from the child's catalog. Shell tool names are matched the same way: in a session whose [shell tool](#shell-tool) is `PowerShell`, a type whose `tools` lists `Bash` but not `PowerShell` gets no shell tool, so a type meant for such sessions must list `PowerShell`. Omitted lists are unrestricted; `tools: []` denies all tools but `RequestInput`, `skills: []` gives fresh children no skills, and `writeScope: []` denies path-gated writes. Parent scopes always apply, even when a call overrides the type scope; hook-rewritten writes are checked again.
 
 Fresh children use the type's Markdown body as their type prompt and its filtered skill catalog for both metadata and activation, alongside frozen root instructions and repository map. Forked children keep the parent's prefix, tool schemas, history, edit format, and skill catalog; type body and skill filters apply only to fresh children. Forks still enforce the type's mode, tools, and effective write scope. Without a valid discovered `reviewer`, a built-in reviewer defaults to fresh context and ask mode. Any valid discovered `reviewer` replaces it.
 
 Several `Agent` calls in one assistant batch run concurrently, alongside the parent's ordinary tools. Delegation bypasses the parent's write/exec sequencer. Each child owns an independent sequencer that runs its ordinary write/exec calls in batch order, so a waiting parent or sibling does not hold up another child's scoped writes. `Write`, `Edit` and `Delete` must satisfy both parent and child scopes.
 
-`Agent` is exempt from the per-tool `tools.timeoutSeconds` limit, and a child has no wall-clock bound: it runs until it gives a final answer, limited only by tool-call rounds, provider request timeouts and Ctrl+C. The child's turn and each `SubagentStop` continuation (up to `hooks.maxStopContinuations`) each get up to `tools.maxIterations` tool-call rounds. In CI or other unattended runs, wrap `codeninja` in an external timeout, for example `timeout 30m codeninja ...`.
+`Agent` and [`RequestInput`](#asking-questions) are exempt from the per-tool `tools.timeoutSeconds` limit, and a child has no wall-clock bound: it runs until it gives a final answer, limited only by tool-call rounds, provider request timeouts and Ctrl+C. The child's turn and each `SubagentStop` continuation (up to `hooks.maxStopContinuations`) each get up to `tools.maxIterations` tool-call rounds. In CI or other unattended runs, wrap `codeninja` in an external timeout, for example `timeout 30m codeninja ...`.
 
 Once initialized, each child writes two status lines to stderr, each written whole, so parallel children never interleave mid-line: one when it starts (description and profile) and one when it finishes (`completed`, `canceled` or `failed`, with its tool-call count, such as `completed (0 tool calls)`, `completed (1 tool call)` or `completed (32 tool calls)`); nothing is written for each tool call. Each line starts with `Agent <n>:`, where `<n>` is the number at the end of the child's id `<parentId>.<n>`, the part that tells one session's children apart and the one its [chat](#session-chat) id `agent-<n>` uses: `Agent 11: started: …`, then `Agent 11: completed (3 tool calls)`. The numbers run on within a session, so after ten children the next batch starts at 11, but they are unique only within one session: after `/clear` the fresh session's children count from 1 again. After `/handoff` or a one-shot run's [automatic handoff](#automatic-handoff), the fresh session's children count on above the highest `agent-<n>` the carried [chat](#session-chat) names as a sender or a mention, and from 1 when it names none, so one chat id never names two agents. After `/resume`, they count on above the resumed session's own children on disk and, when its chat names agents, above the highest `agent-<n>` it names as a sender or a mention. The full id, which tells sessions apart, stays in the `--output-format jsonl` events' `agentId`, the child's file names, the hooks' `agent_id` and the diagnostics logs. Child answers and reasoning are kept out of the terminal (with [`tmux.enabled`](#sub-agents-in-tmux-panes), each child shows its output in a tmux pane of its own instead), and one-shot stdout contains the root answer. With `--output-format jsonl`, one-shot stdout also gets `subagentStart` and `subagentFinish` events and the child's tool and usage events, each tagged with the child's id (see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels every active child, including queued tools, and each canceled `Agent` call returns `error: canceled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with the parent's session id and the id of the `Agent` call that spawned it; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
 
@@ -2234,6 +2236,63 @@ the latest message that mentioned it, then the usual finish line; its result goe
 transcript (and its tmux pane), so a child that has something to say posts it with `ChatPost`. When its session ends,
 a child's wake run in progress is canceled and awaited, and the child is released. A runner child is not kept: it ends
 with its `Agent` call and is not in the chat.
+
+### Asking questions
+
+A CodeNinja child that meets a decision it cannot make can ask instead of guessing: it calls `RequestInput` with one
+argument, `question` (a non-blank string), and carries on in the same run with the call's result. Every session's tools
+hold `RequestInput`, with a fixed description and schema, so the root's and every child's `tools` stay identical; the
+asking child is bound to its own instance of the tool, never named by an argument. Only sub-agents can call it: the
+mode gate blocks the root's call with `tool call blocked: only sub-agents can call RequestInput; ask the user in your
+final answer instead`. It is a read tool, so every mode allows it, and an agent type's `tools` list never blocks it,
+since it is control flow and Claude-defined types list Claude tool names only. Like `Agent`, it is exempt from
+`tools.timeoutSeconds`. A question of only whitespace returns `error: RequestInput question must be nonempty`, and an
+empty one fails the schema check (`error: invalid arguments for RequestInput: …`); neither asks anybody. A child can ask in any of its runs, its `Agent` run or a wake run; the fork always gets
+the description and prompt of the `Agent` call that started the child. Runner children, harness-profile children and
+interactive claude children have no `RequestInput`: they run in their own CLI.
+
+The question is answered on main's behalf by a fork of main: one request on main's current profile and provider with
+main's stable prefix and committed history as its next request sends them (as its last one did, unless `/profile`
+switched since; reasoning stripped for main's profile as for a fork child), main's tools
+in the same order with the same schemas, sent with `tool_choice: none`, and one user message: a `<cn-context
+kind="question">` block with the asking `agent-<n>`, its `Agent` call's `description` and `prompt` and the question,
+each escaped as data, then the instructions and the reply format. So everything but that last message is built as
+main's last request was, unless `/profile` switched since. On Chat Completions it goes out as main's last request did, so the prompt cache can serve it;
+on Anthropic Messages, the thinking of main's current turn is not sent back once the question is the last user message,
+and the `tool_choice` differs, so at most the system prompt and the tools come from the cache. The request runs no hook, no skill hint and no tool, is never
+committed to main's transcript or session file, and leaves main's context meter alone; main's turn is not interrupted.
+Fork requests run one at a time per session: a second child's question waits for the first's to settle. The fork
+answers when main's context and the user's instructions settle the question, with an answer that stands on its own
+since the child sees none of main's conversation, and otherwise asks for the user, with a
+question the user can answer without other context, two to five numbered options and the option it recommends:
+
+```
+ASK USER: Which port should the dev server use?
+1. 8080 (the current default in config.json)
+2. 9090
+DEFAULT: 1
+```
+
+The first line of its reply that starts with `ANSWER:` or `ASK USER:` (any case, also after Markdown emphasis, a
+heading or a quote mark, or with emphasis before the colon, as in `**ANSWER**:`) decides; text before it and code-fence lines are ignored. An option's number may be
+emphasized (`**1.** 8080`). Option lines end at the `DEFAULT:` line, whose value may be `2`, `**2**` or `option 2`.
+Nobody is asked yet: there is no pane for the user to answer in, so a question the fork wants the user to answer gets
+the recommended default, or "decide yourself" without one. The call's result states the answer and where it came from:
+
+| Outcome | Result |
+|---|---|
+| The fork answers (`ANSWER: <text>`, the text may span lines) | `Answered on main's behalf: <text>` |
+| The fork wants the user, with a default that names one of its options | `The user cannot be asked; proceed with the default: <option>` |
+| The fork wants the user without a default (`DEFAULT: none`, no `DEFAULT:` line, or a number that is no option), its reply has neither marker or an empty `ANSWER:`, or the request fails | `No answer is available; decide yourself and state the assumption in your final answer.` |
+| Ctrl+C while the call waits for its turn or for the fork | `error: canceled` |
+
+A fork answer is main's side answer and a default is a default; neither overrides the user's instructions. Each
+question writes a `question` diagnostic to the session's own (root) log: the asking `agent` (`agent-<n>`), the
+`callId`, the fork's `verdict` (`answer`, `askUser`, `unparsable`, `failed`, or null when the call was canceled first),
+the resolution `source` (`fork`, `default`, `none` or `canceled`) and a `detail`, the one-line error of a failed request.
+It never holds the question or the answer. The fork request's own `provider` record goes to the asking child's log,
+and with `--output-format jsonl` the stream gets `questionAsked`, the fork's `usage` and `questionResolved`, tagged with
+the child's `agentId`, inside the child's `RequestInput` call (see [JSON Lines output](docs/jsonl-output.md)).
 
 ### External runners: `claude`, `agy`, `codex` and `opencode`
 
@@ -2300,8 +2359,8 @@ plus:
 A prompt that starts with `-` gets a leading space, so the CLI does not read it as an option.
 
 Claude Code applies these limits itself (checked with Claude Code 2.1.308). `--tools` limits only its built-in tools and
-silently drops names it does not know, so a CodeNinja-only name (`Search`, `Symbols`, `Delete`, `ChatPost`, `ChatRead`)
-is passed as it is, not mapped onto a Claude tool, and the CLI drops it. Its deny list beats the allow list, and it
+silently drops names it does not know, so a CodeNinja-only name (`Search`, `Symbols`, `Delete`, `ChatPost`, `ChatRead`,
+`RequestInput`) is passed as it is, not mapped onto a Claude tool, and the CLI drops it. Its deny list beats the allow list, and it
 cannot keep one MCP tool alone: a list that names no MCP tool denies all of the CLI's MCP tools, and a list that names
 one keeps all of them. The fixed deny list removes the tools whose work outlives the one-shot run (cron jobs, wakeups,
 remote routines) or moves out of the project root that CodeNinja tracks (worktrees). The type's body stays
@@ -2801,7 +2860,7 @@ also fails, storing nothing, when its text is blank (`error: the message text is
 `chat.maxMessageChars` (`error: the message has <n> characters; chat.maxMessageChars allows <m>`), when the chat already
 holds `chat.maxMessages` (`error: the session chat is full (chat.maxMessages = <m>)`), or when the chat file cannot be
 written (`error: cannot save the chat message: <reason>`, and a `chat` diagnostic). An agent type whose `tools` list
-leaves out `ChatPost` or `ChatRead` cannot call them, as for any tool, but still gets the messages.
+leaves out `ChatPost` or `ChatRead` cannot call them, as for any tool but `RequestInput`, but still gets the messages.
 
 **Delivery.** Each agent has a read cursor, and its unread messages are the ones after it from anyone else. They reach
 it at its next boundary, and only there: appended to the end of every result a tool call returns, whatever its outcome

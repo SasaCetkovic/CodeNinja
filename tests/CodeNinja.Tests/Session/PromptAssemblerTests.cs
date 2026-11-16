@@ -132,9 +132,9 @@ public class PromptAssemblerTests
         }
     }
 
-    /// <summary>Tool names a variant may mention: the built-in set plus <c>Skill</c> and <c>Agent</c>.</summary>
+    /// <summary>Tool names a variant may mention: the built-in set plus <c>Skill</c>, <c>Agent</c> and <c>RequestInput</c>.</summary>
     private static readonly HashSet<string> KnownToolNames =
-        ["Bash", "Read", "Grep", "Glob", "Search", "Symbols", "LSP", "Write", "Edit", "Delete", "Skill", "Agent"];
+        ["Bash", "Read", "Grep", "Glob", "Search", "Symbols", "LSP", "Write", "Edit", "Delete", "Skill", "Agent", "RequestInput"];
 
     public static TheoryData<string> ShippedNames => new(PromptVariants.ShippedNames);
 
@@ -159,7 +159,7 @@ public class PromptAssemblerTests
         var builtIn = CodeNinja.Tools.BuiltInTools.Create(Path.GetTempPath(), DefaultSettings.Get())
             .Select(t => t.Name).ToHashSet();
         Assert.Subset(KnownToolNames, builtIn);
-        Assert.Subset(builtIn.Concat(["Skill", "Agent"]).ToHashSet(), KnownToolNames);
+        Assert.Subset(builtIn.Concat(["Skill", "Agent", CodeNinja.Tools.RequestInputTool.Name]).ToHashSet(), KnownToolNames);
 
         // Names models commonly hallucinate never appear.
         foreach (string foreign in new[] { "str_replace", "apply_patch", "ApplyPatch", "MultiEdit", "TodoWrite", "WebFetch", "LS" })

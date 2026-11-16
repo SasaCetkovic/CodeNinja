@@ -6,7 +6,8 @@ namespace CodeNinja.Tools;
 
 /// <summary>
 ///     The mode gate: decides each tool call from (mode, writeScope) using <c>cn.access</c>/<c>cn.pathArgs</c>.
-///     <c>read</c> is allowed in every mode except that children cannot invoke <c>Agent</c>; <c>write</c> needs every path argument inside the mode's write scope (ask has
+///     <c>read</c> is allowed in every mode except that children cannot invoke <c>Agent</c> and the root cannot invoke
+///     <c>RequestInput</c>, which an agent type's <c>tools</c> list never blocks; <c>write</c> needs every path argument inside the mode's write scope (ask has
 ///     none, plan has <c>.agents/plans/**</c>, edit has <c>**</c> unless a scope is passed to the constructor). Supplied and inherited scopes also restrict plan writes; <c>exec</c> (including a
 ///     tool without <c>cn.access</c>, or a <c>write</c> tool without <c>cn.pathArgs</c>) is allowed in edit only, except that
 ///     ask/plan allow a read-only <c>Bash</c> or <c>PowerShell</c> command. Not a security boundary: writes made through a
@@ -84,7 +85,14 @@ public sealed class ModeGate
             return "tool call blocked: sub-agents cannot delegate below depth one";
         }
 
-        if (_allowedTools is not null && !_allowedTools.Contains(function.Name))
+        var requestInput = function.Name == RequestInputTool.Name;
+        if (requestInput && DelegationDepth == 0)
+        {
+            return RequestInputTool.RootBlockedResult;
+        }
+
+        // RequestInput is control flow, not work: a type's tools list (often Claude tool names only) never blocks it.
+        if (_allowedTools is not null && !requestInput && !_allowedTools.Contains(function.Name))
         {
             return $"tool call blocked: tool '{function.Name}' is not allowed by the agent type";
         }

@@ -112,6 +112,9 @@ public sealed class ToolActivityRendererTests : IDisposable
         Assert.Equal("ChatRead after_id 12", Line("ChatRead", new Dictionary<string, object?> { ["after_id"] = 12, ["limit"] = 5 }));
         Assert.Equal("ChatRead after_id 0", Line("ChatRead", new Dictionary<string, object?>()));
 
+        // RequestInput shows the first line of its question.
+        Assert.Equal("RequestInput Which port?", Line("RequestInput", new Dictionary<string, object?> { ["question"] = "  Which port?\nThe config names none." }));
+
         // MCP and other tools show their first argument, a JSON value as compact JSON, or just their name.
         Assert.Equal("mcp__fs__read x", Line("mcp__fs__read", new Dictionary<string, object?> { ["path"] = "x", ["n"] = 2 }));
         var query = JsonSerializer.Deserialize<Dictionary<string, object?>>("""{ "filter": { "a": [1, 2] }, "path": "x" }""", TestJson.Options)!;
