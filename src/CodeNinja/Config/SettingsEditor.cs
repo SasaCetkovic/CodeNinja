@@ -696,6 +696,8 @@ public sealed partial class SettingsEditor
             new SettingsKey("agents.routing.policy", Live: false, Json(RoutingSettings.DefaultPolicy)),
             new SettingsKey("agents.claude.interactive", Live: false, Json(ClaudeRunnerSettings.DefaultInteractive)),
             new SettingsKey("agents.claude.idleMinutes", Live: false, Json(ClaudeRunnerSettings.DefaultIdleMinutes)),
+            new SettingsKey("agents.questions.timeoutMinutes", Live: false, Json(QuestionSettings.DefaultTimeoutMinutes)),
+            new SettingsKey("agents.questions.maxPerWindow", Live: false, Json(QuestionSettings.DefaultMaxPerWindow)),
             new SettingsKey("tmux.enabled", Live: false, Json(false)),
             new SettingsKey("tmux.statusPane", Live: false, Json(false)),
             new SettingsKey("chat.maxMessageChars", Live: false, Json(ChatSettings.DefaultMaxMessageChars)),

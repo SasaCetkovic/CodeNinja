@@ -81,10 +81,12 @@ Field notes:
   since the request runs on main's profile.
 - `questionAsked` and `questionResolved` belong to a child's `RequestInput` call: `agentId` is the child's full id and
   `callId` the call's `id`, as on its `toolCall` and `toolResult`. `source` says where the answer came from: `fork`, a
-  fork of main answered on main's behalf; `default`, the fork wanted the user, who cannot be asked yet, and recommended
-  that option; `none`, there was no answer (no default, a reply without a verdict, or a failed fork request), so the
-  child was told to decide itself; `canceled`, Ctrl+C canceled the call. These events came with sub-agent questions and
-  left `schemaVersion` at `1`.
+  fork of main answered on main's behalf; `default`, the fork wanted the user, who is never asked in a one-shot run, and
+  recommended that option; `none`, there was no answer (no default, a reply without a verdict, or a failed fork
+  request), so the child was told to decide itself; `canceled`, Ctrl+C canceled the call. The user answers only in a
+  [question pane](../README.md#the-question-pane) of the interactive REPL, which writes no jsonl stream, so the source
+  `operator` (the user's answer) never appears here. These events came with sub-agent questions and left
+  `schemaVersion` at `1`.
 - `error.message` is the provider or turn error, `Turn canceled.` for a canceled turn, the hook's reason when a
   `UserPromptSubmit` hook blocks the prompt, or `Exited on Ctrl+C.` when Ctrl+C exits the run: a second Ctrl+C, or a
   first one while no turn is running to cancel (during a `UserPromptSubmit` hook, for example). For an automatic handoff

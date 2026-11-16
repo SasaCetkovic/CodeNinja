@@ -13,7 +13,8 @@ namespace CodeNinja.Tests.Cli;
 /// scripted client for the root, the child and the fork: the fork request is main's (its tools and system message, with
 /// no tool choice), its events sit inside the child's <c>RequestInput</c> call, and the session log records it. The
 /// question is a record in the session chat's version-2 file that main gets in its <c>Agent</c> result and that a fork
-/// in the resumed session lists; a resumed version-1 chat file still loads, its bytes kept.
+/// in the resumed session lists; a resumed version-1 chat file still loads, its bytes kept. A question the fork wants the
+/// user to answer gets the default, since a one-shot run asks nobody, with one <c>startup-note</c> saying so.
 /// </summary>
 [Collection("SequentialCli")]
 public sealed class CommandLineQuestionTests : IDisposable
@@ -117,6 +118,32 @@ public sealed class CommandLineQuestionTests : IDisposable
     }
 
     [Fact]
+    public async Task InAOneShotRun_QuestionsForTheUser_GetTheDefault_LogOneStartupNote_AndRecordWhy()
+    {
+        var client = new ScriptedClient("ASK USER: " + Question + "\n1. 8080\n2. 9090\nDEFAULT: 2", asks: 2);
+
+        var run = await ProgramHarness.RunAsync(["-p", "go", "--output-format", "jsonl"], clientFactory: _ => client, stateHome: _stateHome);
+
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        Assert.Equal("The user cannot be asked; proceed with the default: 9090", client.ToolResult("ask-1"));
+        Assert.StartsWith("The user cannot be asked; proceed with the default: 9090", client.ToolResult("ask-2"));
+        Assert.DoesNotContain("answer in its pane", run.Stderr);
+
+        var events = run.Stdout[..^1].Split('\n').Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
+        Assert.Equal(["default", "default"], events.Where(e => Type(e) == "questionResolved").Select(e => Field(e, "source")));
+        string sessionId = events[0].GetProperty("sessionId").GetString()!;
+        string log = Path.Combine(SessionPaths.GetSessionFolder(_projectRoot, _stateHome), sessionId + ".log.jsonl");
+        var records = SessionFiles.Lines(log).Where(l => l.GetProperty("kind").GetString() == "question").ToArray();
+        Assert.Equal(2, records.Length);
+        Assert.All(records, r => Assert.Equal(("askUser", "default", "the user cannot be asked: this is a one-shot run"),
+            (Field(r, "verdict"), Field(r, "source"), Field(r, "detail"))));
+        var note = Assert.Single(SessionFiles.Lines(log), l => l.GetProperty("kind").GetString() == "startup-note" &&
+                                                               Field(l, "message")!.Contains("sub-agent question", StringComparison.Ordinal));
+        Assert.Equal("a sub-agent question needs the user, but this is a one-shot run, so the fork's recommended default stands, or the sub-agent decides itself",
+            Field(note, "message"));
+    }
+
+    [Fact]
     public async Task AfterResume_TheSameQuestionsForkRequest_ListsTheEarlierRecord()
     {
         var first = await ProgramHarness.RunAsync(["-p", "go", "--output-format", "jsonl"], clientFactory: _ => new ScriptedClient(), stateHome: _stateHome);
@@ -176,10 +203,10 @@ public sealed class CommandLineQuestionTests : IDisposable
     private sealed record Request(IReadOnlyList<ChatMessage> Messages, ChatOptions? Options);
 
     /// <summary>
-    /// The root delegates and then answers; the child asks and then answers; the fork answers. Every request and every
-    /// tool result is kept.
+    /// The root delegates and then answers; the child asks (<c>ask</c>, or <c>ask-1</c>, <c>ask-2</c>, … when it asks
+    /// more than once) and then answers; the fork replies <c>forkReply</c>. Every request and every tool result is kept.
     /// </summary>
-    private sealed class ScriptedClient : IChatClient
+    private sealed class ScriptedClient(string forkReply = "ANSWER: use port 8080", int asks = 1) : IChatClient
     {
         private readonly List<Request> _requests = [];
         private readonly Dictionary<string, string> _results = new(StringComparer.Ordinal);
@@ -214,14 +241,16 @@ public sealed class CommandLineQuestionTests : IDisposable
             await Task.Yield();
             // A resumed root's history holds earlier tool results: only the last message tells a typed line from a result.
             bool answered = list[^1].Role == ChatRole.Tool;
+            int asked = list.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Count(r => r.CallId.StartsWith("ask", StringComparison.Ordinal));
             object step = options?.ToolMode is NoneChatToolMode
-                ? "ANSWER: use port 8080"
+                ? forkReply
                 : (IsChild(list), answered) switch
                 {
                     (false, false) => new FunctionCallContent("spawn", "Agent",
                         new Dictionary<string, object?> { ["description"] = "configure server", ["prompt"] = "set up the dev server" }),
-                    (true, false) => new FunctionCallContent("ask", "RequestInput", new Dictionary<string, object?> { ["question"] = Question }),
-                    (true, true) => "child final",
+                    (true, _) when asked < asks => new FunctionCallContent(asks == 1 ? "ask" : $"ask-{asked + 1}", "RequestInput",
+                        new Dictionary<string, object?> { ["question"] = Question }),
+                    (true, _) => "child final",
                     _ => "root final"
                 };
             yield return step is FunctionCallContent call

@@ -7,7 +7,9 @@ namespace CodeNinja.Cli;
 ///     <c>HERDR_*</c> variables), it reports its state to that pane as the agent <c>codeninja</c> (<see cref="HerdrReporter" />):
 ///     <c>idle</c> while its prompt waits, <c>blocked</c> with the offer's question while the plan or handoff offer waits,
 ///     <c>working</c> otherwise, each with the session to resume once its file exists and <c>codeninja</c> is on PATH; a
-///     session switch reports the new session. Disposal releases the pane. One-shot runs report nothing. The reports run
+///     session switch reports the new session. While a question pane is open, the report is <c>blocked</c> with the
+///     question of the latest one opened, whatever the REPL reports meanwhile; once the last closes, the state the REPL last
+///     reported itself is reported again. Disposal releases the pane. One-shot runs report nothing. The reports run
 ///     in the background and never touch the terminal; a session log gets one <c>herdr</c> record for its first failed
 ///     report.
 /// </summary>
@@ -23,9 +25,16 @@ public partial class Repl
     // Whether a codeninja executable is on PATH, so a report can name the command that resumes the session; looked up once.
     private bool _herdrCanResume;
 
-    // The state last reported and its offer question, for a session switch to report again.
+    // Guards the state, its question and the open questions, so each report sends the state as it stands.
+    private readonly Lock _herdrLock = new();
+
+    // The state the REPL last reported itself and its offer question, for a session switch or the last question pane's
+    // close to report again.
     private HerdrState _herdrState = HerdrState.Working;
     private string? _herdrMessage;
+
+    // The open question panes' questions, oldest first; the latest one's is reported while any is open.
+    private readonly List<(object Key, string Message)> _herdrQuestions = [];
 
     // The reporter; null outside Herdr, with herdr.enabled false, and before the interactive REPL runs.
     private HerdrReporter? _herdr;
@@ -75,16 +84,62 @@ public partial class Repl
     /// </summary>
     private void ReportHerdr(HerdrState state, string? message = null)
     {
-        _herdrState = state;
-        _herdrMessage = message;
-        _herdr?.Report(new HerdrReport(state, message, HerdrResumeTarget()), _lifetime.Token);
+        lock (_herdrLock)
+        {
+            _herdrState = state;
+            _herdrMessage = message;
+            ReportHerdrState();
+        }
+    }
+
+    /// <summary>A question pane opened: Herdr shows <c>blocked</c> with its <paramref name="question" /> (one line).</summary>
+    private void OpenHerdrQuestion(object key, string question)
+    {
+        lock (_herdrLock)
+        {
+            _herdrQuestions.Add((key, question));
+            ReportHerdrState();
+        }
+    }
+
+    /// <summary>
+    ///     The question pane <paramref name="key" /> opened has closed: the latest question still open is reported, or, with
+    ///     none, the state the REPL last reported itself.
+    /// </summary>
+    private void CloseHerdrQuestion(object key)
+    {
+        lock (_herdrLock)
+        {
+            if (_herdrQuestions.RemoveAll(q => ReferenceEquals(q.Key, key)) > 0)
+            {
+                ReportHerdrState();
+            }
+        }
     }
 
     /// <summary>After a session switch: the state stands, and the new session is reported with it.</summary>
     private void RestartHerdrSession()
     {
         Interlocked.Exchange(ref _herdrFailureLogged, 0);
-        ReportHerdr(_herdrState, _herdrMessage);
+        lock (_herdrLock)
+        {
+            ReportHerdrState();
+        }
+    }
+
+    /// <summary>
+    ///     Reports the state in effect, under <see cref="_herdrLock" />: <c>blocked</c> with the latest open question's text
+    ///     while a question pane is open, otherwise the REPL's own state.
+    /// </summary>
+    private void ReportHerdrState()
+    {
+        if (_herdr is not { } herdr)
+        {
+            return;
+        }
+
+        var (state, message) = _herdrQuestions.Count > 0 ? (HerdrState.Blocked, _herdrQuestions[^1].Message) : (_herdrState, _herdrMessage);
+        herdr.Report(new HerdrReport(state, message, HerdrResumeTarget()), _lifetime.Token);
     }
 
     /// <summary>

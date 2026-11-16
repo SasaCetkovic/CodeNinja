@@ -5,9 +5,11 @@ namespace CodeNinja.Cli;
 
 /// <summary>
 ///     The hidden <c>codeninja tmux-chat &lt;feed&gt; &lt;inbox&gt; &lt;pid&gt;</c> command, the viewer the session chat's
-///     tmux pane runs (<see cref="TmuxPanes.OpenChatAsync" />): it prints the feed file (the chat, which CodeNinja appends
-///     to it) to stdout as it grows, as <see cref="TmuxPaneCommand" /> does, and appends each line read from stdin (the
-///     human typing in the pane) to the inbox file, which CodeNinja reads and posts as <c>operator</c>. Once process
+///     tmux pane runs (<see cref="TmuxPanes.OpenChatAsync" />) and each question pane too
+///     (<see cref="TmuxPanes.OpenQuestionAsync" />): it prints the feed file (the chat, or the question, which CodeNinja
+///     appends to it) to stdout as it grows, as <see cref="TmuxPaneCommand" /> does, and appends each line read from stdin
+///     (the human typing in the pane) to the inbox file, which CodeNinja reads: the chat pane's lines it posts as
+///     <c>operator</c>, a question pane's it takes as the answer. Once process
 ///     <c>&lt;pid&gt;</c> is gone it prints the rest of the feed and exits 0. A feed it cannot read prints
 ///     <c>error: cannot read &lt;path&gt;: &lt;reason&gt;</c> to stderr and exits 1; an inbox it cannot write prints
 ///     <c>error: cannot write &lt;path&gt;: &lt;reason&gt;</c> and drops that line. It loads no settings and starts no session.
@@ -22,10 +24,10 @@ internal static class TmuxChatCommand
     {
         ArgumentNullException.ThrowIfNull(streams);
 
-        var feed = new Argument<string>("feed") { Description = "The chat feed file to print as it grows" };
+        var feed = new Argument<string>("feed") { Description = "The feed file to print as it grows: the chat, or a question" };
         var inbox = new Argument<string>("inbox") { Description = "The file each typed line is appended to" };
         var pid = new Argument<int>("pid") { Description = "The CodeNinja process whose end ends the viewer" };
-        var command = new Command(Name, "Show the session chat in its tmux pane and send the lines typed there") { Hidden = true };
+        var command = new Command(Name, "Show the session chat or a sub-agent question in its tmux pane and send the lines typed there") { Hidden = true };
         command.Add(feed);
         command.Add(inbox);
         command.Add(pid);

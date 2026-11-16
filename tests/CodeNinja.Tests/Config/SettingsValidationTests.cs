@@ -53,6 +53,13 @@ public class SettingsValidationTests
     [InlineData("""{ "agents": { "claude": { "idleMinutes": 0 } } }""", "agents.claude.idleMinutes")]
     [InlineData("""{ "agents": { "claude": { "idleMinutes": 1.5 } } }""", "agents.claude.idleMinutes")]
     [InlineData("""{ "agents": { "claude": { "panes": true } } }""", "agents.claude.panes")]
+    // The question keys: a positive integer, an integer from 0 to 1000, and nothing else.
+    [InlineData("""{ "agents": { "questions": { "timeoutMinutes": 0 } } }""", "agents.questions.timeoutMinutes")]
+    [InlineData("""{ "agents": { "questions": { "timeoutMinutes": 1.5 } } }""", "agents.questions.timeoutMinutes")]
+    [InlineData("""{ "agents": { "questions": { "maxPerWindow": -1 } } }""", "agents.questions.maxPerWindow")]
+    [InlineData("""{ "agents": { "questions": { "maxPerWindow": 1001 } } }""", "agents.questions.maxPerWindow")]
+    [InlineData("""{ "agents": { "questions": { "maxPerWindow": 1.5 } } }""", "agents.questions.maxPerWindow")]
+    [InlineData("""{ "agents": { "questions": { "timeout": 7 } } }""", "agents.questions.timeout")]
     [InlineData("""{ "jev": { "claude": { "dialog": { "threshold": 2 } } } }""", "jev.claude.dialog.threshold")]
     [InlineData("""{ "jev": { "claude": { "prompt": {} } } }""", "jev.claude.prompt")]
     [InlineData("""{ "editor": { "variable": "visual" } }""", "editor.variable")]
@@ -262,6 +269,18 @@ public class SettingsValidationTests
         Assert.Equal(new ChatSettings(1, 2, 3, 0), chat);
         Assert.Equal(1000, LoadFile("""{ "chat": { "maxWakeRuns": 1000 } }""").Chat!.EffectiveMaxWakeRuns);
         Assert.Equal(ChatSettings.DefaultMaxDeliveryMessages, LoadFile("""{ "chat": {} }""").Chat!.EffectiveMaxDeliveryMessages);
+    }
+
+    [Fact]
+    public void QuestionLimits_InRange_Load_AndZeroPerWindowIsAllowed()
+    {
+        var questions = LoadFile("""{ "agents": { "questions": { "timeoutMinutes": 1, "maxPerWindow": 0 } } }""").Agents!.Questions!;
+
+        Assert.Equal(new QuestionSettings(1, 0), questions);
+        Assert.Equal(1000, LoadFile("""{ "agents": { "questions": { "maxPerWindow": 1000 } } }""").Agents!.Questions!.EffectiveMaxPerWindow);
+        var unset = LoadFile("""{ "agents": { "questions": {} } }""").Agents!.Questions!;
+        Assert.Equal((QuestionSettings.DefaultTimeoutMinutes, QuestionSettings.DefaultMaxPerWindow), (unset.EffectiveTimeoutMinutes, unset.EffectiveMaxPerWindow));
+        Assert.Equal((7, 3), (QuestionSettings.DefaultTimeoutMinutes, QuestionSettings.DefaultMaxPerWindow));
     }
 
     // tmux.enabled and tmux.statusPane are booleans: a string, a number or null is the usual settings error.

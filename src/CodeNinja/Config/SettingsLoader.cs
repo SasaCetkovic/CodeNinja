@@ -921,10 +921,20 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "idleminutes", PositiveInt("") }
     });
 
+    /// <summary>
+    ///     <c>agents.questions</c>: <c>timeoutMinutes</c>, a positive integer, and <c>maxPerWindow</c>, an integer from 0 to 1000.
+    /// </summary>
+    private static readonly FrozenDictionary<string, Rule> _questionRules = Rules(new()
+    {
+        { "timeoutminutes", PositiveInt("") },
+        { "maxperwindow", IntRange(0, 1000) }
+    });
+
     private static readonly FrozenDictionary<string, Rule> _agentsRules = Rules(new()
     {
         { "routing", Object(_routingRules) },
         { "claude", Object(_claudeRunnerRules) },
+        { "questions", Object(_questionRules) },
         {
             "runners", (f, k, v) =>
             {
@@ -1816,7 +1826,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
             // Agents: runners merge entry by entry, names matched ordinally, a higher layer's entry winning; routing's policy
             // is a scalar, and its deniedProviders lists are joined like search.sensitiveFiles, so no layer removes an entry;
-            // claude's keys are scalars
+            // claude's and questions' keys are scalars
             MergeObjects(lower.Agents, higher.Agents, (l, h) => new AgentsSettings(
                 MergeRunners(l.Runners, h.Runners),
                 MergeObjects(l.Routing, h.Routing, (lr, hr) => new RoutingSettings(
@@ -1824,7 +1834,10 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                     UnionPatterns(lr.DeniedProviders, hr.DeniedProviders))),
                 MergeObjects(l.Claude, h.Claude, (lc, hc) => new ClaudeRunnerSettings(
                     hc.Interactive ?? lc.Interactive,
-                    hc.IdleMinutes ?? lc.IdleMinutes)))),
+                    hc.IdleMinutes ?? lc.IdleMinutes)),
+                MergeObjects(l.Questions, h.Questions, (lq, hq) => new QuestionSettings(
+                    hq.TimeoutMinutes ?? lq.TimeoutMinutes,
+                    hq.MaxPerWindow ?? lq.MaxPerWindow)))),
 
             // Lsp: a server entry replaces the lower entry for the same id (ids matched ignoring case), as for MCP servers
             MergeObjects(lower.Lsp, higher.Lsp, (l, h) => new LspSettings(MergeDictionary(l.Servers, h.Servers), h.Timeout ?? l.Timeout)),

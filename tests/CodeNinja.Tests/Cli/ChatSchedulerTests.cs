@@ -333,4 +333,58 @@ public sealed class ChatSchedulerTests
         Assert.Empty(other.Runs);
         Assert.Equal(1, reports);
     }
+
+    [Fact]
+    public void Questions_AreCountedPerWindow_UpToTheMax_AndANewWindowResetsTheCount()
+    {
+        var scheduler = New();
+
+        Assert.True(scheduler.TryTakeQuestion(2));
+        Assert.True(scheduler.TryTakeQuestion(2));
+        Assert.False(scheduler.TryTakeQuestion(2));
+        Assert.False(scheduler.TryTakeQuestion(2));
+
+        // A line submitted at the prompt starts a new window.
+        scheduler.NewWindow();
+        Assert.True(scheduler.TryTakeQuestion(2));
+    }
+
+    [Fact]
+    public void ZeroQuestionsPerWindow_TakesNone()
+    {
+        var scheduler = New();
+
+        Assert.False(scheduler.TryTakeQuestion(0));
+        scheduler.NewWindow();
+        Assert.False(scheduler.TryTakeQuestion(0));
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(0)]
+    public void AStoredOperatorPost_StartsANewQuestionWindow_EvenWithNoWakeRuns_AndAnAgentsPostDoesNot(int maxWakeRuns)
+    {
+        var scheduler = New(maxWakeRuns);
+        Assert.True(scheduler.TryTakeQuestion(1));
+        Assert.False(scheduler.TryTakeQuestion(1));
+
+        scheduler.OnMessage(Message("agent-1"));
+        Assert.False(scheduler.TryTakeQuestion(1));
+
+        scheduler.OnMessage(Message(SessionChat.OperatorSender));
+        Assert.True(scheduler.TryTakeQuestion(1));
+    }
+
+    [Fact]
+    public void ContinueWindow_CarriesTheQuestionsOver()
+    {
+        var previous = New();
+        Assert.True(previous.TryTakeQuestion(2));
+        var next = New();
+
+        next.ContinueWindow(previous);
+
+        Assert.True(next.TryTakeQuestion(2));
+        Assert.False(next.TryTakeQuestion(2));
+    }
 }

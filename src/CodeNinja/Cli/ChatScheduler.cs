@@ -11,7 +11,8 @@ namespace CodeNinja.Cli;
 ///     drop of a window raising <see cref="BudgetExhausted" />. A child's wake run starts at once, on the thread pool; the
 ///     root's is only made startable (<see cref="RootWakeStartable" />), for the REPL to take at its input prompt
 ///     (<see cref="TryTakeRootWake" />), and never in a one-shot run. An agent never has more than one run and one pending
-///     wakeup.
+///     wakeup. The window also counts the sub-agent questions put to the user (<see cref="TryTakeQuestion" />), reset where
+///     the wake budget is.
 /// </summary>
 /// <remarks>
 ///     Lock order: this class may call the chat's <see cref="SessionChat.HasUnread" /> under its lock, so nothing may call
@@ -28,6 +29,9 @@ internal sealed class ChatScheduler
     private bool _closed;
     private bool _dropReported;
     private bool _rootWakes;
+
+    // The questions put to the user in the current window (agents.questions.maxPerWindow).
+    private int _windowQuestions;
     private int _windowRuns;
 
     /// <param name="hasUnread">Whether an agent has unread messages (<see cref="SessionChat.HasUnread" />).</param>
@@ -156,12 +160,20 @@ internal sealed class ChatScheduler
 
     /// <summary>
     ///     A stored message: an operator post first starts a new budget window; then each member it mentions, other than its
-    ///     sender, gets a pending wakeup (the latest mention's id kept), and an idle one starts a wake run at once. Nothing
-    ///     happens with <c>chat.maxWakeRuns</c> at 0.
+    ///     sender, gets a pending wakeup (the latest mention's id kept), and an idle one starts a wake run at once. With
+    ///     <c>chat.maxWakeRuns</c> at 0 nothing wakes, but an operator post still starts a new question window.
     /// </summary>
     public void OnMessage(SessionChatMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
+        if (message.Sender == SessionChat.OperatorSender)
+        {
+            lock (_lock)
+            {
+                _windowQuestions = 0;
+            }
+        }
+
         if (_maxWakeRuns <= 0)
         {
             return;
@@ -209,28 +221,53 @@ internal sealed class ChatScheduler
         {
             _windowRuns = 0;
             _dropReported = false;
+            _windowQuestions = 0;
         }
     }
 
     /// <summary>
     ///     Goes on with <paramref name="previous" />'s window, the scheduler of the session this one's replaced: its wake runs
-    ///     so far count here, and a drop it reported is not reported again. A one-shot run that hands off stays one window.
+    ///     and questions so far count here, and a drop it reported is not reported again. A one-shot run that hands off stays
+    ///     one window.
     /// </summary>
     public void ContinueWindow(ChatScheduler previous)
     {
         ArgumentNullException.ThrowIfNull(previous);
         int runs;
         bool reported;
+        int questions;
         lock (previous._lock)
         {
             runs = previous._windowRuns;
             reported = previous._dropReported;
+            questions = previous._windowQuestions;
         }
 
         lock (_lock)
         {
             _windowRuns = runs;
             _dropReported = reported;
+            _windowQuestions = questions;
+        }
+    }
+
+    /// <summary>
+    ///     Takes one of the window's <paramref name="max" /> questions for the user (<c>agents.questions.maxPerWindow</c>):
+    ///     true and counted while fewer were taken, false once the window has put <paramref name="max" /> to the user (0
+    ///     included). A slot taken stays taken, whatever becomes of the question.
+    /// </summary>
+    public bool TryTakeQuestion(int max)
+    {
+        lock (_lock)
+        {
+            if (_windowQuestions >= max)
+            {
+                return false;
+            }
+
+            _windowQuestions++;
+
+            return true;
         }
     }
 

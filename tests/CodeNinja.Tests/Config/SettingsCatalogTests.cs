@@ -37,6 +37,10 @@ public sealed class SettingsCatalogTests
         Assert.False(SettingsEditor.Find("agents.claude.interactive")!.Live);
         Assert.Equal("30", SettingsEditor.Find("agents.claude.idleMinutes")!.Default);
         Assert.False(SettingsEditor.Find("agents.claude.idleMinutes")!.Live);
+        Assert.Equal("7", SettingsEditor.Find("agents.questions.timeoutMinutes")!.Default);
+        Assert.False(SettingsEditor.Find("agents.questions.timeoutMinutes")!.Live);
+        Assert.Equal("3", SettingsEditor.Find("agents.questions.maxPerWindow")!.Default);
+        Assert.False(SettingsEditor.Find("agents.questions.maxPerWindow")!.Live);
         Assert.Equal("0.7", SettingsEditor.Find("jev.claude.dialog.threshold")!.Default);
         Assert.Equal("true", SettingsEditor.Find("jev.claude.dialog.enabled")!.Default);
     }

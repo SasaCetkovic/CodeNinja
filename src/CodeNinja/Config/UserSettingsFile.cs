@@ -16,7 +16,7 @@ namespace CodeNinja.Config;
 ///     constant-backed values (<c>tools.bash.*</c>, <c>tools.powershell.*</c>, <c>tools.read.maxFullChars</c>, <c>tools.maxRepairs</c>,
 ///     <c>context.warnPercent</c>, <c>handoff.testCommands</c>, <c>mcp.connectTimeout</c>, <c>lsp.timeout</c>,
 ///     <c>editor.variable</c>, <c>tmux.enabled</c>, <c>tmux.statusPane</c>, <c>chat.*</c>, <c>herdr.enabled</c>,
-///     <c>agents.routing.policy</c>)
+///     <c>agents.routing.policy</c>, <c>agents.claude.*</c>, <c>agents.questions.*</c>)
 ///     spelled out, so loading it over the defaults adds the profiles and changes nothing else. The profiles are the user's
 ///     from then on: a later release's shipped tuning reaches an existing file only through
 ///     <c>codeninja profiles defaults</c>.
@@ -96,7 +96,8 @@ public static class UserSettingsFile
             Editor = new EditorSettings(EditorSettings.DefaultVariable),
             Agents = new AgentsSettings(
                 Routing: new RoutingSettings(RoutingSettings.DefaultPolicy),
-                Claude: new ClaudeRunnerSettings(ClaudeRunnerSettings.DefaultInteractive, ClaudeRunnerSettings.DefaultIdleMinutes)),
+                Claude: new ClaudeRunnerSettings(ClaudeRunnerSettings.DefaultInteractive, ClaudeRunnerSettings.DefaultIdleMinutes),
+                Questions: new QuestionSettings(QuestionSettings.DefaultTimeoutMinutes, QuestionSettings.DefaultMaxPerWindow)),
             Tmux = new TmuxSettings(false, false),
             Chat = new ChatSettings(
                 ChatSettings.DefaultMaxMessageChars,

@@ -905,8 +905,9 @@ folder included, with the shipped [profiles](#model-profiles) and the built-in d
 to open that holds the profiles and shows which settings exist and what they default to. Besides `profiles`, it holds
 every default except `defaultProfile`, `mcp.servers`, `lsp.servers`, the hook event lists, `agents.runners`,
 `agents.routing.deniedProviders`, the `jev.<point>.threshold` defaults and `tools.shell`, whose default depends on the
-OS, and it spells out `agents.routing.policy` as `balanced`, `agents.claude.interactive` as `false` and
-`agents.claude.idleMinutes` as `30`. Loading it gives the shipped profiles and otherwise the same
+OS, and it spells out `agents.routing.policy` as `balanced`, `agents.claude.interactive` as `false`,
+`agents.claude.idleMinutes` as `30`, `agents.questions.timeoutMinutes` as `7` and `agents.questions.maxPerWindow` as
+`3`. Loading it gives the shipped profiles and otherwise the same
 settings as no file. An existing file, whatever its content, is never changed, so a seeded file keeps the values and
 profiles it was written with: after an upgrade that changes a built-in default or a shipped profile, delete it to get a
 fresh one, or edit it (`codeninja profiles defaults` prints the shipped profiles). A folder or file that cannot be
@@ -1018,6 +1019,8 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `agents.routing.deniedProviders` | none | Array of non-blank provider names, matched exactly. No sub-agent runs on a profile of these providers, whoever chose it: the call, its agent type, the route or the parent fallback; and no agent type runs in a denied runner's CLI, whether `runner` or `agents.runners` sends it there (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)). The lists of all layers are joined, so a project cannot remove a user entry. It does not restrict the root session's profile. |
 | `agents.claude.interactive` | `false` | Boolean. Runs every `claude` child (a `runner: claude` type, an `agents.runners` entry or a claude harness profile) as an interactive Claude Code in a tmux pane of its own, a member of the [session chat](#session-chat), when the session is the interactive REPL with [tmux panes](#sub-agents-in-tmux-panes) and not on Windows; otherwise claude children run as `claude -p`, with one `startup-note` naming why. See [Interactive claude children](#interactive-claude-children). Read at startup; project layers may set it. |
 | `agents.claude.idleMinutes` | `30` | Positive integer. Minutes an [interactive claude child](#interactive-claude-children) may stay idle before its pane closes (`/exit`); a mention reopens it. Read at startup. |
+| `agents.questions.timeoutMinutes` | `7` | Positive integer. Minutes a [question pane](#the-question-pane) waits for the user's answer, counted from its opening and restarted by each line typed in it; then the fork's recommended default stands, or the sub-agent decides itself. Read at startup; project layers may set it. |
+| `agents.questions.maxPerWindow` | `3` | Integer from 0 to 1000. The most [sub-agent questions](#asking-questions) one window (each line typed at the prompt, each operator post) puts to the user in a question pane; beyond it, and with `0` always, the fork's recommended default stands without a pane. Read at startup; project layers may set it. |
 | `tmux.enabled` | `false` | Boolean. Gives each sub-agent a tmux pane of its own that shows its live output, and the interactive REPL a pane that shows the [session chat](#session-chat), when CodeNinja runs inside tmux or psmux (see [Sub-agents in tmux panes](#sub-agents-in-tmux-panes)). It is read once at startup, so a change applies from the next start. |
 | `tmux.statusPane` | `false` | Boolean. Gives the interactive REPL a two-line strip at the bottom of its tmux window that shows the session's time, profile, mode, whether CodeNinja is working, the context fill, the turns and the running sub-agents, when CodeNinja runs inside tmux or psmux (see [The tmux status pane](#the-tmux-status-pane)). It works with `tmux.enabled` on or off. It is read once at startup, so a change applies from the next start. |
 | `chat.maxMessageChars` | `4000` | Positive integer. The longest text one [session chat](#session-chat) message may have; a longer post fails. Applies from the next start. |
@@ -2263,8 +2266,9 @@ main's last request was, unless `/profile` switched since. On Chat Completions i
 on Anthropic Messages, the thinking of main's current turn is not sent back once the question is the last user message,
 and the `tool_choice` differs, so at most the system prompt and the tools come from the cache. The request runs no hook, no skill hint and no tool, is never
 committed to main's transcript or session file, and leaves main's context meter alone; main's turn is not interrupted.
-Fork requests run one at a time per session: a second child's question waits for the first's to settle, and its
-request lists the first's resolved record. When an earlier resolution settles the question, the fork answers with it;
+Fork requests run one at a time per session: a second child's question waits for the first's fork request, and for
+its resolution when it gets no question pane, so its request lists the first's resolved record; a question waiting in
+a [question pane](#the-question-pane) does not hold up the others. When an earlier resolution settles the question, the fork answers with it;
 it is told that only an answer labelled `the user's decision` carries the user's authority (main's side answer, a
 default and no answer do not). Otherwise it answers when main's context and the user's instructions settle the
 question, with an answer that stands on its own since the child sees none of main's conversation, and else asks for
@@ -2280,23 +2284,38 @@ DEFAULT: 1
 The first line of its reply that starts with `ANSWER:` or `ASK USER:` (any case, also after Markdown emphasis, a
 heading or a quote mark, or with emphasis before the colon, as in `**ANSWER**:`) decides; text before it and code-fence lines are ignored. An option's number may be
 emphasized (`**1.** 8080`). Option lines end at the `DEFAULT:` line, whose value may be `2`, `**2**` or `option 2`.
-Nobody is asked yet: there is no pane for the user to answer in, so a question the fork wants the user to answer gets
-the recommended default, or "decide yourself" without one. The call's result states the answer and where it came from:
+
+A question the fork wants the user to answer is put to you only in the interactive REPL with
+[tmux panes](#sub-agents-in-tmux-panes) on: it opens a [question pane](#the-question-pane) with the fork's question,
+its numbered options and the recommended one, and you answer there with an option's number or your own words; while
+it waits, stderr shows one line, `Question #<id> (agent-<n>): answer in its pane`, and [Herdr](#herdr) shows `blocked`
+with the question. Each window, that is each line you submit at the prompt and each line you post in the
+[chat pane](#the-chat-pane), puts at most `agents.questions.maxPerWindow` questions (3 by default) to you; the window's
+count goes on across a session switch, as the [wake budget](#session-chat)'s does. A question takes its place in the
+window before its pane opens, and keeps it when the pane does not open. Nobody is asked in a one-shot run or in the
+REPL without tmux panes: the first question of a run that needs the user then logs one `startup-note`, `a sub-agent
+question needs the user, but this is a one-shot run, so the fork's recommended default stands, or the sub-agent decides
+itself` (`tmux panes are off` in the REPL). The call's result states the answer and where it came from:
 
 | Outcome | Result |
 |---|---|
 | The fork answers (`ANSWER: <text>`, the text may span lines) | `Answered on main's behalf: <text>` |
-| The fork wants the user, with a default that names one of its options | `The user cannot be asked; proceed with the default: <option>` |
-| The fork wants the user without a default (`DEFAULT: none`, no `DEFAULT:` line, or a number that is no option), its reply has neither marker or an empty `ANSWER:`, or the request fails | `No answer is available; decide yourself and state the assumption in your final answer.` |
-| Ctrl+C while the call waits for its turn or for the fork | `error: canceled` |
+| You answer in the question pane: a line of only the number of an option names it, any other non-blank line is the answer, trimmed | `The user answered: <answer>` |
+| No line in the question pane within `agents.questions.timeoutMinutes` (7 by default), with a default | `No answer within 7 minutes; proceed with the default: <option>` (`1 minute` for 1) |
+| No line in the question pane within that time, without a default | `No answer within 7 minutes; decide yourself and state the assumption in your final answer.` |
+| The fork wants the user, who cannot be asked (a one-shot run, no tmux panes, the window's questions used up, or a pane that did not open), with a default that names one of its options | `The user cannot be asked; proceed with the default: <option>` |
+| The same without a default (`DEFAULT: none`, no `DEFAULT:` line, or a number that is no option), the fork's reply has neither marker or an empty `ANSWER:`, or the request fails | `No answer is available; decide yourself and state the assumption in your final answer.` |
+| Ctrl+C while the call waits for its turn, for the fork or for your answer, or the session ends while a question pane is open | `error: canceled` |
 
-A fork answer is main's side answer and a default is a default; neither overrides the user's instructions.
+Your answer in a question pane is the user's decision. A fork answer is main's side answer and a default is a default;
+neither overrides the user's instructions.
 
 Each question is also a record in the asking child's [session chat](#session-chat), with one id from the chat's
 sequence (after record #3 the next post is #4): stored as an open record when asked, and resolved when settled with
-its source (`fork`, `default`, `none`, or `canceled` after a Ctrl+C) and its answer (the fork's answer or the default
-option; none for `none` and `canceled`), before the next question's fork request may start. Main and the other members
-get it, labelled, at their first boundary once it is resolved (see [Session chat](#session-chat)); the asking child never
+its source (`fork`, `operator` for your answer in a question pane, `default`, `none`, or `canceled` after a Ctrl+C or
+the session's end) and its answer (the fork's answer, yours or the default option; none for `none` and `canceled`): a
+question that gets no question pane before the next question's fork request may start, one in a question pane when it
+settles. Main and the other members get it, labelled, at their first boundary once it is resolved (see [Session chat](#session-chat)); the asking child never
 gets its own. Since a resumed session (`--resume`, `/resume`) restores the chat's records and `/handoff` or an automatic
 handoff carries them into the fresh session, a question asked again later is answered by the fork from the record; after
 `/clear` the chat is empty and the question is decided anew. A record that cannot be stored (the chat is closed or
@@ -2306,8 +2325,11 @@ holds `chat.maxMessages`, or its line cannot be written) never changes the call'
 Each question writes a `question` diagnostic to the session's own (root) log: the `questionId` of its chat record (null
 when none was stored), the asking `agent` (`agent-<n>`), the
 `callId`, the fork's `verdict` (`answer`, `askUser`, `unparsable`, `failed`, or null when the call was canceled first),
-the resolution `source` (`fork`, `default`, `none` or `canceled`) and a `detail`, the one-line error of a failed request.
-It never holds the question or the answer. The fork request's own `provider` record goes to the asking child's log,
+the resolution `source` (`fork`, `operator`, `default`, `none` or `canceled`) and a `detail`: the one-line error of a
+failed request, or, for an `askUser` verdict settled without you, why: `the user cannot be asked: this is a one-shot
+run` (or `tmux panes are off`), `agents.questions.maxPerWindow (3) used up in this window`, `the question pane did not
+open` or `no answer within 7 minutes`; null for your answer and a cancellation. It never holds the question or the
+answer. The fork request's own `provider` record goes to the asking child's log,
 and with `--output-format jsonl` the stream gets `questionAsked`, the fork's `usage` and `questionResolved`, tagged with
 the child's `agentId`, inside the child's `RequestInput` call (see [JSON Lines output](docs/jsonl-output.md)).
 
@@ -2600,7 +2622,8 @@ the end of the REPL), every open claude child gets `/exit`, then `kill-pane` aft
 With `tmux.enabled` set to `true` and CodeNinja running inside tmux, each sub-agent, a CodeNinja child or a
 [runner](#external-runners-claude-agy-codex-and-opencode) child, gets a pane of its own that shows its output live, much like Claude
 Code's teammate panes. The interactive REPL also opens a `Chat` pane that shows the [session chat](#session-chat) and
-posts the lines you type in it (see [The chat pane](#the-chat-pane)). The setting is off by default; any settings file can turn it on, and a higher layer's value wins
+posts the lines you type in it (see [The chat pane](#the-chat-pane)), and a question pane for each sub-agent question
+you are to answer (see [The question pane](#the-question-pane)). The setting is off by default; any settings file can turn it on, and a higher layer's value wins
 as for any other key. It is read once at startup, so `/config tmux.enabled true` answers `Applies from the next start.`
 and the running session opens no panes; there is no command-line flag.
 
@@ -2628,7 +2651,8 @@ twice as high as it is wide), else stacked. So the column fills like a grid, and
 your own panes are never split for a sub-agent. When `list-panes` fails, the new pane is stacked under the one opened
 last; when it lists none of the sub-agent panes (they are all gone, such as a claude child's pane that its `/exit`
 closed), the new pane opens as the first one does, a column beside CodeNinja's pane; either way a `tmux` diagnostic is
-logged. While no sub-agent pane is open, CodeNinja's
+logged. A [question pane](#the-question-pane) takes its place in the column as a sub-agent's pane does, and a later
+pane may split it. While no sub-agent or question pane is open, CodeNinja's
 pane and the chat pane have the window's whole width: the column closes when its last pane does. Each pane is titled
 `Agent <n>: <description>`, with the child's number as on the main terminal, which tmux shows where `pane-border-status`
 is on. These are the only commands CodeNinja runs, each as an argument list with no shell, under a 5-second timeout (the
@@ -2651,6 +2675,9 @@ tmux split-window -d -v -t %0 -P -F "#{pane_id} #{pane_width}" -- <codeninja> tm
 tmux select-pane -t %1 -T Chat
 ```
 
+A [question pane](#the-question-pane) runs the same commands as a sub-agent's pane (`list-panes` and `split-window -d`
+where the layout places it, `select-pane -T` and `kill-pane`), with the chat pane's viewer.
+
 A pane starts with the child's start line, as on the main terminal (`Agent <n>: started: <description> (profile
 '<name>')`, or `(runner '<runner>')`), a blank line, the task and another blank line. Then comes the child's output, as
 the main terminal shows a session's own: a CodeNinja child's reasoning (dimmed, then collapsed to `thought for <n>s`),
@@ -2667,7 +2694,7 @@ An [interactive claude child](#interactive-claude-children)'s pane is different:
 type into it, and CodeNinja also drives it with `load-buffer`, `paste-buffer`, `send-keys`, `capture-pane` and
 `display-message`, and keeps Claude Code from retitling it with `set-option -p allow-set-title off` (a tmux without that
 option logs the command's failure, and Claude Code's own title shows). Neither of the sweeps below closes it; the child closes it when it is idle long enough or its
-session ends.
+session ends. Nor do they close a [question pane](#the-question-pane): its question does, once settled.
 
 A finished child's pane stays open until the next sub-agent's pane opens or, in the REPL, until you submit the next
 line at the prompt (a wake run opens a new pane, which closes the child's earlier one), so you can read it next to the answer: any line, a prompt, a command such as `/help` or an empty
@@ -2683,15 +2710,17 @@ CodeNinja's process `<pid>` is gone, it prints the rest and exits with code 0, s
 viewer running. A feed it cannot read prints `error: cannot read <path>: <reason>` to stderr and exits with code 1.
 `--help` does not list it.
 
-Panes add to what CodeNinja shows and change nothing else: the main terminal's status lines, the `--output-format jsonl`
-events, the transcripts, the `Agent` results, `SubagentStop`, Ctrl+C and the exit codes are the same with the setting on
-or off. The one visible difference is the width: the sub-agent column takes half of the window's width, from every pane
+Panes add to what CodeNinja shows and change nothing else, except [question panes](#the-question-pane), which put
+sub-agent questions to you and so change those questions' `RequestInput` results, chat records and the stderr line
+while one waits: otherwise the main terminal's status lines, the `--output-format jsonl` events, the transcripts, the
+`Agent` results, `SubagentStop`, Ctrl+C and the exit codes are the same with the setting on or off. The one visible difference is the width: the sub-agent column takes half of the window's width, from every pane
 beside it, so while sub-agent panes are open the lines CodeNinja cuts to the terminal width are cut to that narrower
 width (the chat pane only takes rows from CodeNinja's pane). A tmux command that fails (a non-zero exit, no answer
 within 5 seconds, or a `tmux` that cannot start) never fails the child or the session; it logs one `tmux` diagnostic,
 `{"kind":"tmux","command":"<subcommand>","error":"<first stderr line or reason>"}`, in the log current when it runs: the
 sub-agent's own log for the commands that open its pane (and close finished panes first), its `list-panes` included,
-and the session's log for those that close panes at the next input line or at the end. When `split-window` fails, for
+the asking child's log for those that open and close a question pane, and the session's log for those that close
+panes at the next input line or at the end. When `split-window` fails, for
 example with `no space for new pane` in a small window, that child runs without a pane. When you close a pane yourself,
 its `kill-pane` fails later and its feed file is still deleted.
 
@@ -2817,7 +2846,10 @@ The states it reports:
 - `working`: while CodeNinja works, from startup on: turns, commands, wake runs, an editor it waits for.
 - `idle`: while its prompt waits for your input.
 - `blocked`: while the plan offer or the handoff offer waits for your answer, with the offer's question as the message:
-  `Implement in edit mode?` or `Start a fresh session from it?`.
+  `Implement in edit mode?` or `Start a fresh session from it?`; and while a [question pane](#the-question-pane) is
+  open, whatever CodeNinja does meanwhile, with the sub-agent's question for you, on one line, as the message (the
+  latest pane's while several are open). Once the last question pane closes, Herdr gets back the state CodeNinja last
+  reported itself.
 
 Each report runs, with `<pane>` from `HERDR_PANE_ID`:
 
@@ -2992,6 +3024,50 @@ the inbox every 200 ms), and ends once CodeNinja's process is gone. One-shot run
 commands are still only `split-window`, `list-panes`, `select-pane -T` and `kill-pane`. A chat pane you close in tmux (Ctrl+C in it
 ends its viewer) stays closed until the next session switch opens a new one, and its later `kill-pane` logs a `tmux`
 diagnostic.
+
+### The question pane
+
+In an interactive REPL with [tmux panes](#sub-agents-in-tmux-panes) on, a [sub-agent question](#asking-questions) that
+the fork of main wants you to answer opens a pane of its own in the [sub-agent column](#sub-agents-in-tmux-panes),
+placed as a sub-agent's pane is and split with `-d`, so it never takes the focus, titled `Question #<id>: agent-<n>`
+after the question's chat record (`Question: agent-<n>` when the record could not be stored). It shows:
+
+```text
+Question #3 from agent-1 (inspect repository)
+Which port should the dev server use?
+  1. 8080 (the current default in config.json)
+  2. 9090
+Recommended: 1. 8080 (the current default in config.json)
+Type an option number or your own answer, then Enter. With no answer within 7 minutes, agent-1 proceeds with the recommended option.
+```
+
+Without a recommended option it says `Recommended: none` and `…, agent-1 decides itself.`; the description in the first
+line is the child's `Agent` description. Click into the pane (or move to it) to answer: a line of only the number of an
+option answers with that option, any other line is your answer as typed, trimmed, and an empty line answers nothing.
+The wait is `agents.questions.timeoutMinutes` (7 by default), counted from the pane's opening and started again by every
+line you enter, an empty one too; after it, the child gets the recommended option as a default, or is told to decide
+itself (see [Asking questions](#asking-questions) for the results). While the pane is open, stderr shows
+`Question #<id> (agent-<n>): answer in its pane` once (`Question (agent-<n>): …` without a record), and [Herdr](#herdr)
+shows `blocked` with the question. Several panes can be open at once, one per question: the fork requests still run one
+at a time, but a question waiting for you holds up neither the others nor the agents.
+
+Once the question settles (your answer, the timeout, Ctrl+C, or the end of the session: a switch or the end of
+CodeNinja), its record is resolved, the pane is closed with `kill-pane` and its two files are deleted, then Herdr shows
+again what it showed before. Neither the next input line nor the closing of finished sub-agent panes closes it, while
+a later sub-agent pane may split it. It runs the [chat pane](#the-chat-pane)'s viewer, `codeninja tmux-chat <feed>
+<inbox> <pid>`, over `<sessionId>.question-<k>.pane` and `<sessionId>.question-<k>.inbox` in the session folder (`<k>`
+counts the question panes of one CodeNinja from 1; CodeNinja reads the inbox every 200 ms), so the tmux commands are
+the chat pane's:
+
+```text
+tmux split-window -d -v -t %7 -P -F "#{pane_id} #{pane_width}" -- <codeninja> tmux-chat <session folder>/<sessionId>.question-1.pane <session folder>/<sessionId>.question-1.inbox <pid>
+tmux select-pane -t %8 -T "Question ##3: agent-1"
+tmux kill-pane -t %8
+```
+
+A pane whose `split-window` fails (a `tmux` diagnostic in the child's log) asks nobody: the child gets the default, or
+"decide yourself", the window's question stays used, and neither stderr nor Herdr changes. A question pane you close in
+tmux leaves the question waiting until its timeout, and its later `kill-pane` logs a `tmux` diagnostic.
 
 ## Running the tests
 

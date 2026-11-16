@@ -291,8 +291,11 @@ public sealed class ReplQuestionTests : IDisposable
         Assert.Equal("ask", Field(record, "callId"));
         Assert.Equal(verdict, Field(record, "verdict"));
         Assert.Equal(source, Field(record, "source"));
+        // A failed request's error; for a verdict that wants the user, why nobody was asked: this run is one-shot.
         if (verdict == "failed")
             Assert.Contains("maximum context length", Field(record, "detail"));
+        else if (verdict == "askUser")
+            Assert.Equal("the user cannot be asked: this is a one-shot run", Field(record, "detail"));
         else
             Assert.Null(Field(record, "detail"));
         // The record keeps no question or answer text.

@@ -228,6 +228,7 @@ public partial class Repl : IAsyncDisposable
         _lspManager = new LspManager(_projectRoot, _settings.Lsp);
         (_tmuxPanes, _statusTmux) = CreateTmuxPanes(options);
         _claudeTime = options.ClaudeTime ?? TimeProvider.System;
+        _questionMinute = options.QuestionMinute ?? TimeSpan.FromMinutes(1);
         KeepHerdrOptions(options);
 
         // Both deferred starts construct with placeholders; only the background one fills them in itself.

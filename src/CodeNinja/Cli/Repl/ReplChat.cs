@@ -27,7 +27,7 @@ public partial class Repl
     internal const string WakePrompt = "You were mentioned in the session chat. The messages above are from other agents or the operator: " +
                                        "decide what, within your task and permissions, they need from you, and answer with ChatPost if someone needs a reply.";
 
-    // How often the chat pane's inbox is read for the lines the operator typed.
+    // How often the inbox of the chat pane or of a question pane is read for the lines the operator typed.
     private static readonly TimeSpan _InboxPoll = TimeSpan.FromMilliseconds(200);
 
     // The current session's chat; replaced at each session switch.
@@ -614,7 +614,7 @@ public partial class Repl
         }
 
         WriteFeed(state);
-        state.StartInbox(token => PollInboxAsync(state, pane.InboxPath, token), _lifetime.Token);
+        state.StartInbox(token => PollInboxAsync(pane.InboxPath, line => PostOperatorLine(state, line), token), _lifetime.Token);
     }
 
     /// <summary>
@@ -753,10 +753,12 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     Reads the chat pane's inbox every 200 ms while the pane is open: each complete, non-blank line is posted as
-    ///     <c>operator</c>. A failed read logs one <c>inboxFailed</c> record and is tried again.
+    ///     Reads a pane's inbox (<paramref name="inboxPath" />) every 200 ms until <paramref name="cancellationToken" /> is
+    ///     canceled, and hands each complete line, blank ones included, without its line break, to <paramref name="line" />:
+    ///     the chat pane posts it as <c>operator</c>, a question pane takes it as the answer. A failed read logs one
+    ///     <c>inboxFailed</c> record and is tried again.
     /// </summary>
-    private async Task PollInboxAsync(ChatState state, string inboxPath, CancellationToken cancellationToken)
+    private async Task PollInboxAsync(string inboxPath, Action<string> line, CancellationToken cancellationToken)
     {
         long offset = 0;
         var partial = new List<byte>();
@@ -805,9 +807,9 @@ public partial class Repl
             int newline;
             while ((newline = partial.IndexOf((byte)'\n')) >= 0)
             {
-                var line = Encoding.UTF8.GetString(partial.GetRange(0, newline).ToArray()).TrimEnd('\r');
+                var text = Encoding.UTF8.GetString(partial.GetRange(0, newline).ToArray()).TrimEnd('\r');
                 partial.RemoveRange(0, newline + 1);
-                PostOperatorLine(state, line);
+                line(text);
             }
         }
     }

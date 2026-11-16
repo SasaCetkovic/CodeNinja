@@ -155,6 +155,12 @@ public sealed record ReplOptions
     public TimeProvider? ClaudeTime { get; init; }
 
     /// <summary>
+    ///     Test seam for the question panes: how long one minute of <c>agents.questions.timeoutMinutes</c> lasts. Null means
+    ///     one minute.
+    /// </summary>
+    public TimeSpan? QuestionMinute { get; init; }
+
+    /// <summary>
     ///     The name of the worktree the session runs in (<c>--worktree</c>), which the command that resumes it names
     ///     (<c>-w &lt;name&gt;</c>); null outside a worktree.
     /// </summary>

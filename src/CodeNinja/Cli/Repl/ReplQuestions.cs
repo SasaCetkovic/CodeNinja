@@ -13,10 +13,11 @@ namespace CodeNinja.Cli;
 ///     (as its last one did, unless <c>/profile</c> switched since) and main's tools with <c>tool_choice: none</c>, then
 ///     one user message with the asker, its <c>Agent</c> call, the session chat's resolved question records and the
 ///     question. Nothing of it runs a hook or a tool, is committed to main's transcript or session file, or moves main's
-///     prompt-token meter. Fork requests run one at a time. Nobody can be asked yet, so a question the fork wants the user
-///     to answer gets the fork's recommended default, or "decide yourself". Each question is a record in the child's
-///     session chat, stored when asked and resolved before the next fork request may start, so that request lists it; a
-///     record that cannot be stored never changes the call's result.
+///     prompt-token meter. Fork requests run one at a time. A question the fork wants the user to answer goes to a question
+///     pane (<c>ReplQuestionPane</c>) when one is possible and the chat window's budget allows; otherwise it gets the fork's
+///     recommended default, or "decide yourself". Each question is a record in the child's session chat, stored when asked;
+///     a question that gets no pane is resolved before the next fork request may start, so that request lists it, and one
+///     in a pane when it settles. A record that cannot be stored never changes the call's result.
 /// </summary>
 public partial class Repl
 {
@@ -47,10 +48,12 @@ public partial class Repl
     /// <summary>
     ///     Settles <paramref name="asker" />'s <paramref name="question" />: writes <c>questionAsked</c>, stores the question
     ///     record, waits for its turn, sends the fork request (listing the chat's resolved records) and maps its verdict to
-    ///     the call's result: the fork's answer, the recommended default, or "decide yourself" when there is none, the reply
-    ///     has no verdict or the request failed. The record is resolved before the turn passes on (as <c>canceled</c> on a
-    ///     cancellation). Every path writes <c>questionResolved</c> and the <c>question</c> diagnostic; a cancellation of the
-    ///     child's token rethrows, so the call returns <c>error: canceled</c>.
+    ///     the call's result: the fork's answer; for a verdict that wants the user, the user's answer in a question pane
+    ///     when one opens (<see cref="AskUserAsync" />), its wait running after the turn has passed on
+    ///     (<see cref="AnswerInPaneAsync" />); otherwise the recommended default, or "decide yourself" when there is none, the
+    ///     reply has no verdict or the request failed. A question that gets no pane has its record resolved before the turn
+    ///     passes on (as <c>canceled</c> on a cancellation). Every path writes <c>questionResolved</c> and the
+    ///     <c>question</c> diagnostic; a cancellation of the child's token rethrows, so the call returns <c>error: canceled</c>.
     /// </summary>
     private async Task<string> AskForkAsync(QuestionAsker asker, string question, CancellationToken cancellationToken)
     {
@@ -73,6 +76,7 @@ public partial class Repl
         string? verdictName = null;
         string? detail = null;
         var canceled = false;
+        OpenQuestion? asking = null;
         string source;
         string? answer;
         string result;
@@ -99,6 +103,13 @@ public partial class Repl
                 canceled = true;
             }
 
+            // A question for the user: a pane when one is possible and the window's budget allows, opened in this section.
+            if (verdict is { Kind: QuestionVerdictKind.AskUser } && !canceled)
+            {
+                (asking, detail) = await AskUserAsync(asker, recordId, verdict, cancellationToken);
+                canceled = asking is null && cancellationToken.IsCancellationRequested;
+            }
+
             (source, answer, result) = verdict switch
             {
                 _ when canceled => ("canceled", null, string.Empty),
@@ -107,17 +118,27 @@ public partial class Repl
                 _ => ("none", (string?)null, QuestionFork.DecideYourselfResult)
             };
 
-            // Stored before the turn passes on, so a queued question's fork request lists it (A3).
-            ResolveQuestion(asker, recordId, source, answer);
+            // Stored before the turn passes on, so a queued question's fork request lists it (A3); a pane's question
+            // resolves when it settles.
+            if (asking is null)
+            {
+                ResolveQuestion(asker, recordId, source, answer);
+            }
         }
         finally
         {
             _questionForks.Release();
         }
 
+        // The user may take minutes: other questions' fork requests run meanwhile.
+        if (asking is not null)
+        {
+            return await AnswerInPaneAsync(asking, asker, jsonLines, callId, recordId, cancellationToken);
+        }
+
         if (canceled)
         {
-            SettleQuestion(jsonLines, asker, callId, recordId, null, "canceled", null, null);
+            SettleQuestion(jsonLines, asker, callId, recordId, verdictName, "canceled", null, null);
             cancellationToken.ThrowIfCancellationRequested();
         }
 

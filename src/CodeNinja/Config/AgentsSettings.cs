@@ -10,12 +10,14 @@ namespace CodeNinja.Config;
 ///     <c>subagent_type</c> runs on the <see cref="AllTypes" /> entry, else as a CodeNinja child. Layers merge entry by
 ///     entry, a higher layer's entry for the same name winning. <c>Routing</c> (<c>agents.routing</c>) is the
 ///     sub-agent routing policy and its hard restrictions (<see cref="RoutingSettings" />). <c>Claude</c>
-///     (<c>agents.claude</c>) is how <c>claude</c> children run (<see cref="ClaudeRunnerSettings" />).
+///     (<c>agents.claude</c>) is how <c>claude</c> children run (<see cref="ClaudeRunnerSettings" />). <c>Questions</c>
+///     (<c>agents.questions</c>) bounds the sub-agent questions put to the user (<see cref="QuestionSettings" />).
 /// </summary>
 public record AgentsSettings(
     [property: JsonPropertyName("runners")] Dictionary<string, string>? Runners = null,
     [property: JsonPropertyName("routing")] RoutingSettings? Routing = null,
-    [property: JsonPropertyName("claude")] ClaudeRunnerSettings? Claude = null)
+    [property: JsonPropertyName("claude")] ClaudeRunnerSettings? Claude = null,
+    [property: JsonPropertyName("questions")] QuestionSettings? Questions = null)
 {
     /// <summary>The <c>agents.runners</c> key that applies to every agent type and to calls without a type.</summary>
     public const string AllTypes = "*";
@@ -94,4 +96,34 @@ public record ClaudeRunnerSettings(
     /// <summary>The effective <c>agents.claude.idleMinutes</c>.</summary>
     [JsonIgnore]
     public int EffectiveIdleMinutes => IdleMinutes ?? DefaultIdleMinutes;
+}
+
+/// <summary>
+///     <c>agents.questions</c>, the bounds of a sub-agent question (<c>RequestInput</c>) put to the user in a question pane.
+///     <c>TimeoutMinutes</c> (<c>agents.questions.timeoutMinutes</c>, a positive integer, <see cref="DefaultTimeoutMinutes" />
+///     when unset) is how long the pane waits for an answer, counted from its opening and restarted by each line typed in
+///     it; then the fork's recommended default stands, or the sub-agent decides itself. <c>MaxPerWindow</c>
+///     (<c>agents.questions.maxPerWindow</c>, an integer from 0 to 1000, <see cref="DefaultMaxPerWindow" /> when unset) is how
+///     many questions one chat window (each submitted prompt line, each operator post) may put to the user; over it, the
+///     default stands without a pane. Both are read at startup; layers merge key by key, and project layers may set them.
+/// </summary>
+public record QuestionSettings(
+    [property: JsonPropertyName("timeoutMinutes")]
+    int? TimeoutMinutes = null,
+    [property: JsonPropertyName("maxPerWindow")]
+    int? MaxPerWindow = null)
+{
+    /// <summary>The minutes a question pane waits when <c>agents.questions.timeoutMinutes</c> is unset.</summary>
+    public const int DefaultTimeoutMinutes = 7;
+
+    /// <summary>The questions per chat window when <c>agents.questions.maxPerWindow</c> is unset.</summary>
+    public const int DefaultMaxPerWindow = 3;
+
+    /// <summary>The effective <c>agents.questions.timeoutMinutes</c>.</summary>
+    [JsonIgnore]
+    public int EffectiveTimeoutMinutes => TimeoutMinutes ?? DefaultTimeoutMinutes;
+
+    /// <summary>The effective <c>agents.questions.maxPerWindow</c>.</summary>
+    [JsonIgnore]
+    public int EffectiveMaxPerWindow => MaxPerWindow ?? DefaultMaxPerWindow;
 }

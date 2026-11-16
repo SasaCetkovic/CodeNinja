@@ -169,7 +169,8 @@ internal sealed record TmuxPaneSize(string Id, int Width, int Height)
 /// <summary>
 ///     The tmux panes of one REPL: with <c>tmux.enabled</c>, each sub-agent gets a pane split from the window CodeNinja runs
 ///     in, running the hidden <c>codeninja tmux-pane &lt;feed&gt; &lt;pid&gt;</c> viewer (<see cref="TmuxPaneCommand" />) over
-///     a feed file that the sub-agent's output is appended to, and the session chat a pane of its own; with
+///     a feed file that the sub-agent's output is appended to, the session chat a pane of its own, and a sub-agent's
+///     question for the user a question pane (<see cref="OpenQuestionAsync" />) in the sub-agent column; with
 ///     <c>tmux.statusPane</c>, the status pane (<see cref="OpenStatusAsync" />) is a full-width strip at the bottom of the
 ///     window. tmux is driven only with <c>split-window</c>, <c>list-panes</c>, <c>select-pane -T</c> and <c>kill-pane</c>
 ///     (psmux documents all of them, but not the <c>-f</c> and <c>-l</c> of the status split and the first sub-agent split);
@@ -187,8 +188,9 @@ internal sealed record TmuxPaneSize(string Id, int Width, int Height)
 ///     rest; closing runs <c>kill-pane</c>, then deletes the feed. The chat and status panes are never part of those sweeps:
 ///     only <see cref="CloseChatAsync" /> and <see cref="CloseStatusAsync" /> close them, and an interactive claude child's
 ///     pane (<see cref="OpenClaudeAsync" />), which takes its place in the layout like a feed pane, only its child closes
-///     (<see cref="CloseClaudeAsync" />). Opening and closing are serialized by one async lock. Nothing here logs: failed
-///     tmux commands are returned for the caller to log.
+///     (<see cref="CloseClaudeAsync" />), and a question pane (<see cref="OpenQuestionAsync" />), placed the same way, only
+///     its question (<see cref="CloseQuestionAsync" />). Opening and closing are serialized by one async lock. Nothing here
+///     logs: failed tmux commands are returned for the caller to log.
 /// </remarks>
 internal sealed partial class TmuxPanes
 {
@@ -196,7 +198,7 @@ internal sealed partial class TmuxPanes
 
     private readonly string? _mainPane;
 
-    // The open sub-agent panes, feed panes and claude panes, in the order they were opened.
+    // The open panes of the sub-agent column, feed panes, claude panes and question panes, in the order they were opened.
     private readonly List<TmuxAgentPane> _panes = [];
 
     // The session chat's pane; null while none is open.
@@ -801,9 +803,10 @@ internal sealed partial class TmuxPanes
     }
 
     /// <summary>
-    ///     The open sub-agent pane with the largest area in <paramref name="output" /> (<c>#{pane_id} #{pane_width}
-    ///     #{pane_height}</c> lines), the one opened first on a tie; null when it lists none of them. Other panes, the
-    ///     main, chat and status panes and the user's own, are never split targets.
+    ///     The open pane of the sub-agent column (a question pane included) with the largest area in
+    ///     <paramref name="output" /> (<c>#{pane_id} #{pane_width} #{pane_height}</c> lines), the one opened first on a tie;
+    ///     null when it lists none of them. Other panes, the main, chat and status panes and the user's own, are never split
+    ///     targets.
     /// </summary>
     private TmuxPaneSize? Largest(string output)
     {
@@ -870,21 +873,19 @@ internal sealed partial class TmuxPanes
 }
 
 /// <summary>
-///     The session chat's pane, as CodeNinja writes it: its tmux id, its feed (the chat's lines, written whole and flushed;
-///     a write that fails is dropped) and the inbox file its viewer appends the typed lines to.
+///     The session chat's pane, as CodeNinja writes it: its tmux id, its feed (<see cref="TmuxLineFeed" />) and the inbox
+///     file its viewer appends the typed lines to.
 /// </summary>
 internal sealed class TmuxChatPane
 {
-    private readonly Lock _lock = new();
-    private readonly StreamWriter _writer;
-    private bool _closed;
+    private readonly TmuxLineFeed _feed;
 
     public TmuxChatPane(string id, string feedPath, string inboxPath, FileStream feed)
     {
         Id = id;
         FeedPath = feedPath;
         InboxPath = inboxPath;
-        _writer = new StreamWriter(feed, new UTF8Encoding(false)) { AutoFlush = true };
+        _feed = new TmuxLineFeed(feed);
     }
 
     /// <summary>The pane's tmux id, such as <c>%1</c>.</summary>
@@ -897,6 +898,30 @@ internal sealed class TmuxChatPane
     public string InboxPath { get; }
 
     /// <summary>Appends <paramref name="line" /> and a line break to the feed; dropped once the feed is closed or when it fails.</summary>
+    public void WriteLine(string line)
+    {
+        _feed.WriteLine(line);
+    }
+
+    /// <summary>Closes the feed; anything written after this is dropped.</summary>
+    public void CloseFeed()
+    {
+        _feed.Close();
+    }
+}
+
+/// <summary>
+///     The feed of a pane whose viewer is <c>codeninja tmux-chat</c> (the chat pane, a question pane): whole lines, UTF-8
+///     without a byte order mark, each flushed as it is written; a write that fails, and anything written once it is
+///     closed, is dropped.
+/// </summary>
+internal sealed class TmuxLineFeed(FileStream feed)
+{
+    private readonly Lock _lock = new();
+    private readonly StreamWriter _writer = new(feed, new UTF8Encoding(false)) { AutoFlush = true };
+    private bool _closed;
+
+    /// <summary>Appends <paramref name="line" /> and a line break.</summary>
     public void WriteLine(string line)
     {
         lock (_lock)
@@ -916,8 +941,8 @@ internal sealed class TmuxChatPane
         }
     }
 
-    /// <summary>Closes the feed; anything written after this is dropped.</summary>
-    public void CloseFeed()
+    /// <summary>Closes the feed file.</summary>
+    public void Close()
     {
         lock (_lock)
         {
@@ -1003,7 +1028,10 @@ internal sealed class TmuxStatusPane
     }
 }
 
-/// <summary>A sub-agent's pane in the layout: a feed pane (<see cref="TmuxPane" />) or a claude child's (<see cref="TmuxClaudePane" />).</summary>
+/// <summary>
+///     A pane in the sub-agent column: a feed pane (<see cref="TmuxPane" />), a claude child's (<see cref="TmuxClaudePane" />)
+///     or a question pane (<see cref="TmuxQuestionPane" />).
+/// </summary>
 internal abstract class TmuxAgentPane(string id)
 {
     /// <summary>The pane's tmux id, such as <c>%7</c>.</summary>

@@ -168,6 +168,116 @@ public sealed class TmuxLayoutTests : IDisposable
         await panes.CloseAllAsync(CancellationToken.None);
     }
 
+    private TmuxQuestionRequest Question(int k) =>
+        new(Path.Combine(_root, $"s.question-{k}.pane"), Path.Combine(_root, $"s.question-{k}.inbox"), $"Question #{k}: agent-1");
+
+    [Fact]
+    public async Task AQuestionPane_WithNoneOpen_IsTheColumn_RunsTheChatViewer_AndIsTitledWithItsHashesDoubled()
+    {
+        var tmux = new ScriptedTmux();
+        var panes = Panes(tmux);
+
+        var opening = await panes.OpenQuestionAsync(Question(1), CancellationToken.None);
+
+        Assert.NotNull(opening.Pane);
+        Assert.Empty(opening.Failures);
+        Assert.Equal(["split-window", "-d", "-h", "-f", "-t", "%0", "-P", "-F", "#{pane_id} #{pane_width}", "--", "/usr/local/bin/codeninja",
+            "tmux-chat", Question(1).FeedPath, Question(1).InboxPath, "42"], tmux.Commands[0]);
+        Assert.Equal(["select-pane", "-t", "%1", "-T", "Question ##1: agent-1"], tmux.Commands[1]);
+        Assert.True(File.Exists(Question(1).FeedPath));
+        Assert.True(File.Exists(Question(1).InboxPath));
+        await panes.CloseQuestionAsync(opening.Pane, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task AQuestionPane_SplitsAnOpenChildPane_AndALaterChildPaneMaySplitIt()
+    {
+        var tmux = new ScriptedTmux();
+        var panes = Panes(tmux);
+        await panes.OpenAsync(Request(1), CancellationToken.None);
+        tmux.List = () => TmuxResult.Success("%1 100 60\n");
+
+        var question = await panes.OpenQuestionAsync(Question(1), CancellationToken.None);
+
+        Assert.NotNull(question.Pane);
+        Assert.Equal(["-v", "-t", "%1"], SplitFlags(tmux.Splits[1]));
+
+        // The question pane is now the largest listed one, so the next child's pane splits it.
+        tmux.List = () => TmuxResult.Success("%1 50 30\n%2 50 40\n");
+        await panes.OpenAsync(Request(2), CancellationToken.None);
+        Assert.Equal(["-v", "-t", "%2"], SplitFlags(tmux.Splits[2]));
+        await panes.CloseAllAsync(CancellationToken.None);
+        await panes.CloseQuestionAsync(question.Pane, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task AQuestionPane_SplitSideBySideFromAChildPane_NarrowsThatPanesView()
+    {
+        var tmux = new ScriptedTmux();
+        var panes = Panes(tmux);
+        var child = await panes.OpenAsync(Request(1), CancellationToken.None);
+        tmux.List = () => TmuxResult.Success("%1 200 50\n");
+
+        var question = await panes.OpenQuestionAsync(Question(1), CancellationToken.None);
+
+        // %1 was 200 wide; the question pane took 80 and the border 1.
+        Assert.Equal(["-h", "-t", "%1"], SplitFlags(tmux.Splits[1]));
+        Assert.Equal(119, child.Pane!.View.Width);
+        await panes.CloseQuestionAsync(question.Pane!, CancellationToken.None);
+        await panes.CloseAllAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task NeitherTheFinishedSweepNorCloseAll_ClosesAQuestionPane_ItsCloseKillsItAndDeletesBothFiles()
+    {
+        var tmux = new ScriptedTmux();
+        var panes = Panes(tmux);
+        var child = await panes.OpenAsync(Request(1), CancellationToken.None);
+        tmux.List = () => TmuxResult.Success("%1 100 60\n%2 100 60\n");
+        var question = await panes.OpenQuestionAsync(Question(1), CancellationToken.None);
+        child.Pane!.Finish("Agent 1: completed (0 tool calls)");
+
+        // The next pane's sweep closes the finished child's pane only, and CloseAllAsync closes the rest of the feed panes.
+        await panes.OpenAsync(Request(2), CancellationToken.None);
+        await panes.CloseAllAsync(CancellationToken.None);
+
+        Assert.Equal(["%1", "%3"], tmux.Commands.Where(c => c[0] == "kill-pane").Select(c => c[2]));
+        Assert.True(File.Exists(Question(1).FeedPath));
+        Assert.True(File.Exists(Question(1).InboxPath));
+
+        var failures = await panes.CloseQuestionAsync(question.Pane!, CancellationToken.None);
+
+        Assert.Empty(failures);
+        Assert.Equal(["kill-pane", "-t", "%2"], tmux.Commands[^1]);
+        Assert.False(File.Exists(Question(1).FeedPath));
+        Assert.False(File.Exists(Question(1).InboxPath));
+
+        // With the column empty again, the next pane opens it.
+        await panes.OpenAsync(Request(3), CancellationToken.None);
+        Assert.Equal(["-h", "-f", "-t", "%0"], SplitFlags(tmux.Splits[^1]));
+        await panes.CloseAllAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task AQuestionPaneWhoseSplitFails_OpensNoPane_AndLeavesNoFile()
+    {
+        var tmux = new FailingSplitTmux();
+        var panes = Panes(tmux);
+
+        var opening = await panes.OpenQuestionAsync(Question(1), CancellationToken.None);
+
+        Assert.Null(opening.Pane);
+        Assert.Equal(new TmuxFailure("split-window", "no space for new pane"), Assert.Single(opening.Failures));
+        Assert.False(File.Exists(Question(1).FeedPath));
+        Assert.False(File.Exists(Question(1).InboxPath));
+    }
+
+    private sealed class FailingSplitTmux : ITmuxRunner
+    {
+        public Task<TmuxResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken) =>
+            Task.FromResult(arguments[0] == "split-window" ? TmuxResult.Failure("no space for new pane") : TmuxResult.Success());
+    }
+
     [Fact]
     public async Task TenChildren_InA160By48Window_AllGetAPaneInTheRightHalf_AsTmuxLaysThemOut()
     {
