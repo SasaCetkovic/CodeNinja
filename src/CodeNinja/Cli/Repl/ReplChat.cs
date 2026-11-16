@@ -149,6 +149,7 @@ public partial class Repl
         room.WriteFailed += (agent, reason) => LogChat("writeFailed", agent, null, reason);
         chat.CursorWriteFailed += reason => LogChat("writeFailed", SessionChat.MainAgent, null, reason);
         chat.MessageAdded += _ => WriteFeed(state);
+        chat.QuestionResolved += record => WriteFeedResolution(state, record);
 
         return state;
     }
@@ -632,8 +633,26 @@ public partial class Repl
         await OpenChatPaneAsync(_chat, cancellationToken);
     }
 
-    /// <summary>Appends the messages the chat pane has not shown yet, in id order.</summary>
+    /// <summary>
+    ///     Appends the messages and question records the chat pane has not shown yet, in id order: a record already resolved
+    ///     with its resolution line.
+    /// </summary>
     private static void WriteFeed(ChatState state)
+    {
+        lock (state.FeedLock)
+        {
+            if (state.Pane is { } pane)
+            {
+                WriteNewEntries(state, pane);
+            }
+        }
+    }
+
+    /// <summary>
+    ///     After a question record resolved: the entries the pane has not shown yet, then the record's resolution line when
+    ///     the pane showed the record open. Each line is written once.
+    /// </summary>
+    private static void WriteFeedResolution(ChatState state, SessionChatMessage record)
     {
         lock (state.FeedLock)
         {
@@ -642,15 +661,33 @@ public partial class Repl
                 return;
             }
 
-            foreach (var message in state.Room.Chat.Messages.Where(m => m.Id > state.FeedId))
+            WriteNewEntries(state, pane);
+            if (record.Id <= state.FeedId && state.ShownResolutions.Add(record.Id))
             {
-                foreach (var line in FeedLines(message))
+                foreach (var line in ResolutionFeedLines(record))
                 {
                     pane.WriteLine(line);
                 }
-
-                state.FeedId = message.Id;
             }
+        }
+    }
+
+    /// <summary>Writes the entries above <see cref="ChatState.FeedId" />. Callers hold <see cref="ChatState.FeedLock" />.</summary>
+    private static void WriteNewEntries(ChatState state, TmuxChatPane pane)
+    {
+        foreach (var message in state.Room.Chat.Messages.Where(m => m.Id > state.FeedId))
+        {
+            foreach (var line in FeedLines(message))
+            {
+                pane.WriteLine(line);
+            }
+
+            if (message.Resolution is not null)
+            {
+                state.ShownResolutions.Add(message.Id);
+            }
+
+            state.FeedId = message.Id;
         }
     }
 
@@ -665,18 +702,54 @@ public partial class Repl
 
     /// <summary>
     ///     A message as the chat pane shows it: <c>#&lt;id&gt; &lt;HH:mm:ss&gt; &lt;sender&gt;[ → @a @b]: &lt;text&gt;</c>, local
-    ///     time, each further line of the text indented two spaces, every line made safe to show.
+    ///     time, each further line of the text indented two spaces, every line made safe to show. A question record shows
+    ///     its ask line, <c>#&lt;id&gt; &lt;HH:mm:ss&gt; agent-&lt;n&gt; asks: &lt;question&gt;</c>, and, once resolved, its
+    ///     resolution line (<see cref="ResolutionFeedLines" />).
     /// </summary>
     internal static IEnumerable<string> FeedLines(SessionChatMessage message)
     {
+        ArgumentNullException.ThrowIfNull(message);
+        if (message.IsQuestion)
+        {
+            var asks = string.Create(CultureInfo.InvariantCulture, $"#{message.Id} {message.Timestamp.ToLocalTime():HH:mm:ss} {message.Sender} asks: ");
+            var resolution = message.Resolution is null ? [] : ResolutionFeedLines(message);
+
+            return [.. TextLines(asks, message.Text), .. resolution];
+        }
+
         var head = string.Create(CultureInfo.InvariantCulture, $"#{message.Id} {message.Timestamp.ToLocalTime():HH:mm:ss} {message.Sender}") +
                    (message.Mentions.Count > 0 ? " → " + string.Join(' ', message.Mentions.Select(m => "@" + m)) : string.Empty) + ": ";
-        var lines = message.Text.ReplaceLineEndings("\n").Split('\n');
-        yield return DisplayText.Safe(head + lines[0]);
-        foreach (var line in lines.Skip(1))
+
+        return TextLines(head, message.Text);
+    }
+
+    /// <summary>
+    ///     A resolved record's resolution line: <c>#&lt;id&gt; &lt;HH:mm:ss&gt; &lt;label&gt;[: &lt;answer&gt;]</c> at the
+    ///     resolution's local time, the label as <see cref="SessionChat.ResolutionLabel" /> gives it, each further line of the
+    ///     answer indented two spaces; nothing for an open record.
+    /// </summary>
+    internal static IEnumerable<string> ResolutionFeedLines(SessionChatMessage record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (record.Resolution is not { } resolution)
         {
-            yield return "  " + DisplayText.Safe(line);
+            return [];
         }
+
+        var head = string.Create(CultureInfo.InvariantCulture, $"#{record.Id} {resolution.Timestamp.ToLocalTime():HH:mm:ss} ") +
+                   SessionChat.ResolutionLabel(resolution.Source);
+
+        return resolution.Answer is { } answer ? TextLines(head + ": ", answer) : [DisplayText.Safe(head)];
+    }
+
+    /// <summary><paramref name="head" /> with the text's first line, then each further line indented two spaces, all made safe to show.</summary>
+    private static List<string> TextLines(string head, string text)
+    {
+        var lines = text.ReplaceLineEndings("\n").Split('\n');
+        List<string> shown = [DisplayText.Safe(head + lines[0])];
+        shown.AddRange(lines.Skip(1).Select(line => "  " + DisplayText.Safe(line)));
+
+        return shown;
     }
 
     /// <summary>
@@ -820,6 +893,9 @@ public partial class Repl
 
         /// <summary>The highest message id the pane shows.</summary>
         public long FeedId { get; set; }
+
+        /// <summary>The question records whose resolution line the pane shows; guarded by <see cref="FeedLock" />.</summary>
+        public HashSet<long> ShownResolutions { get; } = [];
 
         /// <summary>Starts reading the pane's inbox on the thread pool, without the caller's flow, until it is stopped.</summary>
         public void StartInbox(Func<CancellationToken, Task> poll, CancellationToken lifetime)

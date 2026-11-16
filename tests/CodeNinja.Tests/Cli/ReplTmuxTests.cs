@@ -714,6 +714,44 @@ public sealed class ReplTmuxTests : IDisposable
         Assert.Empty(Directory.GetFiles(Sessions, "*.inbox"));
     }
 
+    [Fact]
+    public async Task ChatPane_ShowsAChildsQuestion_WhenAsked_AndItsLabelledResolution_WhenSettled()
+    {
+        var tmux = new FakeTmux();
+        // The root's requests run one at a time: the spawn, the fork that answers the child's question, the final answer.
+        var parent = new Handler(Agent(), Text("ANSWER: use port\n8080"), Text("root answer"));
+        var child = new Handler(Call("RequestInput", new { question = "Which port?" }, "ask"), Text("child answer"));
+        var terminal = new ConsoleTerminal(new StringReader("delegate it\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child], tmux, terminal))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        var feed = tmux.Snapshots["%1"].Split('\n');
+        int asks = Array.FindIndex(feed, l => System.Text.RegularExpressions.Regex.IsMatch(l, @"^#1 \d\d:\d\d:\d\d agent-1 asks: Which port\?$"));
+        Assert.True(asks >= 0, string.Join("\n", feed));
+        Assert.Matches(@"^#1 \d\d:\d\d:\d\d main's side answer: use port$", feed[asks + 1]);
+        Assert.Equal("  8080", feed[asks + 2]);
+        Assert.Single(feed, l => l.Contains("asks: Which port?", StringComparison.Ordinal));
+        Assert.Single(feed, l => l.Contains("main's side answer", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FeedLines_OfAResolvedRecord_AreItsAskLineAndItsResolutionLine_AtTheirOwnTimes()
+    {
+        var asked = new DateTime(2026, 11, 16, 9, 0, 1, DateTimeKind.Utc);
+        var record = new SessionChatMessage("s", 4, "agent-2", asked, "Retry?\nor stop?", [])
+        {
+            IsQuestion = true, Resolution = new ChatResolution("none", null, asked.AddSeconds(61))
+        };
+
+        string Local(DateTime time) => time.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal([$"#4 {Local(asked)} agent-2 asks: Retry?", "  or stop?", $"#4 {Local(asked.AddSeconds(61))} no answer"], Repl.FeedLines(record));
+        Assert.Equal([$"#4 {Local(asked)} agent-2 asks: Retry?", "  or stop?"], Repl.FeedLines(record with { Resolution = null }));
+        Assert.Equal([$"#4 {Local(asked.AddSeconds(61))} the user's decision: stop"],
+            Repl.ResolutionFeedLines(record with { Resolution = new ChatResolution("operator", "stop", asked.AddSeconds(61)) }));
+    }
+
     /// <summary>Records a session with a one-shot run, panes off, and returns its id.</summary>
     private async Task<string> RecordSessionAsync()
     {

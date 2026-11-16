@@ -12,6 +12,12 @@ namespace CodeNinja.Cli;
 /// </summary>
 internal sealed class ChatRoom
 {
+    /// <summary>
+    ///     The line after the roster line in a delivery block or <c>ChatRead</c> result that holds a question record.
+    /// </summary>
+    public const string RecordNote = "Question records are sub-agents' RequestInput questions and how each was settled; " +
+                                     "only an answer labelled \"the user's decision\" carries the user's authority.";
+
     // The members whose pane is closed; guarded by itself.
     private readonly HashSet<string> _closed = new(StringComparer.Ordinal);
 
@@ -72,15 +78,22 @@ internal sealed class ChatRoom
     }
 
     /// <summary>
-    ///     <paramref name="agent" />'s unread messages as a <c>&lt;cn-context kind="chat"&gt;</c> block, taken now (its cursor
-    ///     moves past them); null when it has none.
+    ///     <paramref name="agent" />'s unread messages and resolved records as a <c>&lt;cn-context kind="chat"&gt;</c> block,
+    ///     taken now (its cursor moves past them), with <see cref="RecordNote" /> after the roster line when it holds a
+    ///     record; null when it has none.
     /// </summary>
     public string? TakeDeliveryBlock(string agent)
     {
         // The states are read before the messages are taken: the scheduler's lock is never taken under the chat's.
         var roster = RosterLine(agent);
 
-        return Chat.TakeUnread(agent) is { } delivery ? SessionChat.DeliveryBlock(agent, roster, delivery) : null;
+        return Chat.TakeUnread(agent) is { } delivery ? SessionChat.DeliveryBlock(agent, WithRecordNote(roster, delivery.Messages), delivery) : null;
+    }
+
+    /// <summary>The roster line, followed by <see cref="RecordNote" /> on a line of its own when <paramref name="entries" /> hold a record.</summary>
+    private static string WithRecordNote(string roster, IReadOnlyList<SessionChatMessage> entries)
+    {
+        return entries.Any(m => m.IsQuestion) ? roster + "\n" + RecordNote : roster;
     }
 
     /// <summary>
@@ -104,9 +117,9 @@ internal sealed class ChatRoom
     }
 
     /// <summary>
-    ///     <c>ChatRead</c> for <paramref name="agent" />: the roster line, then the messages after <paramref name="afterId" />,
-    ///     oldest first and at most <paramref name="limit" />, then <c>… &lt;k&gt; more; call ChatRead with after_id
-    ///     &lt;last&gt;</c> when more remain.
+    ///     <c>ChatRead</c> for <paramref name="agent" />: the roster line (and <see cref="RecordNote" /> when a record is
+    ///     returned), then the messages and records after <paramref name="afterId" />, oldest first and at most
+    ///     <paramref name="limit" />, then <c>… &lt;k&gt; more; call ChatRead with after_id &lt;last&gt;</c> when more remain.
     /// </summary>
     public string Read(string agent, long afterId, int limit)
     {
@@ -116,7 +129,7 @@ internal sealed class ChatRoom
             return "error: the session chat is closed";
         }
 
-        var text = new StringBuilder(roster).Append('\n');
+        var text = new StringBuilder(WithRecordNote(roster, read.Messages)).Append('\n');
         if (read.Messages.Count == 0)
         {
             text.Append(afterId == 0

@@ -16,7 +16,9 @@ namespace CodeNinja.Tests.Cli;
 /// yourself" for no default, no verdict or a failed request), whose prefix, history and tools are main's last request's,
 /// which runs no hook and leaves main's session file and transcript alone; the root's call is blocked; a typed child whose
 /// <c>tools</c> leave it out may still call it; a blank question asks nobody; Ctrl+C cancels a waiting call; and two
-/// children's fork requests never overlap.
+/// children's fork requests never overlap. Each question is a session chat record: its <c>question</c> and
+/// <c>resolution</c> lines, main getting it labelled in its <c>Agent</c> result, the later fork requests (also after
+/// <c>/handoff</c> and <c>/resume</c>, not after <c>/clear</c>) listing it, and a record that cannot be stored.
 /// </summary>
 public sealed class ReplQuestionTests : IDisposable
 {
@@ -52,7 +54,7 @@ public sealed class ReplQuestionTests : IDisposable
         Jev: new JevSettings(ApiKey: ""),
         Hooks: hooks);
 
-    private async Task<Repl> CreateAsync(Handler[] handlers, JsonLinesOutput jsonLines, OneShotTerminal? terminal = null,
+    private async Task<Repl> CreateAsync(Handler[] handlers, JsonLinesOutput? jsonLines, ITerminal? terminal = null,
         Settings? settings = null, IHookProcessExecutor? hooks = null)
     {
         settings ??= Settings();
@@ -185,6 +187,29 @@ public sealed class ReplQuestionTests : IDisposable
     private JsonElement[] QuestionLog() => SessionFiles.Lines(Path.Combine(Sessions, ParentId + ".log.jsonl"))
         .Where(l => l.GetProperty("kind").GetString() == "question").ToArray();
 
+    private string ChatPath(string sessionId) => SessionChat.PathFor(SessionChat.FolderFor(Project), sessionId);
+
+    private static readonly Dictionary<string, string> Labels = new()
+    {
+        ["fork"] = "main's side answer", ["operator"] = "the user's decision", ["default"] = "default", ["none"] = "no answer", ["canceled"] = "canceled"
+    };
+
+    /// <summary>The JSON object of a fork request's question block.</summary>
+    private static JsonElement QuestionBlock(JsonElement fork)
+    {
+        string ask = LastUser(fork);
+        const string open = "<cn-context kind=\"question\">\n";
+        int end = ask.IndexOf("\n</cn-context>\n", StringComparison.Ordinal);
+        return JsonDocument.Parse(ask[open.Length..end]).RootElement.Clone();
+    }
+
+    /// <summary>The <c>resolved</c> list of a fork request's question block.</summary>
+    private static JsonElement[] ResolvedList(JsonElement fork) =>
+        QuestionBlock(fork).GetProperty("resolved").EnumerateArray().Select(e => e.Clone()).ToArray();
+
+    /// <summary>The asking agent of a fork request: its question block's top-level <c>agent</c>.</summary>
+    private static string Asker(JsonElement fork) => QuestionBlock(fork).GetProperty("agent").GetString()!;
+
     private static string? Field(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
@@ -214,10 +239,29 @@ public sealed class ReplQuestionTests : IDisposable
         }
 
         Assert.Equal(expected, ToolResult(child.Requests[1], "ask"));
-        // The child's run continued: its final text is the root's Agent result.
-        Assert.Equal("child final", ToolResult(root.Requests[^1], "spawn"));
+        // The child's run continued: its final text is the root's Agent result, which delivers the resolved record.
+        string spawn = ToolResult(root.Requests[^1], "spawn");
+        Assert.StartsWith("child final\n<cn-context kind=\"chat\">\n", spawn);
+        Assert.Contains("\nAgents: main (you, running), agent-1 (idle): configure server\n" + ChatRoom.RecordNote + "\n{\"id\":1,", spawn);
+        var block = spawn.Split('\n');
+        var delivered = JsonDocument.Parse(Assert.Single(block, l => l.StartsWith("{\"id\":1,", StringComparison.Ordinal))).RootElement;
+        Assert.Equal(["id", "ts", "sender", "question", "resolution"], delivered.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("agent-1", Field(delivered, "sender"));
+        Assert.Equal(Question, Field(delivered, "question"));
+        Assert.Equal(source, Field(delivered.GetProperty("resolution"), "source"));
+        Assert.Equal(Labels[source], Field(delivered.GetProperty("resolution"), "label"));
+        Assert.Equal(answer, Field(delivered.GetProperty("resolution"), "answer"));
         Assert.Single(root.Requests, IsFork);
         Assert.Equal(3, root.Requests.Length);
+        // The fork request listed no earlier record.
+        Assert.Empty(ResolvedList(root.Requests.Single(IsFork)));
+
+        // The chat file: the record's question line when asked, its resolution line when settled, then main's cursor.
+        var chat = SessionFiles.Lines(ChatPath(ParentId));
+        Assert.Equal(["header", "question", "resolution", "cursor"], chat.Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal(2, chat[0].GetProperty("version").GetInt32());
+        Assert.Equal((1L, "agent-1", Question), (chat[1].GetProperty("id").GetInt64(), Field(chat[1], "sender"), Field(chat[1], "text")));
+        Assert.Equal((1L, source, answer), (chat[2].GetProperty("id").GetInt64(), Field(chat[2], "source"), Field(chat[2], "text")));
 
         var events = Events();
         string childId = ParentId + ".1";
@@ -242,6 +286,7 @@ public sealed class ReplQuestionTests : IDisposable
         Assert.Equal("parent-model", Field(events[call + 2], "model"));
 
         var record = Assert.Single(QuestionLog());
+        Assert.Equal(1, record.GetProperty("questionId").GetInt64());
         Assert.Equal("agent-1", Field(record, "agent"));
         Assert.Equal("ask", Field(record, "callId"));
         Assert.Equal(verdict, Field(record, "verdict"));
@@ -296,7 +341,7 @@ public sealed class ReplQuestionTests : IDisposable
         // The last message asks: the asker, its Agent call and the question.
         Assert.Equal("user", forkWire[^1].GetProperty("role").GetString());
         string ask = forkWire[^1].GetProperty("content").GetString()!;
-        Assert.StartsWith("<cn-context kind=\"question\">\n{\"agent\":\"agent-1\",\"description\":\"configure server\",\"prompt\":\"set up the dev server\",\"question\":\"" + Question + "\"}\n</cn-context>\n", ask);
+        Assert.StartsWith("<cn-context kind=\"question\">\n{\"agent\":\"agent-1\",\"description\":\"configure server\",\"prompt\":\"set up the dev server\",\"resolved\":[],\"question\":\"" + Question + "\"}\n</cn-context>\n", ask);
 
         // No hook ran for the fork: the child's PostToolUse for RequestInput follows its PreToolUse at once.
         var recorded = hooks.Events;
@@ -306,14 +351,16 @@ public sealed class ReplQuestionTests : IDisposable
         Assert.Contains("PreToolUse Agent", recorded);
         Assert.Contains("SubagentStop", recorded);
 
-        // Main's session file has no line with the question or the fork's reply, and its transcript no fork exchange.
+        // Main's session file has no line of the fork exchange, and its transcript none either: the question and answer
+        // reach it only as the chat record its Agent result delivers.
         string mainFile = LockedFile.Read(ParentPath);
-        Assert.DoesNotContain("dev server use", mainFile);
-        Assert.DoesNotContain("use port 8080", mainFile);
+        Assert.DoesNotContain("Your sub-agent", mainFile);
+        Assert.DoesNotContain("ANSWER: use port 8080", mainFile);
+        Assert.Single(mainFile.Split("dev server use").Skip(1));
         var transcript = SessionFiles.Transcript(ParentPath);
         Assert.Equal(4, transcript.Count);
         Assert.DoesNotContain(transcript, m => m.Text.Contains("Your sub-agent", StringComparison.Ordinal));
-        Assert.Equal("child final", ToolResult(root.Requests[^1], "spawn"));
+        Assert.StartsWith("child final\n<cn-context kind=\"chat\">", ToolResult(root.Requests[^1], "spawn"));
     }
 
     [Fact]
@@ -449,7 +496,11 @@ public sealed class ReplQuestionTests : IDisposable
         var record = Assert.Single(QuestionLog());
         Assert.Equal("canceled", Field(record, "source"));
         Assert.Null(Field(record, "verdict"));
+        Assert.Equal(1, record.GetProperty("questionId").GetInt64());
         Assert.DoesNotContain(events, e => e.GetRawText().Contains("MUST NOT LEAK", StringComparison.Ordinal));
+        var chat = SessionFiles.Lines(ChatPath(ParentId)).Where(l => l.GetProperty("t").GetString() == "resolution").ToArray();
+        Assert.Equal("canceled", Field(Assert.Single(chat), "source"));
+        Assert.Equal(JsonValueKind.Null, chat[0].GetProperty("text").ValueKind);
     }
 
     [Fact]
@@ -482,7 +533,8 @@ public sealed class ReplQuestionTests : IDisposable
         {
             var results = SessionFiles.Transcript(Path.Combine(Sessions, $"{ParentId}.{n}.jsonl"))
                 .SelectMany(m => m.Contents).OfType<Microsoft.Extensions.AI.FunctionResultContent>().ToArray();
-            Assert.Equal("error: canceled", Assert.Single(results).Result?.ToString());
+            // The other child's record, resolved as canceled, may come with it.
+            Assert.StartsWith("error: canceled", Assert.Single(results).Result?.ToString());
         }
 
         var resolved = Events().Where(e => Type(e) == "questionResolved").ToArray();
@@ -495,6 +547,10 @@ public sealed class ReplQuestionTests : IDisposable
             Assert.Equal("canceled", Field(r, "source"));
             Assert.Equal(JsonValueKind.Null, r.GetProperty("verdict").ValueKind);
         });
+        // Both records were resolved as canceled, the waiting one too.
+        var resolutions = SessionFiles.Lines(ChatPath(ParentId)).Where(l => l.GetProperty("t").GetString() == "resolution").ToArray();
+        Assert.Equal([1L, 2L], resolutions.Select(l => l.GetProperty("id").GetInt64()).Order());
+        Assert.All(resolutions, l => Assert.Equal("canceled", Field(l, "source")));
     }
 
     [Fact]
@@ -510,7 +566,8 @@ public sealed class ReplQuestionTests : IDisposable
                 // The first fork request is still in flight when the other child asks.
                 await _stdout.BothAsked.WaitAsync(Wait, token);
                 await Task.Delay(50, token);
-                return Text("ANSWER: for " + (LastUser(request).Contains("\"agent\":\"agent-1\"") ? "one" : "two"));
+                // The asker is the block's top-level agent: the second request's resolved list names the other one too.
+                return Text("ANSWER: for " + (Asker(request) == "agent-1" ? "one" : "two"));
             }
             finally
             {
@@ -539,11 +596,113 @@ public sealed class ReplQuestionTests : IDisposable
 
         Assert.Equal(1, most);
         Assert.Equal(2, root.Requests.Count(IsFork));
+        // Whichever fork request ran second lists the first's resolved record; the first lists none.
+        var forks = root.Requests.Where(IsFork).ToArray();
+        Assert.Empty(ResolvedList(forks[0]));
+        var earlier = Assert.Single(ResolvedList(forks[1]));
+        string firstAgent = Asker(forks[0]);
+        Assert.Equal(firstAgent == "agent-1" ? "agent-2" : "agent-1", Asker(forks[1]));
+        Assert.Equal(firstAgent, Field(earlier, "agent"));
+        Assert.Equal("fork", Field(earlier, "source"));
+        Assert.Equal("main's side answer", Field(earlier, "label"));
+        Assert.Equal("for " + (firstAgent == "agent-1" ? "one" : "two"), Field(earlier, "answer"));
+        Assert.Equal(Question, Field(earlier, "question"));
+        // The child answered second gets the other's resolved record with its answer, at that boundary.
         string[] answers = [ToolResult(first.Requests[1], "ask"), ToolResult(second.Requests[1], "ask")];
-        Assert.Equal(["Answered on main's behalf: for one", "Answered on main's behalf: for two"], answers.Order());
+        Assert.Equal(["Answered on main's behalf: for one", "Answered on main's behalf: for two"], answers.Select(a => a.Split('\n')[0]).Order());
         var types = Events().Select(Type).Where(t => t.StartsWith("question", StringComparison.Ordinal)).ToArray();
         Assert.Equal(["questionAsked", "questionAsked", "questionResolved", "questionResolved"], types);
         Assert.Equal(2, QuestionLog().Length);
+    }
+
+    [Fact]
+    public async Task MainsNextPost_IsNumberedAfterTheRecord()
+    {
+        var root = Root("ANSWER: use port 8080", Agent(), Call("ChatPost", new { text = "noted" }, "post"), Text("root answer"));
+        var child = new Handler(Ask(), Text("child final"));
+        var jsonLines = new JsonLinesOutput(_stdout);
+        await using (var repl = await CreateAsync([root, child], jsonLines))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go").WaitAsync(Wait));
+        }
+
+        Assert.Equal("posted message #2 as main; it is stored, not yet read.", ToolResult(root.Requests[^1], "post"));
+        Assert.Equal(["header", "question", "resolution", "cursor", "msg"], SessionFiles.Lines(ChatPath(ParentId)).Select(l => l.GetProperty("t").GetString()));
+    }
+
+    [Fact]
+    public async Task ARecordThatCannotBeStored_LeavesTheQuestionsResultAlone_AndLogsAWriteFailure()
+    {
+        // A file where the chat folder should be: no chat file can be created.
+        Directory.CreateDirectory(Path.Combine(Project, ".codeninja"));
+        File.WriteAllText(SessionChat.FolderFor(Project), "not a folder");
+        var root = Root("ANSWER: use port 8080", Agent(), Text("root answer"));
+        var child = new Handler(Ask(), Text("child final"));
+        var jsonLines = new JsonLinesOutput(_stdout);
+        await using (var repl = await CreateAsync([root, child], jsonLines))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go").WaitAsync(Wait));
+        }
+
+        Assert.Equal("Answered on main's behalf: use port 8080", ToolResult(child.Requests[1], "ask"));
+        // No record, so main's Agent result delivers nothing.
+        Assert.Equal("child final", ToolResult(root.Requests[^1], "spawn"));
+        var record = Assert.Single(QuestionLog());
+        Assert.Equal(JsonValueKind.Null, record.GetProperty("questionId").ValueKind);
+        Assert.Equal("fork", Field(record, "source"));
+        var chat = SessionFiles.Lines(Path.Combine(Sessions, ParentId + ".log.jsonl")).Where(l => l.GetProperty("kind").GetString() == "chat").ToArray();
+        var failed = Assert.Single(chat, l => Field(l, "event") == "writeFailed");
+        Assert.Equal("agent-1", Field(failed, "agent"));
+        Assert.StartsWith("error: cannot save the question record: ", Field(failed, "detail"));
+        Assert.Equal("fork", Field(Events().Single(e => Type(e) == "questionResolved"), "source"));
+    }
+
+    [Fact]
+    public async Task ForkRequests_AfterHandoffAndResume_ListTheEarlierRecord_AndAfterClear_None()
+    {
+        var first = Root("ANSWER: use port 8080", Agent(), Text("first done"), Text("## Notes\nnothing"));
+        var firstChild = new Handler(Ask(), Text("child final"));
+        var handedOff = Root("ANSWER: use port 8080 again", Agent(id: "spawn-2"), Text("fresh done"));
+        var handedOffChild = new Handler(Ask(), Text("child 2 final"));
+        var cleared = Root("ANSWER: decided anew", Agent(id: "spawn-3"), Text("cleared done"));
+        var clearedChild = new Handler(Ask(), Text("child 3 final"));
+        var resumed = Root("ANSWER: from the record", Agent(id: "spawn-4"), Text("resumed done"));
+        var resumedChild = new Handler(Ask(), Text("child 4 final"));
+        string? oldId = null;
+        var input = new LineInput("delegate", () =>
+        {
+            oldId = SessionFiles.IdOf(SessionFiles.Single(Sessions));
+            return "/handoff";
+        }, "y", "delegate again", "/clear", "delegate third", () => "/resume " + oldId, "delegate fourth");
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([first, firstChild, handedOff, handedOffChild, cleared, clearedChild, resumed, resumedChild], null, terminal))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        // The handoff's notes request goes without tools too; only the question forks are counted.
+        static JsonElement AskingFork(Handler handler) => handler.Requests.Single(r => IsFork(r) && LastUser(r).StartsWith("<cn-context kind=\"question\">", StringComparison.Ordinal));
+        Assert.Empty(ResolvedList(AskingFork(first)));
+        // The handed-off session's chat carries the record; its new child is agent-2.
+        var carried = Assert.Single(ResolvedList(AskingFork(handedOff)));
+        Assert.Equal(1, carried.GetProperty("id").GetInt64());
+        Assert.Equal(("agent-1", Question, "fork", "main's side answer", "use port 8080"),
+            (Field(carried, "agent"), Field(carried, "question"), Field(carried, "source"), Field(carried, "label"), Field(carried, "answer")));
+        Assert.Equal("agent-2", Asker(AskingFork(handedOff)));
+        Assert.Contains("When one of those resolutions settles this question, answer with it.", LastUser(AskingFork(handedOff)));
+        // /clear's fresh session decides anew.
+        Assert.Empty(ResolvedList(AskingFork(cleared)));
+        // The resumed old session has its own record back, and none of the handed-off session's.
+        var restored = Assert.Single(ResolvedList(AskingFork(resumed)));
+        Assert.Equal((1L, "use port 8080"), (restored.GetProperty("id").GetInt64(), Field(restored, "answer")));
+    }
+
+    /// <summary>Typed lines: each a string or a function that gives it when it is read.</summary>
+    private sealed class LineInput(params object[] lines) : TextReader
+    {
+        private readonly Queue<object> _lines = new(lines);
+
+        public override string? ReadLine() => _lines.TryDequeue(out var line) ? line as string ?? ((Func<string>)line)() : null;
     }
 
     private static void InterlockedMax(ref int target, int value)

@@ -510,7 +510,7 @@ public partial class Repl
             Tools.FirstOrDefault(t => t.Name == SkillActivation.Name)?.Description);
         var post = ChatTools.Post(agent, () => room);
         var read = ChatTools.Read(agent, () => room);
-        var requestInput = ChildRequestInputTool(agent, child.SessionId, plan.Call.Description, plan.Call.Prompt);
+        var requestInput = ChildRequestInputTool(agent, child.SessionId, plan.Call.Description, plan.Call.Prompt, room);
 
         return PromptAssembler.BuildToolsParameter(Tools.Select(t => t.Name switch
         {

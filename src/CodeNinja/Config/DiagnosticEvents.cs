@@ -169,14 +169,15 @@ public static partial class DiagnosticEvents
 
     /// <summary>
     ///     <c>question</c>: a sub-agent's <c>RequestInput</c> question was settled, logged in the session's own (root) log:
-    ///     the asking <c>agent</c> (<c>agent-&lt;n&gt;</c>), the call's id, the fork's <c>verdict</c> (<c>answer</c>,
-    ///     <c>askUser</c>, <c>unparsable</c> or <c>failed</c>; null when the call was canceled before one), the resolution
-    ///     <c>source</c> (<c>fork</c>, <c>default</c>, <c>none</c> or <c>canceled</c>) and a <c>detail</c>, the one-line
-    ///     error of a failed fork request. Never the question or answer text.
+    ///     the <c>questionId</c> of its session chat record (null when no record was stored), the asking <c>agent</c>
+    ///     (<c>agent-&lt;n&gt;</c>), the call's id, the fork's <c>verdict</c> (<c>answer</c>, <c>askUser</c>,
+    ///     <c>unparsable</c> or <c>failed</c>; null when the call was canceled before one), the resolution <c>source</c>
+    ///     (<c>fork</c>, <c>default</c>, <c>none</c> or <c>canceled</c>) and a <c>detail</c>, the one-line error of a failed
+    ///     fork request. Never the question or answer text.
     /// </summary>
     [LoggerMessage(EventId = 28, EventName = "question", Level = LogLevel.Information,
-        Message = "question {agent} call {callId}: verdict {verdict}, source {source}: {detail}")]
-    public static partial void QuestionSettled(this ILogger logger, string agent, string? callId, string? verdict, string source, string? detail);
+        Message = "question #{questionId} {agent} call {callId}: verdict {verdict}, source {source}: {detail}")]
+    public static partial void QuestionSettled(this ILogger logger, long? questionId, string agent, string? callId, string? verdict, string source, string? detail);
 }
 #pragma warning restore SYSLIB1015
 #pragma warning restore SYSLIB1025

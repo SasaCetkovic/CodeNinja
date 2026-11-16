@@ -7,7 +7,9 @@ namespace CodeNinja.Tests.Session;
 /// The session chat store: posts and every rejected post, ids, roster and mentions, cursors and unread delivery with its
 /// cap, reads, escaping, the file (lazy creation, its .gitignore, header, msg and cursor lines), loading (torn and bad
 /// lines, the main cursor), the closed chat, and a chat continued by a handoff (its saved file, a failed save repaired by
-/// the next post, the highest agent number).
+/// the next post, the highest agent number); question records (ids shared with posts, limits, their question and
+/// resolution lines, delivery only once resolved and never to the asker, held back past a cursor, their JSON shapes, bad
+/// record lines), and version-1 and version-2 files round-tripped.
 /// </summary>
 public sealed class SessionChatTests : IDisposable
 {
@@ -93,7 +95,7 @@ public sealed class SessionChatTests : IDisposable
         var lines = Lines(chat.FilePath);
         Assert.Equal(["header", "msg", "cursor"], lines.Select(l => l.GetProperty("t").GetString()));
         Assert.Equal("codeninja.chat", lines[0].GetProperty("schema").GetString());
-        Assert.Equal(1, lines[0].GetProperty("version").GetInt32());
+        Assert.Equal(2, lines[0].GetProperty("version").GetInt32());
         Assert.Equal(Id, lines[0].GetProperty("sessionId").GetString());
         Assert.Equal(1, lines[1].GetProperty("id").GetInt64());
         Assert.Equal("agent-1", lines[1].GetProperty("sender").GetString());
@@ -339,7 +341,7 @@ public sealed class SessionChatTests : IDisposable
 
         var lines = Lines(carried.FilePath);
         Assert.Equal(["header", "msg", "msg", "msg", "cursor"], lines.Select(l => l.GetProperty("t").GetString()));
-        Assert.Equal(1, lines[0].GetProperty("version").GetInt32());
+        Assert.Equal(2, lines[0].GetProperty("version").GetInt32());
         Assert.Equal(NewId, lines[0].GetProperty("sessionId").GetString());
         Assert.All(lines.Skip(1).Take(3), l => Assert.Equal(NewId, l.GetProperty("sessionId").GetString()));
         Assert.Equal([1L, 2L, 3L], lines.Skip(1).Take(3).Select(l => l.GetProperty("id").GetInt64()));
@@ -424,5 +426,365 @@ public sealed class SessionChatTests : IDisposable
 
         using var reader = new FileStream(chat.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         Assert.True(reader.Length > 0);
+    }
+
+    private static readonly string[] Sources = ["fork", "operator", "default", "none", "canceled"];
+
+    /// <summary>Two entries are equal as a reload restores them: times to the millisecond, records with their resolutions.</summary>
+    private static bool Same(SessionChatMessage a, SessionChatMessage b) =>
+        a.SessionId == b.SessionId && a.Id == b.Id && a.Sender == b.Sender && SessionChat.Timestamp(a.Timestamp) == SessionChat.Timestamp(b.Timestamp) &&
+        a.Text == b.Text && a.Mentions.SequenceEqual(b.Mentions) && a.IsQuestion == b.IsQuestion &&
+        (a.Resolution, b.Resolution) switch
+        {
+            (null, null) => true,
+            ({ } x, { } y) => x.Source == y.Source && x.Answer == y.Answer && SessionChat.Timestamp(x.Timestamp) == SessionChat.Timestamp(y.Timestamp),
+            _ => false
+        };
+
+    private static string Header(int version) =>
+        "{\"t\":\"header\",\"ts\":\"2026-10-21T10:40:00.000Z\",\"schema\":\"codeninja.chat\",\"version\":" + version + ",\"sessionId\":\"" + Id + "\"}\n";
+
+    private static string Msg(long id, string sender, string text) =>
+        "{\"t\":\"msg\",\"ts\":\"2026-10-21T10:41:00.000Z\",\"sessionId\":\"" + Id + "\",\"id\":" + id + ",\"sender\":\"" + sender + "\",\"text\":\"" + text + "\",\"mentions\":[]}\n";
+
+    private static string QuestionLine(long id, string sender, string text) =>
+        "{\"t\":\"question\",\"ts\":\"2026-10-21T10:42:00.000Z\",\"sessionId\":\"" + Id + "\",\"id\":" + id + ",\"sender\":\"" + sender + "\",\"text\":\"" + text + "\"}\n";
+
+    private static string ResolutionLine(long id, string source, string? text) =>
+        "{\"t\":\"resolution\",\"ts\":\"2026-10-21T10:43:00.000Z\",\"sessionId\":\"" + Id + "\",\"id\":" + id + ",\"source\":\"" + source + "\",\"text\":" +
+        (text is null ? "null" : "\"" + text + "\"") + "}\n";
+
+    [Fact]
+    public void AddQuestion_TakesTheNextIdOfTheMessagesSequence_WritesAQuestionLine_AndResolveItsResolutionLine()
+    {
+        using var chat = New();
+        chat.AddMember("agent-1", "a");
+        chat.AddMember("agent-2", "b");
+        var added = new List<(long, bool)>();
+        var resolvedEvents = new List<SessionChatMessage>();
+        chat.MessageAdded += m => added.Add((m.Id, m.IsQuestion));
+        chat.QuestionResolved += resolvedEvents.Add;
+        chat.Post("main", "one", null);
+        chat.Post("agent-2", "two", null);
+
+        var asked = chat.AddQuestion("agent-1", "Which port?");
+        Assert.Null(asked.Error);
+        var record = asked.Message!;
+        Assert.Equal(3, record.Id);
+        Assert.True(record.IsQuestion);
+        Assert.Null(record.Resolution);
+        Assert.Equal("agent-1", record.Sender);
+        Assert.Empty(record.Mentions);
+        Assert.Equal(4, chat.Post("agent-2", "done", null).Message!.Id);
+
+        var settled = chat.Resolve(3, "fork", "8080");
+        Assert.Null(settled.Error);
+        Assert.Equal(new[] { (1L, false), (2L, false), (3L, true), (4L, false) }, added);
+        var resolved = Assert.Single(resolvedEvents);
+        Assert.Equal(("fork", "8080"), (resolved.Resolution!.Source, resolved.Resolution.Answer));
+        Assert.Equal(resolved, settled.Message);
+        Assert.Equal(resolved, chat.Messages[2]);
+        Assert.Equal([resolved], chat.ResolvedQuestions());
+        Assert.Equal(5, chat.Post("main", "next", null).Message!.Id);
+
+        // The live order: the record's question line, the later message, then its resolution line.
+        var lines = Lines(chat.FilePath);
+        Assert.Equal(["header", "msg", "msg", "question", "msg", "resolution", "msg"], lines.Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal(2, lines[0].GetProperty("version").GetInt32());
+        Assert.Equal(["t", "ts", "sessionId", "id", "sender", "text"], lines[3].EnumerateObject().Select(p => p.Name));
+        Assert.Equal((3L, "agent-1", "Which port?"), (lines[3].GetProperty("id").GetInt64(), lines[3].GetProperty("sender").GetString(), lines[3].GetProperty("text").GetString()));
+        Assert.Equal(["t", "ts", "sessionId", "id", "source", "text"], lines[5].EnumerateObject().Select(p => p.Name));
+        Assert.Equal((3L, "fork", "8080"), (lines[5].GetProperty("id").GetInt64(), lines[5].GetProperty("source").GetString(), lines[5].GetProperty("text").GetString()));
+        Assert.Equal(Id, lines[5].GetProperty("sessionId").GetString());
+
+        // A second resolution, an id that names no open record, and a closed chat store nothing.
+        Assert.Equal("error: the session chat has no open question #3", chat.Resolve(3, "operator", "9090").Error);
+        Assert.Equal("error: the session chat has no open question #4", chat.Resolve(4, "fork", "x").Error);
+        Assert.Equal("error: the session chat has no open question #99", chat.Resolve(99, "fork", "x").Error);
+        Assert.Throws<ArgumentOutOfRangeException>(() => chat.Resolve(3, "maybe", "x"));
+        var open = chat.AddQuestion("agent-2", "Tabs?").Message!;
+        chat.Close();
+        var closed = chat.Resolve(open.Id, "fork", "spaces");
+        Assert.Equal("error: the session chat is closed", closed.Error);
+        Assert.False(closed.WriteFailed);
+        Assert.Equal("error: the session chat is closed", chat.AddQuestion("agent-2", "late?").Error);
+        Assert.Single(resolvedEvents);
+    }
+
+    [Fact]
+    public void Records_CountTowardMaxMessages_ButAreNotLimitedByMaxMessageChars()
+    {
+        using var chat = New(chars: 5, messages: 3);
+
+        Assert.Equal(1, chat.Post("main", "one", null).Message!.Id);
+        Assert.Equal(2, chat.AddQuestion("agent-1", "a question longer than five characters").Message!.Id);
+        Assert.Equal("error: the question text is empty", chat.AddQuestion("agent-1", " \n").Error);
+        Assert.Equal(3, chat.Post("main", "two", null).Message!.Id);
+        Assert.Equal("error: the session chat is full (chat.maxMessages = 3)", chat.Post("main", "three", null).Error);
+        var full = chat.AddQuestion("agent-1", "another?");
+        Assert.Equal("error: the session chat is full (chat.maxMessages = 3)", full.Error);
+        Assert.False(full.WriteFailed);
+        // A full chat still resolves the records it holds.
+        Assert.Null(chat.Resolve(2, "default", "a long default option").Error);
+    }
+
+    [Fact]
+    public void AddQuestion_WhenTheFolderCannotBeWritten_FailsWithoutStoringOrUsingAnId()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Folder)!);
+        File.WriteAllText(Folder, "a file where the folder should be");
+        using var chat = New();
+        var added = 0;
+        chat.MessageAdded += _ => added++;
+
+        var result = chat.AddQuestion("agent-1", "Which port?");
+
+        Assert.True(result.WriteFailed);
+        Assert.StartsWith("error: cannot save the question record: ", result.Error);
+        Assert.Null(result.Message);
+        Assert.Equal(0, chat.LastId);
+        Assert.Equal(0, added);
+    }
+
+    [Fact]
+    public void AResolutionThatCannotBeWritten_LeavesTheRecordOpen_AndALaterOneWritesTheOpeningFirst()
+    {
+        var source = New();
+        source.Post("main", "plan", null);
+        source.AddQuestion("agent-1", "Which port?");
+        source.Close();
+        using var carried = SessionChat.ContinueFrom(source, NewId, Limits);
+        // A folder where the new file should be: it cannot be created.
+        Directory.CreateDirectory(carried.FilePath);
+        var resolvedEvents = 0;
+        carried.QuestionResolved += _ => resolvedEvents++;
+
+        var failed = carried.Resolve(2, "fork", "8080");
+
+        Assert.True(failed.WriteFailed);
+        Assert.StartsWith("error: cannot save the question's resolution: ", failed.Error);
+        Assert.Null(carried.Messages[1].Resolution);
+        Assert.Empty(carried.ResolvedQuestions());
+        Assert.Equal(0, resolvedEvents);
+
+        Directory.Delete(carried.FilePath);
+        Assert.Null(carried.Resolve(2, "fork", "8080").Error);
+        Assert.Equal(["header", "msg", "question", "cursor", "resolution"], Lines(carried.FilePath).Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal(1, resolvedEvents);
+    }
+
+    [Fact]
+    public void ARecord_IsDeliveredOnlyOnceResolved_NeverToItsAsker_EvenAfterACursorPassedIt()
+    {
+        using var chat = New();
+        chat.AddMember("agent-1", "asker");
+        chat.AddMember("agent-2", "peer");
+        chat.Post("main", "plan", null);
+        chat.Post("agent-2", "started", null);
+        Assert.Equal([2L], chat.TakeUnread("main")!.Messages.Select(m => m.Id));
+
+        chat.AddQuestion("agent-1", "Which port?");
+        Assert.False(chat.HasUnread("main"));
+        chat.Post("agent-2", "done", null);
+
+        // main gets #4 only; its cursor passed the open #3, which it holds back.
+        Assert.Equal([4L], chat.TakeUnread("main")!.Messages.Select(m => m.Id));
+        Assert.False(chat.HasUnread("main"));
+        // agent-2 reads everything, the open record included: its cursor passes #3 too.
+        var read = chat.Read("agent-2", 0, 50)!;
+        Assert.Equal([1L, 2L, 3L, 4L], read.Messages.Select(m => m.Id));
+        Assert.Null(read.Messages[2].Resolution);
+        Assert.False(chat.HasUnread("agent-2"));
+        // A member that joins now holds the open record back as well.
+        chat.AddMember("agent-3", "late");
+        Assert.False(chat.HasUnread("agent-3"));
+        Assert.Equal([1L, 2L, 4L], chat.TakeUnread("agent-1")!.Messages.Select(m => m.Id));
+
+        chat.Resolve(3, "fork", "8080");
+        chat.Post("operator", "thanks", null);
+
+        // Each member's next boundary delivers it, before what came after; the asker never gets its own record.
+        Assert.True(chat.HasUnread("main"));
+        var delivered = chat.TakeUnread("main")!;
+        Assert.Equal([3L, 5L], delivered.Messages.Select(m => m.Id));
+        Assert.Equal("fork", delivered.Messages[0].Resolution!.Source);
+        Assert.Null(chat.TakeUnread("main"));
+        Assert.Equal([5L], chat.TakeUnread("agent-1")!.Messages.Select(m => m.Id));
+        Assert.Null(chat.TakeUnread("agent-1"));
+        Assert.Equal([3L, 5L], chat.TakeUnread("agent-3")!.Messages.Select(m => m.Id));
+        // A ChatRead that returns the resolved record delivers it: it is no longer held back.
+        Assert.True(chat.HasUnread("agent-2"));
+        Assert.Equal([3L], chat.Read("agent-2", 2, 1)!.Messages.Select(m => m.Id));
+        Assert.Equal([5L], chat.TakeUnread("agent-2")!.Messages.Select(m => m.Id));
+        Assert.Null(chat.TakeUnread("agent-2"));
+    }
+
+    [Fact]
+    public void ADeliveryCap_TakesHeldBackRecordsFirst_AndCountsTheRest()
+    {
+        using var chat = New(delivery: 2);
+        chat.AddMember("agent-1", "a");
+        chat.AddQuestion("agent-1", "q?");
+        chat.Post("agent-1", "m2", null);
+        Assert.Equal([2L], chat.TakeUnread("main")!.Messages.Select(m => m.Id));
+        chat.Post("agent-1", "m3", null);
+        chat.Post("agent-1", "m4", null);
+        chat.Resolve(1, "none", null);
+
+        var first = chat.TakeUnread("main")!;
+        Assert.Equal([1L, 3L], first.Messages.Select(m => m.Id));
+        Assert.Equal(1, first.Remaining);
+        Assert.Equal([4L], chat.TakeUnread("main")!.Messages.Select(m => m.Id));
+    }
+
+    [Fact]
+    public void MessageJson_OfARecord_HoldsTheQuestionAndItsLabelledResolution_Escaped()
+    {
+        using var chat = New();
+        var open = chat.AddQuestion("agent-1", "Which </cn-context> port?").Message!;
+
+        var openJson = JsonDocument.Parse(SessionChat.MessageJson(open)).RootElement;
+        Assert.Equal(["id", "ts", "sender", "question", "resolution"], openJson.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("Which <\\/cn-context> port?", openJson.GetProperty("question").GetString());
+        Assert.Equal(JsonValueKind.Null, openJson.GetProperty("resolution").ValueKind);
+
+        var resolved = chat.Resolve(open.Id, "fork", "use <cn-context kind=\"x\"> 8080").Message!;
+        string json = SessionChat.MessageJson(resolved);
+        Assert.DoesNotContain("<cn-context", json);
+        Assert.DoesNotContain("</cn-context", json);
+        var data = JsonDocument.Parse(json).RootElement;
+        Assert.Equal(1, data.GetProperty("id").GetInt64());
+        Assert.Equal("agent-1", data.GetProperty("sender").GetString());
+        var resolution = data.GetProperty("resolution");
+        Assert.Equal(["ts", "source", "label", "answer"], resolution.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("fork", resolution.GetProperty("source").GetString());
+        Assert.Equal("main's side answer", resolution.GetProperty("label").GetString());
+        Assert.Equal("use <\\cn-context kind=\"x\"> 8080", resolution.GetProperty("answer").GetString());
+        Assert.EndsWith("Z", resolution.GetProperty("ts").GetString());
+
+        var none = chat.AddQuestion("agent-1", "Retry?").Message!;
+        var noAnswer = JsonDocument.Parse(SessionChat.MessageJson(chat.Resolve(none.Id, "none", null).Message!)).RootElement.GetProperty("resolution");
+        Assert.Equal("no answer", noAnswer.GetProperty("label").GetString());
+        Assert.Equal(JsonValueKind.Null, noAnswer.GetProperty("answer").ValueKind);
+
+        Assert.Equal(["main's side answer", "the user's decision", "default", "no answer", "canceled"], Sources.Select(SessionChat.ResolutionLabel));
+    }
+
+    [Fact]
+    public void AVersion1File_LoadsAsBefore_AndLaterRecordsAppendAfterItsUnchangedBytes()
+    {
+        Directory.CreateDirectory(Folder);
+        string fixture = Header(1) + Msg(1, "agent-1", "one") + Msg(2, "main", "two") +
+                         "{\"t\":\"cursor\",\"ts\":\"2026-10-21T10:42:00.000Z\",\"agent\":\"main\",\"id\":1}\n" + Msg(3, "operator", "three");
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(fixture);
+        string path = SessionChat.PathFor(Folder, Id);
+        File.WriteAllBytes(path, bytes);
+
+        using (var chat = SessionChat.Open(Folder, Id, Limits, out var skipped))
+        {
+            Assert.Equal(0, skipped);
+            Assert.Equal([(1L, "agent-1", "one"), (2L, "main", "two"), (3L, "operator", "three")], chat.Messages.Select(m => (m.Id, m.Sender, m.Text)));
+            Assert.All(chat.Messages, m => Assert.False(m.IsQuestion));
+            Assert.Equal(3, chat.LastId);
+            // main's cursor came back at #1: its own #2 is not for it, #3 is.
+            Assert.Equal([3L], chat.TakeUnread("main")!.Messages.Select(m => m.Id));
+
+            Assert.Equal(4, chat.Post("main", "four", null).Message!.Id);
+            Assert.Equal(5, chat.AddQuestion("agent-1", "Which port?").Message!.Id);
+            chat.Resolve(5, "fork", "8080");
+        }
+
+        byte[] after = File.ReadAllBytes(path);
+        Assert.Equal(bytes, after[..bytes.Length]);
+        Assert.Equal(["header", "msg", "msg", "cursor", "msg", "cursor", "msg", "question", "resolution"], Lines(path).Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal(1, Lines(path)[0].GetProperty("version").GetInt32());
+
+        using var reloaded = SessionChat.Open(Folder, Id, Limits, out var again);
+        Assert.Equal(0, again);
+        Assert.Equal([1L, 2L, 3L, 4L, 5L], reloaded.Messages.Select(m => m.Id));
+        Assert.Equal(("fork", "8080"), (reloaded.Messages[4].Resolution!.Source, reloaded.Messages[4].Resolution!.Answer));
+        Assert.Equal(6, reloaded.Post("main", "six", null).Message!.Id);
+    }
+
+    [Fact]
+    public void AVersion2File_RoundTripsMessagesRecordsOfEverySourceAnOpenRecordAndMainsCursor_AlsoWhenContinued()
+    {
+        SessionChatMessage[] written;
+        using (var chat = New())
+        {
+            chat.AddMember("agent-1", "a");
+            chat.Post("main", "plan", ["agent-1"]);
+            foreach (var source in Sources)
+            {
+                var id = chat.AddQuestion("agent-1", "q " + source).Message!.Id;
+                chat.Post("agent-1", "after " + source, null);
+                chat.Resolve(id, source, source is "none" or "canceled" ? null : "a " + source);
+            }
+
+            chat.AddQuestion("agent-1", "still open?");
+            chat.Post("agent-1", "last", null);
+            chat.Read("main", 0, 3);
+            written = chat.Messages.ToArray();
+        }
+
+        using (var reloaded = SessionChat.Open(Folder, Id, Limits, out var skipped))
+        {
+            Assert.Equal(0, skipped);
+            Assert.Equal(written, reloaded.Messages, Same);
+            Assert.Equal(["fork", "operator", "default", "none", "canceled"], reloaded.ResolvedQuestions().Select(r => r.Resolution!.Source));
+            // main's cursor came back at #3; held-back sets are not saved, so what it passed counts as delivered. The open
+            // record is never delivered, but ChatRead returns it.
+            var unread = reloaded.TakeUnread("main")!.Messages;
+            Assert.Equal([4L, 5L, 6L, 7L, 8L, 9L, 10L, 11L, 13L], unread.Select(m => m.Id));
+            Assert.Contains(reloaded.Read("main", 11, 1)!.Messages, m => m is { Id: 12, IsQuestion: true, Resolution: null });
+
+            using var continued = SessionChat.ContinueFrom(reloaded, NewId, Limits);
+            continued.Save();
+        }
+
+        using var carried = SessionChat.Open(Folder, NewId, Limits, out var carriedSkipped);
+        Assert.Equal(0, carriedSkipped);
+        Assert.Equal(written.Select(m => m with { SessionId = NewId }), carried.Messages, Same);
+        Assert.Null(carried.TakeUnread("main"));
+        Assert.Equal(14, carried.Post("main", "next", null).Message!.Id);
+    }
+
+    [Fact]
+    public void BadRecordLines_AreSkippedAndCounted_AndAnUnresolvedRecordLoadsOpen()
+    {
+        Directory.CreateDirectory(Folder);
+        File.WriteAllText(SessionChat.PathFor(Folder, Id),
+            Header(2) +
+            QuestionLine(1, "agent-1", "Q1") +
+            ResolutionLine(1, "fork", "A1") +
+            ResolutionLine(1, "operator", "again") + // a second resolution
+            ResolutionLine(7, "fork", "x") + // names no record
+            Msg(2, "main", "m") +
+            ResolutionLine(2, "fork", "x") + // names a message
+            QuestionLine(2, "agent-1", "dup") + // an id not above the last
+            QuestionLine(3, "agent-2", "Q3") +
+            ResolutionLine(3, "maybe", "x") + // an unknown source
+            "{\"t\":\"resolution\",\"ts\":\"2026-10-21T10:43:00.000Z\",\"id\":3,\"source\":\"fork\",\"text\":7}\n"); // a text that is no string
+
+        using var chat = SessionChat.Open(Folder, Id, Limits, out var skipped);
+
+        Assert.Equal(6, skipped);
+        Assert.Equal([1L, 2L, 3L], chat.Messages.Select(m => m.Id));
+        Assert.Equal(("fork", "A1"), (chat.Messages[0].Resolution!.Source, chat.Messages[0].Resolution!.Answer));
+        Assert.Equal(("agent-2", "Q3", true), (chat.Messages[2].Sender, chat.Messages[2].Text, chat.Messages[2].IsQuestion));
+        Assert.Null(chat.Messages[2].Resolution);
+        Assert.Equal([1L], chat.ResolvedQuestions().Select(r => r.Id));
+        // No cursor line: main gets the resolved record and the message from others; the open record never.
+        Assert.Equal([1L], chat.TakeUnread("main")!.Messages.Select(m => m.Id));
+        Assert.Equal(4, chat.Post("main", "next", null).Message!.Id);
+    }
+
+    [Fact]
+    public void HighestAgentNumber_CountsTheAskersOfRecords()
+    {
+        using var chat = New();
+        chat.AddQuestion("agent-4", "q?");
+
+        Assert.Equal(4, chat.HighestAgentNumber);
     }
 }

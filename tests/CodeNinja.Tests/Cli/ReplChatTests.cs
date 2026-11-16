@@ -436,10 +436,10 @@ public sealed class ReplChatTests : IDisposable
         Assert.False(File.Exists(Path.Combine(Sessions, freshId + ".1.jsonl")));
         Assert.Contains("You are agent-2. The session chat holds 3 earlier messages; ChatRead returns them.", LastUser(freshChild.Requests[0]));
 
-        // The fresh file: a version-1 chat of its own session, with the carried messages, main's cursor and the later post.
+        // The fresh file: a version-2 chat of its own session, with the carried messages, main's cursor and the later post.
         var lines = SessionFiles.Lines(SessionChat.PathFor(Chats, freshId));
         Assert.Equal(["header", "msg", "msg", "cursor", "msg"], lines.Select(l => l.GetProperty("t").GetString()).Take(5));
-        Assert.Equal(1, lines[0].GetProperty("version").GetInt32());
+        Assert.Equal(2, lines[0].GetProperty("version").GetInt32());
         Assert.All(lines.Where(l => l.TryGetProperty("sessionId", out _)), l => Assert.Equal(freshId, l.GetProperty("sessionId").GetString()));
         Assert.Equal(2, lines[3].GetProperty("id").GetInt64());
 

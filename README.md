@@ -1021,7 +1021,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `tmux.enabled` | `false` | Boolean. Gives each sub-agent a tmux pane of its own that shows its live output, and the interactive REPL a pane that shows the [session chat](#session-chat), when CodeNinja runs inside tmux or psmux (see [Sub-agents in tmux panes](#sub-agents-in-tmux-panes)). It is read once at startup, so a change applies from the next start. |
 | `tmux.statusPane` | `false` | Boolean. Gives the interactive REPL a two-line strip at the bottom of its tmux window that shows the session's time, profile, mode, whether CodeNinja is working, the context fill, the turns and the running sub-agents, when CodeNinja runs inside tmux or psmux (see [The tmux status pane](#the-tmux-status-pane)). It works with `tmux.enabled` on or off. It is read once at startup, so a change applies from the next start. |
 | `chat.maxMessageChars` | `4000` | Positive integer. The longest text one [session chat](#session-chat) message may have; a longer post fails. Applies from the next start. |
-| `chat.maxMessages` | `500` | Positive integer. The most messages one session's chat stores, counting those a [handoff](#handoff) carried into it; a post beyond that fails until `/clear` (or a new session) starts an empty chat. Applies from the next start. |
+| `chat.maxMessages` | `500` | Positive integer. The most messages one session's chat stores, counting [question records](#asking-questions) and those a [handoff](#handoff) carried into it; a post beyond that fails, and a question is no longer recorded, until `/clear` (or a new session) starts an empty chat. Applies from the next start. |
 | `chat.maxDeliveryMessages` | `20` | Positive integer. The most unread chat messages one tool result or user message delivers; the rest wait for the next one. Applies from the next start. |
 | `chat.maxWakeRuns` | `10` | Integer from 0 to 1000. The most wake runs mentions start per window (each line typed at the prompt, each operator post, a one-shot run); `0` means mentions never wake an agent. Applies from the next start. |
 | `herdr.enabled` | `true` | Boolean. Lets the interactive REPL report its state to the [Herdr](#herdr) pane it runs in (working, idle at its prompt, blocked at an offer), when the `HERDR_*` variables say it runs inside Herdr. It is read once at startup, so a change applies from the next start. |
@@ -2255,16 +2255,20 @@ The question is answered on main's behalf by a fork of main: one request on main
 main's stable prefix and committed history as its next request sends them (as its last one did, unless `/profile`
 switched since; reasoning stripped for main's profile as for a fork child), main's tools
 in the same order with the same schemas, sent with `tool_choice: none`, and one user message: a `<cn-context
-kind="question">` block with the asking `agent-<n>`, its `Agent` call's `description` and `prompt` and the question,
-each escaped as data, then the instructions and the reply format. So everything but that last message is built as
+kind="question">` block with the asking `agent-<n>`, its `Agent` call's `description` and `prompt`, `resolved` (every
+resolved question record of the asker's session chat, oldest first, each with its `id`, `agent`, `question`, `source`,
+`label` and `answer`; `[]` when there is none) and the question, each text escaped as data, then the instructions and
+the reply format. So everything but that last message is built as
 main's last request was, unless `/profile` switched since. On Chat Completions it goes out as main's last request did, so the prompt cache can serve it;
 on Anthropic Messages, the thinking of main's current turn is not sent back once the question is the last user message,
 and the `tool_choice` differs, so at most the system prompt and the tools come from the cache. The request runs no hook, no skill hint and no tool, is never
 committed to main's transcript or session file, and leaves main's context meter alone; main's turn is not interrupted.
-Fork requests run one at a time per session: a second child's question waits for the first's to settle. The fork
-answers when main's context and the user's instructions settle the question, with an answer that stands on its own
-since the child sees none of main's conversation, and otherwise asks for the user, with a
-question the user can answer without other context, two to five numbered options and the option it recommends:
+Fork requests run one at a time per session: a second child's question waits for the first's to settle, and its
+request lists the first's resolved record. When an earlier resolution settles the question, the fork answers with it;
+it is told that only an answer labelled `the user's decision` carries the user's authority (main's side answer, a
+default and no answer do not). Otherwise it answers when main's context and the user's instructions settle the
+question, with an answer that stands on its own since the child sees none of main's conversation, and else asks for
+the user, with a question the user can answer without other context, two to five numbered options and the option it recommends:
 
 ```
 ASK USER: Which port should the dev server use?
@@ -2286,8 +2290,21 @@ the recommended default, or "decide yourself" without one. The call's result sta
 | The fork wants the user without a default (`DEFAULT: none`, no `DEFAULT:` line, or a number that is no option), its reply has neither marker or an empty `ANSWER:`, or the request fails | `No answer is available; decide yourself and state the assumption in your final answer.` |
 | Ctrl+C while the call waits for its turn or for the fork | `error: canceled` |
 
-A fork answer is main's side answer and a default is a default; neither overrides the user's instructions. Each
-question writes a `question` diagnostic to the session's own (root) log: the asking `agent` (`agent-<n>`), the
+A fork answer is main's side answer and a default is a default; neither overrides the user's instructions.
+
+Each question is also a record in the asking child's [session chat](#session-chat), with one id from the chat's
+sequence (after record #3 the next post is #4): stored as an open record when asked, and resolved when settled with
+its source (`fork`, `default`, `none`, or `canceled` after a Ctrl+C) and its answer (the fork's answer or the default
+option; none for `none` and `canceled`), before the next question's fork request may start. Main and the other members
+get it, labelled, at their first boundary once it is resolved (see [Session chat](#session-chat)); the asking child never
+gets its own. Since a resumed session (`--resume`, `/resume`) restores the chat's records and `/handoff` or an automatic
+handoff carries them into the fresh session, a question asked again later is answered by the fork from the record; after
+`/clear` the chat is empty and the question is decided anew. A record that cannot be stored (the chat is closed or
+holds `chat.maxMessages`, or its line cannot be written) never changes the call's result; a write failure logs a
+`chat` diagnostic `writeFailed` naming the asker, and a resolution that cannot be written leaves the record open.
+
+Each question writes a `question` diagnostic to the session's own (root) log: the `questionId` of its chat record (null
+when none was stored), the asking `agent` (`agent-<n>`), the
 `callId`, the fork's `verdict` (`answer`, `askUser`, `unparsable`, `failed`, or null when the call was canceled first),
 the resolution `source` (`fork`, `default`, `none` or `canceled`) and a `detail`, the one-line error of a failed request.
 It never holds the question or the answer. The fork request's own `provider` record goes to the asking child's log,
@@ -2846,7 +2863,8 @@ you reach the agents only through your prompts. Two tools use it, in every [mode
   such as `Agents: main (you, running), agent-1 (idle): Explore the API`, with each member's state (`running`, `idle`, or
   `closed` for an interactive claude child whose pane closed while it was idle) and its `Agent` description, then the messages after `after_id`, oldest first, one JSON object per line, and
   `… <k> more; call ChatRead with after_id <last>` when more remain. When the messages it returns include the caller's
-  first unread one, the caller's cursor moves past the last message returned, so those are not delivered again.
+  first unread one, the caller's cursor moves past the last message returned, so those are not delivered again. It
+  returns [question records](#asking-questions) among the messages, open ones too (with `"resolution":null`).
 
 The members are `main` (the root agent) and `agent-<n>` for each CodeNinja child spawned since the session started or
 was resumed in this process, `<n>` being the number in its id `<parentId>.<n>` (a handoff's fresh session starts with
@@ -2876,6 +2894,29 @@ the roster line, and one JSON object per message (`id`, `ts`, `sender`, `mention
 and its task message carries a chat block saying it is `agent-<n>`, how many earlier messages exist, and that
 `ChatRead` returns them; `main` gets the same block in the first user message of a [handoff](#handoff)'s fresh session.
 
+**Question records.** A sub-agent's [`RequestInput` question](#asking-questions) and how it was settled is one chat
+record, with an id from the same sequence as the messages. In a chat block or a `ChatRead` result it is one JSON
+object with `id`, `ts`, `sender` (the asker), `question` and `resolution`: `null` while it is open, then an object with
+`ts`, `source`, `label` and `answer` (`null` for `none` and `canceled`), the question and the answer escaped like a
+message's text:
+
+```json
+{"id":3,"ts":"2026-11-16T10:42:03.112Z","sender":"agent-1","question":"Which port?","resolution":{"ts":"2026-11-16T10:42:07.530Z","source":"fork","label":"main's side answer","answer":"8080"}}
+```
+
+The labels are the same wherever a record shows: `operator` is `the user's decision`, `fork` `main's side answer`,
+`default` `default`, `none` `no answer` and `canceled` `canceled`. A record reaches the members other than its asker
+only once it is resolved: one whose cursor passed it while it was open (because a later message was delivered, it read
+it with `ChatRead`, or it joined) gets it at its first boundary after it resolves, ahead of newer messages. A delivery
+block or `ChatRead` result that holds a record has one more line after the roster line:
+
+```
+Question records are sub-agents' RequestInput questions and how each was settled; only an answer labelled "the user's decision" carries the user's authority.
+```
+
+Records count toward `chat.maxMessages`, are not limited by `chat.maxMessageChars`, mention nobody and never wake
+anyone.
+
 **Wakes.** An agent is running during a root turn (`main`) or its `Agent` run or a wake run (a child), and idle
 otherwise. A mention gives the member one pending wakeup and never interrupts a running agent. When an idle member has
 a pending wakeup and still has unread messages, it starts a wake run; when not, the wakeup is dropped. An agent never
@@ -2902,25 +2943,34 @@ run (the REPL waiting before its prompt), it cancels them, and a second one exit
 
 **The chat file.** The chat is saved as `<project root>/.codeninja/chats/<sessionId>.jsonl`, created with its first
 message, so an empty chat leaves no file; creating the folder also writes a `.gitignore` holding `*` into it, unless one
-exists. Each line is one JSON object written and flushed whole: a `header` (`schema` `codeninja.chat`, `version` 1,
-`sessionId`), each `msg` (`sessionId`, `id`, `sender`, `text`, `mentions`) and a `cursor` line (`agent` `main`, `id`)
-each time `main`'s cursor moves; the children's cursors are not saved. The session keeps the file open, and other
+exists. Each line is one JSON object written and flushed whole: a `header` (`schema` `codeninja.chat`, `version` 2,
+`sessionId`), each `msg` (`sessionId`, `id`, `sender`, `text`, `mentions`), a `question` line when a record is asked
+(`sessionId`, `id`, `sender` the asking `agent-<n>`, `text` the question), a `resolution` line when it is settled
+(`sessionId`, `id` the question's, `source`, `text` the answer or `null`), and a `cursor` line (`agent` `main`, `id`)
+each time `main`'s cursor moves; the children's cursors are not saved, nor which records a member holds back, so after
+a load the records up to `main`'s cursor count as delivered. A message or record counts only once its line is written. The session keeps the file open, and other
 programs can read it. `/clear` starts a fresh, empty chat. `/handoff`'s fresh session and an automatic handoff carry the
-old chat over: once it is closed, its messages are written at once to the fresh session's own file, as one write of a
-`header` and `msg` lines with the new `sessionId` and a `cursor` line for `main` at the last id, while the old session's
+old chat over: once it is closed, its messages and records are written at once to the fresh session's own file, as one
+write of a `header`, `msg`, `question` and `resolution` lines with the new `sessionId` and a `cursor` line for `main` at
+the last id, while the old session's
 file is left as it was; an empty old chat writes nothing until the first post. When the fresh file cannot be written,
 the handoff still completes: CodeNinja prints `warning: chat <path>: cannot save the carried chat: <reason>`, logs a
 `chat` diagnostic `writeFailed` without an agent, and keeps the messages in memory; the next post that can be written
 writes them, `main`'s cursor and itself. The carried messages count toward `chat.maxMessages`, so a full chat stays full
 across handoffs until `/clear` (or a new session) starts an empty one. `--resume` and `/resume` load the session's chat
-(its messages, next id and `main`'s cursor, so `main` gets what it had not read with its first message), but bring back
-none of its earlier children. Loading drops a torn last line; any other unreadable line is skipped with one line
-`warning: chat <path>: skipped <n> unreadable lines` and a `chat` diagnostic. Leaving a session cancels and awaits its
+(its messages, records, next id and `main`'s cursor, so `main` gets what it had not read with its first message), but
+bring back none of its earlier children. A record whose `resolution` line is missing (the process was killed while the
+question waited) loads open: `ChatRead` shows it, nobody gets it, and no fork lists it. The loader ignores the header's
+`version`: a version-1 file (from before question records) loads exactly as before, and a resumed one keeps its header,
+later lines appended; no existing line is ever rewritten. Loading drops a torn last line; any other unreadable line
+(among them a `resolution` that names no open record or has an unknown `source`, and a `msg` or `question` whose id is
+not above the last) is skipped with one line `warning: chat <path>: skipped <n> unreadable lines` and a `chat`
+diagnostic. Leaving a session cancels and awaits its
 wake runs, drops its pending wakeups, closes its chat (a late post gets `error: the session chat is closed`) and
 releases its children.
 
 The `chat` diagnostic, in the session's log, has the fields `event` (`wake`, `wakeBudget`, `writeFailed` for a post, a
-cursor or a carried chat that could not be saved, `inboxFailed`, `loadSkipped`, or for an interactive claude child
+question record or its resolution, a cursor or a carried chat that could not be saved, `inboxFailed`, `loadSkipped`, or for an interactive claude child
 `closed` and `reopenFailed`), `agent`, `messageId` and `detail`.
 
 ### The chat pane
@@ -2930,7 +2980,9 @@ first prompt, under its own pane (`split-window -v`), so the [sub-agent column](
 beside them both. It shows the chat's history and then each new
 message as `#<id> <HH:mm:ss> <sender>[ → @a @b]: <text>`, in local time, with further lines of the text indented two
 spaces, `* agent-<n> joined: <description>` when a child joins, and `! not posted: <reason>` when a line you typed is
-rejected. Each line you type in the pane is posted as `operator`, with the same limits as an agent's post; its
+rejected. A [question record](#asking-questions) shows as `#<id> <HH:mm:ss> agent-<n> asks: <question>` when it is
+asked and, once settled, `#<id> <HH:mm:ss> <label>[: <answer>]` at the time it was settled (`#3 10:42:07 main's side
+answer: 8080`, `#5 10:43:12 no answer`); each line shows once. Each line you type in the pane is posted as `operator`, with the same limits as an agent's post; its
 `@<id>` words (at the start of the line or after a space) are its mentions, so `@main look at Foo` wakes the root, at
 the prompt if need be. A typed line is never a prompt. The pane is neither closed by the next input line nor by
 closing finished sub-agent panes; it is replaced at each session switch and closed when CodeNinja ends. It runs the

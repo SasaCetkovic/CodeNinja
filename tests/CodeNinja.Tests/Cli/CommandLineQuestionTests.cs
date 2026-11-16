@@ -1,6 +1,9 @@
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
+using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Session;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
@@ -8,7 +11,9 @@ namespace CodeNinja.Tests.Cli;
 /// <summary>
 /// A sub-agent's question in a one-shot <c>--output-format jsonl</c> run through <see cref="ProgramHarness"/>, with one
 /// scripted client for the root, the child and the fork: the fork request is main's (its tools and system message, with
-/// no tool choice), its events sit inside the child's <c>RequestInput</c> call, and the session log records it.
+/// no tool choice), its events sit inside the child's <c>RequestInput</c> call, and the session log records it. The
+/// question is a record in the session chat's version-2 file that main gets in its <c>Agent</c> result and that a fork
+/// in the resumed session lists; a resumed version-1 chat file still loads, its bytes kept.
 /// </summary>
 [Collection("SequentialCli")]
 public sealed class CommandLineQuestionTests : IDisposable
@@ -84,14 +89,79 @@ public sealed class CommandLineQuestionTests : IDisposable
         Assert.Equal("Answered on main's behalf: use port 8080", Field(events[call + 4], "result"));
         Assert.Equal("result", Type(events[^1]));
         Assert.Equal("root final", Field(events[^1], "text"));
-        Assert.Equal("child final", client.ToolResult("spawn"));
+        Assert.StartsWith("child final\n<cn-context kind=\"chat\">", client.ToolResult("spawn"));
+
+        // The root's Agent result delivers the record, labelled, after the note line.
+        var spawn = Assert.Single(events, e => Type(e) == "toolResult" && Field(e, "id") == "spawn" && !e.TryGetProperty("agentId", out _));
+        string spawnResult = Field(spawn, "result")!;
+        Assert.Contains("\n" + ChatRoom.RecordNote + "\n", spawnResult);
+        var delivered = JsonDocument.Parse(spawnResult.Split('\n').Single(l => l.StartsWith("{\"id\":1,", StringComparison.Ordinal))).RootElement;
+        Assert.Equal(Question, Field(delivered, "question"));
+        Assert.Equal("main's side answer", Field(delivered.GetProperty("resolution"), "label"));
+        Assert.Equal("use port 8080", Field(delivered.GetProperty("resolution"), "answer"));
+
+        // The chat file: a version-2 header, the record's question line and its resolution line.
+        var chat = SessionFiles.Lines(SessionChat.PathFor(SessionChat.FolderFor(_projectRoot), sessionId));
+        Assert.Equal(2, chat[0].GetProperty("version").GetInt32());
+        Assert.Equal(["header", "question", "resolution"], chat.Select(l => l.GetProperty("t").GetString()).Take(3));
+        Assert.Equal(Question, Field(chat[1], "text"));
+        Assert.Equal(("fork", "use port 8080"), (Field(chat[2], "source"), Field(chat[2], "text")));
 
         string log = Path.Combine(SessionPaths.GetSessionFolder(_projectRoot, _stateHome), sessionId + ".log.jsonl");
         var record = Assert.Single(SessionFiles.Lines(log), l => l.GetProperty("kind").GetString() == "question");
+        Assert.Equal(1, record.GetProperty("questionId").GetInt64());
         Assert.Equal("agent-1", Field(record, "agent"));
         Assert.Equal(callId, Field(record, "callId"));
         Assert.Equal("answer", Field(record, "verdict"));
         Assert.Equal("fork", Field(record, "source"));
+    }
+
+    [Fact]
+    public async Task AfterResume_TheSameQuestionsForkRequest_ListsTheEarlierRecord()
+    {
+        var first = await ProgramHarness.RunAsync(["-p", "go", "--output-format", "jsonl"], clientFactory: _ => new ScriptedClient(), stateHome: _stateHome);
+        Assert.True(first.ExitCode == 0, first.Stderr);
+        string id = SessionFiles.IdOf(SessionFiles.Single(SessionPaths.GetSessionFolder(_projectRoot, _stateHome)));
+
+        var client = new ScriptedClient();
+        var second = await ProgramHarness.RunAsync(["--resume", id], typedLines: ["delegate again"], clientFactory: _ => client, stateHome: _stateHome);
+
+        Assert.True(second.ExitCode == 0, second.Stderr);
+        var fork = Assert.Single(client.Requests, r => r.Options?.ToolMode is NoneChatToolMode);
+        string ask = fork.Messages[^1].Text;
+        int end = ask.IndexOf("\n</cn-context>\n", StringComparison.Ordinal);
+        var block = JsonDocument.Parse(ask["<cn-context kind=\"question\">\n".Length..end]).RootElement;
+        var earlier = Assert.Single(block.GetProperty("resolved").EnumerateArray());
+        Assert.Equal(1, earlier.GetProperty("id").GetInt64());
+        Assert.Equal(("agent-1", Question, "fork", "main's side answer", "use port 8080"),
+            (Field(earlier, "agent"), Field(earlier, "question"), Field(earlier, "source"), Field(earlier, "label"), Field(earlier, "answer")));
+        Assert.Equal(Question, Field(block, "question"));
+    }
+
+    [Fact]
+    public async Task AResumedVersion1ChatFile_LoadsItsMessages_AndKeepsItsBytes()
+    {
+        var first = await ProgramHarness.RunAsync(["-p", "go", "--output-format", "jsonl"], clientFactory: _ => new ScriptedClient(), stateHome: _stateHome);
+        Assert.True(first.ExitCode == 0, first.Stderr);
+        string id = SessionFiles.IdOf(SessionFiles.Single(SessionPaths.GetSessionFolder(_projectRoot, _stateHome)));
+        string path = SessionChat.PathFor(SessionChat.FolderFor(_projectRoot), id);
+        byte[] fixture = Encoding.UTF8.GetBytes(
+            "{\"t\":\"header\",\"ts\":\"2026-10-21T10:40:00.000Z\",\"schema\":\"codeninja.chat\",\"version\":1,\"sessionId\":\"" + id + "\"}\n" +
+            "{\"t\":\"msg\",\"ts\":\"2026-10-21T10:41:00.000Z\",\"sessionId\":\"" + id + "\",\"id\":1,\"sender\":\"agent-1\",\"text\":\"old one\",\"mentions\":[]}\n" +
+            "{\"t\":\"cursor\",\"ts\":\"2026-10-21T10:41:30.000Z\",\"agent\":\"main\",\"id\":1}\n" +
+            "{\"t\":\"msg\",\"ts\":\"2026-10-21T10:42:00.000Z\",\"sessionId\":\"" + id + "\",\"id\":2,\"sender\":\"operator\",\"text\":\"old two\",\"mentions\":[]}\n");
+        File.WriteAllBytes(path, fixture);
+
+        var reader = new ReadingClient();
+        var second = await ProgramHarness.RunAsync(["--resume", id], typedLines: ["read it"], clientFactory: _ => reader, stateHome: _stateHome);
+
+        Assert.True(second.ExitCode == 0, second.Stderr);
+        string read = reader.ReadResult!;
+        Assert.StartsWith("Agents: main (you, running)\n{\"id\":1,", read);
+        Assert.Equal([1L, 2L], read.Split('\n').Skip(1).Select(l => JsonDocument.Parse(l).RootElement.GetProperty("id").GetInt64()));
+        Assert.Contains("\"sender\":\"operator\",\"mentions\":[],\"text\":\"old two\"", read);
+        byte[] after = File.ReadAllBytes(path);
+        Assert.Equal(fixture, after[..fixture.Length]);
     }
 
     private static string Type(JsonElement e) => e.GetProperty("type").GetString()!;
@@ -142,7 +212,8 @@ public sealed class CommandLineQuestionTests : IDisposable
             }
 
             await Task.Yield();
-            bool answered = list.Any(m => m.Role == ChatRole.Tool);
+            // A resumed root's history holds earlier tool results: only the last message tells a typed line from a result.
+            bool answered = list[^1].Role == ChatRole.Tool;
             object step = options?.ToolMode is NoneChatToolMode
                 ? "ANSWER: use port 8080"
                 : (IsChild(list), answered) switch
@@ -156,6 +227,40 @@ public sealed class CommandLineQuestionTests : IDisposable
             yield return step is FunctionCallContent call
                 ? new ChatResponseUpdate(ChatRole.Assistant, [call]) { MessageId = "m-" + call.CallId }
                 : new ChatResponseUpdate(ChatRole.Assistant, (string)step) { MessageId = "m-" + Guid.NewGuid().ToString("N") };
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>The root calls <c>ChatRead</c> once, then answers; the read's result is kept.</summary>
+    private sealed class ReadingClient : IChatClient
+    {
+        public string? ReadResult { get; private set; }
+
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            var list = messages.ToList();
+            await Task.Yield();
+            if (list.SelectMany(m => m.Contents).OfType<FunctionResultContent>().FirstOrDefault(r => r.CallId == "read-1") is { } result)
+            {
+                ReadResult = result.Result?.ToString();
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "read done") { MessageId = "m-done" };
+            }
+            else
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("read-1", "ChatRead", new Dictionary<string, object?>())])
+                {
+                    MessageId = "m-read"
+                };
+            }
         }
 
         public object? GetService(Type serviceType, object? serviceKey = null) => null;

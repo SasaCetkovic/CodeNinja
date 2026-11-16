@@ -68,7 +68,10 @@ Field notes:
   successful `Read` with `full: true` are not cut; see
   [Tool output truncation](../README.md#tool-output-truncation)), followed by any syntax report and hook
   context, then, on a line of its own, the agent's unread [session chat](../README.md#session-chat) messages as a
-  `<cn-context kind="chat">` block when it had any. That holds for every result a tool call returned, whatever its
+  `<cn-context kind="chat">` block when it had any. That block also holds the sub-agents' resolved
+  [question records](../README.md#asking-questions) the agent had not got, each one JSON object with its `question` and
+  its `resolution` (`source`, `label`, `answer`), with one note line after the roster line, so the `result` of the
+  root's `Agent` call shows the record of a question its child asked. That holds for every result a tool call returned, whatever its
   outcome; a `notExecuted` call's `result` is only `error: not executed`, and the messages stay unread for the agent's
   next result or message.
 - `usage` fields are what the provider reported for that request. A count the provider did not report is `null`.
@@ -103,7 +106,7 @@ child's full session id (`<parentId>.<n>`), and so do `questionAsked`, `question
 request that answers its question. The stderr status lines name the child by its `<n>` alone (`Agent <n>:`),
 so match them to the events by that suffix of `agentId`. That number is unique only within one session: after an
 automatic handoff the fresh session's children count on above the highest `agent-<n>` its carried
-[session chat](../README.md#session-chat) names as a sender or a mention, and from 1 when it names none, not above
+[session chat](../README.md#session-chat) names as a sender (of a message or a question record) or a mention, and from 1 when it names none, not above
 every child the old session had, so only `agentId` tells them apart. A child writes no
 `assistant` event: its text and reasoning stay out of the stream, as they stay out of the terminal. Its answer reaches
 the stream as the `result` of the parent's `Agent` call.

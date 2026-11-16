@@ -11,10 +11,12 @@ namespace CodeNinja.Cli;
 ///     each CodeNinja child gets an instance bound to it. A child's question is put to an ephemeral fork of main: one
 ///     request on main's current provider with main's stable prefix and committed history as its next request sends them
 ///     (as its last one did, unless <c>/profile</c> switched since) and main's tools with <c>tool_choice: none</c>, then
-///     one user message with the asker, its <c>Agent</c> call and the question.
-///     Nothing of it runs a hook or a tool, is committed to main's transcript or session file, or moves main's prompt-token
-///     meter. Fork requests run one at a time. Nobody can be asked yet, so a question the fork wants the user to answer
-///     gets the fork's recommended default, or "decide yourself".
+///     one user message with the asker, its <c>Agent</c> call, the session chat's resolved question records and the
+///     question. Nothing of it runs a hook or a tool, is committed to main's transcript or session file, or moves main's
+///     prompt-token meter. Fork requests run one at a time. Nobody can be asked yet, so a question the fork wants the user
+///     to answer gets the fork's recommended default, or "decide yourself". Each question is a record in the child's
+///     session chat, stored when asked and resolved before the next fork request may start, so that request lists it; a
+///     record that cannot be stored never changes the call's result.
 /// </summary>
 public partial class Repl
 {
@@ -32,34 +34,51 @@ public partial class Repl
 
     /// <summary>
     ///     A child's <c>RequestInput</c>, bound to its chat id <paramref name="agent" /> (<c>agent-&lt;n&gt;</c>), its session
-    ///     id and its <c>Agent</c> call's <paramref name="description" /> and <paramref name="prompt" />.
+    ///     id, its <c>Agent</c> call's <paramref name="description" /> and <paramref name="prompt" />, and the
+    ///     <paramref name="room" /> of the session chat its questions are recorded in.
     /// </summary>
-    private ToolFunction ChildRequestInputTool(string agent, string childSessionId, string description, string prompt)
+    private ToolFunction ChildRequestInputTool(string agent, string childSessionId, string description, string prompt, ChatRoom room)
     {
-        var asker = new QuestionAsker(agent, childSessionId, description, prompt);
+        var asker = new QuestionAsker(agent, childSessionId, description, prompt, room);
 
         return RequestInputTool.Create((question, cancellationToken) => AskForkAsync(asker, question, cancellationToken));
     }
 
     /// <summary>
-    ///     Settles <paramref name="asker" />'s <paramref name="question" />: writes <c>questionAsked</c>, waits for its turn,
-    ///     sends the fork request and maps its verdict to the call's result: the fork's answer, the recommended default, or
-    ///     "decide yourself" when there is none, the reply has no verdict or the request failed. Every path writes
-    ///     <c>questionResolved</c> and the <c>question</c> diagnostic; a cancellation of the child's token rethrows, so the
-    ///     call returns <c>error: canceled</c>.
+    ///     Settles <paramref name="asker" />'s <paramref name="question" />: writes <c>questionAsked</c>, stores the question
+    ///     record, waits for its turn, sends the fork request (listing the chat's resolved records) and maps its verdict to
+    ///     the call's result: the fork's answer, the recommended default, or "decide yourself" when there is none, the reply
+    ///     has no verdict or the request failed. The record is resolved before the turn passes on (as <c>canceled</c> on a
+    ///     cancellation). Every path writes <c>questionResolved</c> and the <c>question</c> diagnostic; a cancellation of the
+    ///     child's token rethrows, so the call returns <c>error: canceled</c>.
     /// </summary>
     private async Task<string> AskForkAsync(QuestionAsker asker, string question, CancellationToken cancellationToken)
     {
         var callId = FunctionInvokingChatClient.CurrentContext?.CallContent.CallId;
         var jsonLines = JsonLines;
         jsonLines?.QuestionAsked(asker.ChildSessionId, callId, question);
-
-        string? verdictName = null;
-        QuestionVerdict? verdict = null;
-        string? detail = null;
+        var recordId = StoreQuestion(asker, question);
         try
         {
             await _questionForks.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Canceled while waiting for its turn.
+            ResolveQuestion(asker, recordId, "canceled", null);
+            SettleQuestion(jsonLines, asker, callId, recordId, null, "canceled", null, null);
+            throw;
+        }
+
+        string? verdictName = null;
+        string? detail = null;
+        var canceled = false;
+        string source;
+        string? answer;
+        string result;
+        try
+        {
+            QuestionVerdict? verdict = null;
             try
             {
                 // A Ctrl+C that canceled the request ahead of this one can release the turn to it before its own wait
@@ -69,48 +88,92 @@ public partial class Repl
                 verdict = QuestionFork.Parse(reply);
                 verdictName = verdict?.Wire ?? "unparsable";
             }
-            finally
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                _questionForks.Release();
+                verdictName = "failed";
+                detail = DisplayText.OneLine($"{ex.GetType().Name}: {ex.Message}");
             }
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            {
+                // Canceled during the request, before the fork gave a verdict.
+                canceled = true;
+            }
+
+            (source, answer, result) = verdict switch
+            {
+                _ when canceled => ("canceled", null, string.Empty),
+                { Kind: QuestionVerdictKind.Answer } => ("fork", verdict.Text, QuestionFork.ForkResult(verdict.Text)),
+                { Default: { } option } => ("default", option, QuestionFork.DefaultResult(option)),
+                _ => ("none", (string?)null, QuestionFork.DecideYourselfResult)
+            };
+
+            // Stored before the turn passes on, so a queued question's fork request lists it (A3).
+            ResolveQuestion(asker, recordId, source, answer);
         }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        finally
         {
-            verdictName = "failed";
-            detail = DisplayText.OneLine($"{ex.GetType().Name}: {ex.Message}");
+            _questionForks.Release();
         }
-        catch (Exception) when (cancellationToken.IsCancellationRequested)
+
+        if (canceled)
         {
-            // Canceled while waiting for its turn or during the request, before the fork gave a verdict.
-            SettleQuestion(jsonLines, asker, callId, null, "canceled", null, null);
+            SettleQuestion(jsonLines, asker, callId, recordId, null, "canceled", null, null);
             cancellationToken.ThrowIfCancellationRequested();
-            throw;
         }
 
-        var (source, answer, result) = verdict switch
-        {
-            { Kind: QuestionVerdictKind.Answer } => ("fork", verdict.Text, QuestionFork.ForkResult(verdict.Text)),
-            { Default: { } option } => ("default", option, QuestionFork.DefaultResult(option)),
-            _ => ("none", (string?)null, QuestionFork.DecideYourselfResult)
-        };
-
-        SettleQuestion(jsonLines, asker, callId, verdictName, source, answer, detail);
+        SettleQuestion(jsonLines, asker, callId, recordId, verdictName, source, answer, detail);
 
         return result;
     }
 
     /// <summary>
+    ///     Stores <paramref name="question" /> as an open record in the asker's session chat and returns its id; null when it
+    ///     was not stored (a closed or full chat, or a write failure, which logs a <c>chat</c> <c>writeFailed</c>).
+    /// </summary>
+    private long? StoreQuestion(QuestionAsker asker, string question)
+    {
+        var stored = asker.Room.Chat.AddQuestion(asker.Agent, question);
+        if (stored.WriteFailed)
+        {
+            LogChat("writeFailed", asker.Agent, null, stored.Error);
+        }
+
+        return stored.Message?.Id;
+    }
+
+    /// <summary>
+    ///     Resolves the asker's record <paramref name="recordId" /> (when one was stored) with <paramref name="source" />
+    ///     and <paramref name="answer" />; a resolution that cannot be written leaves it open and logs a <c>chat</c>
+    ///     <c>writeFailed</c>.
+    /// </summary>
+    private void ResolveQuestion(QuestionAsker asker, long? recordId, string source, string? answer)
+    {
+        if (recordId is not { } id)
+        {
+            return;
+        }
+
+        var resolved = asker.Room.Chat.Resolve(id, source, answer);
+        if (resolved.WriteFailed)
+        {
+            LogChat("writeFailed", asker.Agent, id, resolved.Error);
+        }
+    }
+
+    /// <summary>
     ///     The fork request's reply text: main's prefix, committed history (reasoning stripped for main's own origin) and the
-    ///     question message, with main's tools and <c>tool_choice: none</c>, through the provider-diagnostics decorator over
-    ///     main's raw provider, whose <c>provider</c> record is logged in the asking child's scope and whose jsonl
-    ///     <c>usage</c> carries the child's id. Not disposed: disposing it would dispose main's provider.
+    ///     question message (listing the asker's chat's resolved records as they are now, inside the one-at-a-time section),
+    ///     with main's tools and <c>tool_choice: none</c>, through the provider-diagnostics decorator over main's raw provider,
+    ///     whose <c>provider</c> record is logged in the asking child's scope and whose jsonl <c>usage</c> carries the
+    ///     child's id. Not disposed: disposing it would dispose main's provider.
     /// </summary>
     private async Task<string> RequestForkAsync(QuestionAsker asker, string question, JsonLinesOutput? jsonLines, CancellationToken cancellationToken)
     {
         var profile = CurrentProfile;
         var messages = new List<ChatMessage> { _currentPrefix };
         messages.AddRange(ReasoningStripper.Strip(Session.ForkSnapshot(), ProtocolClientSupport.OriginFor(profile)));
-        messages.Add(new ChatMessage(ChatRole.User, QuestionFork.Prompt(asker.Agent, asker.Description, asker.Prompt, question)));
+        messages.Add(new ChatMessage(ChatRole.User,
+            QuestionFork.Prompt(asker.Agent, asker.Description, asker.Prompt, asker.Room.Chat.ResolvedQuestions(), question)));
 
         var options = new ChatOptions { Tools = Tools.ToList(), ToolMode = ChatToolMode.None };
         var client = _providerPipelines.Diagnostics(_provider, jsonLines == null ? null : record => jsonLines.Usage(record, asker.ChildSessionId));
@@ -120,16 +183,17 @@ public partial class Repl
     }
 
     /// <summary>The jsonl <c>questionResolved</c> event and the <c>question</c> record in the session's own log.</summary>
-    private void SettleQuestion(JsonLinesOutput? jsonLines, QuestionAsker asker, string? callId, string? verdict, string source, string? answer, string? detail)
+    private void SettleQuestion(JsonLinesOutput? jsonLines, QuestionAsker asker, string? callId, long? recordId, string? verdict, string source,
+        string? answer, string? detail)
     {
         jsonLines?.QuestionResolved(asker.ChildSessionId, callId, source, answer);
         using var scope = _logger.BeginScope(_logContext);
-        _logger.QuestionSettled(asker.Agent, callId, verdict, source, detail);
+        _logger.QuestionSettled(recordId, asker.Agent, callId, verdict, source, detail);
     }
 
     /// <summary>
-    ///     The child a <c>RequestInput</c> instance is bound to: its chat id, its session id (the jsonl <c>agentId</c>) and its
-    ///     <c>Agent</c> call's description and prompt.
+    ///     The child a <c>RequestInput</c> instance is bound to: its chat id, its session id (the jsonl <c>agentId</c>), its
+    ///     <c>Agent</c> call's description and prompt, and the room of the session chat its questions are recorded in.
     /// </summary>
-    private sealed record QuestionAsker(string Agent, string ChildSessionId, string Description, string Prompt);
+    private sealed record QuestionAsker(string Agent, string ChildSessionId, string Description, string Prompt, ChatRoom Room);
 }
