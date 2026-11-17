@@ -62,7 +62,7 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
     {
     }
 
-    public override JsonTypeInfo<ChildRouteOpinion> ChosenTypeInfo => AgentsJsonContext.Diagnostics.TypeInfo<ChildRouteOpinion>();
+    public override JsonTypeInfo<ChildRouteOpinion> ChosenTypeInfo => AgentsJsonContext.Diagnostics.GetTypeInfo<ChildRouteOpinion>();
 
     /// <summary>
     ///     The candidate profiles, deterministically from <see cref="Settings.Profiles" /> in order, either type: a profile is
@@ -219,7 +219,7 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
 
         string Serialize(string t)
         {
-            return JsonSerializer.Serialize(new State(t, request.AgentType, request.ParentProfile, input.Policy), AgentsJsonContext.Wire.TypeInfo<State>());
+            return JsonSerializer.Serialize(new State(t, request.AgentType, request.ParentProfile, input.Policy), AgentsJsonContext.Wire.GetTypeInfo<State>());
         }
 
         bool Fits(string state)

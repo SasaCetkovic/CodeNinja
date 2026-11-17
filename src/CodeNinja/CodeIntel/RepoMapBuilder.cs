@@ -15,10 +15,8 @@ namespace CodeNinja.CodeIntel;
 /// </summary>
 public sealed class RepoMapBuilder
 {
-    private static readonly HashSet<string> _testDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "test", "tests", "__tests__", "spec", "specs"
-    };
+    private static readonly HashSet<string> _testDirectoryNames =
+        [with(StringComparer.OrdinalIgnoreCase), "test", "tests", "__tests__", "spec", "specs"];
 
     private readonly CodeParser _parser = new();
     private readonly LanguageRegistry _registry = LanguageRegistry.Default;

@@ -3,8 +3,8 @@ using CodeNinja.Tools;
 
 namespace CodeNinja.Cli;
 
-/// <summary>A <c>codeninja-chat</c> command, parsed: a post or a read.</summary>
-internal abstract record ClaudeChatRequest;
+/// <summary>A <c>codeninja-chat</c> command, parsed: a post or a read, the closed hierarchy's only cases.</summary>
+internal closed record ClaudeChatRequest;
 
 /// <summary><c>codeninja-chat post</c>: the text (its words joined by one space) and the agents it mentions.</summary>
 internal sealed record ClaudeChatPost(string Text, IReadOnlyList<string> Mentions) : ClaudeChatRequest;
@@ -80,7 +80,7 @@ internal static class ClaudeChatCommand
         {
             ClaudeChatPost post => room.Post(agent, post.Text, post.Mentions),
             ClaudeChatRead read => room.Read(agent, read.After, read.Limit),
-            _ => Usage
+            null => Usage
         };
     }
 

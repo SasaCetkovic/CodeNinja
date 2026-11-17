@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 
 namespace CodeNinja.Utilities;
 
@@ -43,17 +42,3 @@ namespace CodeNinja.Utilities;
 [JsonSerializable(typeof(JsonArray))]
 internal sealed partial class CommonJsonContext : JsonSerializerContext;
 
-/// <summary>Typed access to an options instance's metadata, for the serializer overloads that take a <see cref="JsonTypeInfo{T}" />.</summary>
-public static class JsonOptionsExtensions
-{
-    /// <summary>
-    ///     The metadata <paramref name="options" /> resolve for <typeparamref name="T" />, bound to those options (naming,
-    ///     escaping, indentation). Throws <see cref="NotSupportedException" /> when its resolver has none.
-    /// </summary>
-    public static JsonTypeInfo<T> TypeInfo<T>(this JsonSerializerOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-
-        return (JsonTypeInfo<T>)options.GetTypeInfo(typeof(T));
-    }
-}

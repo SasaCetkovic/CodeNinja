@@ -145,40 +145,42 @@ public sealed class JevClient : IDecisionEngine
         var confidence = OptionalNumber(element, "confidence", question.Id);
         var probabilities = OptionalNumberMap(element, "probabilities", question.Id);
 
-        switch (question)
+        return question switch
         {
-            case NoulQuestion:
-                return new DecisionAnswer(
-                    type!,
-                    RequiredNumber(element, "noul", question.Id),
-                    Confidence: confidence,
-                    Probabilities: probabilities);
+            NoulQuestion => new DecisionAnswer(
+                type!,
+                RequiredNumber(element, "noul", question.Id),
+                Confidence: confidence,
+                Probabilities: probabilities),
+            ChoiceQuestion choice => ChoiceAnswer(element, choice, type!, confidence, probabilities),
+            ScoreQuestion => new DecisionAnswer(
+                type!,
+                Score: RequiredNumber(element, "score", question.Id),
+                Confidence: confidence,
+                Probabilities: probabilities,
+                Legend: OptionalStringMap(element, "legend", question.Id))
+        };
+    }
 
-            case ChoiceQuestion choiceQuestion:
-                if (!element.TryGetProperty("choice", out var choiceElement) ||
-                    choiceElement.ValueKind != JsonValueKind.String ||
-                    !choiceQuestion.Options.ContainsKey(choiceElement.GetString()!))
-                {
-                    throw new DecisionEngineException($"Jev answer '{question.Id}' has no valid choice.");
-                }
-
-                return new DecisionAnswer(
-                    type!,
-                    Choice: choiceElement.GetString(),
-                    Confidence: confidence,
-                    Probabilities: probabilities);
-
-            case ScoreQuestion:
-                return new DecisionAnswer(
-                    type!,
-                    Score: RequiredNumber(element, "score", question.Id),
-                    Confidence: confidence,
-                    Probabilities: probabilities,
-                    Legend: OptionalStringMap(element, "legend", question.Id));
-
-            default:
-                throw new DecisionEngineException($"Unsupported Jev question type '{question.Type}'.");
+    private static DecisionAnswer ChoiceAnswer(
+        JsonElement element,
+        ChoiceQuestion question,
+        string type,
+        double? confidence,
+        IReadOnlyDictionary<string, double>? probabilities)
+    {
+        if (!element.TryGetProperty("choice", out var choiceElement) ||
+            choiceElement.ValueKind != JsonValueKind.String ||
+            !question.Options.ContainsKey(choiceElement.GetString()!))
+        {
+            throw new DecisionEngineException($"Jev answer '{question.Id}' has no valid choice.");
         }
+
+        return new DecisionAnswer(
+            type,
+            Choice: choiceElement.GetString(),
+            Confidence: confidence,
+            Probabilities: probabilities);
     }
 
     private static double RequiredNumber(JsonElement element, string name, string id)

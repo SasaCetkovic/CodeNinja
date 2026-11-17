@@ -24,7 +24,7 @@ public static class DefaultProviders
     /// <summary>What <c>codeninja providers defaults</c> prints: <c>{"providers":{…}}</c>, 2-space indented, with a trailing newline.</summary>
     public static string Json()
     {
-        return JsonSerializer.Serialize(new Settings(Providers: Load()), DefaultProfiles.WriteOptions.TypeInfo<Settings>()) + "\n";
+        return JsonSerializer.Serialize(new Settings(Providers: Load()), DefaultProfiles.WriteOptions.GetTypeInfo<Settings>()) + "\n";
     }
 
     /// <summary>The embedded file's text.</summary>

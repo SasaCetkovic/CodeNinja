@@ -40,7 +40,7 @@ public static class DefaultProfiles
     /// </summary>
     public static string Json()
     {
-        return JsonSerializer.Serialize(new Settings(Profiles: [.. Load()]), WriteOptions.TypeInfo<Settings>()) + "\n";
+        return JsonSerializer.Serialize(new Settings(Profiles: [.. Load()]), WriteOptions.GetTypeInfo<Settings>()) + "\n";
     }
 
     /// <summary>The embedded file's text.</summary>

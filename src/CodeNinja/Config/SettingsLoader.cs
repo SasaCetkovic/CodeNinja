@@ -519,7 +519,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         ValidateObject(filePath, key, server, _mcpServerRules, safeNames: true);
         try
         {
-            return server.Deserialize(_jsonOptions.TypeInfo<McpServerSettings>())!;
+            return server.Deserialize(_jsonOptions.GetTypeInfo<McpServerSettings>())!;
         }
         catch (JsonException ex)
         {
@@ -660,7 +660,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             Settings settings;
             try
             {
-                settings = JsonSerializer.Deserialize(utf8, _jsonOptions.TypeInfo<Settings>()) ?? new Settings();
+                settings = JsonSerializer.Deserialize(utf8, _jsonOptions.GetTypeInfo<Settings>()) ?? new Settings();
             }
             catch (JsonException ex)
             {
@@ -2114,7 +2114,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 throw new JsonException("Property 'hooks' must be a JSON object.");
             }
 
-            var hooks = JsonSerializer.Deserialize(property.Value.GetRawText(), _jsonOptions.TypeInfo<HookSettings>());
+            var hooks = JsonSerializer.Deserialize(property.Value.GetRawText(), _jsonOptions.GetTypeInfo<HookSettings>());
 
             if (hooks != null)
             {

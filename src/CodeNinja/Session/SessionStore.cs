@@ -69,12 +69,12 @@ public sealed class SessionStore : IDisposable
     public const int Version = 1;
 
     // MEAI's own source-generated metadata for ChatMessage and its contents.
-    private static readonly JsonTypeInfo<ChatMessage> _messageType = AIJsonUtilities.DefaultOptions.TypeInfo<ChatMessage>();
+    private static readonly JsonTypeInfo<ChatMessage> _messageType = AIJsonUtilities.DefaultOptions.GetTypeInfo<ChatMessage>();
 
     // The same metadata with every object-typed value (a tool result, a call argument, an additional property of the
     // message or of a content) written by JsonFreeForm, so a value of a type MEAI has no metadata for becomes its text.
     private static readonly JsonTypeInfo<ChatMessage> _freeFormMessageType =
-        new JsonSerializerOptions(AIJsonUtilities.DefaultOptions) { Converters = { new FreeFormValueConverter() } }.TypeInfo<ChatMessage>();
+        new JsonSerializerOptions(AIJsonUtilities.DefaultOptions) { Converters = { new FreeFormValueConverter() } }.GetTypeInfo<ChatMessage>();
 
     // What File.GetLastWriteTimeUtc reports for a file that does not exist.
     private static readonly DateTime _missingFileTime = DateTime.FromFileTimeUtc(0);

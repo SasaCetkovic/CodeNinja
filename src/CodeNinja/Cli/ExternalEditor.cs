@@ -82,9 +82,7 @@ public static class ExternalEditor
         startInfo.ArgumentList.Add(editor + " \"$@\"");
         startInfo.ArgumentList.Add("codeninja");
         startInfo.ArgumentList.Add(path);
-        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("no process was started");
-        process.WaitForExit();
 
-        return process.ExitCode;
+        return Process.Run(startInfo).ExitCode;
     }
 }

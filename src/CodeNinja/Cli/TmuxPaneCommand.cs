@@ -102,15 +102,14 @@ internal static class TmuxPaneCommand
     /// <summary>Whether a process with id <paramref name="pid" /> is running.</summary>
     internal static bool IsRunning(int pid)
     {
-        try
-        {
-            using var process = Process.GetProcessById(pid);
-
-            return true;
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        // TryGetProcessById throws for a pid of zero or less, which the guard keeps out.
+        if (pid <= 0 || !Process.TryGetProcessById(pid, out var process))
         {
             return false;
         }
+
+        process.Dispose();
+
+        return true;
     }
 }

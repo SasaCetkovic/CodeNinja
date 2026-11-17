@@ -77,7 +77,7 @@ public sealed class InputEscalatePoint : DecisionPoint<InputEscalateInput, strin
             InputPointText.Cut(input.Recommended, MaxOptionBytes));
 
         return new DecisionRequest(
-            JsonSerializer.Serialize(state, AgentsJsonContext.Wire.TypeInfo<State>()),
+            JsonSerializer.Serialize(state, AgentsJsonContext.Wire.GetTypeInfo<State>()),
             [new NoulQuestion(_NeedsUserQuestionId, _Instructions, _TrueCriteria, _FalseCriteria)]);
     }
 

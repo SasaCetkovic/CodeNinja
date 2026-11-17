@@ -19,7 +19,7 @@ public static class JsonText
         TypeInfoResolver = CommonJsonContext.Default
     };
 
-    private static readonly JsonTypeInfo<string?> _relaxedString = Relaxed.TypeInfo<string?>();
+    private static readonly JsonTypeInfo<string?> _relaxedString = Relaxed.GetTypeInfo<string?>();
 
     /// <summary><see cref="Relaxed" /> with <paramref name="resolver" />'s metadata ahead of the BCL types.</summary>
     public static JsonSerializerOptions RelaxedWith(IJsonTypeInfoResolver resolver)

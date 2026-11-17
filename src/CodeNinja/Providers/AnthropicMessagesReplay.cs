@@ -95,12 +95,12 @@ public sealed partial class AnthropicMessagesClient
 
         var text = ProtocolClientSupport.ExtractText(message);
         var calls = message.Contents.OfType<FunctionCallContent>().ToList();
-        if (recorded.Any(r => r.Kind != RecordedKind.Thinking))
+        if (recorded.Any(r => r is not RecordedThinking))
         {
             return OrderedBlocks(recorded, text, calls);
         }
 
-        var blocks = recorded.Select(r => r.Thinking!).ToList();
+        var blocks = recorded.OfType<RecordedThinking>().Select(r => r.Block).ToList();
         blocks.Add(TextBlock(text));
         blocks.AddRange(calls.Select(ToolUseBlock));
 
@@ -115,8 +115,8 @@ public sealed partial class AnthropicMessagesClient
     private static List<JsonObject> OrderedBlocks(List<RecordedBlock> recorded, string text, List<FunctionCallContent> calls)
     {
         var blocks = new List<JsonObject>();
-        var lengths = recorded.Where(r => r.Kind == RecordedKind.Text).Select(r => r.Length).ToList();
-        var split = lengths.Count > 0 && lengths.All(l => l.HasValue) && lengths.Sum(l => (long)l!.Value) == text.Length;
+        var lengths = recorded.OfType<RecordedText>().Select(r => r.Length).ToList();
+        var split = lengths.Count > 0 && lengths.All(l => l.HasValue) && lengths.Sum(l => (long)l.GetValueOrDefault()) == text.Length;
 
         // Without a text stub the text has no recorded place; it is placed as if a stub came before the first tool_use.
         var textSent = false;
@@ -124,26 +124,27 @@ public sealed partial class AnthropicMessagesClient
         var nextCall = 0;
         foreach (var block in recorded)
         {
-            switch (block.Kind)
+            switch (block)
             {
-                case RecordedKind.Thinking:
-                    blocks.Add(block.Thinking!);
+                case RecordedThinking thinking:
+                    blocks.Add(thinking.Block);
 
                     break;
 
-                case RecordedKind.Text when split:
-                    blocks.Add(TextBlock(text.Substring(offset, block.Length!.Value)));
-                    offset += block.Length.Value;
+                // When split, every text stub has a length.
+                case RecordedText { Length: { } length } when split:
+                    blocks.Add(TextBlock(text.Substring(offset, length)));
+                    offset += length;
 
                     break;
 
-                case RecordedKind.Text when !textSent:
+                case RecordedText when !textSent:
                     blocks.Add(TextBlock(text));
                     textSent = true;
 
                     break;
 
-                case RecordedKind.ToolUse:
+                case RecordedToolUse:
                     if (lengths.Count == 0 && !textSent)
                     {
                         blocks.Add(TextBlock(text));
@@ -191,17 +192,17 @@ public sealed partial class AnthropicMessagesClient
             switch (name)
             {
                 case "thinking" or "redacted_thinking":
-                    recorded.Add(new RecordedBlock(RecordedKind.Thinking, (JsonObject)block.DeepClone()));
+                    recorded.Add(new RecordedThinking((JsonObject)block.DeepClone()));
 
                     break;
 
                 case _TextType:
-                    recorded.Add(new RecordedBlock(RecordedKind.Text, Length: StubLength(block)));
+                    recorded.Add(new RecordedText(StubLength(block)));
 
                     break;
 
                 case _ToolUseType:
-                    recorded.Add(new RecordedBlock(RecordedKind.ToolUse));
+                    recorded.Add(new RecordedToolUse());
 
                     break;
             }
@@ -261,15 +262,17 @@ public sealed partial class AnthropicMessagesClient
         return new JsonObject();
     }
 
-    private enum RecordedKind
-    {
-        Thinking,
-        Text,
-        ToolUse
-    }
+    /// <summary>One entry of recorded protected data: a thinking block, a text stub or a tool_use stub.</summary>
+    private closed record RecordedBlock;
 
-    /// <summary>One entry of recorded protected data: a thinking block, or a text stub (with its length, if valid) or a tool_use stub.</summary>
-    private sealed record RecordedBlock(RecordedKind Kind, JsonObject? Thinking = null, int? Length = null);
+    /// <summary>A <c>thinking</c> or <c>redacted_thinking</c> block, its value unchanged.</summary>
+    private sealed record RecordedThinking(JsonObject Block) : RecordedBlock;
+
+    /// <summary>A text stub, with its length when it is valid.</summary>
+    private sealed record RecordedText(int? Length) : RecordedBlock;
+
+    /// <summary>A tool_use stub.</summary>
+    private sealed record RecordedToolUse : RecordedBlock;
 
     /// <summary>A content block as the stream records it, in arrival order, for <see cref="StreamState.ProtectedReasoning" />.</summary>
     private abstract class StreamedBlock

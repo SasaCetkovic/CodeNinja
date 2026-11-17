@@ -90,7 +90,7 @@ public sealed class InputReplyPoint : DecisionPoint<InputReplyInput, string>
             InputPointText.Cut(input.Line.Trim(), MaxLineBytes));
 
         return new DecisionRequest(
-            JsonSerializer.Serialize(state, AgentsJsonContext.Wire.TypeInfo<State>()),
+            JsonSerializer.Serialize(state, AgentsJsonContext.Wire.GetTypeInfo<State>()),
             [new NoulQuestion(_IsAnswerQuestionId, _Instructions, _TrueCriteria, _FalseCriteria)]);
     }
 

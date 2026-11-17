@@ -3,9 +3,11 @@ using System.Text.Json.Nodes;
 namespace CodeNinja.Decisions;
 
 /// <summary>
-///     One question in a batched decision request. <see cref="Id" /> keys the answer in the result.
+///     One question in a batched decision request. <see cref="Id" /> keys the answer in the result. The hierarchy is
+///     closed: <see cref="NoulQuestion" />, <see cref="ChoiceQuestion" /> and <see cref="ScoreQuestion" /> are all its
+///     cases, so a switch over them needs no default arm.
 /// </summary>
-public abstract record DecisionQuestion(string Id, string Instructions)
+public closed record DecisionQuestion(string Id, string Instructions)
 {
     /// <summary>The question type: <c>noul</c>, <c>choice</c> or <c>score</c>.</summary>
     public abstract string Type { get; }

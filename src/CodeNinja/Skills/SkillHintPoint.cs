@@ -177,7 +177,7 @@ public sealed class SkillHintPoint : DecisionPoint<SkillHintInput, string?>
     {
         return JsonSerializer.Serialize(
             new State(request, candidates.Select(s => new StateSkill(s.Name, Description(s.Description, descriptionCap))).ToList()),
-            SkillsJsonContext.Wire.TypeInfo<State>());
+            SkillsJsonContext.Wire.GetTypeInfo<State>());
     }
 
     internal sealed record State([property: JsonPropertyName("request")] string Request, [property: JsonPropertyName("skills")] IReadOnlyList<StateSkill> Skills);

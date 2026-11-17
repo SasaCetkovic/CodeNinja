@@ -561,7 +561,7 @@ public sealed partial class SettingsEditor
     /// <summary>The settings as JSON with their camelCase names, without the profiles.</summary>
     private static JsonElement Merged(Settings settings)
     {
-        return JsonSerializer.SerializeToElement(settings with { Profiles = null }, _mergedOptions.TypeInfo<Settings>());
+        return JsonSerializer.SerializeToElement(settings with { Profiles = null }, _mergedOptions.GetTypeInfo<Settings>());
     }
 
     private static string EffectiveText(JsonElement merged, SettingsKey key)
@@ -636,7 +636,7 @@ public sealed partial class SettingsEditor
 
     private static string Text(JsonElement value)
     {
-        return JsonSerializer.Serialize(value, JsonText.Relaxed.TypeInfo<JsonElement>());
+        return JsonSerializer.Serialize(value, JsonText.Relaxed.GetTypeInfo<JsonElement>());
     }
 
     private static string Text(JsonNode value)
@@ -715,7 +715,8 @@ public sealed partial class SettingsEditor
     // One overload per default type, each naming a generated metadata property, which fixes T at compile time: a default
     // of a type no overload takes and no implicit conversion reaches does not compile. Implicit numeric conversions still
     // bind a float, long, short, byte or char default to Json(double) or Json(int). The metadata actually used is looked
-    // up at run time from JsonText.Relaxed for that T, for its escaping; CommonJsonContext backs both, so it is there.
+    // up at run time from JsonText.Relaxed for that T, for its escaping; CommonJsonContext backs both, so it is there,
+    // and the metadata argument only proves that at compile time.
     private static string Json(int value)
     {
         return Json(value, CommonJsonContext.Default.Int32);
@@ -753,7 +754,7 @@ public sealed partial class SettingsEditor
 
     private static string Json<T>(T value, JsonTypeInfo<T> metadata)
     {
-        return JsonSerializer.Serialize(value, (JsonTypeInfo<T>)JsonText.Relaxed.GetTypeInfo(metadata.Type));
+        return JsonSerializer.Serialize(value, JsonText.Relaxed.GetTypeInfo<T>());
     }
 
     private sealed record Layer(SettingsLayer Kind, string Path, Settings Settings, JsonElement Raw);

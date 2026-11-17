@@ -69,7 +69,7 @@ public sealed class ClaudeDialogPoint : DecisionPoint<ClaudeDialogInput, string?
         var state = new State(Cut(input.Screen.TrimEnd(), MaxDialogBytes), Cut(DecisionText.Collapse(input.Task), MaxTaskBytes), input.Mode);
 
         return new DecisionRequest(
-            JsonSerializer.Serialize(state, AgentsJsonContext.Wire.TypeInfo<State>()),
+            JsonSerializer.Serialize(state, AgentsJsonContext.Wire.GetTypeInfo<State>()),
             [new ChoiceQuestion(_OptionQuestionId, _Instructions, options)]);
     }
 

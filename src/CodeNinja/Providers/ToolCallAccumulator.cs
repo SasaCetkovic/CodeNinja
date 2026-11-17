@@ -143,7 +143,7 @@ public sealed class ToolCallAccumulator
         {
             try
             {
-                arguments = JsonSerializer.Deserialize(rawArguments, _jsonOptions.TypeInfo<Dictionary<string, object?>>());
+                arguments = JsonSerializer.Deserialize(rawArguments, _jsonOptions.GetTypeInfo<Dictionary<string, object?>>());
                 if (arguments == null)
                 {
                     parseError = new JsonException("Tool call arguments are not a JSON object.");

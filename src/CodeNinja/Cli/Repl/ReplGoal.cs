@@ -287,9 +287,13 @@ public partial class Repl
     private async Task<GoalStep> CheckGoalAsync(int toolCalls, CancellationToken cancellationToken)
     {
         var goal = _goal!;
-        var messages = new List<ChatMessage>(Session.Transcript.Count + 2) { _currentPrefix };
-        messages.AddRange(Session.Transcript);
-        messages.Add(new ChatMessage(ChatRole.User, GoalCheck.CheckPrompt(goal.Condition, goal.Checks + 1, goal.Elapsed)));
+        List<ChatMessage> messages =
+        [
+            with(capacity: Session.Transcript.Count + 2),
+            _currentPrefix,
+            .. Session.Transcript,
+            new ChatMessage(ChatRole.User, GoalCheck.CheckPrompt(goal.Condition, goal.Checks + 1, goal.Elapsed))
+        ];
 
         var options = new ChatOptions { Tools = Tools.ToList(), ToolMode = ChatToolMode.None };
 

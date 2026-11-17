@@ -96,12 +96,11 @@ failed at run time. Before this branch, `prompt list` threw `Reflection-based se
 - **Analyzers in every build.** `src/CodeNinja/CodeNinja.csproj` sets `IsAotCompatible=true`, so the trim and AOT
   analyzers run in the normal build. Under the `-warnaserror` build of `tests/run-all.sh`, a call site the
   analyzers see needing reflection (IL2026, IL3050, IL2091), such as a serializer overload without metadata, is an
-  error. They do not see a type missing from a context's metadata: `JsonOptionsExtensions.TypeInfo<T>()`
-  (`options.GetTypeInfo(typeof(T))`) and the `object`-typed `JsonFreeForm` calls compile for any type, and an
-  unregistered one fails only at run time. Where the type is fixed, a call names the generated property instead
-  (for example `CommonJsonContext.Default.Int32` for the `codeninja config` defaults), which does not compile
-  without the metadata. `PublishAot` is not set in the project, because it would change what `dotnet pack` produces
-  (see [Tool packaging](#tool-packaging-is-not-converted)).
+  error. They do not see a type missing from a context's metadata: `options.GetTypeInfo<T>()` and the
+  `object`-typed `JsonFreeForm` calls compile for any type, and an unregistered one fails only at run time. Where
+  the type is fixed, a call names the generated property instead (for example `CommonJsonContext.Default.Int32` for
+  the `codeninja config` defaults), which does not compile without the metadata. `PublishAot` is not set in the
+  project, because it would change what `dotnet pack` produces (see [Tool packaging](#tool-packaging-is-not-converted)).
 - **Reflection-based JSON off at run time.** The product and the test project set
   `JsonSerializerIsReflectionEnabledByDefault=false`. The framework-dependent tool and the xunit test host therefore
   have the native binary's JSON behaviour. This catches what the analyzers cannot see, such as a third-party library
@@ -269,9 +268,9 @@ in 1.5 s. It was not repeated for this table, which uses the fake provider only.
 - **Cost:** every newly serialized type needs a `[JsonSerializable]` entry in its component's context and a call
   through that metadata. Free-form values go through `JsonFreeForm`, diagnostics fields are `[LoggerMessage]`
   parameters or an `IDiagnosticFields` record, and `JsonArray.Add` takes a `JsonNode`. A serializer call without
-  metadata fails the `-warnaserror` build. A type missing from a context does not: `TypeInfo<T>()`, a `JsonFreeForm`
-  call or a runtime type the analyzers cannot see compiles, and fails only at run time, where the affected test fails
-  or the value falls back to its text, which the test host also turns into a failure (see
+  metadata fails the `-warnaserror` build. A type missing from a context does not: `options.GetTypeInfo<T>()`, a
+  `JsonFreeForm` call or a runtime type the analyzers cannot see compiles, and fails only at run time, where the
+  affected test fails or the value falls back to its text, which the test host also turns into a failure (see
   [Free-form values](#free-form-values-of-an-unknown-type)). A call whose type is fixed can name the generated
   property (`CommonJsonContext.Default.Int32`), which the build does check.
 - **When it applies:** to every change that serializes a new type, on this branch and in the tool build alike, since

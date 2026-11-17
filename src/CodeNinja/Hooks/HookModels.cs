@@ -99,8 +99,10 @@ public static partial class HookModels
 }
 
 /// <summary>
-///     Stdin JSON payload streamed to a hook process.
+///     Stdin JSON payload streamed to a hook process. A null member is left out, as Claude Code leaves out the fields an
+///     event does not carry.
 /// </summary>
+[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 public record HookStdinPayload(
     [property: JsonPropertyName("session_id")]
     string SessionId,
@@ -113,31 +115,22 @@ public record HookStdinPayload(
     [property: JsonPropertyName("hook_event_name")]
     string HookEventName,
     [property: JsonPropertyName("tool_name")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     string? ToolName = null,
     [property: JsonPropertyName("tool_input")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     JsonNode? ToolInput = null,
     [property: JsonPropertyName("tool_response")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     JsonNode? ToolResponse = null,
     [property: JsonPropertyName("prompt")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     string? Prompt = null,
     [property: JsonPropertyName("source")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     string? Source = null,
     [property: JsonPropertyName("stop_hook_active")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     bool? StopHookActive = null,
     [property: JsonPropertyName("agent_id")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     string? AgentId = null,
     [property: JsonPropertyName("agent_transcript_path")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     string? AgentTranscriptPath = null,
     [property: JsonPropertyName("agent_type")]
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     string? AgentType = null);
 
 /// <summary>
