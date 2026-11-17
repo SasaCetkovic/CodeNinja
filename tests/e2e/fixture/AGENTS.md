@@ -1,6 +1,6 @@
 # TextStats
 
-A small .NET 10 library of text statistics (`src/TextStats`) with xunit tests (`tests/TextStats.Tests`).
+A small .NET 11 library of text statistics (`src/TextStats`) with xunit tests (`tests/TextStats.Tests`).
 
 - Build and test: `dotnet test TextStats.slnx`.
 - Every user-visible change gets a `CHANGELOG.md` entry under `## Unreleased` (use the `changelog` skill).

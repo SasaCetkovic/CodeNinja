@@ -14,7 +14,7 @@ fallback = "R5: build natives from the binding repository at 8cae484bc033dac6e49
 rids = ("linux-x64", "linux-arm64", "osx-x64", "osx-arm64")
 grammars = ("tree-sitter", "tree-sitter-c-sharp", "tree-sitter-go", "tree-sitter-python", "tree-sitter-rust", "tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-javascript")
 families = ("c-sharp", "go", "python", "rust", "typescript", "javascript")
-prefix = "tools/net10.0/any/"
+prefix = "tools/net11.0/any/"
 
 probe_source = r'''
 using System.Text.Json;
@@ -124,7 +124,7 @@ def run_probe(package, expected_queries):
         project.mkdir()
         hint = xml.sax.saxutils.escape(str(product / "CodeNinja.dll"))
         (project / "Probe.csproj").write_text(f'''<Project Sdk="Microsoft.NET.Sdk">
-<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
 <ItemGroup><Reference Include="CodeNinja"><HintPath>{hint}</HintPath><Private>false</Private></Reference></ItemGroup>
 </Project>''')
         (project / "Program.cs").write_text(probe_source)

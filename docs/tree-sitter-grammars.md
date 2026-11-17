@@ -41,7 +41,7 @@ platform, failure stage and fallback details.
 
 ## Reproduce verification
 
-From the repository root with .NET 10 installed:
+From the repository root with .NET 11 installed:
 
 ```sh
 dotnet test CodeNinja.slnx --filter FullyQualifiedName~TreeSitterContractTests

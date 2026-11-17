@@ -37,9 +37,9 @@ runtime. A Linux binary still loads two system libraries the .NET runtime also n
 
 Building needs:
 
-- the .NET 10 SDK. The first publish downloads the ILCompiler and Native AOT runtime packages from NuGet
+- the .NET 11 SDK. The first publish downloads the ILCompiler and Native AOT runtime packages from NuGet
   (`microsoft.dotnet.ilcompiler`, `runtime.<rid>.microsoft.dotnet.ilcompiler` and
-  `microsoft.netcore.app.runtime.nativeaot.<rid>`, 10.0.12 here);
+  `microsoft.netcore.app.runtime.nativeaot.<rid>`, 11.0.0 here);
 - a native toolchain for the build OS:
   - Linux: `clang`, or `gcc`, which the ILCompiler falls back to when `clang` is missing (this machine linked with gcc
     15.2), and `objcopy` (binutils) or `llvm-objcopy`, which the publish uses to strip the symbols into `CodeNinja.dbg`
@@ -185,6 +185,9 @@ figure below was measured in that run, none is carried over from an earlier one)
 installs into `e2e-out/tools`, started through its `codeninja` shim. "AOT" is the binary `tests/run-all.sh --aot`
 publishes into `e2e-out/aot`. Sizes are in MB (10^6 bytes), memory in MiB.
 
+The table predates the move to .NET 11: it was measured on the .NET SDK 10.0.112 and runtime 10.0.12 named above,
+and has not been measured again since.
+
 | | Tool | AOT |
 | --- | --- | --- |
 | Package or publish folder | `codeninja.0.1.0.nupkg`: 54.9 MB | publish folder: 171.6 MB, 92.8 MB without `CodeNinja.dbg` |
@@ -231,23 +234,24 @@ in 1.5 s. It was not repeated for this table, which uses the fake provider only.
   systems. A Linux binary also needs the glibc version it was built against, or a newer one, so Linux binaries are
   built on the oldest distribution they must support.
 - **When it applies:** to anyone who distributes binaries, which needs a build per RID on matching machines, CI
-  runners or the `mcr.microsoft.com/dotnet/sdk:10.0-noble-aot` container for Linux. The tool package is one build
-  for every platform with the .NET runtime.
+  runners or, for Linux, the `mcr.microsoft.com/dotnet/sdk:11.0-<distro>-aot` containers: pick the tag of the oldest
+  distribution the binaries must support. 11.0 has AOT images for Alpine, Azure Linux 3.0 and 4.0, and Ubuntu 26.04
+  (`resolute`), and none for Ubuntu 24.04. The tool package is one build for every platform with the .NET runtime.
 
 ### A native toolchain to build
 
 - **Cost:** the build machine needs a C toolchain, plus a NuGet download of the ILCompiler and the Native AOT runtime
-  pack on the first publish (see [Build](#build)). A publish takes about three times as long as a pack (27.6 s
-  against 9.0 s).
+  pack on the first publish (see [Build](#build)). In the [measured comparison](#measured-comparison), taken before the
+  move to .NET 11, a publish took about three times as long as a pack (27.6 s against 9.0 s).
 - **When it applies:** to building only. People running the binary need neither the toolchain nor the .NET runtime;
   on Linux they still need ICU and OpenSSL (see [Build](#build)).
 
 ### Tool packaging is not converted
 
 - **Cost:** the release stays the framework-dependent `dotnet pack` package ([release.md](release.md)), so `dotnet
-  tool install` still installs the 735 MB, all-RID tool and needs the .NET runtime. None of the startup or size gains
-  reach tool users.
-- **When it applies:** until releases change. .NET 10 can ship native binaries as a tool through RID-specific tool
+  tool install` still installs the all-RID tool (735 MB in the [measured comparison](#measured-comparison), taken
+  before the move to .NET 11) and needs the .NET runtime. None of the startup or size gains reach tool users.
+- **When it applies:** until releases change. .NET 11 can ship native binaries as a tool through RID-specific tool
   packages. That would need:
   - `ToolPackageRuntimeIdentifiers` (for example `linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64;win-arm64;any`)
     and `PublishAot=true` in the project;

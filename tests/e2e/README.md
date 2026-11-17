@@ -35,7 +35,7 @@ docker build -f tests/e2e/Dockerfile -t codeninja-e2e .
 The build needs BuildKit (the default builder since Docker 23): `Dockerfile.dockerignore` and the `# syntax=`
 directive depend on it. With the legacy builder the ignore file is not applied.
 
-The image is based on `mcr.microsoft.com/dotnet/sdk:10.0` and contains `git`, `bash`, `python3`, `jq`, `rg` 15.1.0
+The image is based on `mcr.microsoft.com/dotnet/sdk:11.0` and contains `git`, `bash`, `python3`, `jq`, `rg` 15.1.0
 (downloaded per architecture, amd64 musl / arm64 gnu, SHA-256 verified) and `codeninja` installed to
 `/opt/codeninja/bin` from the locally packed `.nupkg` only (the NuGet config used for the install clears every other
 source). The fixture and harness live in `/opt/codeninja-e2e` (the working directory). The build fails unless the
@@ -167,7 +167,7 @@ text followed by `\r`.
 
 ## The fixture repository
 
-`fixture/` is a small, buildable .NET 10 library with tests:
+`fixture/` is a small, buildable .NET 11 library with tests:
 
 - `TextStats.slnx`, `src/TextStats` (`TextStatistics.WordCount`, `CharacterCount`), `tests/TextStats.Tests` (xunit);
   `dotnet test TextStats.slnx` passes.
@@ -297,5 +297,5 @@ CODENINJA_CMD="'$T/bin/codeninja'" python3 -m unittest discover -s tests/e2e/har
 ```
 
 `CODENINJA_CMD` follows the rules above (the command runs in the fixture copy, so give an absolute path, e.g.
-`"dotnet $PWD/src/CodeNinja/bin/Debug/net10.0/CodeNinja.dll"` for a plain build), and so do `E2E_KEEP_OUT` and
+`"dotnet $PWD/src/CodeNinja/bin/Debug/net11.0/CodeNinja.dll"` for a plain build), and so do `E2E_KEEP_OUT` and
 `E2E_SKIP_CODENINJA`. `tests/run-all.sh` and the image's `unittest discover -s harness` include the module.

@@ -12,15 +12,16 @@ expression), and add its text as `LICENSE` at the repository root (`.gitignore` 
 The package also redistributes third-party notices that must remain inside it: the upstream license and `provenance.json`
 of each tags query in `src/CodeNinja/CodeIntel/Queries/`, and the tree-sitter binding, core and grammar notices in
 `src/CodeNinja/CodeIntel/NativeLicenses/` (see [tree-sitter-grammars.md](tree-sitter-grammars.md)). They are packed
-under `tools/net10.0/any/CodeIntel/`.
+under `tools/net11.0/any/CodeIntel/`.
 
-It also bundles its NuGet dependencies' assemblies in `tools/net10.0/any/`, with none of their license files:
-Microsoft.Extensions.AI and the other Microsoft.Extensions.* assemblies, System.CommandLine, System.Numerics.Tensors,
-TreeSitter.DotNet, YamlDotNet and Humanizer (MIT); ModelContextProtocol (Apache-2.0); and JsonSchema.Net 9.4.0,
-JsonPointer.Net 7.0.2 and Json.More.Net 3.0.1, whose package license is the Open Source Maintenance Fee EULA
-(`OSMFEULA.txt` in each package; the source is MIT, but the binary release carries a fee for revenue-generating users
-with annual gross revenue of US$10,000 or more). Check the chosen license and the distribution against these terms, and
-ship the notices they require.
+It also bundles its NuGet dependencies' assemblies in `tools/net11.0/any/`, with none of their license files:
+Microsoft.Extensions.AI, Microsoft.Extensions.AI.Abstractions, Microsoft.Extensions.DependencyInjection and
+Microsoft.Extensions.Logging (the .NET 11 shared framework supplies the other Microsoft.Extensions.* assemblies),
+System.CommandLine, System.Numerics.Tensors, TreeSitter.DotNet, YamlDotNet and Humanizer (MIT); ModelContextProtocol
+(Apache-2.0); and JsonSchema.Net 9.7.0, JsonPointer.Net 7.1.0 and Json.More.Net 3.1.0, whose package license is the Open
+Source Maintenance Fee EULA (`OSMFEULA.txt` in each package; the source is MIT, but the binary release carries a fee for
+revenue-generating users with annual gross revenue of US$10,000 or more). Check the chosen license and the distribution
+against these terms, and ship the notices they require.
 
 ## 2. Set the package metadata
 

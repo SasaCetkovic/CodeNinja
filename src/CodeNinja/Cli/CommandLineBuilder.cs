@@ -82,7 +82,7 @@ internal sealed partial class CommandLineBuilder
     /// </summary>
     public RootCommand BuildRootCommand()
     {
-        var rootCommand = new RootCommand("CodeNinja CLI coding agent for .NET 10");
+        var rootCommand = new RootCommand("CodeNinja CLI coding agent for .NET 11");
         var options = new RootOptions();
         options.AddTo(rootCommand);
 
@@ -188,7 +188,7 @@ internal sealed partial class CommandLineBuilder
         // The checks that need nothing but the arguments run before a worktree is entered.
         if (!options.TryRead(parseResult, out var arguments, out var error))
         {
-            await _streams.Error.WriteLineAsync(error);
+            await _streams.Error.WriteLineAsync(error, cancellationToken);
 
             return 2;
         }
@@ -202,7 +202,7 @@ internal sealed partial class CommandLineBuilder
         var entry = await WorktreeSession.EnterAsync(projectRoot, arguments.WorktreeName, _projectRoots, _streams.Error, cancellationToken);
         if (!entry.Succeeded)
         {
-            await _streams.Error.WriteLineAsync(DisplayText.Safe(entry.Error));
+            await _streams.Error.WriteLineAsync(DisplayText.Safe(entry.Error), cancellationToken);
 
             return 2;
         }
@@ -249,7 +249,7 @@ internal sealed partial class CommandLineBuilder
         // Profiles are data in the settings files only: a user file without them, and no other layer with any, runs nothing.
         if (settings.Profiles is not { Count: > 0 })
         {
-            await _streams.Error.WriteLineAsync(StartProfileChooser.NoProfilesError(SettingsLoader.ResolveUserConfigPath()));
+            await _streams.Error.WriteLineAsync(StartProfileChooser.NoProfilesError(SettingsLoader.ResolveUserConfigPath()), cancellationToken);
 
             return 2;
         }
@@ -261,7 +261,7 @@ internal sealed partial class CommandLineBuilder
             profileName = ProfileResolver.CanonicalProfileName(settings, profileName);
             if (ProfileResolver.Find(settings, profileName) is { IsSub: true })
             {
-                await _streams.Error.WriteLineAsync(ProfileResolver.SubProfileRefusal(profileName));
+                await _streams.Error.WriteLineAsync(ProfileResolver.SubProfileRefusal(profileName), cancellationToken);
 
                 return 2;
             }

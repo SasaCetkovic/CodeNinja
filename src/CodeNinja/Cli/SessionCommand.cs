@@ -116,7 +116,7 @@ internal sealed class SessionCommand(
         var checkResult = await environmentChecker.CheckEnvironmentAsync(cancellationToken);
         if (!checkResult.Success)
         {
-            await streams.Error.WriteLineAsync(checkResult.ErrorMessage);
+            await streams.Error.WriteLineAsync(checkResult.ErrorMessage, cancellationToken);
             return checkResult.ExitCode;
         }
 
@@ -138,7 +138,7 @@ internal sealed class SessionCommand(
             var stdinContent = await streams.In.ReadToEndAsync(cancellationToken);
             if (string.IsNullOrWhiteSpace(stdinContent))
             {
-                await streams.Error.WriteLineAsync("Prompt cannot be empty.");
+                await streams.Error.WriteLineAsync("Prompt cannot be empty.", cancellationToken);
                 return 2;
             }
 
@@ -148,7 +148,7 @@ internal sealed class SessionCommand(
         // The event stream belongs to one-shot runs only; nothing reaches stdout before this usage error.
         if (request.OutputFormat == OutputFormat.Jsonl && prompt == null)
         {
-            await streams.Error.WriteLineAsync("--output-format jsonl needs a one-shot prompt: pass --prompt or pipe it on stdin.");
+            await streams.Error.WriteLineAsync("--output-format jsonl needs a one-shot prompt: pass --prompt or pipe it on stdin.", cancellationToken);
             return 2;
         }
 
@@ -167,7 +167,7 @@ internal sealed class SessionCommand(
     {
         if (string.IsNullOrWhiteSpace(prompt))
         {
-            await streams.Error.WriteLineAsync("Prompt cannot be empty.");
+            await streams.Error.WriteLineAsync("Prompt cannot be empty.", cancellationToken);
             return 2;
         }
 

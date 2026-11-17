@@ -1,10 +1,10 @@
 # CodeNinja
 
-CodeNinja is a CLI coding agent built for .NET 10.
+CodeNinja is a CLI coding agent built for .NET 11.
 
 ## Prerequisites
 
-- .NET 10 runtime / SDK
+- .NET 11 runtime / SDK
 - Linux, macOS or Windows. On Windows CodeNinja runs natively, and WSL works too.
 - ripgrep (`rg`) >= 15
 - `git`
@@ -37,7 +37,7 @@ Native Windows: known limitations.
 
 The `codeninja` package is not published on nuget.org yet (see [docs/release.md](docs/release.md)). Until it is,
 pack the tool and install it as a global .NET tool from the local package. Run this from the root of a clone of this
-repository; packing needs the .NET 10 SDK, not only the runtime:
+repository; packing needs the .NET 11 SDK, not only the runtime:
 
 ```bash
 dotnet pack src/CodeNinja -c Release -o ./nupkg
@@ -3107,7 +3107,7 @@ tmux leaves the question waiting until its timeout, and its later `kill-pane` lo
 
 ## Running the tests
 
-The tests need the .NET 10 SDK, `git` and `bash` (see [Prerequisites](#prerequisites)), plus `rg` >= 15, `jq` and
+The tests need the .NET 11 SDK, `git` and `bash` (see [Prerequisites](#prerequisites)), plus `rg` >= 15, `jq` and
 `python3` on `PATH`. Run the build, the xunit tests and the e2e harness self-tests with:
 
 ```bash

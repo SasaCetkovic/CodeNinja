@@ -132,7 +132,7 @@ else
 EOF
   dotnet tool install codeninja --tool-path "$TOOLS/bin" --configfile "$TOOLS/nuget.config"
   # The tool runs with reflection-based System.Text.Json off, as the native binary does (docs/native-aot.md)
-  runtimeconfig=("$TOOLS"/bin/.store/codeninja/*/codeninja/*/tools/net10.0/any/CodeNinja.runtimeconfig.json)
+  runtimeconfig=("$TOOLS"/bin/.store/codeninja/*/codeninja/*/tools/net11.0/any/CodeNinja.runtimeconfig.json)
   reflection_switch='.runtimeOptions.configProperties["System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault"]'
   if [[ ${#runtimeconfig[@]} -ne 1 || ! -f ${runtimeconfig[0]} ]] ||
     [[ "$(jq "$reflection_switch" "${runtimeconfig[0]}")" != false ]]; then

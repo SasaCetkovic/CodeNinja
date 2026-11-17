@@ -93,7 +93,7 @@ internal static class TmuxPaneCommand
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            await error.WriteLineAsync(DisplayText.Safe($"error: cannot read {feedPath}: {ex.Message}"));
+            await error.WriteLineAsync(DisplayText.Safe($"error: cannot read {feedPath}: {ex.Message}"), cancellationToken);
 
             return 1;
         }

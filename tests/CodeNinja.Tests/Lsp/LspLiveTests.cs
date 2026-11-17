@@ -52,7 +52,7 @@ public sealed class LspLiveTests(ITestOutputHelper output)
     [LspServerFact("csharp-ls")]
     public Task CsharpLs_NavigatesAcrossFiles() => CheckAsync(new()
         {
-            ["m.csproj"] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n",
+            ["m.csproj"] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>net11.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n",
             ["Greeter.cs"] = "namespace M;\n\n/// <summary>Says hello.</summary>\npublic static class Greeter\n{\n    public static string Greet(string name) => \"hello \" + name;\n}\n",
             ["Program.cs"] = "namespace M;\n\npublic static class Program\n{\n    public static void Main() => System.Console.WriteLine(Greeter.Greet(\"x\"));\n}\n"
         },

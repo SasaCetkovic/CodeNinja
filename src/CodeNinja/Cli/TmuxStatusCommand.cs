@@ -102,7 +102,7 @@ internal static class TmuxStatusCommand
             {
                 if (first)
                 {
-                    await error.WriteLineAsync(DisplayText.Safe($"error: cannot read {path}: {ex.Message}"));
+                    await error.WriteLineAsync(DisplayText.Safe($"error: cannot read {path}: {ex.Message}"), cancellationToken);
 
                     return 1;
                 }

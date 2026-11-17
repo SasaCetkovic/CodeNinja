@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
-# CodeNinja e2e test image: .NET 10 SDK, rg 15.1.0, git, bash, python3, jq, codeninja installed from the locally
+# CodeNinja e2e test image: .NET 11 SDK, rg 15.1.0, git, bash, python3, jq, codeninja installed from the locally
 # packed tool, plus the fixture repository and the scenario harness.
 #
 # Build from the repository root (the build context must be the repo root; README.md is packed into the tool):
 #   docker build -f tests/e2e/Dockerfile -t codeninja-e2e .
 # See tests/e2e/README.md for running scenarios.
 
-ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:10.0
+ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:11.0
 
 # ---- pack: build the codeninja tool package from local source ------------------------------------------------
 FROM ${DOTNET_SDK_IMAGE} AS pack

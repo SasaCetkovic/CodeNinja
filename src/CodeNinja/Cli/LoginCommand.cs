@@ -83,7 +83,7 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
 
     private static async Task<int> LoginChatGptAsync(bool device, ChatGptLoginEnvironment environment, TextWriter stderr, CancellationToken cancellationToken)
     {
-        await stderr.WriteLineAsync(_UnofficialWarning);
+        await stderr.WriteLineAsync(_UnofficialWarning, cancellationToken);
         var store = new ChatGptCredentialStore(AuthPaths.CodeNinjaAuthFile());
         var codexHome = AuthPaths.CodexHome();
         using var http = CreateHttpClient(environment);

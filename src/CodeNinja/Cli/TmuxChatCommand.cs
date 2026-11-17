@@ -102,7 +102,7 @@ internal static class TmuxChatCommand
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                await error.WriteLineAsync(DisplayText.Safe($"error: cannot write {inboxPath}: {ex.Message}"));
+                await error.WriteLineAsync(DisplayText.Safe($"error: cannot write {inboxPath}: {ex.Message}"), cancellationToken);
             }
         }
     }
