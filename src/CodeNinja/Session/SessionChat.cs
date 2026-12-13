@@ -100,6 +100,9 @@ public sealed class SessionChat : IDisposable
     // Per member: the open records its cursor passed, delivered once they resolve. Not saved.
     private readonly Dictionary<string, SortedSet<long>> _heldBack = new(StringComparer.Ordinal);
 
+    // Per member: message ids excluded from automatic delivery (for example, operator posts answered by main's side fork). Not saved.
+    private readonly Dictionary<string, HashSet<long>> _skipped = new(StringComparer.Ordinal);
+
     private readonly SessionChatLimits _limits;
     private readonly Lock _lock = new();
     private readonly List<ChatMember> _members = [new(MainAgent, null)];
@@ -348,9 +351,11 @@ public sealed class SessionChat : IDisposable
     ///     Stores a message from <paramref name="sender" />. A leading <c>@</c> of a mention is stripped and duplicates are
     ///     dropped; each must name a roster member. The text must not be blank nor longer than
     ///     <see cref="SessionChatLimits.MaxMessageChars" />, and the chat must have room. Nothing is stored unless the line
-    ///     was written and flushed; then <see cref="MessageAdded" /> is raised.
+    ///     was written and flushed; then <see cref="MessageAdded" /> is raised. With <paramref name="skipMainDelivery" />,
+    ///     the stored message is excluded from <c>main</c>'s automatic delivery before the lock is released (for operator
+    ///     messages that <c>main</c>'s side fork answers).
     /// </summary>
-    public ChatPostResult Post(string sender, string text, IReadOnlyList<string>? mentions)
+    public ChatPostResult Post(string sender, string text, IReadOnlyList<string>? mentions, bool skipMainDelivery = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sender);
         ArgumentNullException.ThrowIfNull(text);
@@ -395,6 +400,10 @@ public sealed class SessionChat : IDisposable
             }
 
             _messages.Add(message);
+            if (skipMainDelivery)
+            {
+                SkipDeliveryLocked(MainAgent, message.Id);
+            }
         }
 
         MessageAdded?.Invoke(message);
@@ -501,6 +510,85 @@ public sealed class SessionChat : IDisposable
         lock (_lock)
         {
             return _messages.Where(m => m is { IsQuestion: true, Resolution: not null }).ToArray();
+        }
+    }
+
+    /// <summary>The stored entry with <paramref name="id" />, or null when none has that id.</summary>
+    public SessionChatMessage? MessageById(long id)
+    {
+        lock (_lock)
+        {
+            return IndexOf(id) is var index and >= 0 ? _messages[index] : null;
+        }
+    }
+
+    /// <summary>Whether <paramref name="agent" /> has posted any chat message with an id greater than <paramref name="afterId" />.</summary>
+    public bool HasPostedAfter(string agent, long afterId)
+    {
+        lock (_lock)
+        {
+            for (var i = _messages.Count - 1; i >= 0; i--)
+            {
+                var entry = _messages[i];
+                if (entry.Id <= afterId)
+                {
+                    return false;
+                }
+
+                if (!entry.IsQuestion && entry.Sender == agent)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    ///     Up to <paramref name="limit" /> most recent stored entries with id at most <paramref name="maxId" />, oldest first.
+    /// </summary>
+    public IReadOnlyList<SessionChatMessage> RecentThrough(long maxId, int limit)
+    {
+        var take = Math.Max(1, limit);
+        lock (_lock)
+        {
+            var end = _messages.Count - 1;
+            while (end >= 0 && _messages[end].Id > maxId)
+            {
+                end--;
+            }
+
+            if (end < 0)
+            {
+                return [];
+            }
+
+            var start = Math.Max(0, end - take + 1);
+            var count = end - start + 1;
+            var result = new SessionChatMessage[count];
+            for (var i = 0; i < count; i++)
+            {
+                result[i] = _messages[start + i];
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>
+    ///     Excludes <paramref name="messageId" /> from automatic delivery to <paramref name="agent" />. When no deliverable
+    ///     entry sits between <paramref name="agent" />'s cursor and <paramref name="messageId" />, the cursor advances to
+    ///     <paramref name="messageId" /> (persisted for <c>main</c>).
+    /// </summary>
+    public void SkipDelivery(string agent, long messageId)
+    {
+        lock (_lock)
+        {
+            if (!_closed)
+            {
+                SkipDeliveryLocked(agent, messageId);
+            }
         }
     }
 
@@ -738,11 +826,29 @@ public sealed class SessionChat : IDisposable
 
     /// <summary>
     ///     Whether <paramref name="entry" />, after <paramref name="agent" />'s cursor, is for it: a message from someone
-    ///     else, or a resolved record it did not ask.
+    ///     else, or a resolved record it did not ask, and not skipped for <paramref name="agent" />. Callers hold the lock.
     /// </summary>
-    private static bool Deliverable(SessionChatMessage entry, string agent)
+    private bool Deliverable(SessionChatMessage entry, string agent)
     {
-        return entry.Sender != agent && (!entry.IsQuestion || entry.Resolution is not null);
+        return entry.Sender != agent
+               && (!entry.IsQuestion || entry.Resolution is not null)
+               && !(_skipped.TryGetValue(agent, out var skipped) && skipped.Contains(entry.Id));
+    }
+
+    /// <summary>Excludes <paramref name="messageId" /> from automatic delivery to <paramref name="agent" />. Callers hold the lock.</summary>
+    private void SkipDeliveryLocked(string agent, long messageId)
+    {
+        if (!_skipped.TryGetValue(agent, out var skipped))
+        {
+            _skipped[agent] = skipped = [];
+        }
+
+        skipped.Add(messageId);
+        var cursor = _cursors.GetValueOrDefault(agent);
+        if (messageId > cursor && !_messages.Exists(m => m.Id > cursor && m.Id <= messageId && Deliverable(m, agent)))
+        {
+            Advance(agent, messageId);
+        }
     }
 
     /// <summary>

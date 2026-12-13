@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Channels;
 using CodeNinja.Session;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
@@ -74,7 +75,7 @@ public partial class Repl
     private void CreateStartupChat()
     {
         _chat = OpenChat(Session.SessionId);
-        _terminal.SetWakeCancellation(() => _chat.Room.Scheduler.CancelAll());
+        _terminal.SetWakeCancellation(() => _chat.CancelMainForks() | _chat.Room.Scheduler.CancelAll());
     }
 
     /// <summary>The <c>chat.*</c> limits a session chat enforces.</summary>
@@ -175,12 +176,13 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     Before a session switch: the current chat's wake runs are canceled and awaited, and its pending wakeups dropped;
-    ///     no wakeup starts in it any more.
+    ///     Before a session switch: the current chat's wake runs and main side forks are canceled and awaited, and its pending
+    ///     wakeups dropped; no wakeup starts in it any more.
     /// </summary>
-    private Task StopChatWakeRunsAsync()
+    private async Task StopChatWakeRunsAsync()
     {
-        return _chat.Room.Scheduler.CloseAsync();
+        await _chat.StopMainForksAsync();
+        await _chat.Room.Scheduler.CloseAsync();
     }
 
     /// <summary>
@@ -217,6 +219,7 @@ public partial class Repl
             return;
         }
 
+        await state.StopMainForksAsync();
         await state.Room.Scheduler.CloseAsync();
         CloseChat(state);
     }
@@ -257,7 +260,7 @@ public partial class Repl
         string agentId,
         string description,
         string profileName,
-        Func<LiveChild, long, CancellationToken, Task> wake,
+        Func<LiveChild, long, long?, CancellationToken, Task> wake,
         Action release)
     {
         var live = new LiveChild(agentId, profileName, release) { InAgentRun = true };
@@ -267,7 +270,7 @@ public partial class Repl
         }
 
         // On the schedule first, so a mention as it joins already wakes it.
-        state.Room.Scheduler.AddChild(agentId, (messageId, token) => wake(live, messageId, token));
+        state.Room.Scheduler.AddChild(agentId, (messageId, operatorMentionId, token) => wake(live, messageId, operatorMentionId, token));
         live.EarlierMessages = state.Room.Chat.AddMember(agentId, description);
         WriteFeedLine(state, $"* {agentId} joined: {description}");
 
@@ -306,7 +309,7 @@ public partial class Repl
     ///     at spawn (its type's, capped by the parent's current one): when that changed it, the gate takes the new mode, the
     ///     child's file records a <c>mode</c> event, and the mode block comes first in the wake message.
     /// </summary>
-    private async Task RunChildWakeAsync(ChildRun run, LiveChild live, long messageId, CancellationToken cancellationToken)
+    private async Task RunChildWakeAsync(ChildRun run, LiveChild live, long messageId, long? operatorMentionId, CancellationToken cancellationToken)
     {
         var scope = run.Scope;
         using var rootScope = _logger.BeginScope(_logContext);
@@ -325,6 +328,11 @@ public partial class Repl
         using var logContext = SessionLogContext.Bound(_sessionFolder, scope.Child.SessionId);
         using var logScope = _logger.BeginScope(logContext);
         var blocks = WakeModeBlocks(run);
+        if (operatorMentionId is { } opId && run.Room.TakeWakeDeliveryBlock(run.AgentId, opId) is { } wakeBlock)
+        {
+            blocks.Add(wakeBlock);
+        }
+
         var label = new ChildRunLabel(
             run.Plan.Call.Description,
             WakePrompt,
@@ -338,13 +346,37 @@ public partial class Repl
             await RunChildScopeAsync(scope, label, async () =>
             {
                 var result = await RunChildLoopAsync(run, WakePrompt, blocks, cancellationToken);
+                var answer = ChildAnswer(scope, result, cancellationToken);
+                if (operatorMentionId is { } replyTo && scope.Outcome == "completed" && !run.Room.Chat.HasPostedAfter(run.AgentId, replyTo))
+                {
+                    PostFallbackChildReply(run.Room, run.AgentId, replyTo, answer);
+                }
 
-                return ChildAnswer(scope, result, cancellationToken);
+                return answer;
             }, null, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Canceled with its session or by Ctrl+C; its finish line says so.
+        }
+    }
+
+    /// <summary>
+    ///     Posts a sub-agent's completed wake answer to the session chat when the child was woken for an operator mention and
+    ///     finished without calling <c>ChatPost</c> (or <c>codeninja-chat post</c>).
+    /// </summary>
+    private void PostFallbackChildReply(ChatRoom room, string agentId, long operatorMentionId, string answer)
+    {
+        var text = ChatFork.FitMessage(answer, ChatLimits.EffectiveMaxMessageChars);
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        var posted = room.Chat.Post(agentId, text, mentions: null);
+        if (posted.WriteFailed)
+        {
+            LogChat("writeFailed", agentId, operatorMentionId, posted.Error);
         }
     }
 
@@ -817,7 +849,9 @@ public partial class Repl
     /// <summary>
     ///     Posts one line the operator typed in the chat pane, with the same limits as an agent's post; its <c>@&lt;id&gt;</c>
     ///     tokens (at the line's start or after whitespace) are its mentions. Once stored, it starts a new wake budget window.
-    ///     A rejected line shows <c>! not posted: &lt;reason&gt;</c> in the pane and starts none; a line is never a prompt.
+    ///     A line mentioning <c>@main</c>, or with no <c>@mention</c> at all, is answered by <c>main</c>'s ephemeral side fork
+    ///     directly in the chat without touching <c>main</c>'s main conversation. A rejected line shows
+    ///     <c>! not posted: &lt;reason&gt;</c> in the pane and starts none; a line is never a prompt.
     /// </summary>
     private void PostOperatorLine(ChatState state, string line)
     {
@@ -828,19 +862,25 @@ public partial class Repl
 
         // A stored operator post starts a new wake budget window (ChatScheduler.OnMessage); a rejected line does not.
         var mentions = OperatorMention().Matches(line).Select(m => m.Groups[1].Value).ToList();
-        var result = state.Room.Chat.Post(SessionChat.OperatorSender, line, mentions);
-        if (result.Error is not { } error)
+        var targetsMain = mentions.Count == 0 || mentions.Any(m => string.Equals(m[1..], SessionChat.MainAgent, StringComparison.Ordinal));
+        var result = state.Room.Chat.Post(SessionChat.OperatorSender, line, mentions, skipMainDelivery: targetsMain);
+        if (result.Message is { } message)
         {
+            if (targetsMain)
+            {
+                state.EnqueueMainFork(message, (msg, token) => AnswerOperatorInChatAsync(state, msg, token), _lifetime.Token);
+            }
+
             return;
         }
 
+        var error = result.Error ?? "error: the message was not posted";
         if (result.WriteFailed)
         {
             LogChat("writeFailed", SessionChat.OperatorSender, null, error);
         }
 
-        const string prefix = "error: ";
-        WriteFeedLine(state, "! not posted: " + (error.StartsWith(prefix, StringComparison.Ordinal) ? error[prefix.Length..] : error));
+        WriteFeedLine(state, "! not posted: " + StripErrorPrefix(error));
     }
 
     /// <summary>An <c>@&lt;id&gt;</c> token at the start of a line or after whitespace; group 1 is the token with its <c>@</c>.</summary>
@@ -876,11 +916,16 @@ public partial class Repl
     /// </summary>
     private sealed class ChatState(ChatRoom room)
     {
+        private readonly Channel<SessionChatMessage> _mainForks = Channel.CreateUnbounded<SessionChatMessage>(new UnboundedChannelOptions { SingleReader = true });
+        private CancellationTokenSource? _activeFork;
+        private Task _forkLoop = Task.CompletedTask;
+        private bool _forkStarted;
+        private CancellationTokenSource? _forkStop;
         private CancellationTokenSource? _inboxStop;
 
         public ChatRoom Room { get; } = room;
 
-        /// <summary>Guards <see cref="Children" /> and <see cref="Closed" />.</summary>
+        /// <summary>Guards <see cref="Children" />, <see cref="Closed" /> and main side-fork state.</summary>
         public Lock Lock { get; } = new();
 
         public List<LiveChild> Children { get; } = [];
@@ -898,6 +943,143 @@ public partial class Repl
 
         /// <summary>The question records whose resolution line the pane shows; guarded by <see cref="FeedLock" />.</summary>
         public HashSet<long> ShownResolutions { get; } = [];
+
+        /// <summary>Queues an operator message for <c>main</c>'s ephemeral side fork, processed in order one at a time.</summary>
+        public void EnqueueMainFork(SessionChatMessage message, Func<SessionChatMessage, CancellationToken, Task> run, CancellationToken lifetime)
+        {
+            lock (Lock)
+            {
+                if (Closed)
+                {
+                    return;
+                }
+
+                if (!_forkStarted)
+                {
+                    _forkStarted = true;
+                    var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+                    _forkStop = stop;
+                    using (ExecutionContext.SuppressFlow())
+                    {
+                        _forkLoop = Task.Run(() => RunMainForkLoopAsync(run, stop.Token), stop.Token);
+                    }
+                }
+            }
+
+            _mainForks.Writer.TryWrite(message);
+        }
+
+        /// <summary>Cancels any in-flight or queued <c>main</c> side fork (Ctrl+C); returns true when anything was canceled.</summary>
+        public bool CancelMainForks()
+        {
+            var any = false;
+            while (_mainForks.Reader.TryRead(out _))
+            {
+                any = true;
+            }
+
+            CancellationTokenSource? active;
+            lock (Lock)
+            {
+                active = _activeFork;
+            }
+
+            if (active is { IsCancellationRequested: false })
+            {
+                try
+                {
+                    active.Cancel();
+                    any = true;
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+
+            return any;
+        }
+
+        /// <summary>Stops and awaits <c>main</c>'s side-fork loop for session close or switch.</summary>
+        public async Task StopMainForksAsync()
+        {
+            _mainForks.Writer.TryComplete();
+            CancellationTokenSource? stop;
+            Task loop;
+            lock (Lock)
+            {
+                stop = _forkStop;
+                _forkStop = null;
+                loop = _forkLoop;
+            }
+
+            if (stop is not null)
+            {
+                try
+                {
+                    await stop.CancelAsync();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+
+            try
+            {
+                await loop;
+            }
+            catch
+            {
+                // Shutdown never throws.
+            }
+
+            stop?.Dispose();
+        }
+
+        private async Task RunMainForkLoopAsync(Func<SessionChatMessage, CancellationToken, Task> run, CancellationToken stop)
+        {
+            try
+            {
+                await foreach (var message in _mainForks.Reader.ReadAllAsync(stop))
+                {
+                    using var request = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                    lock (Lock)
+                    {
+                        if (Closed)
+                        {
+                            return;
+                        }
+
+                        _activeFork = request;
+                    }
+
+                    try
+                    {
+                        await run(message, request.Token);
+                    }
+                    catch (OperationCanceledException) when (request.IsCancellationRequested)
+                    {
+                        // Canceled by Ctrl+C or session end; keep serving later messages unless stopped.
+                    }
+                    catch
+                    {
+                        // Failures are handled inside AnswerOperatorInChatAsync; the loop goes on.
+                    }
+                    finally
+                    {
+                        lock (Lock)
+                        {
+                            if (_activeFork == request)
+                            {
+                                _activeFork = null;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+            }
+        }
 
         /// <summary>Starts reading the pane's inbox on the thread pool, without the caller's flow, until it is stopped.</summary>
         public void StartInbox(Func<CancellationToken, Task> poll, CancellationToken lifetime)

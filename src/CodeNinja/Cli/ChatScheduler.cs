@@ -20,6 +20,7 @@ namespace CodeNinja.Cli;
 /// </remarks>
 internal sealed class ChatScheduler
 {
+    private readonly Func<string, long, bool> _hasPostedAfter;
     private readonly Func<string, bool> _hasUnread;
     private readonly CancellationToken _lifetime;
     private readonly Lock _lock = new();
@@ -37,9 +38,11 @@ internal sealed class ChatScheduler
     /// <param name="hasUnread">Whether an agent has unread messages (<see cref="SessionChat.HasUnread" />).</param>
     /// <param name="maxWakeRuns"><c>chat.maxWakeRuns</c>: the wake runs one window may start; 0 sets no wakeup at all.</param>
     /// <param name="lifetime">The session's lifetime; every wake run's token is linked to it.</param>
-    public ChatScheduler(Func<string, bool> hasUnread, int maxWakeRuns, CancellationToken lifetime)
+    /// <param name="hasPostedAfter">Whether an agent has posted a message after a given id (<see cref="SessionChat.HasPostedAfter" />).</param>
+    public ChatScheduler(Func<string, bool> hasUnread, int maxWakeRuns, CancellationToken lifetime, Func<string, long, bool>? hasPostedAfter = null)
     {
         _hasUnread = hasUnread ?? throw new ArgumentNullException(nameof(hasUnread));
+        _hasPostedAfter = hasPostedAfter ?? ((_, _) => false);
         _maxWakeRuns = maxWakeRuns;
         _lifetime = lifetime;
         _slots[SessionChat.MainAgent] = new Slot(SessionChat.MainAgent, null);
@@ -104,15 +107,25 @@ internal sealed class ChatScheduler
 
     /// <summary>
     ///     Adds a sub-agent, running (it joins during its <c>Agent</c> run). <paramref name="wakeRun" /> runs one wake run,
-    ///     given the id of the latest mention when it started and a token that cancels it.
+    ///     given the id of the waking mention, the id of an unreplied operator mention (when any), and a token that cancels it.
     /// </summary>
-    public void AddChild(string agent, Func<long, CancellationToken, Task> wakeRun)
+    public void AddChild(string agent, Func<long, long?, CancellationToken, Task> wakeRun)
     {
         ArgumentNullException.ThrowIfNull(wakeRun);
         lock (_lock)
         {
             _slots[agent] = new Slot(agent, wakeRun) { Running = true };
         }
+    }
+
+    /// <summary>
+    ///     Adds a sub-agent, running (it joins during its <c>Agent</c> run). <paramref name="wakeRun" /> runs one wake run,
+    ///     given the id of the latest mention when it started and a token that cancels it.
+    /// </summary>
+    public void AddChild(string agent, Func<long, CancellationToken, Task> wakeRun)
+    {
+        ArgumentNullException.ThrowIfNull(wakeRun);
+        AddChild(agent, (messageId, _, token) => wakeRun(messageId, token));
     }
 
     /// <summary>Whether <paramref name="agent" /> is running now.</summary>
@@ -201,9 +214,20 @@ internal sealed class ChatScheduler
                     continue;
                 }
 
+                // Operator messages targeting main are answered by main's ephemeral side fork, not a root wake turn.
+                if (mention == SessionChat.MainAgent && message.Sender == SessionChat.OperatorSender)
+                {
+                    continue;
+                }
+
                 slot.Pending = true;
                 slot.MentionId = message.Id;
                 slot.MentionSender = message.Sender;
+                if (message.Sender == SessionChat.OperatorSender)
+                {
+                    slot.OperatorMentionId = message.Id;
+                }
+
                 if (!slot.Running)
                 {
                     TryStart(slot, notices);
@@ -353,6 +377,7 @@ internal sealed class ChatScheduler
                 if (slot.Pending)
                 {
                     slot.Pending = false;
+                    slot.OperatorMentionId = 0;
                     any = true;
                 }
 
@@ -410,6 +435,7 @@ internal sealed class ChatScheduler
         if (_closed)
         {
             slot.Pending = false;
+            slot.OperatorMentionId = 0;
 
             return;
         }
@@ -422,15 +448,20 @@ internal sealed class ChatScheduler
             return;
         }
 
+        var operatorMentionId = slot.OperatorMentionId;
+        var hasUnread = _hasUnread(slot.Agent);
+        var needsOperatorReply = operatorMentionId > 0 && !_hasPostedAfter(slot.Agent, operatorMentionId);
         slot.Pending = false;
-        if (!_hasUnread(slot.Agent) || !WithinBudget(slot, notices))
+        slot.OperatorMentionId = 0;
+        if ((!hasUnread && !needsOperatorReply) || !WithinBudget(slot, notices))
         {
             return;
         }
 
         slot.Running = true;
         _windowRuns++;
-        var messageId = slot.MentionId;
+        var messageId = !hasUnread && needsOperatorReply ? operatorMentionId : slot.MentionId;
+        long? replyForOperator = needsOperatorReply ? operatorMentionId : null;
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
         slot.WakeCancellation = cancellation;
         var wakeRun = slot.WakeRun;
@@ -444,7 +475,7 @@ internal sealed class ChatScheduler
             {
                 try
                 {
-                    await wakeRun(messageId, cancellation.Token);
+                    await wakeRun(messageId, replyForOperator, cancellation.Token);
                 }
                 catch
                 {
@@ -504,18 +535,21 @@ internal sealed class ChatScheduler
     }
 
     /// <summary>One member's schedule: whether it runs, its pending wakeup and the latest mention, and its wake run.</summary>
-    private sealed class Slot(string agent, Func<long, CancellationToken, Task>? wakeRun)
+    private sealed class Slot(string agent, Func<long, long?, CancellationToken, Task>? wakeRun)
     {
         public string Agent { get; } = agent;
 
         /// <summary>Runs one wake run of a child; null for the root, whose wake turn the REPL runs.</summary>
-        public Func<long, CancellationToken, Task>? WakeRun { get; } = wakeRun;
+        public Func<long, long?, CancellationToken, Task>? WakeRun { get; } = wakeRun;
 
         public bool Running { get; set; }
 
         public bool Pending { get; set; }
 
         public long MentionId { get; set; }
+
+        /// <summary>The latest operator mention waiting for a chat reply; 0 when none.</summary>
+        public long OperatorMentionId { get; set; }
 
         public string? MentionSender { get; set; }
 

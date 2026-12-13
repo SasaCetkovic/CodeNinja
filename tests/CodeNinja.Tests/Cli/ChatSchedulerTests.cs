@@ -12,11 +12,12 @@ namespace CodeNinja.Tests.Cli;
 public sealed class ChatSchedulerTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
+    private readonly ConcurrentDictionary<string, long> _lastPosted = new();
     private readonly ConcurrentDictionary<string, bool> _unread = new();
     private long _ids;
 
     private ChatScheduler New(int maxWakeRuns = 10, CancellationToken lifetime = default) =>
-        new(agent => _unread.GetValueOrDefault(agent), maxWakeRuns, lifetime);
+        new(agent => _unread.GetValueOrDefault(agent), maxWakeRuns, lifetime, (agent, afterId) => _lastPosted.GetValueOrDefault(agent) > afterId);
 
     private SessionChatMessage Message(string sender, params string[] mentions)
     {
@@ -285,7 +286,7 @@ public sealed class ChatSchedulerTests
     public void TheRoot_IsStartableOnlyInTheRepl_AndTakingItMakesItRunning()
     {
         var scheduler = New();
-        var message = Message("operator", "main");
+        var message = Message("agent-1", "main");
         scheduler.OnMessage(message);
 
         // A one-shot run never wakes the root: the wakeup is dropped.
@@ -297,7 +298,7 @@ public sealed class ChatSchedulerTests
         Assert.True(scheduler.RootWakeStartable);
         Assert.True(scheduler.HasWakeWork);
         Assert.True(scheduler.TryTakeRootWake(out var id, out var sender));
-        Assert.Equal((message.Id, "operator"), (id, sender));
+        Assert.Equal((message.Id, "agent-1"), (id, sender));
         Assert.True(scheduler.IsRunning("main"));
         Assert.False(scheduler.RootWakeStartable);
 
@@ -311,6 +312,55 @@ public sealed class ChatSchedulerTests
         _unread["main"] = false;
         Assert.False(scheduler.TryTakeRootWake(out _, out _));
         Assert.False(scheduler.RootWakeStartable);
+    }
+
+    [Fact]
+    public void AnOperatorMentionOfMain_DoesNotScheduleARootWake_ButStillResetsTheWindow()
+    {
+        var scheduler = New(maxWakeRuns: 1);
+        scheduler.RootWakes = true;
+        Assert.True(scheduler.TryTakeQuestion(1));
+        Assert.False(scheduler.TryTakeQuestion(1));
+
+        scheduler.OnMessage(Message(SessionChat.OperatorSender, "main"));
+
+        Assert.False(scheduler.RootWakeStartable);
+        Assert.False(scheduler.TryTakeRootWake(out _, out _));
+        Assert.True(scheduler.TryTakeQuestion(1));
+    }
+
+    [Fact]
+    public async Task ARunningChild_MentionedByOperator_WhoReadWithoutPosting_StillWakesAfterItsRun()
+    {
+        var scheduler = New();
+        var woke = new ConcurrentQueue<(long MessageId, long? OperatorId)>();
+        var started = new SemaphoreSlim(0);
+        scheduler.AddChild("agent-1", (messageId, operatorId, _) =>
+        {
+            woke.Enqueue((messageId, operatorId));
+            started.Release();
+            return Task.CompletedTask;
+        });
+
+        var op = Message(SessionChat.OperatorSender, "agent-1");
+        scheduler.OnMessage(op);
+        // The child read the message mid-run, but never posted a reply.
+        _unread["agent-1"] = false;
+        scheduler.EndRun("agent-1");
+
+        Assert.True(await started.WaitAsync(Wait));
+        await scheduler.WaitForChildWakesAsync().WaitAsync(Wait);
+        Assert.Equal([(op.Id, (long?)op.Id)], woke);
+
+        // Once the child DOES post after the operator mention, reading mid-run drops the wake as expected.
+        scheduler.BeginRun("agent-1");
+        var op2 = Message(SessionChat.OperatorSender, "agent-1");
+        scheduler.OnMessage(op2);
+        _unread["agent-1"] = false;
+        _lastPosted["agent-1"] = op2.Id + 1;
+        scheduler.EndRun("agent-1");
+        await scheduler.WaitForChildWakesAsync().WaitAsync(Wait);
+        Assert.Single(woke);
     }
 
     [Fact]

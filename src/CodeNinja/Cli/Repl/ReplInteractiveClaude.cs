@@ -151,7 +151,7 @@ public partial class Repl
 
                 var started = claude;
                 live = JoinChat(chat, agent, call.Description, child.Label,
-                    (member, messageId, token) => RunClaudeWakeAsync(started, messageId, token),
+                    (member, messageId, operatorMentionId, token) => RunClaudeWakeAsync(started, messageId, operatorMentionId, token),
                     () => ReleaseClaude(started));
                 claude.Joined(live.EarlierMessages);
 
@@ -287,7 +287,7 @@ public partial class Repl
     ///     <c>reopenFailed</c> record), then <see cref="Repl.WakePrompt" />, a blank line and the chat block pasted as one
     ///     prompt, the answer from its next <c>Stop</c>, its <c>SubagentStop</c> continuations and the finish line.
     /// </summary>
-    private async Task RunClaudeWakeAsync(ClaudeChild claude, long messageId, CancellationToken cancellationToken)
+    private async Task RunClaudeWakeAsync(ClaudeChild claude, long messageId, long? operatorMentionId, CancellationToken cancellationToken)
     {
         var scope = claude.Scope;
         using var rootScope = _logger.BeginScope(_logContext);
@@ -324,9 +324,14 @@ public partial class Repl
                     return openError;
                 }
 
-                var block = claude.Room.TakeDeliveryBlock(claude.AgentId);
+                var block = claude.Room.TakeWakeDeliveryBlock(claude.AgentId, operatorMentionId);
+                var answer = await claude.RunAsync(block is null ? WakePrompt : WakePrompt + "\n\n" + block, ClaudePaste.Wake, cancellationToken);
+                if (operatorMentionId is { } replyTo && scope.Outcome == "completed" && !claude.Room.Chat.HasPostedAfter(claude.AgentId, replyTo))
+                {
+                    PostFallbackChildReply(claude.Room, claude.AgentId, replyTo, answer);
+                }
 
-                return await claude.RunAsync(block is null ? WakePrompt : WakePrompt + "\n\n" + block, ClaudePaste.Wake, cancellationToken);
+                return answer;
             }, null, cancellationToken, feedPane: false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

@@ -424,7 +424,7 @@ public partial class Repl
                 run.AgentId,
                 plan.Call.Description,
                 profileName,
-                (member, messageId, token) => RunChildWakeAsync(joined, member, messageId, token),
+                (member, messageId, operatorMentionId, token) => RunChildWakeAsync(joined, member, messageId, operatorMentionId, token),
                 () => DisposeChildRun(joined));
             var label = new ChildRunLabel(
                 plan.Call.Description,

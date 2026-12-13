@@ -27,7 +27,7 @@ internal sealed class ChatRoom
     public ChatRoom(SessionChat chat, int maxWakeRuns, CancellationToken lifetime)
     {
         Chat = chat ?? throw new ArgumentNullException(nameof(chat));
-        Scheduler = new ChatScheduler(chat.HasUnread, maxWakeRuns, lifetime);
+        Scheduler = new ChatScheduler(chat.HasUnread, maxWakeRuns, lifetime, chat.HasPostedAfter);
         chat.MessageAdded += Scheduler.OnMessage;
     }
 
@@ -90,8 +90,35 @@ internal sealed class ChatRoom
         return Chat.TakeUnread(agent) is { } delivery ? SessionChat.DeliveryBlock(agent, WithRecordNote(roster, delivery.Messages), delivery) : null;
     }
 
+    /// <summary>
+    ///     The <c>&lt;cn-context kind="chat"&gt;</c> block for a child's wake run: its unread entries, plus the unreplied
+    ///     operator mention <paramref name="operatorMentionId" /> when the child already read it mid-run without replying.
+    /// </summary>
+    public string? TakeWakeDeliveryBlock(string agent, long? operatorMentionId)
+    {
+        var roster = RosterLine(agent);
+        var delivery = Chat.TakeUnread(agent);
+        if (operatorMentionId is not { } opId)
+        {
+            return delivery is null ? null : SessionChat.DeliveryBlock(agent, WithRecordNote(roster, delivery.Messages), delivery);
+        }
+
+        var messages = delivery is null ? new List<SessionChatMessage>() : new List<SessionChatMessage>(delivery.Messages);
+        if (!messages.Any(m => m.Id == opId) && Chat.MessageById(opId) is { } opMessage)
+        {
+            messages.Insert(0, opMessage);
+        }
+
+        if (messages.Count == 0)
+        {
+            return null;
+        }
+
+        return SessionChat.DeliveryBlock(agent, WithRecordNote(roster, messages), new ChatDelivery(messages, delivery?.Remaining ?? 0));
+    }
+
     /// <summary>The roster line, followed by <see cref="RecordNote" /> on a line of its own when <paramref name="entries" /> hold a record.</summary>
-    private static string WithRecordNote(string roster, IReadOnlyList<SessionChatMessage> entries)
+    public static string WithRecordNote(string roster, IReadOnlyList<SessionChatMessage> entries)
     {
         return entries.Any(m => m.IsQuestion) ? roster + "\n" + RecordNote : roster;
     }

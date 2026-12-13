@@ -492,16 +492,25 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     public async Task AMessageForTheChildMidRun_ComesWithItsNextPostToolUse()
     {
         string? delivered = null;
+        string? wakePaste = null;
         var script = new ClaudeScript();
-        script.OnPaste = async (claude, text, _) =>
+        script.OnPaste = async (claude, text, number) =>
         {
             await claude.Prompt(text);
-            // The operator posts from the chat pane while the child works.
-            File.AppendAllText(Path.Combine(Sessions, ParentId + ".chat.inbox"), "@agent-1 look at the tests\n");
-            await WaitUntil(() => File.Exists(SessionChat.PathFor(Chats, ParentId)) &&
-                                  LockedFile.Read(SessionChat.PathFor(Chats, ParentId)).Contains("look at the tests"));
-            delivered = FakeClaude.Context(await claude.PostTool());
-            await claude.Stop("A");
+            if (number == 1)
+            {
+                // The operator posts from the chat pane while the child works.
+                File.AppendAllText(Path.Combine(Sessions, ParentId + ".chat.inbox"), "@agent-1 look at the tests\n");
+                await WaitUntil(() => File.Exists(SessionChat.PathFor(Chats, ParentId)) &&
+                                      LockedFile.Read(SessionChat.PathFor(Chats, ParentId)).Contains("look at the tests"));
+                delivered = FakeClaude.Context(await claude.PostTool());
+                // Finishes without posting a chat reply: it wakes up to answer the operator.
+                await claude.Stop("A");
+                return;
+            }
+
+            wakePaste = text;
+            await claude.Stop("looked at the tests");
         };
         var parent = new ScriptedProvider(Agent(), Text("root answer"));
         await using (var repl = await CreateAsync(parent, script, Terminal("delegate it\n")))
@@ -514,6 +523,9 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.StartsWith("<cn-context kind=\"chat\">\nSession chat messages for agent-1,", delivered);
         Assert.Contains("\"sender\":\"operator\",\"mentions\":[\"agent-1\"],\"text\":\"@agent-1 look at the tests\"", delivered);
         Assert.Contains("Agents: main (running), agent-1 (you, running): ask claude", delivered);
+        Assert.NotNull(wakePaste);
+        Assert.Contains("@agent-1 look at the tests", wakePaste);
+        Assert.Contains("\"sender\":\"agent-1\",\"text\":\"looked at the tests\",\"mentions\":[]", ChatText());
     }
 
     [Fact]

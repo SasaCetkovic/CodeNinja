@@ -787,4 +787,59 @@ public sealed class SessionChatTests : IDisposable
 
         Assert.Equal(4, chat.HighestAgentNumber);
     }
+
+    [Fact]
+    public void PostWithSkipMainDelivery_SkipsMainAndAdvancesCursorWhenNothingEarlierUnread_WhileChildrenStillReceiveIt()
+    {
+        using var chat = New();
+        chat.AddMember("agent-1", "worker");
+        var op = chat.Post(SessionChat.OperatorSender, "status?", null, skipMainDelivery: true).Message!;
+
+        // Main does not get it via TakeUnread, and its cursor moved past it (persisted for resume).
+        Assert.False(chat.HasUnread(SessionChat.MainAgent));
+        Assert.Null(chat.TakeUnread(SessionChat.MainAgent));
+        // agent-1 still receives it.
+        Assert.Equal([op.Id], chat.TakeUnread("agent-1")!.Messages.Select(m => m.Id));
+
+        chat.Close();
+        using var reopened = SessionChat.Open(Folder, Id, Limits, out var skipped);
+        Assert.Equal(0, skipped);
+        Assert.False(reopened.HasUnread(SessionChat.MainAgent));
+    }
+
+    [Fact]
+    public void SkipMainDelivery_DoesNotSkipEarlierUnreadChildMessages()
+    {
+        using var chat = New();
+        chat.AddMember("agent-1", "worker");
+        var childMsg = chat.Post("agent-1", "found something", null).Message!;
+        var opMsg = chat.Post(SessionChat.OperatorSender, "@main quick question", ["main"], skipMainDelivery: true).Message!;
+
+        // Main still receives agent-1's message, and skips only the operator message.
+        Assert.True(chat.HasUnread(SessionChat.MainAgent));
+        Assert.Equal([childMsg.Id], chat.TakeUnread(SessionChat.MainAgent)!.Messages.Select(m => m.Id));
+        Assert.False(chat.HasUnread(SessionChat.MainAgent));
+        Assert.Null(chat.TakeUnread(SessionChat.MainAgent));
+        Assert.Equal(opMsg, chat.MessageById(opMsg.Id));
+    }
+
+    [Fact]
+    public void HasPostedAfter_AndRecentThrough_TrackRepliesAndHistoryWindow()
+    {
+        using var chat = New();
+        chat.AddMember("agent-1", "worker");
+        var m1 = chat.Post(SessionChat.OperatorSender, "@agent-1 status?", ["agent-1"]).Message!;
+        chat.AddQuestion("agent-1", "Which port?");
+        Assert.False(chat.HasPostedAfter("agent-1", m1.Id));
+
+        var m3 = chat.Post("agent-1", "working on it", null).Message!;
+        var m4 = chat.Post("main", "ok", null).Message!;
+        Assert.True(chat.HasPostedAfter("agent-1", m1.Id));
+        Assert.False(chat.HasPostedAfter("agent-1", m3.Id));
+
+        Assert.Equal([2L, 3L], chat.RecentThrough(m3.Id, 2).Select(m => m.Id));
+        Assert.Equal([1L, 2L, 3L, 4L], chat.RecentThrough(m4.Id, 10).Select(m => m.Id));
+        Assert.Empty(chat.RecentThrough(0, 5));
+        Assert.Null(chat.MessageById(999));
+    }
 }

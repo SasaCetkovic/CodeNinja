@@ -770,16 +770,19 @@ public sealed class ReplChatTests : IDisposable
     }
 
     [Fact]
-    public async Task AnOperatorLineInTheChatPane_PreemptsThePromptRead_WakesTheRoot_AndTheDraftComesBack()
+    public async Task AnOperatorLineInTheChatPane_WithMentionOfMainOrNoMention_AnswersViaSideForkInChat_WithoutTouchingMainConversation()
     {
         var keys = new LiveKeys();
         var tmux = new FakeTmux();
-        var woken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var parent = new Handler((number, _, _) => Task.FromResult(number == 1 ? PostedThen(woken, Text("looked")) : Text("fixed")));
+        var parent = new Handler((number, _, _) => Task.FromResult(number switch
+        {
+            1 => Text("Foo uses port 8080"),
+            2 => Text("Bar uses 9090 too"),
+            _ => Text("fixed")
+        }));
         var terminal = new ConsoleTerminal(new StringReader(""), _stdout, _stderr, onExit: _ => { }, width: 200, readKey: keys.Read, keyAvailable: keys.Available);
         await using (var repl = await CreateAsync([parent], terminal, settings: Settings(tmux: true), tmux: tmux))
         {
-            // The prompt read blocks its thread: the REPL runs on one of its own.
             var running = Task.Run(() => repl.RunAsync());
             keys.Type("fix the");
             await keys.Drained().WaitAsync(Wait);
@@ -787,29 +790,201 @@ public sealed class ReplChatTests : IDisposable
             string feed = split[Array.IndexOf(split, "tmux-chat") + 1];
             string inbox = split[Array.IndexOf(split, "tmux-chat") + 2];
 
-            // A rejected line is no post: its notice shows in the pane, and the read goes on.
+            // A rejected line is no post: its notice shows in the pane, and no fork runs.
             File.AppendAllText(inbox, "@nobody hi\n");
             await Until(() => ReadShared(feed).Contains("! not posted:", StringComparison.Ordinal));
             Assert.Contains("! not posted: unknown mention '@nobody'; the session's agents are: main", ReadShared(feed));
             Assert.Empty(parent.Requests);
 
+            // @main is answered directly in the chat by an ephemeral side fork, never touching the main conversation or prompt.
             File.AppendAllText(inbox, "@main look at Foo\n");
-            await woken.Task.WaitAsync(Wait);
+            await Until(() => ReadShared(feed).Contains("Foo uses port 8080", StringComparison.Ordinal));
+
+            // A message with no @mention also defaults to main and sees the earlier chat exchange.
+            File.AppendAllText(inbox, "what about Bar?\n");
+            await Until(() => ReadShared(feed).Contains("Bar uses 9090 too", StringComparison.Ordinal));
+
+            string feedText = ReadShared(feed);
+            Assert.Matches(@"#1 \d\d:\d\d:\d\d operator → @main: @main look at Foo", feedText);
+            Assert.Matches(@"#2 \d\d:\d\d:\d\d main: Foo uses port 8080", feedText);
+            Assert.Matches(@"#3 \d\d:\d\d:\d\d operator: what about Bar\?", feedText);
+            Assert.Matches(@"#4 \d\d:\d\d:\d\d main: Bar uses 9090 too", feedText);
+
+            // Submitting the untouched draft still works, and main does not get the already-answered operator posts delivered.
             keys.Press(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
-            await Until(() => parent.Requests.Length == 2);
+            await Until(() => parent.Requests.Length == 3);
             keys.Press(new ConsoleKeyInfo('\u0004', ConsoleKey.D, false, false, true));
             Assert.Equal(0, await running.WaitAsync(Wait));
-            Assert.Matches(@"#1 \d\d:\d\d:\d\d operator → @main: @main look at Foo", ReadShared(feed));
         }
 
-        Assert.Contains("chat: main woken by message #1 from operator", _stderr.ToString());
-        string wake = LastUser(parent.Requests[0]);
-        Assert.Contains("\"sender\":\"operator\",\"mentions\":[\"main\"],\"text\":\"@main look at Foo\"", wake);
-        Assert.EndsWith(Repl.WakePrompt, wake);
-        // The typed draft came back and was submitted as the next prompt.
-        Assert.EndsWith("fix the", LastUser(parent.Requests[1]));
-        Assert.Contains("\r\u001b[J", _stdout.ToString());
+        Assert.DoesNotContain("chat: main woken", _stderr.ToString());
+        Assert.DoesNotContain("Foo uses port 8080", _stdout.ToString());
+        Assert.DoesNotContain("Bar uses 9090 too", _stdout.ToString());
+        Assert.Equal("none", parent.Requests[0].GetProperty("tool_choice").GetString());
+        Assert.Equal("none", parent.Requests[1].GetProperty("tool_choice").GetString());
+        Assert.Contains("\"text\":\"@main look at Foo\"", LastUser(parent.Requests[0]));
+        Assert.Contains("\"text\":\"Foo uses port 8080\"", LastUser(parent.Requests[1]));
+        Assert.Contains("\"text\":\"what about Bar?\"", LastUser(parent.Requests[1]));
+
+        // The main turn sees only the draft (plus its initial mode block), with neither the fork replies nor the skipped operator posts in its transcript.
+        Assert.EndsWith("fix the", LastUser(parent.Requests[2]));
+        Assert.DoesNotContain("<cn-context kind=\"chat\">", LastUser(parent.Requests[2]));
+        var transcript = SessionFiles.Transcript(Path.Combine(Sessions, ParentId + ".jsonl"));
+        var onlyUser = Assert.Single(transcript, m => m.Role == Microsoft.Extensions.AI.ChatRole.User);
+        Assert.EndsWith("fix the", onlyUser.Text);
+        Assert.Equal(["fixed"], transcript.Where(m => m.Role == Microsoft.Extensions.AI.ChatRole.Assistant).Select(m => m.Text));
+        var log = SessionFiles.Lines(Path.Combine(Sessions, ParentId + ".log.jsonl")).Where(l => l.GetProperty("kind").GetString() == "chat").ToList();
+        Assert.Contains(log, l => l.GetProperty("event").GetString() == "forkReply" && l.GetProperty("agent").GetString() == "main" && l.GetProperty("messageId").GetInt64() == 1);
+        Assert.Contains(log, l => l.GetProperty("event").GetString() == "forkReply" && l.GetProperty("agent").GetString() == "main" && l.GetProperty("messageId").GetInt64() == 3);
         Assert.Equal(["kill-pane"], tmux.Commands.Where(c => c[0] == "kill-pane").Select(c => c[0]));
+    }
+
+    [Fact]
+    public async Task AnOperatorMentionOfMain_WhileMainIsRunning_AnswersInChatWithoutDistractingMain()
+    {
+        File.WriteAllText(Path.Combine(Project, "notes.md"), "x");
+        var tmux = new FakeTmux();
+        var mainInTool = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var forkReplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler(async (number, request, token) =>
+        {
+            if (request.TryGetProperty("tool_choice", out var choice) && choice.GetString() == "none")
+            {
+                forkReplied.TrySetResult();
+                return Text("just checking files");
+            }
+
+            if (number == 1)
+            {
+                mainInTool.TrySetResult();
+                await forkReplied.Task.WaitAsync(Wait, token);
+                return Call("Glob", new { pattern = "*.md" }, "glob-main");
+            }
+
+            return Text("main done");
+        });
+
+        using var input = new GatedInput("check files");
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent], terminal, settings: Settings(tmux: true), tmux: tmux))
+        {
+            var running = repl.RunAsync();
+            var split = await tmux.ChatSplit().WaitAsync(Wait);
+            string feed = split[Array.IndexOf(split, "tmux-chat") + 1];
+            string inbox = split[Array.IndexOf(split, "tmux-chat") + 2];
+
+            await mainInTool.Task.WaitAsync(Wait);
+            File.AppendAllText(inbox, "@main what are you doing?\n");
+            await Until(() => ReadShared(feed).Contains("just checking files", StringComparison.Ordinal));
+            await input.Reading(2).WaitAsync(Wait);
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        // The running main turn's Glob tool result did NOT receive the operator's @main side question.
+        var mainAfterTool = parent.Requests.Single(r =>
+            r.GetProperty("messages").EnumerateArray().Any(m => m.GetProperty("role").GetString() == "tool" && m.GetProperty("tool_call_id").GetString() == "glob-main"));
+        string globResult = ToolResult(mainAfterTool, "glob-main");
+        Assert.DoesNotContain("what are you doing?", globResult);
+        Assert.DoesNotContain("just checking files", _stdout.ToString());
+    }
+
+    [Fact]
+    public async Task AnOperatorChatFork_WithAnEmptyReply_ShowsNoticeInChatPane()
+    {
+        var tmux = new FakeTmux();
+        var parent = new Handler(Text("hi"), Text("   "));
+        using var input = new GatedInput("hello");
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent], terminal, settings: Settings(tmux: true), tmux: tmux))
+        {
+            var running = repl.RunAsync();
+            var split = await tmux.ChatSplit().WaitAsync(Wait);
+            string feed = split[Array.IndexOf(split, "tmux-chat") + 1];
+            string inbox = split[Array.IndexOf(split, "tmux-chat") + 2];
+            await input.Reading(2).WaitAsync(Wait);
+
+            File.AppendAllText(inbox, "hello?\n");
+            await Until(() => ReadShared(feed).Contains("! main could not reply", StringComparison.Ordinal));
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        var log = SessionFiles.Lines(Path.Combine(Sessions, ParentId + ".log.jsonl")).Where(l => l.GetProperty("kind").GetString() == "chat").ToList();
+        Assert.Contains(log, l => l.GetProperty("event").GetString() == "forkReply" && l.GetProperty("detail").GetString() == "empty reply");
+    }
+
+    [Fact]
+    public async Task AnOperatorMentionOfARunningChild_WhoReadsItMidRunWithoutPosting_StillWakesAndPostsReplyInChat()
+    {
+        File.WriteAllText(Path.Combine(Project, "notes.md"), "x");
+        var tmux = new FakeTmux();
+        var childStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var operatorPosted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler(Agent(), Text("root done"));
+        var child = new Handler(async (number, _, token) => number switch
+        {
+            1 => PostedThen(childStarted, Call("Glob", new { pattern = "*.md" }, "glob-1")),
+            2 => await operatorPosted.Task.WaitAsync(Wait, token).ContinueWith(_ => Call("Glob", new { pattern = "*.md" }, "glob-2"), token),
+            3 => Text("finished initial task without posting"),
+            _ => Text("almost done with the search")
+        });
+        using var input = new GatedInput("delegate");
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child], terminal, settings: Settings(tmux: true), tmux: tmux))
+        {
+            var running = repl.RunAsync();
+            var split = await tmux.ChatSplit().WaitAsync(Wait);
+            string feed = split[Array.IndexOf(split, "tmux-chat") + 1];
+            string inbox = split[Array.IndexOf(split, "tmux-chat") + 2];
+
+            await childStarted.Task.WaitAsync(Wait);
+            File.AppendAllText(inbox, "@agent-1 status?\n");
+            await Until(() => ReadShared(feed).Contains("@agent-1 status?", StringComparison.Ordinal));
+            operatorPosted.TrySetResult();
+
+            // Even though agent-1 read #1 in glob-2's result without calling ChatPost, it wakes and its answer lands in chat.
+            await Until(() => ReadShared(feed).Contains("almost done with the search", StringComparison.Ordinal));
+            await input.Reading(2).WaitAsync(Wait);
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        // glob-2 delivered #1 mid-run, and the wake run STILL received #1 in its wake block and auto-posted the answer.
+        Assert.Contains("@agent-1 status?", ToolResult(child.Requests[2], "glob-2"));
+        Assert.Contains("@agent-1 status?", LastUser(child.Requests[3]));
+        Assert.Contains("Agent 1: woken by chat message #1 (profile 'parent')", _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task AnOperatorMentionOfAChild_WhoPostsViaChatPost_DoesNotDoublePost()
+    {
+        var tmux = new FakeTmux();
+        var parent = new Handler(Agent(), Text("root done"));
+        var child = new Handler(
+            Text("ready"),
+            Call("ChatPost", new { text = "explicit chat reply" }, "cp"),
+            Text("internal final summary"));
+        using var input = new GatedInput("delegate");
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        string feedText;
+        await using (var repl = await CreateAsync([parent, child], terminal, settings: Settings(tmux: true), tmux: tmux))
+        {
+            var running = repl.RunAsync();
+            var split = await tmux.ChatSplit().WaitAsync(Wait);
+            string feed = split[Array.IndexOf(split, "tmux-chat") + 1];
+            string inbox = split[Array.IndexOf(split, "tmux-chat") + 2];
+            await input.Reading(2).WaitAsync(Wait);
+
+            File.AppendAllText(inbox, "@agent-1 status?\n");
+            await Until(() => _stderr.ToString().Split('\n').Count(l => l.Contains("Agent 1: completed", StringComparison.Ordinal)) == 2);
+            feedText = ReadShared(feed);
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        Assert.Contains("explicit chat reply", feedText);
+        Assert.DoesNotContain("internal final summary", feedText);
     }
 
     [Fact]
@@ -949,14 +1124,15 @@ public sealed class ReplChatTests : IDisposable
             Assert.Contains("chat: wake budget used up (chat.maxWakeRuns = 1); mentions wake no agent until the next prompt or operator post", _stderr.ToString());
             Assert.DoesNotContain("chat: main woken", _stderr.ToString());
 
-            // A stored operator post (#3) starts a new window: its mention wakes the child again.
+            // A stored operator post (#3) starts a new window: its mention wakes the child again, whose answer auto-posts as #4.
             File.AppendAllText(inbox, "@agent-1 again\n");
             await Until(() => _stderr.ToString().Contains("woken by chat message #3", StringComparison.Ordinal));
             await Until(() => _stderr.ToString().Split('\n').Count(l => l.EndsWith("completed (0 tool calls)", StringComparison.Ordinal)) == 2);
+            Assert.Contains("#4 ", ReadShared(feed));
 
-            // So does a typed line: the root's mention (#4) wakes it once more.
+            // So does a typed line: the root's mention (#5) wakes it once more.
             input.Give("ping again");
-            await Until(() => _stderr.ToString().Contains("woken by chat message #4", StringComparison.Ordinal));
+            await Until(() => _stderr.ToString().Contains("woken by chat message #5", StringComparison.Ordinal));
             await input.Reading(4).WaitAsync(Wait);
             input.Give(null);
             Assert.Equal(0, await running.WaitAsync(Wait));
@@ -971,33 +1147,43 @@ public sealed class ReplChatTests : IDisposable
         var keys = new LiveKeys();
         var tmux = new FakeTmux();
         var hooks = new RecordingHooks(stopCall => stopCall == 2 ? """{"decision":"block","reason":"check again"}""" : "{}");
-        var parent = new Handler(Text("hi"), Text("looked"), Text("checked"));
+        var parent = new Handler(Agent(), Text("hi"), Text("looked"), Text("checked"), Text("drafted"));
+        var child = new Handler(Text("ready"), Call("ChatPost", new { text = "look", mentions = new[] { "main" } }, "ping-main"), Text("pinged"));
         var settings = Settings(tmux: true, hooks: new HookSettings(
             UserPromptSubmit: [new(null, [new(Command: "ups")])],
             Stop: [new(null, [new(Command: "stop")])]));
         var terminal = new ConsoleTerminal(new StringReader(""), _stdout, _stderr, onExit: _ => { }, width: 200, readKey: keys.Read, keyAvailable: keys.Available);
-        await using (var repl = await CreateAsync([parent], terminal, settings: settings, tmux: tmux, hooks: hooks))
+        await using (var repl = await CreateAsync([parent, child], terminal, settings: settings, tmux: tmux, hooks: hooks))
         {
             var running = Task.Run(() => repl.RunAsync());
             keys.Type("hello");
             keys.Press(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
-            await Until(() => parent.Requests.Length == 1 && hooks.Events.Count(e => e == "Stop") == 1);
+            await Until(() => parent.Requests.Length == 2 && hooks.Events.Count(e => e == "Stop") == 1);
             keys.Type("/plan");
             keys.Press(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
             await Until(() => _stdout.ToString().Contains("plan> ", StringComparison.Ordinal));
+            keys.Type("draft");
+            await keys.Drained().WaitAsync(Wait);
+            // Waking agent-1 causes it to mention main, preempting the prompt read and running a root wake turn.
             var split = await tmux.ChatSplit().WaitAsync(Wait);
-            File.AppendAllText(split[Array.IndexOf(split, "tmux-chat") + 2], "@main look\n");
-            await Until(() => parent.Requests.Length == 3 && hooks.Events.Count(e => e == "Stop") == 3);
+            File.AppendAllText(split[Array.IndexOf(split, "tmux-chat") + 2], "@agent-1 notify main\n");
+            await Until(() => parent.Requests.Length == 4 && hooks.Events.Count(e => e == "Stop") == 3);
+            // The restored draft submits cleanly as the next prompt, then Ctrl+D exits.
+            keys.Press(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+            await Until(() => parent.Requests.Length == 5 && hooks.Events.Count(e => e == "Stop") == 4);
             keys.Press(new ConsoleKeyInfo('\u0004', ConsoleKey.D, false, false, true));
             Assert.Equal(0, await running.WaitAsync(Wait));
         }
 
-        Assert.Equal(["UserPromptSubmit", "Stop", "Stop", "Stop"], hooks.Events.Where(e => e != "SessionStart"));
-        string wake = LastUser(parent.Requests[1]);
+        Assert.Equal(["UserPromptSubmit", "Stop", "Stop", "Stop", "UserPromptSubmit", "Stop"], hooks.Events.Where(e => e != "SessionStart"));
+        string wake = LastUser(parent.Requests[2]);
         Assert.StartsWith("<cn-context kind=\"mode\">plan", wake);
-        Assert.Contains("\"text\":\"@main look\"", wake);
+        Assert.Contains("\"sender\":\"agent-1\",\"mentions\":[\"main\"],\"text\":\"look\"", wake);
         Assert.EndsWith(Repl.WakePrompt, wake);
-        Assert.EndsWith("check again", LastUser(parent.Requests[2]));
+        Assert.EndsWith("check again", LastUser(parent.Requests[3]));
+        Assert.EndsWith("draft", LastUser(parent.Requests[4]));
+        Assert.Contains("chat: main woken by message #2 from agent-1", _stderr.ToString());
+        Assert.Contains("\r\u001b[J", _stdout.ToString());
     }
 
     [Fact]

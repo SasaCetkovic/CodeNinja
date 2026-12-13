@@ -2962,10 +2962,16 @@ Records count toward `chat.maxMessages`, are not limited by `chat.maxMessageChar
 anyone.
 
 **Wakes.** An agent is running during a root turn (`main`) or its `Agent` run or a wake run (a child), and idle
-otherwise. A mention gives the member one pending wakeup and never interrupts a running agent. When an idle member has
-a pending wakeup and still has unread messages, it starts a wake run; when not, the wakeup is dropped. An agent never
-has two runs or two pending wakeups. A child's wake run starts at once, alongside anything else running. The root's
-starts only in the interactive REPL, at its input prompt: before the prompt is drawn, or by ending a prompt read in
+otherwise. A mention gives the member one pending wakeup and never interrupts a running agent (except an operator
+mention of `main`, which `main` answers in the chat through an ephemeral side fork; see [The chat pane](#the-chat-pane)).
+When an idle member has a pending wakeup and still has unread messages — or, for a child mentioned by `operator`, has
+not posted a reply to the chat after that mention — it starts a wake run; when not, the wakeup is dropped. An agent never
+has two runs or two pending wakeups. A child's wake run starts at once, alongside anything else running; when it was
+woken for an operator mention that it already read mid-run without replying, that operator message is still included in
+its wake block, and if its wake run completes without calling `ChatPost` (or `codeninja-chat post`), its final answer is
+posted to the chat as `agent-<n>` (shortened with `…` if longer than `chat.maxMessageChars`). The root's wake run
+(triggered by a sub-agent's mention of `main`) starts only in the interactive REPL, at its input prompt: before the
+prompt is drawn, or by ending a prompt read in
 progress, whose typed text and cursor come back at the next prompt (a pending `/goal` directive or skill command runs
 first). The prompt is drawn only once no wake run is running or startable, and the plan and handoff offers wait for the
 children's wake runs. A wake turn is one user message: the mode block (when the mode changed), the chat block and the
@@ -2982,7 +2988,8 @@ rest of the run`) and logs a `chat` diagnostic.
 `ChatPost`'s description tells the model the rule without the number: mentions wake only a limited number of runs
 between the operator's inputs, a mention over the limit wakes no one, and `main` is never woken in a one-shot run but
 reads new messages with its next tool result. With `chat.maxWakeRuns` at `0`, mentions never wake
-anyone. The first Ctrl+C cancels the root turn and every wake run and drops every pending wakeup; while only wake runs
+anyone. The first Ctrl+C cancels the root turn, every wake run and any `main` side reply in flight, and drops every
+pending wakeup; while only wake runs or side replies
 run (the REPL waiting before its prompt), it cancels them, and a second one exits with code 1.
 
 **The chat file.** The chat is saved as `<project root>/.codeninja/chats/<sessionId>.jsonl`, created with its first
@@ -3010,10 +3017,10 @@ later lines appended; no existing line is ever rewritten. Loading drops a torn l
 (among them a `resolution` that names no open record or has an unknown `source`, and a `msg` or `question` whose id is
 not above the last) is skipped with one line `warning: chat <path>: skipped <n> unreadable lines` and a `chat`
 diagnostic. Leaving a session cancels and awaits its
-wake runs, drops its pending wakeups, closes its chat (a late post gets `error: the session chat is closed`) and
+wake runs and `main` side replies, drops its pending wakeups, closes its chat (a late post gets `error: the session chat is closed`) and
 releases its children.
 
-The `chat` diagnostic, in the session's log, has the fields `event` (`wake`, `wakeBudget`, `writeFailed` for a post, a
+The `chat` diagnostic, in the session's log, has the fields `event` (`wake`, `wakeBudget`, `forkReply`, `writeFailed` for a post, a
 question record or its resolution, a cursor or a carried chat that could not be saved, `inboxFailed`, `loadSkipped`, or for an interactive claude child
 `closed` and `reopenFailed`), `agent`, `messageId` and `detail`.
 
@@ -3023,12 +3030,19 @@ In an interactive REPL with [tmux panes](#sub-agents-in-tmux-panes) on, CodeNinj
 first prompt, under its own pane (`split-window -v`), so the [sub-agent column](#sub-agents-in-tmux-panes) opens
 beside them both. It shows the chat's history and then each new
 message as `#<id> <HH:mm:ss> <sender>[ → @a @b]: <text>`, in local time, with further lines of the text indented two
-spaces, `* agent-<n> joined: <description>` when a child joins, and `! not posted: <reason>` when a line you typed is
-rejected. A [question record](#asking-questions) shows as `#<id> <HH:mm:ss> agent-<n> asks: <question>` when it is
+spaces, `* agent-<n> joined: <description>` when a child joins, `! not posted: <reason>` when a line you typed is
+rejected, and `! main could not reply[: <reason>]` when `main`'s side reply failed, was empty or could not be stored. A [question record](#asking-questions) shows as `#<id> <HH:mm:ss> agent-<n> asks: <question>` when it is
 asked and, once settled, `#<id> <HH:mm:ss> <label>[: <answer>]` at the time it was settled (`#3 10:42:07 main's side
 answer: 8080`, `#5 10:43:12 no answer`); each line shows once. Each line you type in the pane is posted as `operator`, with the same limits as an agent's post; its
-`@<id>` words (at the start of the line or after a space) are its mentions, so `@main look at Foo` wakes the root, at
-the prompt if need be. A typed line is never a prompt. The pane is neither closed by the next input line nor by
+`@<id>` words (at the start of the line or after a space) are its mentions. Mentioning `@main`, or typing a line with no
+`@mention` at all, gets an ephemeral side reply from `main` (processed in order, serialized with sub-agent question
+forks): one request on `main`'s current provider with `main`'s stable prefix, committed history and recent chat entries,
+and `tool_choice: none`, whose answer is posted directly to the chat as `main` (shortened with `…` if longer than
+`chat.maxMessageChars`). It runs no hooks or tools, never preempts or writes to the main conversation, never commits to
+`main`'s transcript or session file, does not consume `chat.maxWakeRuns`, and excludes that operator message from
+`main`'s automatic delivery so `main` does not answer it again in the main conversation. Mentioning `@agent-<n>` wakes
+that sub-agent (even if it read the message mid-run without replying) and posts its completed wake answer to the chat if
+it did not call `ChatPost` itself. A typed line is never a prompt. The pane is neither closed by the next input line nor by
 closing finished sub-agent panes; it is replaced at each session switch and closed when CodeNinja ends. It runs the
 hidden `codeninja tmux-chat <feed> <inbox> <pid>`, which prints the feed `<sessionId>.chat.pane` as it grows, appends
 each line typed to the inbox `<sessionId>.chat.inbox` (both in the session folder, deleted with the pane; CodeNinja reads
