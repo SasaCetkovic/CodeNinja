@@ -241,10 +241,12 @@ public partial class Repl : IAsyncDisposable
             Tools = BuildStartupTools(placeholders);
             _invalidToolCall = InvalidToolCallTool.Create(() => Tools.Select(t => t.Name));
             _maxRepairs = _settings.Tools?.MaxRepairs ?? ToolSettings.DefaultMaxRepairs;
+            var initialDirs = InitAdditionalDirectories(options.AdditionalDirectories);
             Gate = new ModeGate(
                 _projectRoot,
                 _toolSettings.Bash?.ReadOnlyPrefixes,
-                powerShellReadOnlyPrefixes: _toolSettings.PowerShell?.ReadOnlyPrefixes) { Mode = options.InitialMode };
+                powerShellReadOnlyPrefixes: _toolSettings.PowerShell?.ReadOnlyPrefixes,
+                additionalDirectories: initialDirs) { Mode = options.InitialMode };
 
             Mode = options.InitialMode;
             _repoMapFactory = options.RepoMapFactory ?? services.RepoMapSource.BuildAsync;
@@ -1460,30 +1462,36 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     Applies the requested mode to the gate for the turn about to start. When it differs from the mode last
     ///     announced to this session's model, records a <c>mode</c> event (before the user message) and returns the
-    ///     <c>&lt;cn-context kind="mode"&gt;</c> block for that user message; otherwise returns no blocks.
+    ///     <c>&lt;cn-context kind="mode"&gt;</c> block for that user message; also includes a
+    ///     <c>&lt;cn-context kind="dirs"&gt;</c> block whenever the session's additional directories changed.
     /// </summary>
     private IReadOnlyList<string> BeginTurn()
     {
+        var blocks = new List<string>();
         var mode = Mode;
         Gate.Mode = mode;
 
-        if (_announcedMode == mode)
+        if (_announcedMode != mode)
         {
-            return [];
+            try
+            {
+                _store.AppendModeEvent(mode.ToWire());
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _terminal.WriteError($"cannot record mode in {_store.FilePath}: {ex.Message}");
+            }
+
+            _announcedMode = mode;
+            blocks.Add(mode.ContextBlock(_shellTool));
         }
 
-        try
+        if (TakePendingDirsContextBlock() is { } dirsBlock)
         {
-            _store.AppendModeEvent(mode.ToWire());
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _terminal.WriteError($"cannot record mode in {_store.FilePath}: {ex.Message}");
+            blocks.Add(dirsBlock);
         }
 
-        _announcedMode = mode;
-
-        return [mode.ContextBlock(_shellTool)];
+        return blocks;
     }
 
     /// <summary>

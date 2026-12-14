@@ -141,7 +141,8 @@ public partial class Repl
             effort,
             string.IsNullOrWhiteSpace(type?.Body) ? null : type.Body.Trim(),
             Tools: type?.Tools,
-            SessionName: ExternalSessionName(childScope.Child.SessionId, call.Description));
+            SessionName: ExternalSessionName(childScope.Child.SessionId, call.Description),
+            AdditionalDirectories: SnapshotAdditionalDirectories());
 
         var label = new ChildRunLabel(call.Description, call.Prompt, $"started: {DisplayText.Safe(call.Description)} ({child.Started})", child.Label, childScope.SpawnCallId);
 

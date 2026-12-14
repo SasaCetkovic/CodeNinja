@@ -467,4 +467,46 @@ public sealed class SessionStoreTests : IDisposable
         // The original is untouched.
         Assert.Equal("opaque-blob", ((TextReasoningContent)message.Contents[0]).ProtectedData);
     }
+
+    [Fact]
+    public void DirsEvents_RoundTripLatestList_TrackAnnouncement_AndRejectCorruptPayloads()
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            path = store.FilePath;
+            store.AppendDirsEvent(["/tmp/a", "/tmp/b"]);
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+        }
+
+        var opened = SessionStore.Open(path);
+        using (opened.Store)
+        {
+            Assert.Equal(["/tmp/a", "/tmp/b"], opened.Session.AdditionalDirectories);
+            Assert.True(opened.Session.DirsAnnounced);
+
+            // A dirs event with no subsequent user message loads as unannounced.
+            opened.Store.AppendDirsEvent(["/tmp/b"]);
+        }
+
+        opened = SessionStore.Open(path);
+        using (opened.Store)
+        {
+            Assert.Equal(["/tmp/b"], opened.Session.AdditionalDirectories);
+            Assert.False(opened.Session.DirsAnnounced);
+
+            // Clearing all dirs writes an empty array.
+            opened.Store.AppendDirsEvent([]);
+        }
+
+        opened = SessionStore.Open(path);
+        using (opened.Store)
+        {
+            Assert.Empty(opened.Session.AdditionalDirectories!);
+            Assert.False(opened.Session.DirsAnnounced);
+        }
+
+        File.AppendAllText(path, """{"t":"event","ts":"2026-01-01T00:00:00Z","kind":"dirs","dirs":"not-an-array"}""" + "\n");
+        Assert.Throws<SessionCorruptException>(() => SessionStore.Open(path));
+    }
 }

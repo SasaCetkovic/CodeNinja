@@ -17,7 +17,8 @@ namespace CodeNinja.Cli;
 ///     settings, the explicit <c>--profile</c> (name and resolved profile), <c>--resume [&lt;id&gt;]</c>, <c>--prompt</c>,
 ///     the explicit <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given), the session-log
 ///     context of the action's log scope, which holds the diagnostics recorded before a session exists until the REPL binds
-///     it, and the name of the entered <c>--worktree</c> (null without one). The action's cancellation token travels beside it.
+///     it, the name of the entered <c>--worktree</c> (null without one), and the resolved <c>--add-dir</c> directories
+///     (excluding the project root). The action's cancellation token travels beside it.
 /// </summary>
 public sealed record CliRequest(
     string ProjectRoot,
@@ -30,7 +31,8 @@ public sealed record CliRequest(
     AgentMode? Mode = null,
     SessionLogContext? LogContext = null,
     OutputFormat OutputFormat = OutputFormat.Text,
-    string? WorktreeName = null);
+    string? WorktreeName = null,
+    IReadOnlyList<string>? AdditionalDirectories = null);
 
 /// <summary>
 ///     The <c>codeninja</c> command line: builds the command tree, parses the arguments and invokes the action. Each action
@@ -269,6 +271,7 @@ internal sealed partial class CommandLineBuilder
             resolvedProfile = ProfileResolver.ResolveProfile(settings, profileName);
         }
 
+        var additionalDirs = AdditionalDirectoryPaths.Deduplicate(arguments.AdditionalDirectories, sessionRoot);
         var request = new CliRequest(
             sessionRoot,
             settings,
@@ -280,7 +283,8 @@ internal sealed partial class CommandLineBuilder
             arguments.Mode,
             logContext,
             arguments.OutputFormat,
-            worktreeName);
+            worktreeName,
+            additionalDirs.Count > 0 ? additionalDirs : null);
 
         return await session.RunAsync(request, cancellationToken);
     }
@@ -664,7 +668,8 @@ internal sealed partial class CommandLineBuilder
         string? Prompt,
         AgentMode? Mode,
         OutputFormat OutputFormat,
-        string? WorktreeName);
+        string? WorktreeName,
+        IReadOnlyList<string> AdditionalDirectories);
 
     /// <summary>The root command's options, and the checks of their values that need nothing but the arguments.</summary>
     private sealed class RootOptions
@@ -705,6 +710,12 @@ internal sealed partial class CommandLineBuilder
             Description = "Run the session in a git worktree of this repository, creating it when needed"
         };
 
+        public Option<string[]> AddDirOption { get; } = new("--add-dir")
+        {
+            Description = "Add an additional working directory to the session; repeat for more",
+            HelpName = "dir"
+        };
+
         /// <summary>Adds the options to <paramref name="rootCommand" />, in the order its help lists them.</summary>
         public void AddTo(RootCommand rootCommand)
         {
@@ -715,11 +726,12 @@ internal sealed partial class CommandLineBuilder
             rootCommand.Add(ModeOption);
             rootCommand.Add(OutputFormatOption);
             rootCommand.Add(WorktreeOption);
+            rootCommand.Add(AddDirOption);
         }
 
         /// <summary>
         ///     Reads the session arguments; false, with the exit code 2 line, for an empty prompt, an unknown mode or output
-        ///     format, or an invalid worktree name, checked in that order.
+        ///     format, an invalid worktree name, or a missing/invalid <c>--add-dir</c> directory, checked in that order.
         /// </summary>
         public bool TryRead(ParseResult parseResult, [NotNullWhen(true)] out SessionArguments? arguments, [NotNullWhen(false)] out string? error)
         {
@@ -730,7 +742,8 @@ internal sealed partial class CommandLineBuilder
             if (!TryReadPrompt(parseResult, out var prompt, out error)
                 || !TryReadMode(parseResult, out var mode, out error)
                 || !TryReadOutputFormat(parseResult, out var outputFormat, out error)
-                || !TryReadWorktreeName(parseResult, out var worktreeName, out error))
+                || !TryReadWorktreeName(parseResult, out var worktreeName, out error)
+                || !TryReadAdditionalDirectories(parseResult, out var additionalDirs, out error))
             {
                 return false;
             }
@@ -742,7 +755,8 @@ internal sealed partial class CommandLineBuilder
                 prompt,
                 mode,
                 outputFormat,
-                worktreeName);
+                worktreeName,
+                additionalDirs);
 
             return true;
         }
@@ -821,6 +835,34 @@ internal sealed partial class CommandLineBuilder
             }
 
             error = null;
+
+            return true;
+        }
+
+        private bool TryReadAdditionalDirectories(ParseResult parseResult, out IReadOnlyList<string> directories, [NotNullWhen(false)] out string? error)
+        {
+            directories = [];
+            error = null;
+            var rawDirs = parseResult.GetValue(AddDirOption);
+            if (rawDirs is not { Length: > 0 })
+            {
+                return true;
+            }
+
+            var envRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+            var baseDir = !string.IsNullOrEmpty(envRoot) ? envRoot : Directory.GetCurrentDirectory();
+            var resolved = new List<string>(rawDirs.Length);
+            foreach (var raw in rawDirs)
+            {
+                if (!AdditionalDirectoryPaths.TryResolveExisting(raw, baseDir, null, out var fullPath, out error))
+                {
+                    return false;
+                }
+
+                resolved.Add(fullPath);
+            }
+
+            directories = AdditionalDirectoryPaths.Deduplicate(resolved);
 
             return true;
         }

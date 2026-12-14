@@ -365,7 +365,8 @@ public partial class Repl
             delegationDepth: 1,
             Gate.WriteScopes,
             call.Type?.Tools,
-            Gate.PowerShellReadOnlyPrefixes) { Mode = mode };
+            Gate.PowerShellReadOnlyPrefixes,
+            Gate.AdditionalDirectories) { Mode = mode };
 
         var parts = call.Fork
             ? parent.Parts
@@ -591,6 +592,11 @@ public partial class Repl
         }
 
         blocks.Add(await GitContextAsync(cancellationToken));
+        if (plan.Gate.AdditionalDirectories.Count > 0)
+        {
+            blocks.Add(AdditionalDirectoryContext.BuildBlock(plan.Gate.AdditionalDirectories, plan.Gate.AdditionalDirectories));
+        }
+
         if (plan.WriteScope is not null)
         {
             blocks.Add("<cn-context kind=\"writeScope\">" + JsonSerializer.Serialize(plan.WriteScope, CommonJsonContext.Default.StringArray) + "</cn-context>");

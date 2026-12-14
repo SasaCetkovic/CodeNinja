@@ -187,7 +187,7 @@ class CliBasicsTests(IsolatedCliTestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertRegex(proc.stdout, r"(?m)^Usage:$")
         for option in ("--profile <profile>", "-p, --prompt <prompt>", "--mode <mode>", "--output-format <output-format>",
-                       "--resume <resume>", "--version"):
+                       "--resume <resume>", "--add-dir <dir>", "--version"):
             self.assertRegex(proc.stdout, rf"(?m)^\s+{re.escape(option)}\s")
         for command in ("profiles", "prompt", "mcp", "login", "logout"):
             self.assertRegex(proc.stdout, rf"(?m)^\s+{command}\s+\S")

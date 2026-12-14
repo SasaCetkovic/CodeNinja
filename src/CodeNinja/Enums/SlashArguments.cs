@@ -8,5 +8,6 @@ internal enum SlashArguments
     ReasoningValues,
     Sessions,
     SettingKeys,
-    McpSubcommands
+    McpSubcommands,
+    AddDirSubcommands
 }

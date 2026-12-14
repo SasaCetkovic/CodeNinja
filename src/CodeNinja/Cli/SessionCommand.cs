@@ -208,7 +208,7 @@ internal sealed class SessionCommand(
         {
             using (terminal.RegisterTurnCancellation(startupCts))
             {
-                if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, mode, cancellationToken: startupCts.Token))
+                if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, mode, request.AdditionalDirectories, startupCts.Token))
                 {
                     return 2;
                 }
@@ -240,7 +240,8 @@ internal sealed class SessionCommand(
                 LogContext = request.LogContext,
                 Prompts = start.Prompts,
                 ChatGptSignIn = chosen.SignIn,
-                JsonLines = jsonLines
+                JsonLines = jsonLines,
+                AdditionalDirectories = request.AdditionalDirectories
             };
 
             repl = await replFactory.CreateAsync(request.ProjectRoot, request.Settings, chosen.Profile, terminal, options, cancellationToken: startupCts.Token);
@@ -282,7 +283,8 @@ internal sealed class SessionCommand(
                 Prompts = start.Prompts,
                 ChatGptSignIn = chosen.SignIn,
                 BackgroundLoad = true,
-                WorktreeName = request.WorktreeName
+                WorktreeName = request.WorktreeName,
+                AdditionalDirectories = request.AdditionalDirectories
             };
 
             repl = await replFactory.CreateAsync(request.ProjectRoot, request.Settings, chosen.Profile, terminal, options, cancellationToken: startupCts.Token);
@@ -326,7 +328,7 @@ internal sealed class SessionCommand(
             using (resumeTerminal.RegisterTurnCancellation(resumeCts))
             {
                 // An explicit --mode wins; otherwise the latest recorded mode is restored.
-                if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token))
+                if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, request.AdditionalDirectories, resumeCts.Token))
                 {
                     return 2;
                 }

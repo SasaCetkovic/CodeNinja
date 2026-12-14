@@ -37,6 +37,11 @@ public sealed class ReplSuggestions : ISuggestionSource
         new("remove", "Remove an MCP server")
     ];
 
+    private static readonly IReadOnlyList<Suggestion> _addDirSubcommands =
+    [
+        new("remove", "Remove an additional directory from this session")
+    ];
+
     // How long a prompt's file listing may run before it is canceled and the prompt shows no file suggestions.
     private static readonly TimeSpan _fileDiscoveryTimeout = TimeSpan.FromSeconds(2);
 
@@ -278,6 +283,7 @@ public sealed class ReplSuggestions : ISuggestionSource
             SlashArguments.Sessions => () => _sessions ??= SessionItems(),
             SlashArguments.SettingKeys => () => _settingKeys ??= SettingItems(),
             SlashArguments.McpSubcommands => () => _mcpSubcommands,
+            SlashArguments.AddDirSubcommands => () => _addDirSubcommands,
             _ => null
         };
     }

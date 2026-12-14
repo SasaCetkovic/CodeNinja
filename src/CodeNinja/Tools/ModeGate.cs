@@ -18,10 +18,12 @@ public sealed class ModeGate
     public static readonly IReadOnlyList<string> PlanScope = [".agents/plans/**"];
     private static readonly IReadOnlyList<string> _defaultEditScope = ["**"];
     private readonly HashSet<string>? _allowedTools;
+    private readonly bool _allowsAdditionalDirectories;
     private readonly IReadOnlyList<Regex> _editScope;
     private readonly IReadOnlyList<IReadOnlyList<Regex>> _inheritedScopes;
     private readonly IReadOnlyList<Regex> _planScope;
 
+    private volatile string[] _additionalDirectories;
     private volatile AgentMode _mode = AgentMode.Ask;
 
     public ModeGate(
@@ -31,7 +33,8 @@ public sealed class ModeGate
         int delegationDepth = 0,
         IEnumerable<IEnumerable<string>>? inheritedScopes = null,
         IEnumerable<string>? allowedTools = null,
-        IEnumerable<string>? powerShellReadOnlyPrefixes = null)
+        IEnumerable<string>? powerShellReadOnlyPrefixes = null,
+        IEnumerable<string>? additionalDirectories = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ProjectRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
@@ -44,12 +47,27 @@ public sealed class ModeGate
         WriteScopes = writeScopes;
 
         _inheritedScopes = WriteScopes.Select(s => (IReadOnlyList<Regex>)s.Select(GlobToRegex).ToArray()).ToArray();
+        _allowsAdditionalDirectories = WriteScopes.All(static scope => scope.Count == 1 && scope[0] == "**");
+        _additionalDirectories = AdditionalDirectoryPaths.Deduplicate(additionalDirectories ?? [], ProjectRoot).ToArray();
         DelegationDepth = delegationDepth;
         _allowedTools = allowedTools is null ? null : new HashSet<string>(allowedTools, StringComparer.Ordinal);
     }
 
     private int DelegationDepth { get; }
     public IReadOnlyList<IReadOnlyList<string>> WriteScopes { get; }
+
+    /// <summary>
+    ///     The normalized additional directories (<c>--add-dir</c>/<c>/add-dir</c>) where edit-mode writes are also allowed
+    ///     when no explicit write scope restricts the gate.
+    /// </summary>
+    public IReadOnlyList<string> AdditionalDirectories => _additionalDirectories;
+
+    /// <summary>Replaces the gate's additional directories atomically, normalizing and deduplicating them.</summary>
+    public void SetAdditionalDirectories(IEnumerable<string> directories)
+    {
+        ArgumentNullException.ThrowIfNull(directories);
+        _additionalDirectories = AdditionalDirectoryPaths.Deduplicate(directories, ProjectRoot).ToArray();
+    }
 
     /// <summary>
     ///     The mode calls are gated by. The REPL sets it only between turns, so a turn is never gated by two modes.
@@ -186,8 +204,9 @@ public sealed class ModeGate
         foreach (var argName in pathArgs)
         {
             var value = ToolArgs.GetString(arguments, argName);
+            var inProject = InScope(value, scope) && _inheritedScopes.All(inherited => InScope(value, inherited));
 
-            if (!InScope(value, scope) || !_inheritedScopes.All(inherited => InScope(value, inherited)))
+            if (!inProject && !(mode == AgentMode.Edit && _allowsAdditionalDirectories && IsInAdditionalDirectory(value)))
             {
                 return mode == AgentMode.Plan
                     ? "tool call blocked: not available in plan mode"
@@ -196,6 +215,40 @@ public sealed class ModeGate
         }
 
         return null;
+    }
+
+    private bool IsInAdditionalDirectory(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return false;
+        }
+
+        var dirs = _additionalDirectories;
+        if (dirs.Length == 0)
+        {
+            return false;
+        }
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(value, ProjectRoot);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        foreach (var dir in dirs)
+        {
+            if (ProjectPaths.TryRelative(dir, full) is not null)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string Describe(string? value, string argName)

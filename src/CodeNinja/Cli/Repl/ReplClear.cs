@@ -23,7 +23,7 @@ public partial class Repl
 
         // A session /handoff just started has no messages, but its first prompt would carry the handoff block and the
         // goal; the handoff file stays, so it can be used again.
-        if (Session.Transcript.Count == 0 && _pendingHandoffContext is null && _goal is null)
+        if (Session.Transcript.Count == 0 && _pendingHandoffContext is null && _goal is null && _additionalDirectories.Count == 0)
         {
             _terminal.WriteLine("Nothing to clear: this session has no messages yet.");
 

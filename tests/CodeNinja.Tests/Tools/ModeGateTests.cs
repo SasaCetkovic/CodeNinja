@@ -304,4 +304,36 @@ public sealed class ModeGateTests : IDisposable
         Assert.Null(gate.Check(tool, Args(("from", ".agents/plans/a.md"), ("to", ".agents/plans/b.md"))));
         Assert.NotNull(gate.Check(tool, Args(("from", ".agents/plans/a.md"), ("to", "src/b.md"))));
     }
+
+    [Fact]
+    public void AdditionalDirectories_ExpandEditWritesOnly_AndRespectExplicitWriteScope()
+    {
+        string extra = Path.Combine(Path.GetDirectoryName(_root)!, "extra-dir");
+        string siblingPrefix = Path.Combine(Path.GetDirectoryName(_root)!, "extra-dir-sibling");
+        string inExtra = Path.Combine(extra, "a.cs");
+        string inExtraPlan = Path.Combine(extra, ".agents", "plans", "p.md");
+        string inSibling = Path.Combine(siblingPrefix, "b.cs");
+
+        var gate = new ModeGate(_root, additionalDirectories: [extra]) { Mode = AgentMode.Edit };
+        Assert.Null(gate.Check(WriteTool.Create(), WriteArgs(inExtra)));
+        Assert.Null(gate.Check(EditTool.Create(), WriteArgs(inExtra)));
+        Assert.Null(gate.Check(DeleteTool.Create(), WriteArgs(inExtra)));
+        Assert.StartsWith("error:", gate.Check(WriteTool.Create(), WriteArgs(inSibling)));
+
+        // Ask and plan modes still block writes in additional directories.
+        gate.Mode = AgentMode.Ask;
+        Assert.StartsWith("tool call blocked:", gate.Check(WriteTool.Create(), WriteArgs(inExtra)));
+        gate.Mode = AgentMode.Plan;
+        Assert.StartsWith("tool call blocked:", gate.Check(WriteTool.Create(), WriteArgs(inExtraPlan)));
+
+        // Removing the directory revokes edit-mode writes immediately.
+        gate.Mode = AgentMode.Edit;
+        gate.SetAdditionalDirectories([]);
+        Assert.StartsWith("error:", gate.Check(WriteTool.Create(), WriteArgs(inExtra)));
+
+        // An explicit writeScope (such as a scoped sub-agent) stays confined to project-relative globs.
+        var scoped = new ModeGate(_root, editScope: ["src/**"], additionalDirectories: [extra]) { Mode = AgentMode.Edit };
+        Assert.Null(scoped.Check(WriteTool.Create(), WriteArgs(Path.Combine(_root, "src", "ok.cs"))));
+        Assert.StartsWith("error:", scoped.Check(WriteTool.Create(), WriteArgs(inExtra)));
+    }
 }

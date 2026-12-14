@@ -165,4 +165,9 @@ public sealed record ReplOptions
     ///     (<c>-w &lt;name&gt;</c>); null outside a worktree.
     /// </summary>
     public string? WorktreeName { get; init; }
+
+    /// <summary>
+    ///     Additional working directories added at startup (<c>--add-dir</c>); null or empty for none.
+    /// </summary>
+    public IReadOnlyList<string>? AdditionalDirectories { get; init; }
 }

@@ -381,30 +381,41 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     A wake run's leading blocks: none while the child's mode stands; otherwise its gate, scope and file take the mode
-    ///     the parent's current one caps its type's at, and the block announces it (a fork's with its effective scopes).
+    ///     A wake run's leading blocks: mode when the child's capped mode changed, and additional directories when the
+    ///     parent's active directory set changed since the child last ran.
     /// </summary>
     private List<string> WakeModeBlocks(ChildRun run)
     {
+        var blocks = new List<string>();
         var plan = run.Plan;
         var mode = ChildMode(plan.Call.Type);
-        if (mode == plan.Gate.Mode)
+        if (mode != plan.Gate.Mode)
         {
-            return [];
+            plan.Gate.Mode = mode;
+            run.Scope.Mode = mode;
+            try
+            {
+                run.Scope.Store.AppendModeEvent(mode.ToWire());
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The block still tells the model; the file misses the event, as a root turn's does when it cannot write it.
+            }
+
+            blocks.Add(plan.Call.Fork ? ForkModeContext(plan.Gate) : mode.ContextBlock(_shellTool));
         }
 
-        plan.Gate.Mode = mode;
-        run.Scope.Mode = mode;
-        try
+        var parentDirs = Gate.AdditionalDirectories;
+        var childDirs = plan.Gate.AdditionalDirectories;
+        if (!AdditionalDirectoryPaths.SequenceEqual(childDirs, parentDirs))
         {
-            run.Scope.Store.AppendModeEvent(mode.ToWire());
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // The block still tells the model; the file misses the event, as a root turn's does when it cannot write it.
+            var previousSet = new HashSet<string>(childDirs, ProjectPaths.Comparer);
+            var newlyAdded = parentDirs.Where(d => !previousSet.Contains(d)).ToList();
+            plan.Gate.SetAdditionalDirectories(parentDirs);
+            blocks.Add(AdditionalDirectoryContext.BuildBlock(plan.Gate.AdditionalDirectories, newlyAdded));
         }
 
-        return [plan.Call.Fork ? ForkModeContext(plan.Gate) : mode.ContextBlock(_shellTool)];
+        return blocks;
     }
 
     /// <summary>

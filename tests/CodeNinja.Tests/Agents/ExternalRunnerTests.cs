@@ -351,4 +351,49 @@ public sealed class ExternalRunnerTests : IDisposable
         Assert.Equal(expected, ExternalRunner.InteractiveClaudeArguments(request, "u1", resume, "{}"));
         Assert.Equal(tools is not null && !tools.Contains("Bash"), ExternalRunner.LeavesOutBash(tools));
     }
+
+    [Fact]
+    public async Task AdditionalDirectories_AreForwardedToClaudeAndFreshCodexOnly()
+    {
+        string[] dirs = ["/tmp/one", "/tmp/two"];
+
+        // claude print mode forwards --add-dir before --disallowed-tools
+        var claude = Request("claude", Fake("exit 0"), edit: true) with { AdditionalDirectories = dirs };
+        await ExternalRunner.RunAsync(claude, () => { }, CancellationToken.None);
+        Assert.Equal(
+            ["-p", "task", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions",
+                "--add-dir", "/tmp/one", "--add-dir", "/tmp/two", "--disallowed-tools", Denied],
+            File.ReadAllText(ArgsFile).Split('\0')[..^1]);
+
+        // interactive claude also forwards --add-dir before --disallowed-tools
+        Assert.Equal(
+            ["--session-id", "u1", "--dangerously-skip-permissions",
+                "--add-dir", "/tmp/one", "--add-dir", "/tmp/two", "--disallowed-tools", Denied, "--settings", "{}"],
+            ExternalRunner.InteractiveClaudeArguments(claude, "u1", resume: false, "{}"));
+
+        // codex fresh run forwards --add-dir; codex exec resume does not accept --add-dir
+        var codexFresh = Request("codex", Fake("exit 0"), edit: true) with { AdditionalDirectories = dirs };
+        await ExternalRunner.RunAsync(codexFresh, () => { }, CancellationToken.None);
+        Assert.Equal(
+            ["exec", "--json", "--skip-git-repo-check", "--add-dir", "/tmp/one", "--add-dir", "/tmp/two",
+                "--dangerously-bypass-approvals-and-sandbox", "task"],
+            File.ReadAllText(ArgsFile).Split('\0')[..^1]);
+
+        var codexResume = codexFresh with { ResumeId = "thread-1" };
+        await ExternalRunner.RunAsync(codexResume, () => { }, CancellationToken.None);
+        Assert.Equal(
+            ["exec", "resume", "thread-1", "--json", "--skip-git-repo-check",
+                "--dangerously-bypass-approvals-and-sandbox", "task"],
+            File.ReadAllText(ArgsFile).Split('\0')[..^1]);
+
+        // agy and opencode ignore AdditionalDirectories
+        foreach (string runner in new[] { "agy", "opencode" })
+        {
+            var plain = Request(runner, Fake("exit 0"), edit: true);
+            await ExternalRunner.RunAsync(plain, () => { }, CancellationToken.None);
+            string expected = File.ReadAllText(ArgsFile);
+            await ExternalRunner.RunAsync(plain with { AdditionalDirectories = dirs }, () => { }, CancellationToken.None);
+            Assert.Equal(expected, File.ReadAllText(ArgsFile));
+        }
+    }
 }

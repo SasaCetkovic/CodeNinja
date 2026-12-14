@@ -195,7 +195,8 @@ public partial class Repl
             child.Effort,
             string.IsNullOrWhiteSpace(body) ? block : body.Trim() + "\n\n" + block,
             Tools: child.Type?.Tools,
-            SessionName: ExternalSessionName(childId, call.Description));
+            SessionName: ExternalSessionName(childId, call.Description),
+            AdditionalDirectories: SnapshotAdditionalDirectories());
     }
 
     /// <summary>

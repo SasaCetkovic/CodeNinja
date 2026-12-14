@@ -112,6 +112,17 @@ public partial class Repl
             static (repl, input, ct) => repl.McpServersCommandAsync(input.Input, ct),
             Arguments: SlashArguments.McpSubcommands),
         new(
+            "/add-dir",
+            "List, add or remove additional working directories",
+            [
+                "  /add-dir [<path>]     List additional directories, or add one to this session",
+                "  /add-dir remove <path>",
+                "                        Remove an additional directory from this session"
+            ],
+            RunsBeforeLoad: true,
+            static (repl, input, _) => repl.AddDirCommand(input),
+            Arguments: SlashArguments.AddDirSubcommands),
+        new(
             "/clear",
             "Clear the conversation and start a fresh session",
             ["  /clear                Clear the conversation and continue in a fresh session"],

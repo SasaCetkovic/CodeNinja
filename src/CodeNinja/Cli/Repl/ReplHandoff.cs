@@ -403,10 +403,11 @@ public partial class Repl
             SwitchSession(store, session, callIds, hashes, bound, ref committed, () =>
             {
                 // Its first prompt announces the mode, then carries the handoff and the carried chat's join block; a
-                // cleared session has none of them, nor a goal.
+                // cleared session has none of them, nor a goal or additional directories.
                 _announcedMode = null;
                 _pendingHandoffContext = handoffContext;
                 _pendingChatJoin = handoff is null ? 0 : _chat.Room.Chat.Messages.Count;
+                ResetDirsForFreshSession(carry: handoff != null);
                 if (handoff is null)
                 {
                     RestoreGoal(null);
@@ -451,6 +452,7 @@ public partial class Repl
         {
             store.AppendHandoffEvent(previousId, store.SessionId, relative);
             AppendCarriedGoal(store);
+            AppendCarriedDirs(store);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

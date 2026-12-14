@@ -35,6 +35,11 @@ namespace CodeNinja.Agents;
 /// <param name="SessionName">
 ///     The name the CLI's session gets; <c>claude</c> passes it as <c>--name</c>, and the other runners ignore it.
 /// </param>
+/// <param name="AdditionalDirectories">
+///     Additional directories added to the parent session (<c>--add-dir</c>/<c>/add-dir</c>). <c>claude</c> passes each
+///     as <c>--add-dir</c> (in print and interactive modes), <c>codex</c> passes each as <c>--add-dir</c> on a new run
+///     (<c>codex exec resume</c> does not accept it), and <c>agy</c> and <c>opencode</c> ignore it.
+/// </param>
 public sealed record ExternalRunRequest(
     string Runner,
     string Executable,
@@ -46,7 +51,8 @@ public sealed record ExternalRunRequest(
     string? SystemPrompt = null,
     string? ResumeId = null,
     IReadOnlyList<string>? Tools = null,
-    string? SessionName = null);
+    string? SessionName = null,
+    IReadOnlyList<string>? AdditionalDirectories = null);
 
 /// <summary>
 ///     How an external run ended. <see cref="Text" /> is the final answer when <see cref="Succeeded" />, otherwise the
@@ -192,6 +198,15 @@ public static class ExternalRunner
             args.AddRange(["-c", "model_reasoning_effort=" + request.Effort]);
         }
 
+        // codex exec resume accepts neither --sandbox nor --add-dir, so --add-dir is passed on fresh runs only.
+        if (request.ResumeId is null && request.AdditionalDirectories is { Count: > 0 } dirs)
+        {
+            foreach (var dir in dirs)
+            {
+                args.AddRange(["--add-dir", dir]);
+            }
+        }
+
         // codex exec resume has no --sandbox option, so the sandbox is a config override in both forms.
         args.AddRange(request.FullAutonomy ? ["--dangerously-bypass-approvals-and-sandbox"] : ["-c", "sandbox_mode=\"read-only\""]);
         args.Add(Prompt(request));
@@ -300,6 +315,14 @@ public static class ExternalRunner
             if (!tools.Any(IsMcpTool))
             {
                 disallowed += "," + _McpToolPrefix + "*";
+            }
+        }
+
+        if (request.AdditionalDirectories is { Count: > 0 } dirs)
+        {
+            foreach (var dir in dirs)
+            {
+                args.AddRange(["--add-dir", dir]);
             }
         }
 

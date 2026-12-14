@@ -22,8 +22,16 @@ public partial class Repl
     ///     An explicit mode (<c>--mode</c>); otherwise the latest recorded mode is restored
     ///     (the current mode is kept when none is recorded).
     /// </param>
+    /// <param name="additionalDirectories">
+    ///     Additional directories passed with <c>--resume --add-dir</c>, merged onto the resumed session's saved directories.
+    /// </param>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
-    public async Task<bool> ResumeAsync(string? id, string? profileOverride, AgentMode? modeOverride = null, CancellationToken cancellationToken = default)
+    public async Task<bool> ResumeAsync(
+        string? id,
+        string? profileOverride,
+        AgentMode? modeOverride = null,
+        IReadOnlyList<string>? additionalDirectories = null,
+        CancellationToken cancellationToken = default)
     {
         using var logScope = _logger.BeginScope(_logContext);
         var path = id == null ? FindLatestSessionPath() : FindSessionPath(id);
@@ -32,7 +40,7 @@ public partial class Repl
             return false;
         }
 
-        var request = new ResumeRequest(path, opened, profileOverride, modeOverride);
+        var request = new ResumeRequest(path, opened, profileOverride, modeOverride, additionalDirectories);
         if (await AdoptResumedSessionAsync(request, cancellationToken) is not { } resumed)
         {
             return false;
@@ -49,6 +57,7 @@ public partial class Repl
         await ReplaceChatPaneAsync(cancellationToken);
         _terminal.WriteLine($"Resumed session {DisplayText.Safe(session.SessionId)} ({session.Transcript.Count} messages, profile '{DisplayText.Safe(resumed.ProfileName)}', mode '{Mode.ToWire()}').");
         ShowRestoredGoal();
+        ShowRestoredDirs();
 
         _sessionStartExecuted = false;
         await EnsureSessionStartAsync("resume", cancellationToken);
@@ -277,14 +286,20 @@ public partial class Repl
         _pendingHandoffContext = null;
         _pendingChatJoin = 0;
 
-        // The goal is the resumed session's own: the one it recorded as still active, if any.
+        // The goal and additional directories are the resumed session's own (with any --resume --add-dir merged).
         RestoreGoal(request.Opened.Session.Goal);
+        RestoreAdditionalDirectories(request.Opened.Session, request.AdditionalDirectories);
         Mode = request.ModeOverride ?? recordedMode ?? Mode;
         LogDeferredWarnings(deferred);
     }
 
-    /// <summary>A resume's session file, the session opened from it, and the explicit profile and mode.</summary>
-    private sealed record ResumeRequest(string Path, OpenedSession Opened, string? ProfileOverride, AgentMode? ModeOverride);
+    /// <summary>A resume's session file, the session opened from it, and the explicit profile, mode and additional directories.</summary>
+    private sealed record ResumeRequest(
+        string Path,
+        OpenedSession Opened,
+        string? ProfileOverride,
+        AgentMode? ModeOverride,
+        IReadOnlyList<string>? AdditionalDirectories);
 
     /// <summary>The profile a resume switches to: its settings key and the resolved profile.</summary>
     private sealed record ResumeTarget(string Name, Profile Profile);

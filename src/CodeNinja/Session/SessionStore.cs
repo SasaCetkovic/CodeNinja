@@ -30,8 +30,10 @@ public sealed record SessionFileInfo(string SessionId, string FilePath, DateTime
 ///     A session file as loaded for resume: its header, its committed units, and the latest profile name and
 ///     prefix hashes (header values overridden by later <c>profile</c>/<c>prefix</c> events), the latest
 ///     recorded <c>mode</c> event's mode (null when there is none), the <c>/diff</c> baseline tree id: the first
-///     <c>baseline</c> event's <c>tree</c> that is 40 or 64 lowercase hex characters (null when there is none), and the
-///     active goal: the latest <c>goal</c> event's <c>condition</c> (null when there is none or that event ended the goal).
+///     <c>baseline</c> event's <c>tree</c> that is 40 or 64 lowercase hex characters (null when there is none), the
+///     active goal: the latest <c>goal</c> event's <c>condition</c> (null when there is none or that event ended the goal),
+///     and the latest recorded <c>dirs</c> event's additional directories (null when there is none) along with whether a
+///     user message followed it (<see cref="DirsAnnounced" />).
 /// </summary>
 public sealed record LoadedSession(
     string FilePath,
@@ -41,7 +43,9 @@ public sealed record LoadedSession(
     PrefixHashes Prefix,
     string? Mode = null,
     string? BaselineTree = null,
-    string? Goal = null);
+    string? Goal = null,
+    IReadOnlyList<string>? AdditionalDirectories = null,
+    bool DirsAnnounced = true);
 
 /// <summary>A session file opened by <see cref="SessionStore.Open" />: the store that holds its lock, and what it loaded.</summary>
 public sealed record OpenedSession(SessionStore Store, LoadedSession Session);
@@ -332,6 +336,34 @@ public sealed class SessionStore : IDisposable
         {
             w.WriteString("kind", "mode");
             w.WriteString("mode", mode);
+        });
+
+        Append(buffer);
+    }
+
+    /// <summary>
+    ///     Records the session's active additional directories: <c>{"t":"event","kind":"dirs","dirs":["…"]}</c>.
+    /// </summary>
+    public void AppendDirsEvent(IReadOnlyList<string> dirs)
+    {
+        ArgumentNullException.ThrowIfNull(dirs);
+        foreach (var dir in dirs)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(dir);
+        }
+
+        EnsureCreated();
+        var buffer = new MemoryStream();
+        WriteLine(buffer, "event", w =>
+        {
+            w.WriteString("kind", "dirs");
+            w.WriteStartArray("dirs");
+            foreach (var dir in dirs)
+            {
+                w.WriteStringValue(dir);
+            }
+
+            w.WriteEndArray();
         });
 
         Append(buffer);
@@ -751,7 +783,9 @@ public sealed class SessionStore : IDisposable
     private sealed class SessionFileReader(string path, byte[] bytes)
     {
         private readonly List<ExchangeUnit> _units = new();
+        private List<string>? _additionalDirectories;
         private string? _baselineTree;
+        private bool _dirsAnnounced = true;
         private string? _goal;
         private SessionHeader? _header;
         private string? _mode;
@@ -796,7 +830,7 @@ public sealed class SessionStore : IDisposable
                 throw new SessionCorruptException(path, 1, "missing header");
             }
 
-            return new LoadedSession(path, _header, _units, _profileName!, _prefix!, _mode, _baselineTree, _goal);
+            return new LoadedSession(path, _header, _units, _profileName!, _prefix!, _mode, _baselineTree, _goal, _additionalDirectories, _dirsAnnounced);
         }
 
         /// <summary>The lines of <paramref name="file" />, each with where it ends (after its '\n').</summary>
@@ -951,12 +985,38 @@ public sealed class SessionStore : IDisposable
                         };
 
                         break;
+                    case "dirs":
+                        _additionalDirectories = ReadDirs(root.GetProperty("dirs"));
+                        _dirsAnnounced = false;
+
+                        break;
                 }
             }
             catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or FormatException)
             {
                 throw new SessionCorruptException(path, lineNumber, "invalid event: " + ex.Message);
             }
+        }
+
+        private static List<string> ReadDirs(JsonElement element)
+        {
+            if (element.ValueKind != JsonValueKind.Array)
+            {
+                throw new FormatException("dirs is not an array");
+            }
+
+            var dirs = new List<string>();
+            foreach (var item in element.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(item.GetString()))
+                {
+                    throw new FormatException("dirs entry is not a nonempty string");
+                }
+
+                dirs.Add(item.GetString()!);
+            }
+
+            return dirs;
         }
 
         private void ReadMessageLine(LineBounds line, int lineNumber, LineShape shape)
@@ -1008,6 +1068,7 @@ public sealed class SessionStore : IDisposable
             }
 
             _units.Add(new UserExchangeUnit(message));
+            _dirsAnnounced = true;
             GoodEnd = line.End;
         }
 

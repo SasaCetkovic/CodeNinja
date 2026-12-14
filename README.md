@@ -171,8 +171,8 @@ scrolls to keep the highlight visible:
 - the argument of `/profile` lists every profile with its model id, or what it still needs (`needs ZHIPU_API_KEY`,
   `needs codeninja login chatgpt`); of `/reasoning`, `on` and `off`; of
   `/resume`, this project's 8 most recent other sessions, newest first, with their last-write time; of `/config`
-  (or `/settings`), every [configurable setting](#changing-settings-in-the-repl) with its effective value; and of
-  `/mcp`, `list`, `add` and `remove`;
+  (or `/settings`), every [configurable setting](#changing-settings-in-the-repl) with its effective value; of
+  `/mcp`, `list`, `add` and `remove`; and of `/add-dir`, `remove`;
 - a word starting with `@` lists project files whose path contains the text after `@` (ignoring case; a text with `/`
   also matches path segments that start with its pieces, so `@src/Repl` finds `src/CodeNinja/Cli/Repl.cs`), with
   matches at the start of a path segment first, then shorter paths, up to 200 of them; a leading `./` is ignored.
@@ -779,7 +779,7 @@ itself, not its target, and a directory is refused with `error: <path> is a dire
 |---|---|---|---|
 | `ask` (the default) | Run. | Blocked. | Read-only commands only. |
 | `plan` | Run. | Only under `.agents/plans/` in the project root. | Read-only commands only. |
-| `edit` | Run. | Anywhere inside the project root. | Any command. |
+| `edit` | Run. | Anywhere inside the project root or an [additional directory](#additional-directories). | Any command. |
 
 Read-only commands are the ones `tools.bash.readOnlyPrefixes` allows for `Bash` and
 `tools.powershell.readOnlyPrefixes` allows for `PowerShell` (see [Settings](#settings)). Other exec tools run only in
@@ -795,7 +795,7 @@ turn goes on. For a rejected `Bash` command the result continues with
 `: Bash runs only read-only commands starting with one of: <prefixes> (without $(, backticks, or unquoted ; | & > < or newlines)`,
 and for a rejected `PowerShell` command with
 `: PowerShell runs only read-only commands starting with one of: <prefixes> (without $ outside single quotes, backticks, curly quotes, or unquoted ; | & > < ( ) { } or newlines)`.
-In edit mode, a `Write`, `Edit` or `Delete` path outside the project root returns `error: <path> is outside the write scope`.
+In edit mode, a `Write`, `Edit` or `Delete` path outside the project root and any [additional directory](#additional-directories) returns `error: <path> is outside the write scope`.
 
 Each tool call is checked in this order: its arguments are validated against the tool's schema, the mode gate decides
 it, and then `PreToolUse` hooks run. A call the gate blocks never reaches a `PreToolUse` or `PostToolUse` hook, so no
@@ -1425,6 +1425,46 @@ Every `worktree:` line goes to stderr; stdout holds only the answer, or the [JSO
 CodeNinja never passes `--force` to git, never prunes worktrees, never deletes a branch it did not create, and never
 changes its own current directory.
 
+### Additional directories
+
+`--add-dir <dir>` (repeatable) and the REPL's `/add-dir` command add extra working directories to a session so the
+agent can work across sibling repositories or external folders alongside the project root.
+
+```bash
+codeninja --add-dir ../shared --add-dir ~/notes --mode edit
+```
+
+- `--add-dir <dir>` resolves relative paths against the working directory (or `CODENINJA_PROJECT_ROOT` when set),
+  expands a leading `~` or `~/`, and validates that each path names an existing directory before any `--worktree` is
+  entered. A missing, blank or non-directory path prints one error to stderr and exits with code 2. Duplicates and
+  entries equal to the project root are ignored, and `--list-profiles` ignores `--add-dir`.
+- In the interactive REPL:
+  - `/add-dir` lists the project root and any active additional directories.
+  - `/add-dir <path>` adds an existing directory (resolving relative paths against the project root, expanding `~` /
+    `~/`, and stripping one matching pair of surrounding quotes so paths with spaces work).
+  - `/add-dir remove <path>` removes an added directory from the session (the directory does not need to exist on disk
+    to be removed; removing the project root is refused).
+
+Adding a directory does the following:
+
+- **Edit-mode write access**: in `edit` mode, `Write`, `Edit` and `Delete` may target files inside any active
+  additional directory as well as the project root. `ask` mode still blocks writes, `plan` mode still restricts writes
+  to `.agents/plans/` in the project root, and a sub-agent with an explicit `writeScope` stays confined to its
+  project-relative globs. Unrestricted CodeNinja sub-agents inherit the session's additional directories.
+- **Model notification and instructions**: whenever the active directory list changes, the next turn's user message
+  carries a `<cn-context kind="dirs">` block listing the active directories and loading `AGENTS.md` (or `CLAUDE.md`
+  when there is no `AGENTS.md`) from each newly added directory. Because changes travel in a context block rather than
+  rebuilding the system prompt, the provider prompt cache stays warm across `/add-dir` and `/add-dir remove`.
+- **External sub-agent runners**: active additional directories are forwarded as `--add-dir <dir>` to `claude` (print
+  and interactive modes) and to fresh `codex` runs (`codex exec resume` does not accept `--add-dir`); `agy` and
+  `opencode` ignore them.
+- **Session persistence**: active directories are recorded in the session file as
+  `{"t":"event","ts":"…","kind":"dirs","dirs":[…]}`. `--resume` and `/resume` restore saved directories that still
+  exist on disk (printing `Additional directory restored: <dir>`, and warning on stderr while skipping any saved
+  directory that no longer exists); `--resume --add-dir <dir>` merges the CLI directories onto the restored ones.
+  [`/handoff`](#handoff) and automatic handoffs carry the active directories into the fresh session; [`/clear`](#clear)
+  drops them while leaving the previous session's file untouched.
+
 ### Session diff
 
 In the interactive REPL, `/diff` prints everything that changed in the project since the session started, as one
@@ -1666,7 +1706,7 @@ handoff file stays in `.agents/handoffs/` for later use. There is no `/clear` in
 The fresh session gets a new id, the same profile and mode, the same system prompt and tools (not rebuilt, so the
 provider cache stays warm) and the current repository map. It records its own [`/diff`](#session-diff) baseline, starts
 with an unreported context fill and an armed context warning, and runs `SessionStart` hooks with source `clear`. It has
-no [goal](#goals) and no last achieved goal. It starts with an empty [session chat](#session-chat) (no messages, even
+no [goal](#goals), no last achieved goal and no [additional directories](#additional-directories). It starts with an empty [session chat](#session-chat) (no messages, even
 when a handoff carried the old session's chat, and no file until its first post): the old session's wake runs are
 canceled, its chat is closed, its sub-agents are released and, with tmux panes on, its chat pane is replaced. On an
 interactive terminal (stdin and stdout a terminal, `TERM` not `dumb`; see [Interactive input](#interactive-input)) the
@@ -2400,11 +2440,13 @@ plus:
   - the type's `tools`, when it sets them, as one `--tools` argument: the names in list order joined with `,`,
     leaving out MCP names (starting with `mcp__`) and names with a `,` or whitespace (such as `Bash(git *)`); a list
     with nothing left is `--tools ""`, and a type without `tools` (or no type) gets no `--tools`;
+  - `--add-dir <dir>` for each active [additional directory](#additional-directories) of the parent session (also passed
+    to interactive `claude` children, and to fresh `codex` runs — `codex exec resume` does not accept it);
   - `--disallowed-tools CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger,EnterWorktree,ExitWorktree` on
     every run, with `,mcp__*` appended when the type sets `tools` and none of them starts with `mcp__`;
 
   so the arguments are `-p <prompt> --output-format stream-json --verbose <mode> [--append-system-prompt <body>]
-  [--name <name>] [--tools <names>] --disallowed-tools <names> [--resume <session>] [--model <model>]
+  [--name <name>] [--tools <names>] [--add-dir <dir>]... --disallowed-tools <names> [--resume <session>] [--model <model>]
   [--effort <effort>]`.
 
 A prompt that starts with `-` gets a leading space, so the CLI does not read it as an option.
