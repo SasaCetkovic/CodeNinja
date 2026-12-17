@@ -32,12 +32,21 @@ public sealed class AgentTypeCatalog
 {
     private static readonly UTF8Encoding _utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
+    private static readonly AgentTypeDefinition _explorer = new(
+        "explorer",
+        "Explore the codebase read-only and return a concise summary with file paths and line numbers.",
+        "You are a read-only codebase explorer. Search and read the relevant files to answer the delegated question, then return a concise summary with exact file paths, symbols and line numbers so the parent does not need to re-read them. Do not modify files; respect the supplied mode and write scope; you cannot delegate further.",
+        Mode: "ask",
+        Context: "fresh");
+
     private static readonly AgentTypeDefinition _reviewer = new(
         "reviewer",
         "Independently review a change for correctness, risks and missing verification.",
         "You are an independent reviewer. Inspect the delegated change and report actionable findings with evidence. Respect the supplied mode and write scope; you cannot delegate further.",
         Mode: "ask",
         Context: "fresh");
+
+    private static readonly AgentTypeDefinition[] _builtIns = [_explorer, _reviewer];
 
     private AgentTypeCatalog(IEnumerable<AgentTypeDefinition> entries, string? defaultRunner = null)
     {
@@ -53,7 +62,7 @@ public sealed class AgentTypeCatalog
         }
     }
 
-    public static AgentTypeCatalog Default { get; } = new([_reviewer]);
+    public static AgentTypeCatalog Default { get; } = new(_builtIns);
     public IReadOnlyList<AgentTypeDefinition> Entries { get; }
     public string Text { get; }
 
@@ -114,8 +123,8 @@ public sealed class AgentTypeCatalog
 
     /// <remarks>
     ///     <c>agents.runners</c> in <paramref name="settings" /> forces types onto a runtime (see <see cref="AgentsSettings" />).
-    ///     A type whose runtime changes loses its <c>model</c> and <c>effort</c>. No type is built in but the reviewer: an
-    ///     agent CLI is reached through its harness profile (<c>model</c> naming it) or a type with a <c>runner</c>.
+    ///     A type whose runtime changes loses its <c>model</c> and <c>effort</c>. Only <c>explorer</c> and <c>reviewer</c> are
+    ///     built in: an agent CLI is reached through its harness profile (<c>model</c> naming it) or a type with a <c>runner</c>.
     /// </remarks>
     public static AgentTypeCatalog Discover(
         string projectRoot,
@@ -159,14 +168,17 @@ public sealed class AgentTypeCatalog
                 (path, reason) => Warn(warning, path, reason));
         }
 
-        entries.TryAdd(_reviewer.Name, _reviewer);
+        foreach (var builtIn in _builtIns)
+        {
+            entries.TryAdd(builtIn.Name, builtIn);
+        }
 
         return runners is null ? new AgentTypeCatalog(entries.Values) : ForceBuiltIns(entries, runners, warning);
     }
 
     /// <summary>
-    ///     Applies <c>agents.runners</c> to the built-in reviewer, since discovered types were forced as they were read: it
-    ///     runs on its forced runtime. A name that matches no type is reported.
+    ///     Applies <c>agents.runners</c> to the built-in types (<c>explorer</c> and <c>reviewer</c>), since discovered types
+    ///     were forced as they were read: each runs on its forced runtime. A name that matches no type is reported.
     /// </summary>
     private static AgentTypeCatalog ForceBuiltIns(Dictionary<string, AgentTypeDefinition> entries, Dictionary<string, string> runners, Action<string>? warning)
     {
@@ -175,9 +187,12 @@ public sealed class AgentTypeCatalog
             warning?.Invoke($"warning: agents.runners names agent type '{name}', which was not found".ReplaceLineEndings(" "));
         }
 
-        if (ReferenceEquals(entries[_reviewer.Name], _reviewer))
+        foreach (var builtIn in _builtIns)
         {
-            entries[_reviewer.Name] = _reviewer with { Runner = EffectiveRunner(runners, _reviewer.Name, null) };
+            if (ReferenceEquals(entries[builtIn.Name], builtIn))
+            {
+                entries[builtIn.Name] = builtIn with { Runner = EffectiveRunner(runners, builtIn.Name, null) };
+            }
         }
 
         return new AgentTypeCatalog(entries.Values, EffectiveRunner(runners, AgentsSettings.AllTypes, null));

@@ -75,7 +75,7 @@ public static partial class Handoff
     [GeneratedRegex(@"^exit code: (-?\d+)\r?$", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
     private static partial Regex ExitCodeLine();
 
-    [GeneratedRegex(@"^\[output truncated: showing \d+ of \d+ characters; full output saved to (.+)\]\r?$",
+    [GeneratedRegex(@"^\[output truncated: showing (?:first \d+ and last \d+|last \d+|\d+) of \d+ characters; full output saved to (.+)\]\r?$",
         RegexOptions.Multiline | RegexOptions.CultureInvariant)]
     private static partial Regex TruncationMarker();
 
@@ -242,7 +242,22 @@ public static partial class Handoff
         if (TruncationMarker().Matches(result) is { Count: > 0 } markers)
         {
             var marker = markers[^1];
-            text = readSpill(marker.Groups[1].Value) ?? result[..marker.Index].TrimEnd('\n');
+            if (readSpill(marker.Groups[1].Value) is { } spilled)
+            {
+                text = spilled;
+            }
+            else if (marker.Value.Contains("last ", StringComparison.Ordinal))
+            {
+                // Head+tail or tail truncation: drop only the marker line so the trailing exit code and failure lines
+                // survive when the spill file can no longer be read.
+                var before = result[..marker.Index].TrimEnd('\n');
+                var after = result[(marker.Index + marker.Length)..].TrimStart('\n');
+                text = before.Length == 0 ? after : after.Length == 0 ? before : $"{before}\n{after}";
+            }
+            else
+            {
+                text = result[..marker.Index].TrimEnd('\n');
+            }
         }
 
         if (ExitCodeLine().Matches(text) is { Count: > 0 } exits)

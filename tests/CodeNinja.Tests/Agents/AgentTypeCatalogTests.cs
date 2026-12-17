@@ -50,7 +50,7 @@ public sealed class AgentTypeCatalogTests : IDisposable
 
         var catalog = Discover(warnings);
 
-        Assert.Equal(["a", "b", "c", "reviewer", "special", "z"], catalog.Entries.Select(e => e.Name));
+        Assert.Equal(["a", "b", "c", "explorer", "reviewer", "special", "z"], catalog.Entries.Select(e => e.Name));
         Assert.Equal("native", catalog.Find("a")!.Body);
         Assert.Equal("project Claude", catalog.Find("b")!.Body);
         Assert.Equal("user native", catalog.Find("c")!.Body);
@@ -60,7 +60,7 @@ public sealed class AgentTypeCatalogTests : IDisposable
         Assert.Empty(warnings);
         // claude.agents: false leaves out both .claude roots.
         var withoutClaude = Discover(warnings, new Settings(Claude: new(Agents: false)));
-        Assert.Equal(["a", "b", "c", "reviewer", "special"], withoutClaude.Entries.Select(e => e.Name));
+        Assert.Equal(["a", "b", "c", "explorer", "reviewer", "special"], withoutClaude.Entries.Select(e => e.Name));
         Assert.Equal("user native b", withoutClaude.Find("b")!.Body);
         Assert.Empty(warnings);
     }
@@ -118,15 +118,17 @@ public sealed class AgentTypeCatalogTests : IDisposable
     }
 
     /// <summary>
-    /// The reviewer is the only built-in type: an agent CLI is reached through its harness profile or a type with a
-    /// <c>runner</c>, so no <c>claude</c> or <c>agy</c> type is offered (the catalog does not look at PATH at all).
+    /// Explorer and reviewer are the only built-in types: an agent CLI is reached through its harness profile or a type
+    /// with a <c>runner</c>, so no <c>claude</c> or <c>agy</c> type is offered (the catalog does not look at PATH at all).
     /// </summary>
     [Fact]
-    public void TheReviewerIsTheOnlyBuiltInType_AndADiscoveredTypeReplacesIt()
+    public void ExplorerAndReviewerAreTheOnlyBuiltInTypes_AndADiscoveredTypeReplacesThem()
     {
         var warnings = new List<string>();
-        var builtIn = Assert.Single(Discover(warnings).Entries);
-        Assert.Equal(("reviewer", "ask", "fresh"), (builtIn.Name, builtIn.Mode, builtIn.Context));
+        var builtIns = Discover(warnings).Entries;
+        Assert.Equal(
+            [("explorer", "ask", "fresh"), ("reviewer", "ask", "fresh")],
+            builtIns.Select(e => (e.Name, e.Mode, e.Context)));
         Assert.Null(Discover().Find("claude"));
         Assert.Null(Discover().Find("agy"));
 
@@ -136,7 +138,12 @@ public sealed class AgentTypeCatalogTests : IDisposable
         Assert.Equal("agy", discovered.Runner);
         Assert.Equal("description of claude", discovered.Description);
 
-        // A discovered reviewer replaces the built-in one; an invalid one falls back to it.
+        // A discovered explorer or reviewer replaces the built-in one; an invalid one falls back to it.
+        Write(Native, "explorer", Agent("explorer", "mode: edit\n", "custom explorer"));
+        Assert.Equal("custom explorer", Discover().Find("explorer")!.Body);
+        Write(Native, "explorer", "invalid");
+        Assert.Equal("ask", Discover().Find("explorer")!.Mode);
+
         Write(Native, "reviewer", Agent("reviewer", "mode: edit\n", "custom reviewer"));
         Assert.Equal("custom reviewer", Discover().Find("reviewer")!.Body);
         Write(Native, "reviewer", "invalid");
@@ -149,15 +156,15 @@ public sealed class AgentTypeCatalogTests : IDisposable
     /// lists the offered types as <c>name=runner</c>, or the bare name for a CodeNinja child.
     /// </summary>
     [Theory]
-    [InlineData("", "explore fast=claude forked reviewer", null, 0)]
-    [InlineData("*=claude", "explore=claude fast=claude forked=claude reviewer=claude", "claude", 2)]
-    [InlineData("reviewer=agy *=claude", "explore=claude fast=claude forked=claude reviewer=agy", "claude", 2)]
-    [InlineData("*=codeninja", "explore fast forked reviewer", null, 1)]
-    [InlineData("fast=agy", "explore fast=agy forked reviewer", null, 1)]
+    [InlineData("", "explore explorer fast=claude forked reviewer", null, 0)]
+    [InlineData("*=claude", "explore=claude explorer=claude fast=claude forked=claude reviewer=claude", "claude", 2)]
+    [InlineData("reviewer=agy *=claude", "explore=claude explorer=claude fast=claude forked=claude reviewer=agy", "claude", 2)]
+    [InlineData("*=codeninja", "explore explorer fast forked reviewer", null, 1)]
+    [InlineData("fast=agy", "explore explorer fast=agy forked reviewer", null, 1)]
     // claude names no type now that no runner type is built in, so it is reported like any unknown name.
-    [InlineData("*=agy explore=codeninja fast=claude claude=claude", "explore fast=claude forked=agy reviewer=agy", "agy", 2)]
-    [InlineData("nope=agy Reviewer=claude agy=claude", "explore fast=claude forked reviewer", null, 3)]
-    [InlineData("claude=agy", "explore fast=claude forked reviewer", null, 1)]
+    [InlineData("*=agy explore=codeninja fast=claude claude=claude", "explore explorer=agy fast=claude forked=agy reviewer=agy", "agy", 2)]
+    [InlineData("nope=agy Reviewer=claude agy=claude", "explore explorer fast=claude forked reviewer", null, 3)]
+    [InlineData("claude=agy", "explore explorer fast=claude forked reviewer", null, 1)]
     public void AgentsRunners_ForceTypesOntoARuntime_DroppingTheFieldsItIgnores(string runners, string expected,
         string? defaultRunner, int warningCount)
     {
@@ -237,7 +244,7 @@ public sealed class AgentTypeCatalogTests : IDisposable
 
         var catalog = Discover(warnings);
 
-        Assert.Equal("cx=codex oc=opencode plain reviewer",
+        Assert.Equal("cx=codex explorer oc=opencode plain reviewer",
             string.Join(' ', catalog.Entries.Select(e => e.Runner is null ? e.Name : e.Name + "=" + e.Runner)));
         Assert.Equal(("gpt-x", "high"), (catalog.Find("cx")!.Model, catalog.Find("cx")!.Effort));
         Assert.Contains(bad, Assert.Single(warnings));

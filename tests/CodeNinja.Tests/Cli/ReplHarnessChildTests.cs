@@ -500,7 +500,8 @@ public sealed class ReplHarnessChildTests : IDisposable
             $"- \"cx\": type sub; provider codex; model harness default; effort default; cost unknown. {cut}\n" +
             "A harness profile (provider claude, agy, codex or opencode) runs in its own CLI, so it cannot serve a fork or a " +
             "writeScope in edit mode, and only a claude one serves a type that sets tools.", text);
-        Assert.Contains("Available agent types\n- \"reviewer\":", text);
+        Assert.Contains("Available agent types\n- \"explorer\":", text);
+        Assert.Contains("\n- \"reviewer\":", text);
         Assert.DoesNotContain("- \"claude\":", text);
         Assert.DoesNotContain("- \"agy\":", text);
     }

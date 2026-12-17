@@ -186,6 +186,28 @@ and Enter accepts it too, unless the word already equals the highlighted item, i
 the list until you change the word. Accepting a command or argument replaces the word and adds a space; accepting a
 file replaces `@<text>` with the file's path relative to the project root, in double quotes when it contains a space.
 
+#### Mid-run steering and follow-up queueing
+
+While a root turn is running in an interactive REPL (with the line editor, without needing tmux), you can steer the
+active turn or queue a follow-up input without canceling:
+
+- Typing any printable character opens a `steer> ` compose row; pressing Tab opens `queue> ` directly.
+- Inside the compose row, Tab or Shift+Tab toggles between `steer> ` and `queue> `, Enter submits and prints
+  `steer queued: …` or `follow-up queued: …` on stderr, and Esc (or Ctrl+D on an empty line) cancels and discards the
+  draft. Ctrl+C still cancels the active turn immediately.
+- While the compose row is open, incoming turn output buffers without blocking the model or tools and flushes in order
+  once composing ends. If the turn finishes while you are still typing, the compose row clears, the remaining output
+  flushes, and your draft and cursor move to the next REPL prompt.
+- A **steer** message redirects the active turn: it is delivered at the next root tool-result boundary inside a
+  `<cn-context kind="steer">` block (with any `<cn-context` or `</cn-context` sequences escaped). If it arrives after
+  the turn's last tool call, it runs as an immediate continuation turn before `Stop` hooks, goal checks or the plan
+  offer.
+- A **follow-up** message waits until the active turn (including any `Stop` hooks and goal turns) completes, then runs in
+  FIFO order as a normal REPL input (a prompt, a skill command or a slash command).
+- A canceled or failed turn, or a session switch (`/clear`, `/handoff`, `/resume`), drops pending steers and follow-ups;
+  after a canceled or failed turn, stderr reports `Dropped <n> queued follow-up(s).` when any were queued. One-shot
+  runs and non-interactive (piped or `TERM=dumb`) sessions do not capture mid-turn input.
+
 ### Model profiles
 
 A profile is one model on one provider, with its tuning. Profiles are data in the [settings](#settings) files: the
@@ -1900,11 +1922,22 @@ EDITOR=nano)`, and an editor that fails or is canceled with Ctrl+C leaves the fi
 
 ### Tool output truncation
 
-When a tool result is longer than `tools.maxResultChars` characters (UTF-16 code units), the model gets its first
-`tools.maxResultChars` characters followed by this line:
+When a tool result is longer than `tools.maxResultChars` characters (UTF-16 code units), the full output is saved to a
+spill file and the model gets a truncated view:
+
+- For most tools, the model gets the first `tools.maxResultChars` characters followed by this line:
 
 ```text
 [output truncated: showing <max> of <total> characters; full output saved to <path>]
+```
+
+- For `Bash` and `PowerShell`, the model gets a leading slice (20% of `tools.maxResultChars`, extended to hold a
+  leading `error:` line when it fits within 80% of the budget) and a trailing slice (the remainder of
+  `tools.maxResultChars`), with the marker between them so initial errors, trailing test summaries and the final
+  `exit code: <n>` line stay visible:
+
+```text
+[output truncated: showing first <head> and last <tail> of <total> characters; full output saved to <path>]
 ```
 
 The full output is saved in the session folder,
@@ -2264,7 +2297,7 @@ parent decides it before the child exists.
 
 Explicit call `context`, `model`, `effort`, and `writeScope` override the type's corresponding defaults. Omitted values use the type default, then the ordinary child defaults. A type's mode can only restrict the parent mode. Its `tools` is an additional exact-name, case-sensitive allow-list, including reads (it never blocks [`RequestInput`](#asking-questions)), while every tool schema stays available; `skills` names match [discovered skill names](#skills) the same way. A name that matches nothing, such as `read` for `Read` or Claude's `Bash(git:*)`, writes a warning as an `agent-warning` diagnostic to the session log (`<sessionId>.log.jsonl`) at startup and on resume, naming the type, its file and the unknown tool or skill; it is not printed to the terminal. The definition is still loaded; an unknown tool is simply never allowed, and an unknown skill is omitted from the child's catalog. Shell tool names are matched the same way: in a session whose [shell tool](#shell-tool) is `PowerShell`, a type whose `tools` lists `Bash` but not `PowerShell` gets no shell tool, so a type meant for such sessions must list `PowerShell`. Omitted lists are unrestricted; `tools: []` denies all tools but `RequestInput`, `skills: []` gives fresh children no skills, and `writeScope: []` denies path-gated writes. Parent scopes always apply, even when a call overrides the type scope; hook-rewritten writes are checked again.
 
-Fresh children use the type's Markdown body as their type prompt and its filtered skill catalog for both metadata and activation, alongside frozen root instructions and repository map. Forked children keep the parent's prefix, tool schemas, history, edit format, and skill catalog; type body and skill filters apply only to fresh children. Forks still enforce the type's mode, tools, and effective write scope. Without a valid discovered `reviewer`, a built-in reviewer defaults to fresh context and ask mode. Any valid discovered `reviewer` replaces it.
+Fresh children use the type's Markdown body as their type prompt and its filtered skill catalog for both metadata and activation, alongside frozen root instructions and repository map. Forked children keep the parent's prefix, tool schemas, history, edit format, and skill catalog; type body and skill filters apply only to fresh children. Forks still enforce the type's mode, tools, and effective write scope. Two built-in types are provided when no valid discovered definition uses their name: `explorer` (read-only codebase exploration returning concise summaries with file paths and line numbers) and `reviewer` (independent change review). Both default to fresh context and ask mode, and any valid discovered `explorer` or `reviewer` replaces the built-in one.
 
 Several `Agent` calls in one assistant batch run concurrently, alongside the parent's ordinary tools. Delegation bypasses the parent's write/exec sequencer. Each child owns an independent sequencer that runs its ordinary write/exec calls in batch order, so a waiting parent or sibling does not hold up another child's scoped writes. `Write`, `Edit` and `Delete` must satisfy both parent and child scopes.
 

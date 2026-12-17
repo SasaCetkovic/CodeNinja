@@ -279,6 +279,50 @@ public sealed class ToolInvokerTests : IDisposable
     }
 
     [Fact]
+    public async Task HeadAndTailTruncation_KeepsLeadingAndTrailingSlicesWithExitCode_AndPreservesErrorPrefix()
+    {
+        // Both shell tools request HeadAndTail truncation so trailing failures and exit codes stay visible.
+        Assert.Equal(ToolTruncation.HeadAndTail, new BashTool(_bashRoot, null).Create().Truncation);
+        Assert.Equal(ToolTruncation.HeadAndTail, new PowerShellTool(_bashRoot, null).Create().Truncation);
+
+        string body = "HEAD-START\n" + new string('m', 120) + "\nFAILED LoginTest\nexit code: 1";
+        var shellLike = new ToolFunction(
+            "Bash",
+            "shell",
+            """{"type":"object","properties":{}}""",
+            ToolAccess.Exec,
+            (_, _) => Task.FromResult(body),
+            truncation: ToolTruncation.HeadAndTail);
+        var invoker = CreateInvoker(maxResultChars: 50);
+
+        var result = Assert.IsType<string>(await invoker.InvokeAsync(Context(shellLike, "sh_1"), CancellationToken.None));
+
+        string spillPath = Path.Combine(SpillFolder, "sh_1.txt");
+        Assert.StartsWith(body[..10] + "\n[output truncated: showing first 10 and last 40 of " + body.Length + " characters; full output saved to " + spillPath + "]\n", result);
+        Assert.EndsWith("FAILED LoginTest\nexit code: 1", result);
+        Assert.Equal(body, File.ReadAllText(spillPath));
+
+        // A timed-out shell call keeps its leading "error: timed out ..." line intact and still reports Failed.
+        string timedOut = "error: timed out after 120s\n" + new string('x', 200) + "\nLAST-PARTIAL-LINE";
+        var timedOutTool = new ToolFunction(
+            "Bash",
+            "shell",
+            """{"type":"object","properties":{}}""",
+            ToolAccess.Exec,
+            (_, _) => Task.FromResult(timedOut),
+            truncation: ToolTruncation.HeadAndTail);
+        ToolCallOutcome? observedOutcome = null;
+        invoker.CallCompleted += completed => observedOutcome = completed.Outcome;
+
+        var timedOutResult = Assert.IsType<string>(await invoker.InvokeAsync(Context(timedOutTool, "sh_2"), CancellationToken.None));
+
+        Assert.StartsWith("error: timed out after 120s", timedOutResult);
+        Assert.EndsWith("LAST-PARTIAL-LINE", timedOutResult);
+        Assert.Contains("[output truncated: showing first ", timedOutResult);
+        Assert.Equal(ToolCallOutcome.Failed, observedOutcome);
+    }
+
+    [Fact]
     public async Task ReadWithFull_OverMaxResultChars_IsNeitherCutNorSpilled_ButWithoutFullStillIs()
     {
         string longLine = string.Concat(Enumerable.Range(0, 1500).Select(i => $"word{i:D5} "));

@@ -247,7 +247,7 @@ public partial class Repl
                 break;
             }
 
-            result = await RootTurnLoop(_handOffAfterRound).RunTurnAsync(GoalCheck.ContinuationPrompt(step.Text), _currentPrefix, cancellationToken, GoalContinuationBlocks());
+            result = await RunRootTurnAsync(GoalCheck.ContinuationPrompt(step.Text), GoalContinuationBlocks(), handOffAfterRound: _handOffAfterRound, cancellationToken: cancellationToken);
             result = await HandleStopHooksAsync(result, cancellationToken);
             if (result.PlanPath != null)
             {

@@ -698,6 +698,7 @@ public partial class Repl : IAsyncDisposable
         await OpenStatusPaneAsync(cancellationToken);
         await StartInteractiveChatAsync(cancellationToken);
         DecideInteractiveClaude(interactiveRepl: true);
+        _midTurnEnabled = true;
 
         // The next input when it is not typed: a skill command answered at the plan offer, run once the turn it answered has finished.
         string? pending = null;
@@ -715,6 +716,12 @@ public partial class Repl : IAsyncDisposable
             {
                 line = pending;
                 pending = null;
+            }
+            else if (TakeFollowUp() is { } followUp)
+            {
+                _terminal.WriteLine($"{Prompt}{DisplayText.Safe(followUp)}");
+                line = followUp;
+                StartChatWindow();
             }
             else
             {
@@ -842,7 +849,7 @@ public partial class Repl : IAsyncDisposable
             ShowSkillCall(skillUnit);
         }
 
-        var result = await RootTurnLoop().RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks, skillUnit);
+        var result = await RunRootTurnAsync(prompt, contextBlocks, skillUnit, cancellationToken: cancellationToken);
 
         return await FinishTurnAsync(result, cancellationToken);
     }
@@ -882,6 +889,11 @@ public partial class Repl : IAsyncDisposable
 
         if (!outcome.EndsSession)
         {
+            if (!result.IsSuccess || result.IsCanceled)
+            {
+                DropMidTurnQueuesOnAbort();
+            }
+
             ShowTurnEnd(result);
         }
 
@@ -1289,7 +1301,6 @@ public partial class Repl : IAsyncDisposable
             ContinueAsync = async (_, stopResult) =>
             {
                 var continuationPrompt = StopContinuationPrompt(stopResult, "Stop hook continuation");
-                var turnLoop = RootTurnLoop(_handOffAfterRound);
 
                 // The blocking Stop result's additionalContext rides only on this continuation turn,
                 // after any mode block from BeginTurn(); it is rebuilt fresh on every iteration.
@@ -1299,7 +1310,7 @@ public partial class Repl : IAsyncDisposable
                     contextBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
                 }
 
-                var continued = await turnLoop.RunTurnAsync(continuationPrompt, _currentPrefix, cancellationToken, contextBlocks);
+                var continued = await RunRootTurnAsync(continuationPrompt, contextBlocks, handOffAfterRound: _handOffAfterRound, cancellationToken: cancellationToken);
 
                 if (continued.PlanPath != null)
                 {
@@ -1363,7 +1374,7 @@ public partial class Repl : IAsyncDisposable
             _terminal.WriteError($"cannot record planAccepted in {_store.FilePath}: {ex.Message}");
         }
 
-        var result = await RootTurnLoop().RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks);
+        var result = await RunRootTurnAsync(prompt, contextBlocks, cancellationToken: cancellationToken);
 
         return new PlanHandoff(result, null);
     }
@@ -1665,7 +1676,7 @@ public partial class Repl : IAsyncDisposable
         var toolInvoker = _toolInvokers.Create(_sessionFolder, session.SessionId, _toolSettings, Gate, hookRunner);
 
         toolInvoker.SetLoopLimit(profile.LoopLimit, profileName);
-        toolInvoker.ResultSuffix = RootChatBlock;
+        toolInvoker.ResultSuffix = RootToolResultSuffix;
         toolInvoker.CallStarted += _toolActivity.Started;
         toolInvoker.CallCompleted += _toolActivity.Completed;
         var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, RecordRootProviderCall);
@@ -1726,6 +1737,7 @@ public partial class Repl : IAsyncDisposable
         }
 
         // The old session's chat closes (its wake runs have ended), and the new one's takes its place.
+        ClearMidTurnQueues();
         SwapChat(session.SessionId, carryChat);
         adopt?.Invoke();
 

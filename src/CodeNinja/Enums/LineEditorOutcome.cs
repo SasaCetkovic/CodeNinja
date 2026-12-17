@@ -13,5 +13,8 @@ public enum LineEditorOutcome
     Interrupted,
 
     /// <summary>The read was preempted while it waited for a key; the draft is kept for the next read.</summary>
-    Preempted
+    Preempted,
+
+    /// <summary>Esc (or Ctrl+D on an empty line) canceled the read when cancelable composing is enabled.</summary>
+    Canceled
 }

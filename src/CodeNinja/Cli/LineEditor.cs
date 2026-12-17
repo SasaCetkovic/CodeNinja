@@ -148,6 +148,9 @@ public sealed partial class LineEditor
 
     private string _prompt = string.Empty;
     private int _scroll;
+    private bool _escapeCancels;
+    private bool _tabRotates;
+    private bool _clearOnSubmit;
 
     // The index of the first list item shown.
 
@@ -218,8 +221,18 @@ public sealed partial class LineEditor
     ///         cursor at the row's start, and the draft and its cursor in the result.
     ///     </para>
     /// </summary>
-    public LineEditorResult ReadLine(string prompt, string initialText = "", int initialCursor = 0, Func<bool>? preempt = null)
+    public LineEditorResult ReadLine(
+        string prompt,
+        string initialText = "",
+        int initialCursor = 0,
+        Func<bool>? preempt = null,
+        bool escapeCancels = false,
+        bool tabRotates = false,
+        bool clearOnSubmit = false)
     {
+        _escapeCancels = escapeCancels;
+        _tabRotates = tabRotates;
+        _clearOnSubmit = clearOnSubmit;
         Reset(prompt, initialText ?? string.Empty, initialCursor);
         BeginSuggestions();
         if (Text.Length > 0)
@@ -249,6 +262,8 @@ public sealed partial class LineEditor
                     return new LineEditorResult(LineEditorOutcome.Interrupted, null);
                 case KeyEffect.EndOfInput:
                     return new LineEditorResult(LineEditorOutcome.EndOfInput, null);
+                case KeyEffect.Canceled:
+                    return new LineEditorResult(LineEditorOutcome.Canceled, null);
             }
         }
     }
@@ -474,7 +489,14 @@ public sealed partial class LineEditor
             return KeyEffect.Edited;
         }
 
-        Finish("\r\n");
+        if (_clearOnSubmit)
+        {
+            _write("\r" + _ClearScreenEnd);
+        }
+        else
+        {
+            Finish("\r\n");
+        }
 
         return KeyEffect.Submitted;
     }
@@ -484,6 +506,13 @@ public sealed partial class LineEditor
     {
         if (Text.Length == 0)
         {
+            if (_escapeCancels)
+            {
+                _write("\r" + _ClearScreenEnd);
+
+                return KeyEffect.Canceled;
+            }
+
             Finish("\r\n");
 
             return KeyEffect.Interrupted;
@@ -502,17 +531,24 @@ public sealed partial class LineEditor
             return DeleteForward();
         }
 
+        if (_escapeCancels)
+        {
+            _write("\r" + _ClearScreenEnd);
+
+            return KeyEffect.Canceled;
+        }
+
         Finish(string.Empty);
 
         return KeyEffect.EndOfInput;
     }
 
-    /// <summary>Tab: accepts the highlighted item of the list shown.</summary>
+    /// <summary>Tab: accepts the highlighted item of the list shown, or rotates the prompt when <see cref="_tabRotates" /> is set.</summary>
     private KeyEffect AcceptHighlighted()
     {
         if (List is not { } list)
         {
-            return KeyEffect.Handled;
+            return _tabRotates ? RotatePrompt() : KeyEffect.Handled;
         }
 
         Accept(list);
@@ -520,11 +556,18 @@ public sealed partial class LineEditor
         return KeyEffect.Edited;
     }
 
-    /// <summary>Esc: hides the list until the token changes.</summary>
+    /// <summary>Esc: hides the list until the token changes, or cancels the read when <see cref="_escapeCancels" /> is set.</summary>
     private KeyEffect HideList()
     {
         if (List is null)
         {
+            if (_escapeCancels)
+            {
+                _write("\r" + _ClearScreenEnd);
+
+                return KeyEffect.Canceled;
+            }
+
             return KeyEffect.Handled;
         }
 
@@ -1198,7 +1241,10 @@ public sealed partial class LineEditor
         Interrupted,
 
         /// <summary>Ctrl+D on an empty line.</summary>
-        EndOfInput
+        EndOfInput,
+
+        /// <summary>Esc (or Ctrl+D/Ctrl+C on an empty line) canceled a cancelable read.</summary>
+        Canceled
     }
 
     /// <summary>

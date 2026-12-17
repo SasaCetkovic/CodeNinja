@@ -21,7 +21,7 @@ namespace CodeNinja.Cli;
 ///     process-exit handler (exit, SIGINT) or by SIGTERM and SIGHUP handlers, which leave the signal's default action (ending
 ///     the process by the signal) in place. The plain reader writes no escape sequences.
 /// </summary>
-public class ConsoleTerminal : ITerminal, IDisposable
+public partial class ConsoleTerminal : ITerminal, IDisposable
 {
     private const string _PasteModeOn = "\u001b[?2004h";
     private const string _PasteModeOff = "\u001b[?2004l";
@@ -72,6 +72,11 @@ public class ConsoleTerminal : ITerminal, IDisposable
     // Whether bracketed paste is on now, so the process-exit and signal handlers switch it off.
     private volatile bool _pasteModeOn;
     private bool _reasoningRendered;
+
+    // While the user composes a mid-turn steer or follow-up line, incoming turn output buffers here under _writeLock
+    // so streamed text and tool activity never interleave with the compose row; flushed in order when composing ends.
+    private bool _composingMidTurn;
+    private readonly List<Action> _bufferedOutput = [];
 
     /// <param name="onExit">
     ///     What a Ctrl+C with no turn left to cancel does (the second press while a turn is cancelling, or a
@@ -179,19 +184,31 @@ public class ConsoleTerminal : ITerminal, IDisposable
     {
         lock (_writeLock)
         {
-            _out.Write(text);
-            _out.Flush();
-            if (!string.IsNullOrEmpty(text))
+            if (_composingMidTurn)
             {
-                _atLineStart = text[^1] == '\n';
+                _bufferedOutput.Add(() => WriteCore(text));
+
+                return;
             }
 
-            if (_useLineEditor)
-            {
-                var lineBreak = text.LastIndexOf('\n');
-                var line = lineBreak >= 0 ? text[(lineBreak + 1)..] : _currentLine + text;
-                _currentLine = line.Length > _MaxCurrentLine ? line[^_MaxCurrentLine..] : line;
-            }
+            WriteCore(text);
+        }
+    }
+
+    private void WriteCore(string text)
+    {
+        _out.Write(text);
+        _out.Flush();
+        if (!string.IsNullOrEmpty(text))
+        {
+            _atLineStart = text[^1] == '\n';
+        }
+
+        if (_useLineEditor)
+        {
+            var lineBreak = text.LastIndexOf('\n');
+            var line = lineBreak >= 0 ? text[(lineBreak + 1)..] : _currentLine + text;
+            _currentLine = line.Length > _MaxCurrentLine ? line[^_MaxCurrentLine..] : line;
         }
     }
 
@@ -199,19 +216,31 @@ public class ConsoleTerminal : ITerminal, IDisposable
     {
         lock (_writeLock)
         {
-            if (line != null)
+            if (_composingMidTurn)
             {
-                _out.WriteLine(line);
-            }
-            else
-            {
-                _out.WriteLine();
+                _bufferedOutput.Add(() => WriteLineCore(line));
+
+                return;
             }
 
-            _out.Flush();
-            _atLineStart = true;
-            _currentLine = string.Empty;
+            WriteLineCore(line);
         }
+    }
+
+    private void WriteLineCore(string? line)
+    {
+        if (line != null)
+        {
+            _out.WriteLine(line);
+        }
+        else
+        {
+            _out.WriteLine();
+        }
+
+        _out.Flush();
+        _atLineStart = true;
+        _currentLine = string.Empty;
     }
 
     public void WriteReasoningDelta(string delta)
@@ -221,58 +250,113 @@ public class ConsoleTerminal : ITerminal, IDisposable
             return;
         }
 
-        _reasoningRendered = true;
         lock (_writeLock)
         {
-            // ANSI 2m is dimmed / faint
-            _out.Write(TerminalText.Dimmed(delta));
-            _out.Flush();
-            _atLineStart = delta[^1] == '\n';
-            _currentLine = string.Empty;
+            if (_composingMidTurn)
+            {
+                _bufferedOutput.Add(() => WriteReasoningDeltaCore(delta));
+
+                return;
+            }
+
+            WriteReasoningDeltaCore(delta);
         }
+    }
+
+    private void WriteReasoningDeltaCore(string delta)
+    {
+        _reasoningRendered = true;
+
+        // ANSI 2m is dimmed / faint
+        _out.Write(TerminalText.Dimmed(delta));
+        _out.Flush();
+        _atLineStart = delta[^1] == '\n';
+        _currentLine = string.Empty;
     }
 
     public void CollapseReasoning(TimeSpan duration)
     {
-        if (!ReasoningVisible || !_reasoningRendered)
+        if (!ReasoningVisible)
+        {
+            return;
+        }
+
+        lock (_writeLock)
+        {
+            if (_composingMidTurn)
+            {
+                _bufferedOutput.Add(() => CollapseReasoningCore(duration));
+
+                return;
+            }
+
+            CollapseReasoningCore(duration);
+        }
+    }
+
+    private void CollapseReasoningCore(TimeSpan duration)
+    {
+        if (!_reasoningRendered)
         {
             return;
         }
 
         _reasoningRendered = false;
-        lock (_writeLock)
-        {
-            // Clear current line if in an interactive ANSI terminal and print collapsed thought
-            _out.WriteLine();
-            _out.WriteLine(TerminalText.Thought(duration));
-            _out.Flush();
-            _atLineStart = true;
-            _currentLine = string.Empty;
-        }
+
+        // Clear current line if in an interactive ANSI terminal and print collapsed thought
+        _out.WriteLine();
+        _out.WriteLine(TerminalText.Thought(duration));
+        _out.Flush();
+        _atLineStart = true;
+        _currentLine = string.Empty;
     }
 
     public void WriteRetry(string reason)
     {
         lock (_writeLock)
         {
-            _out.WriteLine(TerminalText.Retry(reason));
-            _out.Flush();
-            _atLineStart = true;
-            _currentLine = string.Empty;
+            if (_composingMidTurn)
+            {
+                _bufferedOutput.Add(() => WriteRetryCore(reason));
+
+                return;
+            }
+
+            WriteRetryCore(reason);
         }
+    }
+
+    private void WriteRetryCore(string reason)
+    {
+        _out.WriteLine(TerminalText.Retry(reason));
+        _out.Flush();
+        _atLineStart = true;
+        _currentLine = string.Empty;
     }
 
     public void WriteError(string error)
     {
         lock (_writeLock)
         {
-            _error.WriteLine(error);
-            _error.Flush();
+            if (_composingMidTurn)
+            {
+                _bufferedOutput.Add(() => WriteErrorCore(error));
 
-            // On a terminal both streams share the screen, so a whole stderr line leaves the cursor at a line start.
-            _atLineStart = true;
-            _currentLine = string.Empty;
+                return;
+            }
+
+            WriteErrorCore(error);
         }
+    }
+
+    private void WriteErrorCore(string error)
+    {
+        _error.WriteLine(error);
+        _error.Flush();
+
+        // On a terminal both streams share the screen, so a whole stderr line leaves the cursor at a line start.
+        _atLineStart = true;
+        _currentLine = string.Empty;
     }
 
     /// <summary>
@@ -290,22 +374,34 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
         lock (_writeLock)
         {
-            // Stdout left mid-line since the count line: moving up would land on the wrong row.
-            if (!_atLineStart)
+            if (_composingMidTurn)
             {
-                _error.WriteLine(line);
-                _error.Flush();
-                _atLineStart = true;
-                _currentLine = string.Empty;
+                _bufferedOutput.Add(() => ReplaceErrorLineCore(line));
 
                 return;
             }
 
-            _error.Write(TerminalText.ReplacedErrorLine(line));
+            ReplaceErrorLineCore(line);
+        }
+    }
+
+    private void ReplaceErrorLineCore(string line)
+    {
+        // Stdout left mid-line since the count line: moving up would land on the wrong row.
+        if (!_atLineStart)
+        {
+            _error.WriteLine(line);
             _error.Flush();
             _atLineStart = true;
             _currentLine = string.Empty;
+
+            return;
         }
+
+        _error.Write(TerminalText.ReplacedErrorLine(line));
+        _error.Flush();
+        _atLineStart = true;
+        _currentLine = string.Empty;
     }
 
     /// <summary>
@@ -340,16 +436,28 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
         lock (_writeLock)
         {
-            if (!_atLineStart)
+            if (_composingMidTurn)
             {
-                _out.WriteLine();
+                _bufferedOutput.Add(() => WriteToolActivityCore(lines));
+
+                return;
             }
 
-            _out.Write(lines);
-            _out.Flush();
-            _atLineStart = lines[^1] == '\n';
-            _currentLine = string.Empty;
+            WriteToolActivityCore(lines);
         }
+    }
+
+    private void WriteToolActivityCore(string lines)
+    {
+        if (!_atLineStart)
+        {
+            _out.WriteLine();
+        }
+
+        _out.Write(lines);
+        _out.Flush();
+        _atLineStart = lines[^1] == '\n';
+        _currentLine = string.Empty;
     }
 
     public string? ReadLine()

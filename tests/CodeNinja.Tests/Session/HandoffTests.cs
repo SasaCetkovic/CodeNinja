@@ -128,6 +128,17 @@ public sealed class HandoffTests : IDisposable
         var unreadable = Facts([User("task"), .. Bash("dotnet test", shown.Replace(spill, "/nowhere/x.txt"))]);
         Assert.Equal("test 1", unreadable.LatestTest!.Outcome);
         Assert.Equal("test 2", unreadable.LatestTest.Output);
+
+        // Head+tail shell truncation also resolves its spill file and, when unreadable, preserves the trailing exit code and failure lines.
+        string headTail = "test 1\n[output truncated: showing first 6 and last 30 of 300 characters; full output saved to " + spill + "]\ntest 49\ntest 50\nexit code: 1";
+        var fromSpill = Facts([User("task"), .. Bash("dotnet test", headTail)], readSpill: _ => full);
+        Assert.Equal("exit code 1", fromSpill.LatestTest!.Outcome);
+        Assert.Equal(full[..full.LastIndexOf("exit code", StringComparison.Ordinal)], fromSpill.LatestTest.Output);
+
+        var headTailMissingSpill = Facts([User("task"), .. Bash("dotnet test", headTail.Replace(spill, "/nowhere/x.txt"))]);
+        Assert.Equal("exit code 1", headTailMissingSpill.LatestTest!.Outcome);
+        Assert.Contains("test 50", headTailMissingSpill.LatestTest.Output);
+        Assert.DoesNotContain("[output truncated:", headTailMissingSpill.LatestTest.Output);
     }
 
     [Fact]

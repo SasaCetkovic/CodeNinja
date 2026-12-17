@@ -5,6 +5,9 @@ namespace CodeNinja.Cli;
 /// <summary>A line read at the input prompt, or none because the read was preempted (<see cref="ITerminal.ReadPromptLine" />).</summary>
 public readonly record struct PromptRead(string? Line, bool Preempted);
 
+/// <summary>A steer or follow-up message submitted while a root turn is running (<see cref="ITerminal.BeginMidTurnInput" />).</summary>
+public readonly record struct MidTurnInput(MidTurnInputKind Kind, string Text);
+
 /// <summary>
 ///     Abstraction for terminal I/O, live streaming, dimmed reasoning, and cancellation.
 ///     The turn-loop members are inherited from <see cref="ITurnTerminal" />.
@@ -91,5 +94,25 @@ public interface ITerminal : ITurnTerminal
     /// </summary>
     void ClearScreen()
     {
+    }
+
+    /// <summary>
+    ///     Listens for mid-turn user input while a root turn runs and calls <paramref name="onInput" /> for each submitted
+    ///     steer or follow-up message. Disposing the returned scope stops the listener and flushes any output buffered while
+    ///     composing. Non-interactive terminals return a no-op scope.
+    /// </summary>
+    IAsyncDisposable BeginMidTurnInput(Action<MidTurnInput> onInput)
+    {
+        return NoOpMidTurnInputScope.Instance;
+    }
+}
+
+internal sealed class NoOpMidTurnInputScope : IAsyncDisposable
+{
+    public static readonly NoOpMidTurnInputScope Instance = new();
+
+    public ValueTask DisposeAsync()
+    {
+        return ValueTask.CompletedTask;
     }
 }

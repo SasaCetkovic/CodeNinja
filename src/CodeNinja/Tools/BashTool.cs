@@ -31,7 +31,7 @@ public sealed class BashTool
 
     public ToolFunction Create()
     {
-        return new ToolFunction(Name, Description, ShellProcess.Schema, ToolAccess.Exec, ExecuteAsync, managesOwnTimeout: true);
+        return new ToolFunction(Name, Description, ShellProcess.Schema, ToolAccess.Exec, ExecuteAsync, managesOwnTimeout: true, truncation: ToolTruncation.HeadAndTail);
     }
 
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)

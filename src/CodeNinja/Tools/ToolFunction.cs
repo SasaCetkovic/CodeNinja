@@ -27,13 +27,19 @@ public sealed class ToolFunction : AIFunction
         bool managesOwnTimeout = false,
         bool preserveSuccessfulResult = false,
         Action<FunctionInvocationContext, object?>? invocationCompleted = null,
-        Func<AIFunctionArguments, bool>? keepWholeOutput = null)
+        Func<AIFunctionArguments, bool>? keepWholeOutput = null,
+        ToolTruncation truncation = ToolTruncation.Head)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(schemaJson);
         if (!Enum.IsDefined(access))
         {
             throw new ArgumentOutOfRangeException(nameof(access), access, "Unknown tool access.");
+        }
+
+        if (!Enum.IsDefined(truncation))
+        {
+            throw new ArgumentOutOfRangeException(nameof(truncation), truncation, "Unknown tool truncation.");
         }
 
         Name = name;
@@ -44,6 +50,7 @@ public sealed class ToolFunction : AIFunction
         PreserveSuccessfulResult = preserveSuccessfulResult;
         InvocationCompleted = invocationCompleted;
         _keepWholeOutput = keepWholeOutput;
+        Truncation = truncation;
         var properties = new Dictionary<string, object?> { [_AccessKey] = access };
         if (pathArgs is { Count: > 0 })
         {
@@ -63,6 +70,9 @@ public sealed class ToolFunction : AIFunction
 
     /// <summary>Keep successful output intact, including trailing whitespace, when composing hook context.</summary>
     public bool PreserveSuccessfulResult { get; }
+
+    /// <summary>How output longer than <c>tools.maxResultChars</c> is cut before spilling the full text.</summary>
+    public ToolTruncation Truncation { get; }
 
     /// <summary>
     ///     True when a successful call with these arguments returns its output whole: the invoker neither truncates it to

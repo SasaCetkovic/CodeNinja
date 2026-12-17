@@ -613,7 +613,8 @@ public sealed class ToolInvoker
         var whole = succeeded && call.Function is ToolFunction tool && tool.KeepsWholeOutput(call.Arguments);
         if (!preserve && !whole)
         {
-            output = Truncate(output, call.Context.CallContent?.CallId);
+            var truncation = call.Function is ToolFunction fn ? fn.Truncation : ToolTruncation.Head;
+            output = Truncate(output, call.Context.CallContent?.CallId, truncation);
         }
 
         if (syntaxFeedback.Length > 0)
@@ -1085,8 +1086,12 @@ public sealed class ToolInvoker
 
     /// <summary>
     ///     Truncates output to <c>tools.maxResultChars</c>, saving the full text to <c>&lt;sessionId&gt;.spill/&lt;callId&gt;.txt</c>.
+    ///     <see cref="ToolTruncation.Head" /> keeps the first <c>max</c> characters; <see cref="ToolTruncation.HeadAndTail" />
+    ///     (used by shell tools) keeps a leading slice (20%, extended to hold an <c>error:</c> first line when it fits in half
+    ///     the budget) and the trailing slice (the rest of <c>max</c>), with the truncation marker in between so errors, test
+    ///     summaries and the trailing <c>exit code: &lt;n&gt;</c> line stay visible.
     /// </summary>
-    private string Truncate(string output, string? callId)
+    private string Truncate(string output, string? callId, ToolTruncation truncation)
     {
         var max = _settings.EffectiveMaxResultChars;
 
@@ -1095,21 +1100,70 @@ public sealed class ToolInvoker
             return output;
         }
 
-        var kept = output[..max];
-        var total = output.Length.ToString(CultureInfo.InvariantCulture);
-        var shown = max.ToString(CultureInfo.InvariantCulture);
-
+        string? spillPath = null;
+        string? spillError = null;
         try
         {
             Directory.CreateDirectory(SpillFolder);
-            var spillPath = WriteSpillFile(SafeFileName(callId), output);
-
-            return $"{kept}\n[output truncated: showing {shown} of {total} characters; full output saved to {spillPath}]";
+            spillPath = WriteSpillFile(SafeFileName(callId), output);
         }
         catch (Exception ex)
         {
-            return $"{kept}\n[output truncated: showing {shown} of {total} characters; full output could not be saved: {DisplayText.OneLine(ex.Message)}]";
+            spillError = DisplayText.OneLine(ex.Message);
         }
+
+        var total = output.Length.ToString(CultureInfo.InvariantCulture);
+
+        if (truncation == ToolTruncation.HeadAndTail)
+        {
+            var headLen = max >= 2 ? Math.Max(1, max / 5) : 0;
+            if (output.StartsWith("error:", StringComparison.Ordinal))
+            {
+                var nl = output.IndexOf('\n');
+                var errorLineEnd = nl >= 0 ? nl : output.Length;
+                var desiredHead = Math.Min(errorLineEnd, max - Math.Max(1, max / 5));
+                headLen = Math.Max(headLen, Math.Max(Math.Min(6, max), desiredHead));
+            }
+
+            var tailLen = max - headLen;
+            if (headLen > 0 && char.IsHighSurrogate(output[headLen - 1]))
+            {
+                headLen--;
+            }
+
+            if (tailLen > 0 && char.IsLowSurrogate(output[^tailLen]))
+            {
+                tailLen--;
+            }
+
+            if (headLen > 0 && tailLen > 0)
+            {
+                var headShown = headLen.ToString(CultureInfo.InvariantCulture);
+                var tailShown = tailLen.ToString(CultureInfo.InvariantCulture);
+                var marker = spillPath is not null
+                    ? $"[output truncated: showing first {headShown} and last {tailShown} of {total} characters; full output saved to {spillPath}]"
+                    : $"[output truncated: showing first {headShown} and last {tailShown} of {total} characters; full output could not be saved: {spillError}]";
+
+                return $"{output[..headLen]}\n{marker}\n{output[^tailLen..]}";
+            }
+
+            if (tailLen > 0)
+            {
+                var tailShown = tailLen.ToString(CultureInfo.InvariantCulture);
+                var marker = spillPath is not null
+                    ? $"[output truncated: showing last {tailShown} of {total} characters; full output saved to {spillPath}]"
+                    : $"[output truncated: showing last {tailShown} of {total} characters; full output could not be saved: {spillError}]";
+
+                return $"{marker}\n{output[^tailLen..]}";
+            }
+        }
+
+        var kept = output[..max];
+        var shown = max.ToString(CultureInfo.InvariantCulture);
+
+        return spillPath is not null
+            ? $"{kept}\n[output truncated: showing {shown} of {total} characters; full output saved to {spillPath}]"
+            : $"{kept}\n[output truncated: showing {shown} of {total} characters; full output could not be saved: {spillError}]";
     }
 
     /// <summary>
