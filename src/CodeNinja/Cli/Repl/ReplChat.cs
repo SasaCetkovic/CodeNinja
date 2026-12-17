@@ -459,7 +459,7 @@ public partial class Repl
     private string? ReadPromptLine(out bool preempted)
     {
         _atPrompt = true;
-        _terminal.Write(Prompt);
+        _terminal.WritePrompt(Prompt);
         var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         PromptRead read;
         try
@@ -580,6 +580,7 @@ public partial class Repl
     /// </summary>
     private async Task RunRootWakeAsync(long messageId, string sender, CancellationToken cancellationToken)
     {
+        using var activity = _terminal.BeginActivity();
         try
         {
             await EnsureLoadedAsync(cancellationToken);

@@ -38,6 +38,46 @@ public interface ITerminal : ITurnTerminal
     bool CanReplaceErrorLine => false;
 
     /// <summary>
+    ///     Whether ANSI color codes may be written to the interactive / tool-activity display stream (stdout on
+    ///     <see cref="ConsoleTerminal" />, stderr on <see cref="OneShotTerminal" />): false when redirected, when
+    ///     <c>TERM</c> is <c>dumb</c>, or when <c>NO_COLOR</c> is set.
+    /// </summary>
+    bool UseColor => false;
+
+    /// <summary>
+    ///     Whether ANSI color codes may be written to stderr: false when redirected, when <c>TERM</c> is <c>dumb</c>, or
+    ///     when <c>NO_COLOR</c> is set.
+    /// </summary>
+    bool UseErrorColor => false;
+
+    /// <summary>
+    ///     Writes an input prompt (<c>ask&gt; </c>, <c>plan&gt; </c>, <c>edit&gt; </c>), styled when <see cref="UseColor" />
+    ///     is true, while keeping the plain prompt text for line-editor column measurement.
+    /// </summary>
+    void WritePrompt(string prompt)
+    {
+        Write(prompt);
+    }
+
+    /// <summary>
+    ///     Starts the liveness indicator while work is running (12 gray dashes loading one by one each second). Disposing
+    ///     the returned handle stops and clears it. Non-interactive terminals return a no-op handle.
+    /// </summary>
+    IDisposable BeginActivity()
+    {
+        return NoOpDisposable.Instance;
+    }
+
+    /// <summary>
+    ///     Temporarily suspends and clears the liveness indicator (for example while an external editor runs). Disposing the
+    ///     returned handle resumes it if an activity scope is still open.
+    /// </summary>
+    IDisposable PauseActivity()
+    {
+        return NoOpDisposable.Instance;
+    }
+
+    /// <summary>
     ///     Reads a line from the user input stream (null on EOF/Ctrl+D). An interactive terminal may let ↑/↓ recall this
     ///     terminal's earlier submissions; a non-interactive one keeps none.
     /// </summary>

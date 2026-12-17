@@ -14,11 +14,13 @@ public class OneShotTerminal : ITerminal, IDisposable
 {
     private readonly TurnCancellation _cancellation;
     private readonly bool _isRealConsole;
+    private readonly ActivityIndicator? _activity;
 
     private readonly Action<int> _onExit;
     private readonly TextWriter _stderr;
     private readonly TextWriter _stdout;
     private readonly int? _width;
+    private readonly Lock _writeLock = new();
 
     // Text mode: the final answer is on stdout (DeliverFinalAnswer ran). Guarded by the Ctrl+C lock, as Ctrl+C reads
     // it on another thread. In jsonl mode the answered state is the stream's own (ClosedByResult).
@@ -34,13 +36,27 @@ public class OneShotTerminal : ITerminal, IDisposable
     ///     Test seam: whether <see cref="CanReplaceErrorLine" /> is true; when null, it is true
     ///     only on a real console where <see cref="ErrorLineRewritable.Value" />. Unset in production.
     /// </param>
+    /// <param name="useColor">
+    ///     Test seam: whether ANSI colors are enabled on stderr; when null, enabled only on a real console when stderr is
+    ///     not redirected, <c>TERM</c> is not <c>dumb</c>, and <c>NO_COLOR</c> is unset. Unset in production.
+    /// </param>
+    /// <param name="showActivityIndicator">
+    ///     Test seam: whether <see cref="BeginActivity" /> draws the liveness dashes on stderr; when null, enabled only on a
+    ///     real console with rewritable stderr and without <c>--output-format jsonl</c>. Unset in production.
+    /// </param>
+    /// <param name="timeProvider">Test seam: clock driving the liveness indicator; <see cref="TimeProvider.System" /> when null.</param>
+    /// <param name="activityInterval">Test seam: tick interval for the liveness indicator; 1 second when null.</param>
     public OneShotTerminal(
         TextWriter? stdout = null,
         TextWriter? stderr = null,
         Action<int>? onExit = null,
         int? width = null,
         JsonLinesOutput? jsonLines = null,
-        bool? rewritableError = null)
+        bool? rewritableError = null,
+        bool? useColor = null,
+        bool? showActivityIndicator = null,
+        TimeProvider? timeProvider = null,
+        TimeSpan? activityInterval = null)
     {
         JsonLines = jsonLines;
         _stdout = stdout ?? Console.Out;
@@ -50,6 +66,19 @@ public class OneShotTerminal : ITerminal, IDisposable
         _isRealConsole = stdout == null && stderr == null;
         _width = width;
         CanReplaceErrorLine = rewritableError ?? (_isRealConsole && ErrorLineRewritable.Value);
+        UseColor = useColor ?? (_isRealConsole && TerminalStyle.StderrColorEnabled());
+
+        if (jsonLines == null && (showActivityIndicator ?? (_isRealConsole && CanReplaceErrorLine)))
+        {
+            _activity = new ActivityIndicator(
+                _stderr,
+                _writeLock,
+                () => !_reasoningRendered,
+                () => Width,
+                UseColor,
+                timeProvider,
+                activityInterval);
+        }
 
         if (_isRealConsole)
         {
@@ -62,6 +91,7 @@ public class OneShotTerminal : ITerminal, IDisposable
 
     public void Dispose()
     {
+        _activity?.Dispose();
         if (_isRealConsole)
         {
             _cancellation.UnsubscribeFromConsole();
@@ -97,22 +127,35 @@ public class OneShotTerminal : ITerminal, IDisposable
             return;
         }
 
-        _reasoningRendered = true;
-        _stderr.Write(TerminalText.Dimmed(delta));
-        _stderr.Flush();
+        lock (_writeLock)
+        {
+            _activity?.BeforeOutputLocked();
+            _reasoningRendered = true;
+            _stderr.Write(TerminalText.Dimmed(delta));
+            _stderr.Flush();
+        }
     }
 
     public void CollapseReasoning(TimeSpan duration)
     {
-        if (!ReasoningVisible || !_reasoningRendered)
+        if (!ReasoningVisible)
         {
             return;
         }
 
-        _reasoningRendered = false;
-        _stderr.WriteLine();
-        _stderr.WriteLine(TerminalText.Thought(duration));
-        _stderr.Flush();
+        lock (_writeLock)
+        {
+            if (!_reasoningRendered)
+            {
+                return;
+            }
+
+            _activity?.BeforeOutputLocked();
+            _reasoningRendered = false;
+            _stderr.WriteLine();
+            _stderr.WriteLine(TerminalText.Thought(duration));
+            _stderr.Flush();
+        }
     }
 
     /// <summary>
@@ -135,18 +178,45 @@ public class OneShotTerminal : ITerminal, IDisposable
     public void WriteRetry(string reason)
     {
         JsonLines?.ResponseDiscarded();
-        _stderr.WriteLine(TerminalText.Retry(reason));
-        _stderr.Flush();
+        lock (_writeLock)
+        {
+            _activity?.BeforeOutputLocked();
+            var text = TerminalText.Retry(reason);
+            _stderr.WriteLine(UseErrorColor ? TerminalStyle.YellowText(text) : text);
+            _stderr.Flush();
+        }
     }
 
     public void WriteError(string error)
     {
-        _stderr.WriteLine(error);
-        _stderr.Flush();
+        lock (_writeLock)
+        {
+            _activity?.BeforeOutputLocked();
+            _stderr.WriteLine(UseErrorColor ? TerminalStyle.StyleErrorLine(error) : error);
+            _stderr.Flush();
+        }
     }
 
     /// <summary>True on a real console whose stderr is not redirected and whose <c>TERM</c> is not <c>dumb</c>.</summary>
     public bool CanReplaceErrorLine { get; }
+
+    /// <inheritdoc />
+    public bool UseColor { get; }
+
+    /// <inheritdoc />
+    public bool UseErrorColor => UseColor;
+
+    /// <inheritdoc />
+    public IDisposable BeginActivity()
+    {
+        return _activity?.Begin() ?? NoOpDisposable.Instance;
+    }
+
+    /// <inheritdoc />
+    public IDisposable PauseActivity()
+    {
+        return _activity?.Pause() ?? NoOpDisposable.Instance;
+    }
 
     /// <summary>
     ///     Rewrites the last stderr line in place where <see cref="CanReplaceErrorLine" />; otherwise writes the line as
@@ -161,8 +231,13 @@ public class OneShotTerminal : ITerminal, IDisposable
             return;
         }
 
-        _stderr.Write(TerminalText.ReplacedErrorLine(line));
-        _stderr.Flush();
+        lock (_writeLock)
+        {
+            _activity?.BeforeOutputLocked();
+            var formatted = UseErrorColor ? TerminalStyle.StyleErrorLine(line) : line;
+            _stderr.Write(TerminalText.ReplacedErrorLine(formatted));
+            _stderr.Flush();
+        }
     }
 
     public int Width => TerminalWidth.Resolve(_width, _isRealConsole);
@@ -177,8 +252,12 @@ public class OneShotTerminal : ITerminal, IDisposable
             return;
         }
 
-        _stderr.Write(lines);
-        _stderr.Flush();
+        lock (_writeLock)
+        {
+            _activity?.BeforeOutputLocked();
+            _stderr.Write(lines);
+            _stderr.Flush();
+        }
     }
 
     public string? ReadLine()
@@ -235,6 +314,11 @@ public class OneShotTerminal : ITerminal, IDisposable
             JsonLines.Result(answer ?? string.Empty);
 
             return;
+        }
+
+        lock (_writeLock)
+        {
+            _activity?.BeforeOutputLocked();
         }
 
         if (!string.IsNullOrEmpty(answer))

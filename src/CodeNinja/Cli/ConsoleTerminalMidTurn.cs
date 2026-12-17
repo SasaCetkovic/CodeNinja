@@ -126,6 +126,7 @@ public partial class ConsoleTerminal
         lock (_writeLock)
         {
             _composingMidTurn = true;
+            _activity?.BeforeOutputLocked();
             if (!_atLineStart)
             {
                 _out.WriteLine();
@@ -133,7 +134,8 @@ public partial class ConsoleTerminal
                 _currentLine = string.Empty;
             }
 
-            _out.Write(PromptFor(currentKind));
+            var prompt = PromptFor(currentKind);
+            _out.Write(UseColor ? TerminalStyle.StylePrompt(prompt) : prompt);
             _out.Flush();
         }
 
@@ -149,7 +151,8 @@ public partial class ConsoleTerminal
                 currentKind = currentKind == MidTurnInputKind.Steer ? MidTurnInputKind.FollowUp : MidTurnInputKind.Steer;
 
                 return PromptFor(currentKind);
-            });
+            },
+            stylePrompt: UseColor ? TerminalStyle.StylePrompt : null);
 
         LineEditorResult result;
         try
@@ -190,6 +193,7 @@ public partial class ConsoleTerminal
                 _atLineStart = true;
                 _currentLine = string.Empty;
                 FlushBufferedOutputLocked();
+                _activity?.ResetQuietTimerLocked();
             }
         }
 

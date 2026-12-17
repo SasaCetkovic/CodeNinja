@@ -30,7 +30,8 @@ public partial class Repl
 
         foreach (var line in _logoLines)
         {
-            _terminal.WriteLine(line);
+            var styled = _terminal.UseColor && !string.IsNullOrWhiteSpace(line) ? TerminalStyle.OrangeText(line) : line;
+            _terminal.WriteLine(styled);
         }
 
         _terminal.WriteLine();

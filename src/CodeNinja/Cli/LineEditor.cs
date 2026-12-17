@@ -132,6 +132,8 @@ public sealed partial class LineEditor
     private readonly Func<string?>? _rotate;
     private readonly ISuggestionSource? _suggestions;
     private readonly Func<int> _width;
+    private readonly Func<string, string>? _stylePrompt;
+    private readonly Func<string, string, string>? _styleSubmitted;
     private readonly Action<string> _write;
     private string? _dismissedToken;
     private string _draft = string.Empty;
@@ -174,6 +176,14 @@ public sealed partial class LineEditor
     ///     What Ctrl+G does: given the text typed so far, returns the text to submit as the line, or
     ///     null to go on editing the typed text. None makes Ctrl+G do nothing.
     /// </param>
+    /// <param name="stylePrompt">
+    ///     Optional ANSI styler applied to the prompt string only when writing to the terminal, after column width has been
+    ///     measured on the plain prompt text.
+    /// </param>
+    /// <param name="styleSubmitted">
+    ///     Optional ANSI styler applied to a non-blank submitted line (<c>(prompt, displayedText)</c>) on Enter or Ctrl+G so
+    ///     the user's command stands out in scrollback; must reset attributes before returning.
+    /// </param>
     public LineEditor(
         Func<ConsoleKeyInfo> readKey,
         Action<string> write,
@@ -182,7 +192,9 @@ public sealed partial class LineEditor
         Func<bool>? keyAvailable = null,
         IReadOnlyList<string>? history = null,
         Func<string?>? rotate = null,
-        Func<string, string?>? editor = null)
+        Func<string, string?>? editor = null,
+        Func<string, string>? stylePrompt = null,
+        Func<string, string, string>? styleSubmitted = null)
     {
         _readKey = readKey ?? throw new ArgumentNullException(nameof(readKey));
         _write = write ?? throw new ArgumentNullException(nameof(write));
@@ -192,6 +204,8 @@ public sealed partial class LineEditor
         _history = history ?? [];
         _rotate = rotate;
         _editor = editor;
+        _stylePrompt = stylePrompt;
+        _styleSubmitted = styleSubmitted;
     }
 
     /// <summary>The line as typed so far.</summary>
@@ -474,7 +488,7 @@ public sealed partial class LineEditor
 
         Text = saved;
         Cursor = saved.Length;
-        Finish("\r\n");
+        FinishSubmitted();
 
         return KeyEffect.Submitted;
     }
@@ -495,7 +509,7 @@ public sealed partial class LineEditor
         }
         else
         {
-            Finish("\r\n");
+            FinishSubmitted();
         }
 
         return KeyEffect.Submitted;
@@ -953,6 +967,25 @@ public sealed partial class LineEditor
     }
 
     /// <summary>
+    ///     Finishes a submitted line: when <see cref="_styleSubmitted" /> is set and the line is non-blank, re-renders the
+    ///     full command in its scrollback highlight bar (resetting attributes before clearing any suggestion rows below);
+    ///     otherwise falls back to <see cref="Finish" />.
+    /// </summary>
+    private void FinishSubmitted()
+    {
+        if (_styleSubmitted is null || string.IsNullOrWhiteSpace(Text))
+        {
+            Finish("\r\n");
+
+            return;
+        }
+
+        List = null;
+        // Clear any suggestion rows below with the default background first, then draw the full-width shaded command bar.
+        _write("\r" + _ClearScreenEnd + _styleSubmitted(_prompt, Displayed(Text)) + "\r\n");
+    }
+
+    /// <summary>
     ///     Redraws the prompt row (scrolled so the cursor is visible), the list under it, and puts the cursor back. No row
     ///     takes more than <c>width - 1</c> columns; the cursor column is the width of the prompt plus the input shown
     ///     before the cursor.
@@ -977,7 +1010,8 @@ public sealed partial class LineEditor
         var visible = rest[..shown].ToString();
 
         var output = new StringBuilder();
-        output.Append('\r').Append(prompt).Append(visible).Append(_ClearLineEnd);
+        var styledPrompt = _stylePrompt is null ? prompt : _stylePrompt(prompt);
+        output.Append('\r').Append(styledPrompt).Append(visible).Append(_ClearLineEnd);
         var rows = 0;
         if (List is { } list)
         {

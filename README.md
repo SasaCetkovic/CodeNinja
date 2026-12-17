@@ -97,6 +97,22 @@ it was. The
 input stays on one row and scrolls sideways when it is wider than the terminal. Widths count terminal columns: a
 wide character (CJK, most emoji) takes two and a combining mark none.
 
+While work is running on an interactive terminal and no output is streaming (waiting for a model response, a tool call,
+hooks or startup loading), a transient liveness indicator loads up to 12 gray dashes (`-` through `------------`), one
+each second, repeating five times per minute (capped to the terminal width so it never wraps). Any incoming output
+erases the indicator line first and resets the one-second quiet countdown, and it pauses while waiting at a prompt,
+composing mid-turn input or running an external editor. One-shot runs show the same indicator on stderr when stderr is
+an interactive terminal (except with `--output-format jsonl`).
+
+When output goes to a non-redirected terminal whose `TERM` is not `dumb` and `NO_COLOR` is unset or empty, terminal
+output is colored for readability: the logo and tool names are orange, prompts are colored by mode (`ask> ` cyan,
+`plan> ` magenta, `edit> ` green; `steer> ` orange, `queue> ` cyan), submitted user commands are highlighted in a
+full-width dark-slate shaded bar with bold text so they stand out when scrolling back through a session, diffs
+highlight added lines in green, removed lines in red and `@@` hunk headers in cyan, failures and errors are red,
+warnings, blocks and retries are yellow, and status lines and the context meter are gray. Coloring is display-only and
+never enters transcripts, requests or one-shot stdout answers; redirected output, `TERM=dumb` and `NO_COLOR` emit plain
+text.
+
 | Key | Effect |
 |---|---|
 | Printable characters | Insert at the cursor. |
@@ -1308,7 +1324,9 @@ The line is printed after validation, the mode gate and `PreToolUse` hooks, so i
 including a hook's `updatedInput`. In call lines and outcome lines, line breaks become spaces and other control and
 format characters become `_`. A line wider than the terminal is cut to its width and ends with `…`; the width is 80
 when it cannot be read. The cut counts columns (a wide character such as CJK or most emoji takes two, a combining mark
-none) and never splits a character from its combining marks.
+none) and never splits a character from its combining marks. When terminal color is enabled (not redirected, `TERM` is
+not `dumb` and `NO_COLOR` is unset), the tool name is highlighted in orange, failed outcomes in red, blocked or stopped
+outcomes in yellow, and diff lines in green (`+`), red (`-`), cyan (`@@`) and gray (`… N more lines`).
 
 A call that fails or is blocked prints an outcome line under its line, indented two spaces:
 

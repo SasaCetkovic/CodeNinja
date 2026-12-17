@@ -691,7 +691,8 @@ public partial class Repl : IAsyncDisposable
 
         // Handoffs written by unattended runs come first.
         ShowUnreviewedHandoffs();
-        _terminal.WriteLine($"CodeNinja v{BuildInfo.Version} interactive session started ({DisplayText.Safe(CurrentProfile.Model ?? string.Empty)}). Type /help for commands, Ctrl+C or /exit to quit.");
+        var banner = $"CodeNinja v{BuildInfo.Version} interactive session started ({DisplayText.Safe(CurrentProfile.Model ?? string.Empty)}). Type /help for commands, Ctrl+C or /exit to quit.";
+        _terminal.WriteLine(_terminal.UseColor ? TerminalStyle.GrayText(banner) : banner);
         _terminal.WriteLine();
 
         await EnsureSessionStartAsync("startup", cancellationToken);
@@ -719,7 +720,10 @@ public partial class Repl : IAsyncDisposable
             }
             else if (TakeFollowUp() is { } followUp)
             {
-                _terminal.WriteLine($"{Prompt}{DisplayText.Safe(followUp)}");
+                var safe = DisplayText.Safe(followUp);
+                _terminal.WriteLine(_terminal.UseColor
+                    ? TerminalStyle.StyleSubmittedCommand(Prompt, safe)
+                    : $"{Prompt}{safe}");
                 line = followUp;
                 StartChatWindow();
             }
@@ -751,14 +755,17 @@ public partial class Repl : IAsyncDisposable
             await CloseTmuxPanesAsync(_lifetime.Token);
 
             InputOutcome outcome;
-            BeginRootRun();
-            try
+            using (var activity = _terminal.BeginActivity())
             {
-                outcome = await HandleInputAsync(line.Trim(), directive, cancellationToken);
-            }
-            finally
-            {
-                EndRootRun();
+                BeginRootRun();
+                try
+                {
+                    outcome = await HandleInputAsync(line.Trim(), directive, cancellationToken);
+                }
+                finally
+                {
+                    EndRootRun();
+                }
             }
 
             if (outcome.EndsSession)
@@ -1609,7 +1616,7 @@ public partial class Repl : IAsyncDisposable
             default:
                 foreach (var line in WorkingTreeSnapshots.DisplayLines(result.Text))
                 {
-                    _terminal.WriteLine(line);
+                    _terminal.WriteLine(_terminal.UseColor ? TerminalStyle.StyleDiffLine(line) : line);
                 }
 
                 break;

@@ -92,6 +92,7 @@ public partial class Repl
     /// </summary>
     private EditorOutcome RunEditor(string editor, string path)
     {
+        using var pause = _terminal.PauseActivity();
         using var cts = new CancellationTokenSource();
         using (_terminal.RegisterTurnCancellation(cts))
         {

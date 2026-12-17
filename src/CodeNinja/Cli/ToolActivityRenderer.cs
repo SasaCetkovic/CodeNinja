@@ -62,7 +62,7 @@ public sealed class ToolActivityRenderer
     public void Started(ToolCallStarted call)
     {
         ArgumentNullException.ThrowIfNull(call);
-        var line = Fit(CallLine(call.Function.Name, call.Arguments), _terminal.Width);
+        var line = FormatCallLine(call.Function.Name, call.Arguments, _terminal.Width);
         lock (_lock)
         {
             _terminal.WriteToolActivity(line + "\n");
@@ -81,12 +81,12 @@ public sealed class ToolActivityRenderer
         var body = new StringBuilder();
         if (OutcomeText(call) is { } outcome)
         {
-            body.Append(Fit(_Indent + outcome, width)).Append('\n');
+            body.Append(FormatOutcomeLine(call.Outcome, outcome, width)).Append('\n');
         }
 
         if (call.Change is { } change)
         {
-            AppendDiff(body, UnifiedDiff.Lines(change.Before, change.After));
+            AppendDiff(body, UnifiedDiff.Lines(change.Before, change.After), _terminal.UseColor);
         }
 
         if (call.Started && body.Length == 0)
@@ -94,7 +94,7 @@ public sealed class ToolActivityRenderer
             return;
         }
 
-        var line = Fit(CallLine(call.Function.Name, call.Arguments), width);
+        var line = FormatCallLine(call.Function.Name, call.Arguments, width);
         lock (_lock)
         {
             var block = !call.Started || !ReferenceEquals(_lastCall, call.Context)
@@ -122,6 +122,11 @@ public sealed class ToolActivityRenderer
         if (progressKey != null && _terminal.CanReplaceErrorLine)
         {
             line = Fit(line, _terminal.Width);
+        }
+
+        if (_terminal.UseErrorColor)
+        {
+            line = TerminalStyle.StyleStatusLine(line);
         }
 
         lock (_lock)
@@ -157,6 +162,11 @@ public sealed class ToolActivityRenderer
         }
 
         line = Fit(line, _terminal.Width);
+        if (_terminal.UseErrorColor)
+        {
+            line = TerminalStyle.StyleStatusLine(line);
+        }
+
         lock (_lock)
         {
             var replace = ReferenceEquals(_lastProgress, key);
@@ -173,6 +183,41 @@ public sealed class ToolActivityRenderer
 
             _lastProgress = key;
         }
+    }
+
+    /// <summary>
+    ///     Sanitizes and column-fits the call line first, then colors the tool name orange when <see cref="ITerminal.UseColor" />
+    ///     is true so ANSI escapes never affect column width or allow injection from untrusted tool names.
+    /// </summary>
+    private string FormatCallLine(string name, AIFunctionArguments arguments, int width)
+    {
+        var fitted = Fit(CallLine(name, arguments), width);
+        if (!_terminal.UseColor)
+        {
+            return fitted;
+        }
+
+        var safeName = DisplayText.Safe(name);
+        if (fitted.Length <= safeName.Length || !fitted.StartsWith(safeName, StringComparison.Ordinal))
+        {
+            return TerminalStyle.ToolName(fitted);
+        }
+
+        return TerminalStyle.ToolName(safeName) + fitted[safeName.Length..];
+    }
+
+    private string FormatOutcomeLine(ToolCallOutcome outcome, string text, int width)
+    {
+        var fitted = Fit(_Indent + text, width);
+        if (!_terminal.UseColor)
+        {
+            return fitted;
+        }
+
+        var code = outcome == ToolCallOutcome.Failed ? TerminalStyle.Red : TerminalStyle.Yellow;
+        return fitted.StartsWith(_Indent, StringComparison.Ordinal) && fitted.Length > _Indent.Length
+            ? _Indent + TerminalStyle.Wrap(fitted[_Indent.Length..], code)
+            : TerminalStyle.Wrap(fitted, code);
     }
 
     /// <summary>
@@ -327,19 +372,20 @@ public sealed class ToolActivityRenderer
         };
     }
 
-    private static void AppendDiff(StringBuilder body, IReadOnlyList<string> lines)
+    private static void AppendDiff(StringBuilder body, IReadOnlyList<string> lines, bool useColor)
     {
         var shown = Math.Min(lines.Count, _MaxDiffLines);
         for (var i = 0; i < shown; i++)
         {
-            body.Append(_Indent).Append(lines[i]).Append('\n');
+            var diffLine = useColor ? TerminalStyle.StyleDiffLine(lines[i]) : lines[i];
+            body.Append(_Indent).Append(diffLine).Append('\n');
         }
 
         var more = lines.Count - shown;
         if (more > 0)
         {
-            body.Append(_Indent).Append("… ").Append(more.ToString(CultureInfo.InvariantCulture))
-                .Append(more == 1 ? " more line" : " more lines").Append('\n');
+            var note = string.Create(CultureInfo.InvariantCulture, $"… {more} {(more == 1 ? "more line" : "more lines")}");
+            body.Append(_Indent).Append(useColor ? TerminalStyle.GrayText(note) : note).Append('\n');
         }
     }
 

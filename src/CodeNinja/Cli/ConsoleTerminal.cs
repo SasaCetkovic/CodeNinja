@@ -53,6 +53,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     // On a real console, the SIGTERM and SIGHUP handlers; null where registration failed.
     private readonly PosixSignalRegistration? _sigTermRegistration;
     private readonly bool _useLineEditor;
+    private readonly ActivityIndicator? _activity;
 
     // The tool activity width; a tmux pane's view narrows it when its pane is split side by side (SetWidth).
     private int? _width;
@@ -101,6 +102,16 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     ///     Test seam: whether <see cref="CanReplaceErrorLine" /> is true; when null, it is true
     ///     only for the process's own stderr where <see cref="ErrorLineRewritable.Value" />. Unset in production.
     /// </param>
+    /// <param name="useColor">
+    ///     Test seam: whether ANSI colors are enabled; when null, enabled only on a real console when the stream is not
+    ///     redirected, <c>TERM</c> is not <c>dumb</c>, and <c>NO_COLOR</c> is unset. Unset in production.
+    /// </param>
+    /// <param name="showActivityIndicator">
+    ///     Test seam: whether <see cref="BeginActivity" /> draws the liveness dashes; when null, enabled only on a real
+    ///     interactive console. Unset in production.
+    /// </param>
+    /// <param name="timeProvider">Test seam: clock driving the liveness indicator; <see cref="TimeProvider.System" /> when null.</param>
+    /// <param name="activityInterval">Test seam: tick interval for the liveness indicator; 1 second when null.</param>
     public ConsoleTerminal(
         TextReader? inReader = null,
         TextWriter? outWriter = null,
@@ -109,7 +120,11 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
         int? width = null,
         Func<ConsoleKeyInfo>? readKey = null,
         Func<bool>? keyAvailable = null,
-        bool? rewritableError = null)
+        bool? rewritableError = null,
+        bool? useColor = null,
+        bool? showActivityIndicator = null,
+        TimeProvider? timeProvider = null,
+        TimeSpan? activityInterval = null)
     {
         _in = inReader ?? Console.In;
         _out = outWriter ?? Console.Out;
@@ -118,12 +133,26 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
         _cancellation = new TurnCancellation(() => _onExit(1));
         _isRealConsole = inReader == null && outWriter == null;
         CanReplaceErrorLine = rewritableError ?? (_isRealConsole && errorWriter == null && ErrorLineRewritable.Value);
+        UseColor = useColor ?? (_isRealConsole && TerminalStyle.StdoutColorEnabled());
+        UseErrorColor = useColor ?? (_isRealConsole && errorWriter == null && TerminalStyle.StderrColorEnabled());
         _width = width;
         _readKey = readKey;
         _useLineEditor = readKey != null || (_isRealConsole && IsInteractiveTerminal());
         if (_useLineEditor)
         {
             _keyAvailable = keyAvailable ?? (_isRealConsole ? () => Console.KeyAvailable : null);
+        }
+
+        if (showActivityIndicator ?? (_isRealConsole && _useLineEditor))
+        {
+            _activity = new ActivityIndicator(
+                _out,
+                _writeLock,
+                () => _atLineStart && !_composingMidTurn,
+                () => Width,
+                UseColor,
+                timeProvider,
+                activityInterval);
         }
 
         if (_isRealConsole)
@@ -155,6 +184,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
     public void Dispose()
     {
+        _activity?.Dispose();
         if (_isRealConsole)
         {
             _cancellation.UnsubscribeFromConsole();
@@ -180,6 +210,58 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     /// <summary>True on a real console whose stderr is not redirected and whose <c>TERM</c> is not <c>dumb</c>.</summary>
     public bool CanReplaceErrorLine { get; }
 
+    /// <inheritdoc />
+    public bool UseColor { get; }
+
+    /// <inheritdoc />
+    public bool UseErrorColor { get; }
+
+    /// <inheritdoc />
+    public IDisposable BeginActivity()
+    {
+        return _activity?.Begin() ?? NoOpDisposable.Instance;
+    }
+
+    /// <inheritdoc />
+    public IDisposable PauseActivity()
+    {
+        return _activity?.Pause() ?? NoOpDisposable.Instance;
+    }
+
+    /// <inheritdoc />
+    public void WritePrompt(string prompt)
+    {
+        lock (_writeLock)
+        {
+            if (_composingMidTurn)
+            {
+                _bufferedOutput.Add(() => WritePromptCore(prompt));
+
+                return;
+            }
+
+            WritePromptCore(prompt);
+        }
+    }
+
+    private void WritePromptCore(string prompt)
+    {
+        _activity?.BeforeOutputLocked();
+        _out.Write(UseColor ? TerminalStyle.StylePrompt(prompt) : prompt);
+        _out.Flush();
+        if (!string.IsNullOrEmpty(prompt))
+        {
+            _atLineStart = prompt[^1] == '\n';
+        }
+
+        if (_useLineEditor)
+        {
+            var lineBreak = prompt.LastIndexOf('\n');
+            var line = lineBreak >= 0 ? prompt[(lineBreak + 1)..] : _currentLine + prompt;
+            _currentLine = line.Length > _MaxCurrentLine ? line[^_MaxCurrentLine..] : line;
+        }
+    }
+
     public void Write(string text)
     {
         lock (_writeLock)
@@ -197,6 +279,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
     private void WriteCore(string text)
     {
+        _activity?.BeforeOutputLocked();
         _out.Write(text);
         _out.Flush();
         if (!string.IsNullOrEmpty(text))
@@ -229,6 +312,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
     private void WriteLineCore(string? line)
     {
+        _activity?.BeforeOutputLocked();
         if (line != null)
         {
             _out.WriteLine(line);
@@ -265,6 +349,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
     private void WriteReasoningDeltaCore(string delta)
     {
+        _activity?.BeforeOutputLocked();
         _reasoningRendered = true;
 
         // ANSI 2m is dimmed / faint
@@ -301,6 +386,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
             return;
         }
 
+        _activity?.BeforeOutputLocked();
         _reasoningRendered = false;
 
         // Clear current line if in an interactive ANSI terminal and print collapsed thought
@@ -328,7 +414,9 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
     private void WriteRetryCore(string reason)
     {
-        _out.WriteLine(TerminalText.Retry(reason));
+        _activity?.BeforeOutputLocked();
+        var text = TerminalText.Retry(reason);
+        _out.WriteLine(UseColor ? TerminalStyle.YellowText(text) : text);
         _out.Flush();
         _atLineStart = true;
         _currentLine = string.Empty;
@@ -351,7 +439,8 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
     private void WriteErrorCore(string error)
     {
-        _error.WriteLine(error);
+        _activity?.BeforeOutputLocked();
+        _error.WriteLine(UseErrorColor ? TerminalStyle.StyleErrorLine(error) : error);
         _error.Flush();
 
         // On a terminal both streams share the screen, so a whole stderr line leaves the cursor at a line start.
@@ -387,10 +476,13 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
     private void ReplaceErrorLineCore(string line)
     {
+        _activity?.BeforeOutputLocked();
+        var formatted = UseErrorColor ? TerminalStyle.StyleErrorLine(line) : line;
+
         // Stdout left mid-line since the count line: moving up would land on the wrong row.
         if (!_atLineStart)
         {
-            _error.WriteLine(line);
+            _error.WriteLine(formatted);
             _error.Flush();
             _atLineStart = true;
             _currentLine = string.Empty;
@@ -398,7 +490,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
             return;
         }
 
-        _error.Write(TerminalText.ReplacedErrorLine(line));
+        _error.Write(TerminalText.ReplacedErrorLine(formatted));
         _error.Flush();
         _atLineStart = true;
         _currentLine = string.Empty;
@@ -417,6 +509,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
         lock (_writeLock)
         {
+            _activity?.BeforeOutputLocked();
             _out.Write(_ClearScreen);
             _out.Flush();
             _atLineStart = true;
@@ -449,6 +542,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
     private void WriteToolActivityCore(string lines)
     {
+        _activity?.BeforeOutputLocked();
         if (!_atLineStart)
         {
             _out.WriteLine();
@@ -462,6 +556,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
     public string? ReadLine()
     {
+        using var pause = PauseActivity();
         var line = _useLineEditor ? ReadEditedLine(null).Line : _in.ReadLine();
 
         // The user's Enter (or the REPL's own line break at end of input) ends the prompt line.
@@ -483,6 +578,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
             return new PromptRead(ReadLine(), Preempted: false);
         }
 
+        using var pause = PauseActivity();
         var result = ReadEditedLine(preempt);
         EndPromptLine();
 
@@ -570,7 +666,9 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
             _keyAvailable,
             _history,
             Rotate,
-            editorHook);
+            editorHook,
+            UseColor ? TerminalStyle.StylePrompt : null,
+            UseColor ? TerminalStyle.StyleSubmittedCommand : null);
 
         // Only a prompt read starts with the draft a preempted one kept.
         var (draft, cursor) = preempt is null ? (string.Empty, 0) : (_draft, _draftCursor);

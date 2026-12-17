@@ -100,60 +100,65 @@ public partial class Repl
         Action? onSessionSwitched,
         CancellationToken cancellationToken)
     {
-        await EnsureSessionStartAsync("startup", cancellationToken);
-
-        var prompt = trimmedPrompt;
-        if (goalCondition != null)
+        using (var activity = _terminal.BeginActivity())
         {
-            SetGoal(goalCondition);
-            prompt = goalCondition;
+            await EnsureSessionStartAsync("startup", cancellationToken);
+
+            var prompt = trimmedPrompt;
+            if (goalCondition != null)
+            {
+                SetGoal(goalCondition);
+                prompt = goalCondition;
+            }
+
+            var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken);
+            if (promptHookResult.IsBlocked)
+            {
+                jsonLines?.Error(PromptBlockReason(promptHookResult), canceled: false);
+
+                return 1;
+            }
+
+            var skillHint = await SkillHintAsync(prompt, cancellationToken);
+            var contextBlocks = PrepareTurnContextBlocks(promptHookResult, GoalDirectiveBlock(goalCondition), skillHint);
+
+            var maxHandoffs = _settings.Context?.MaxHandoffs ?? ContextSettings.DefaultMaxHandoffs;
+            var run = new OneShotRun(jsonLines, onSessionSwitched, maxHandoffs) { Prompt = prompt, ContextBlocks = contextBlocks };
+            TurnResult? result;
+
+            // Only a one-shot run's turns, Stop-hook continuations included, stop for a handoff, and only below the limit.
+            _handOffAfterRound = () => run.Handoffs < run.MaxHandoffs && IsOverHandoffPercent();
+
+            BeginRootRun();
+            try
+            {
+                result = await RunOneShotTurnsAsync(run, cancellationToken);
+            }
+            finally
+            {
+                _handOffAfterRound = null;
+                EndRootRun();
+            }
+
+            // A run that ended early has waited for the wake runs, printed its error and closed the stream.
+            if (result == null)
+            {
+                return 1;
+            }
+
+            // The answer comes once every wake run has ended; a Ctrl+C that canceled them ends the run as canceled.
+            if (await WaitForChildWakeRunsAsync())
+            {
+                _terminal.WriteError("Turn canceled.");
+                EndOneShotRun(run, "the turn was canceled", "Turn canceled.", canceled: true);
+
+                return 1;
+            }
+
+            activity.Dispose();
+
+            return FinishOneShotRun(run, result);
         }
-
-        var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken);
-        if (promptHookResult.IsBlocked)
-        {
-            jsonLines?.Error(PromptBlockReason(promptHookResult), canceled: false);
-
-            return 1;
-        }
-
-        var skillHint = await SkillHintAsync(prompt, cancellationToken);
-        var contextBlocks = PrepareTurnContextBlocks(promptHookResult, GoalDirectiveBlock(goalCondition), skillHint);
-
-        var maxHandoffs = _settings.Context?.MaxHandoffs ?? ContextSettings.DefaultMaxHandoffs;
-        var run = new OneShotRun(jsonLines, onSessionSwitched, maxHandoffs) { Prompt = prompt, ContextBlocks = contextBlocks };
-        TurnResult? result;
-
-        // Only a one-shot run's turns, Stop-hook continuations included, stop for a handoff, and only below the limit.
-        _handOffAfterRound = () => run.Handoffs < run.MaxHandoffs && IsOverHandoffPercent();
-
-        BeginRootRun();
-        try
-        {
-            result = await RunOneShotTurnsAsync(run, cancellationToken);
-        }
-        finally
-        {
-            _handOffAfterRound = null;
-            EndRootRun();
-        }
-
-        // A run that ended early has waited for the wake runs, printed its error and closed the stream.
-        if (result == null)
-        {
-            return 1;
-        }
-
-        // The answer comes once every wake run has ended; a Ctrl+C that canceled them ends the run as canceled.
-        if (await WaitForChildWakeRunsAsync())
-        {
-            _terminal.WriteError("Turn canceled.");
-            EndOneShotRun(run, "the turn was canceled", "Turn canceled.", canceled: true);
-
-            return 1;
-        }
-
-        return FinishOneShotRun(run, result);
     }
 
     /// <summary>
