@@ -32,12 +32,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     /// <summary>The <c>reason</c> of a <c>settings-warning</c> record for a key only user settings may set.</summary>
     private const string _UserSettingsOnlyReason = "user-settings-only";
 
-    private static readonly JsonSerializerOptions _jsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        TypeInfoResolver = SettingsJsonContext.Resolver
-    };
-
     private static readonly FrozenSet<string> _mcpServerKeys = new[]
     {
         "command", "url", "type", "access", "args", "env", "headers", "readOnlyHint", "tools"
@@ -519,7 +513,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         ValidateObject(filePath, key, server, _mcpServerRules, safeNames: true);
         try
         {
-            return server.Deserialize(_jsonOptions.GetTypeInfo<McpServerSettings>())!;
+            return server.Deserialize(SettingsJsonContext.Read.McpServerSettings)!;
         }
         catch (JsonException ex)
         {
@@ -660,7 +654,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             Settings settings;
             try
             {
-                settings = JsonSerializer.Deserialize(utf8, _jsonOptions.GetTypeInfo<Settings>()) ?? new Settings();
+                settings = JsonSerializer.Deserialize(utf8, SettingsJsonContext.Read.Settings) ?? new Settings();
             }
             catch (JsonException ex)
             {
@@ -2114,7 +2108,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 throw new JsonException("Property 'hooks' must be a JSON object.");
             }
 
-            var hooks = JsonSerializer.Deserialize(property.Value.GetRawText(), _jsonOptions.GetTypeInfo<HookSettings>());
+            var hooks = property.Value.Deserialize(SettingsJsonContext.Read.HookSettings);
 
             if (hooks != null)
             {

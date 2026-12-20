@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using CodeNinja.Hooks;
 
@@ -92,8 +91,6 @@ public sealed class SessionChat : IDisposable
 
     /// <summary>The resolution sources a question record can have.</summary>
     public static readonly IReadOnlyList<string> ResolutionSources = ["fork", "operator", "default", "none", "canceled"];
-
-    private static readonly JsonWriterOptions _writerOptions = new() { Indented = false, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     private readonly Dictionary<string, long> _cursors = new(StringComparer.Ordinal);
 
@@ -777,40 +774,24 @@ public sealed class SessionChat : IDisposable
     public static string MessageJson(SessionChatMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer, _writerOptions))
+        if (message.IsQuestion)
         {
-            writer.WriteStartObject();
-            writer.WriteNumber("id", message.Id);
-            writer.WriteString("ts", Timestamp(message.Timestamp));
-            writer.WriteString("sender", message.Sender);
-            if (message.IsQuestion)
-            {
-                writer.WriteString("question", HookModels.EscapeContextTags(message.Text));
-                if (message.Resolution is { } resolution)
-                {
-                    writer.WriteStartObject("resolution");
-                    writer.WriteString("ts", Timestamp(resolution.Timestamp));
-                    writer.WriteString("source", resolution.Source);
-                    writer.WriteString("label", ResolutionLabel(resolution.Source));
-                    WriteNullableString(writer, "answer", resolution.Answer is null ? null : HookModels.EscapeContextTags(resolution.Answer));
-                    writer.WriteEndObject();
-                }
-                else
-                {
-                    writer.WriteNull("resolution");
-                }
-            }
-            else
-            {
-                WriteMentions(writer, message.Mentions);
-                writer.WriteString("text", HookModels.EscapeContextTags(message.Text));
-            }
+            var resolution = message.Resolution is { } res
+                ? new SessionChatRenderedResolution(
+                    Timestamp(res.Timestamp),
+                    res.Source,
+                    ResolutionLabel(res.Source),
+                    res.Answer is null ? null : HookModels.EscapeContextTags(res.Answer))
+                : null;
 
-            writer.WriteEndObject();
+            return JsonSerializer.Serialize(
+                new SessionChatRenderedQuestion(message.Id, Timestamp(message.Timestamp), message.Sender, HookModels.EscapeContextTags(message.Text), resolution),
+                SessionJsonContext.Relaxed.SessionChatRenderedQuestion);
         }
 
-        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+        return JsonSerializer.Serialize(
+            new SessionChatRenderedMessage(message.Id, Timestamp(message.Timestamp), message.Sender, message.Mentions, HookModels.EscapeContextTags(message.Text)),
+            SessionJsonContext.Relaxed.SessionChatRenderedMessage);
     }
 
     /// <summary>A UTC time as ISO-8601 with milliseconds, such as <c>2026-10-21T10:42:03.112Z</c>.</summary>
@@ -948,29 +929,6 @@ public sealed class SessionChat : IDisposable
         return -1;
     }
 
-    private static void WriteNullableString(Utf8JsonWriter writer, string name, string? value)
-    {
-        if (value is null)
-        {
-            writer.WriteNull(name);
-        }
-        else
-        {
-            writer.WriteString(name, value);
-        }
-    }
-
-    private static void WriteMentions(Utf8JsonWriter writer, IReadOnlyList<string> mentions)
-    {
-        writer.WriteStartArray("mentions");
-        foreach (var mention in mentions)
-        {
-            writer.WriteStringValue(mention);
-        }
-
-        writer.WriteEndArray();
-    }
-
     /// <summary>
     ///     The mentions without a leading <c>@</c> and without duplicates, in order; returns the first one, as given, that
     ///     names no member. Callers hold the lock.
@@ -1013,11 +971,7 @@ public sealed class SessionChat : IDisposable
         try
         {
             using var lines = new MemoryStream();
-            WriteLine(lines, "cursor", DateTime.UtcNow, writer =>
-            {
-                writer.WriteString("agent", agent);
-                writer.WriteNumber("id", id);
-            });
+            WriteLine(lines, new SessionChatCursorLine(Timestamp(DateTime.UtcNow), agent, id));
             WriteAll(_file, lines);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ObjectDisposedException)
@@ -1051,12 +1005,7 @@ public sealed class SessionChat : IDisposable
     /// </summary>
     private void WriteOpening(MemoryStream lines, DateTime time)
     {
-        WriteLine(lines, "header", time, writer =>
-        {
-            writer.WriteString("schema", Schema);
-            writer.WriteNumber("version", Version);
-            writer.WriteString("sessionId", SessionId);
-        });
+        WriteLine(lines, new SessionChatHeaderLine(Timestamp(time), Schema, Version, SessionId));
 
         foreach (var message in _messages)
         {
@@ -1065,11 +1014,7 @@ public sealed class SessionChat : IDisposable
 
         if (_messages.Count > 0 && _cursors.GetValueOrDefault(MainAgent) is var cursor and > 0)
         {
-            WriteLine(lines, "cursor", time, writer =>
-            {
-                writer.WriteString("agent", MainAgent);
-                writer.WriteNumber("id", cursor);
-            });
+            WriteLine(lines, new SessionChatCursorLine(Timestamp(time), MainAgent, cursor));
         }
     }
 
@@ -1078,25 +1023,12 @@ public sealed class SessionChat : IDisposable
     {
         if (!message.IsQuestion)
         {
-            WriteLine(lines, "msg", message.Timestamp, writer =>
-            {
-                writer.WriteString("sessionId", message.SessionId);
-                writer.WriteNumber("id", message.Id);
-                writer.WriteString("sender", message.Sender);
-                writer.WriteString("text", message.Text);
-                WriteMentions(writer, message.Mentions);
-            });
+            WriteLine(lines, new SessionChatMsgLine(Timestamp(message.Timestamp), message.SessionId, message.Id, message.Sender, message.Text, message.Mentions));
 
             return;
         }
 
-        WriteLine(lines, "question", message.Timestamp, writer =>
-        {
-            writer.WriteString("sessionId", message.SessionId);
-            writer.WriteNumber("id", message.Id);
-            writer.WriteString("sender", message.Sender);
-            writer.WriteString("text", message.Text);
-        });
+        WriteLine(lines, new SessionChatQuestionLine(Timestamp(message.Timestamp), message.SessionId, message.Id, message.Sender, message.Text));
         if (message.Resolution is { } resolution)
         {
             WriteResolution(lines, message.SessionId, message.Id, resolution);
@@ -1105,13 +1037,7 @@ public sealed class SessionChat : IDisposable
 
     private static void WriteResolution(MemoryStream lines, string sessionId, long id, ChatResolution resolution)
     {
-        WriteLine(lines, "resolution", resolution.Timestamp, writer =>
-        {
-            writer.WriteString("sessionId", sessionId);
-            writer.WriteNumber("id", id);
-            writer.WriteString("source", resolution.Source);
-            WriteNullableString(writer, "text", resolution.Answer);
-        });
+        WriteLine(lines, new SessionChatResolutionLine(Timestamp(resolution.Timestamp), sessionId, id, resolution.Source, resolution.Answer));
     }
 
     /// <summary>The <c>&lt;n&gt;</c> of <c>agent-&lt;n&gt;</c> (digits only); 0 for any other id.</summary>
@@ -1179,17 +1105,9 @@ public sealed class SessionChat : IDisposable
         }
     }
 
-    private static void WriteLine(MemoryStream buffer, string type, DateTime time, Action<Utf8JsonWriter> body)
+    private static void WriteLine(MemoryStream buffer, SessionChatLine line)
     {
-        using (var writer = new Utf8JsonWriter(buffer, _writerOptions))
-        {
-            writer.WriteStartObject();
-            writer.WriteString("t", type);
-            writer.WriteString("ts", Timestamp(time));
-            body(writer);
-            writer.WriteEndObject();
-        }
-
+        JsonSerializer.Serialize(buffer, line, SessionJsonContext.Relaxed.SessionChatLine);
         buffer.WriteByte((byte)'\n');
     }
 

@@ -472,27 +472,10 @@ public sealed class ActivityIndicatorAndColorTests : IDisposable
         return (new FunctionInvocationContext { Function = function, Arguments = args }, function, args);
     }
 
-    private static string ContentChunk(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
+    private static string ContentChunk(string text) => FakeChatSse.Text(text);
 
     private static string ToolCallChunk(string id, string name, object arguments) =>
-        JsonSerializer.Serialize(new
-        {
-            choices = new[]
-            {
-                new
-                {
-                    delta = new
-                    {
-                        tool_calls = new[]
-                        {
-                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
-                        }
-                    },
-                    finish_reason = "tool_calls"
-                }
-            }
-        }, TestJson.Options);
+        FakeChatSse.ToolCall(name, arguments, id, finishReason: "tool_calls");
 
     private sealed class ScriptedHandler(params string[][] responses) : HttpMessageHandler
     {

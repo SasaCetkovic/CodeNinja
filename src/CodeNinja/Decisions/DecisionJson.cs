@@ -1,5 +1,8 @@
+using System.Buffers;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
+using System.Text.Json.Nodes;
 
 namespace CodeNinja.Decisions;
 
@@ -11,15 +14,51 @@ internal static class DecisionJson
 {
     internal static readonly JsonSerializerOptions Options = JsonText.Relaxed;
 
-    /// <summary>The request options with <paramref name="resolver" />'s metadata, for a decision point's own state records.</summary>
-    internal static JsonSerializerOptions OptionsWith(IJsonTypeInfoResolver resolver)
+    private static readonly JsonWriterOptions _writerOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    private static readonly JsonWriterOptions _deepWriterOptions = new()
     {
-        return JsonText.RelaxedWith(resolver);
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        MaxDepth = 1024
+    };
+
+    /// <summary>UTF-8 byte length of <paramref name="question" />'s serialized <c>"id":{...}</c> member.</summary>
+    internal static int QuestionMemberBytes(DecisionQuestion question)
+    {
+        var counter = new ByteCountWriter();
+        using (var writer = new Utf8JsonWriter(counter, _writerOptions))
+        {
+            JsonSerializer.Serialize(writer, question.ToWire(), DecisionsJsonContext.Wire.DecisionQuestionWire);
+        }
+
+        // Quoted id + ':' + question object bytes.
+        return Encoding.UTF8.GetByteCount(JsonText.Quote(question.Id)) + 1 + counter.ByteCount;
     }
 
-    /// <summary>The serialized <c>"id":{...}</c> member of one question.</summary>
-    internal static string QuestionMember(DecisionQuestion question)
+    /// <summary>UTF-8 byte length of <paramref name="obj" /> serialized with <see cref="Options" />.</summary>
+    internal static int Utf8ByteCount(JsonObject obj)
     {
-        return JsonText.Quote(question.Id) + ":" + question.ToJson().ToJsonString(Options);
+        var counter = new ByteCountWriter();
+        using (var writer = new Utf8JsonWriter(counter, _writerOptions))
+        {
+            obj.WriteTo(writer, Options);
+        }
+
+        return counter.ByteCount;
+    }
+
+    /// <summary>
+    ///     Serializes <paramref name="obj" /> as compact relaxed JSON, allowing nesting deeper than
+    ///     <see cref="Utf8JsonWriter" />'s default depth limit of 64 so over-deep structured states convert cleanly to text.
+    /// </summary>
+    internal static string SerializeObject(JsonObject obj)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer, _deepWriterOptions))
+        {
+            obj.WriteTo(writer, Options);
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
 }

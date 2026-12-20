@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace CodeNinja.Config;
@@ -72,7 +74,8 @@ public static partial class ProfileResolver
 
     /// <summary>
     ///     Resolves a profile instance: its provider definition filled in (<see cref="WithProviderDefaults" />), then ${VAR}
-    ///     environment references replaced in its endpoint, key and string extras.
+    ///     environment references replaced in its endpoint, key, direct string extras and string entries of
+    ///     <c>extras.headers</c>.
     ///     Throws UnsetEnvironmentVariableException if any referenced variable is unset.
     /// </summary>
     public static Profile ResolveProfile(Settings settings, Profile profile)
@@ -80,15 +83,19 @@ public static partial class ProfileResolver
         var filled = WithProviderDefaults(settings, profile);
         var name = string.IsNullOrEmpty(profile.Name) ? null : profile.Name;
 
-        Dictionary<string, object?>? resolvedExtras = null;
+        Dictionary<string, JsonElement>? resolvedExtras = null;
         if (filled.Extras != null)
         {
-            resolvedExtras = new Dictionary<string, object?>(filled.Extras);
+            resolvedExtras = new Dictionary<string, JsonElement>(filled.Extras);
             foreach (var (key, value) in filled.Extras)
             {
-                if (value is string text)
+                if (value.ValueKind == JsonValueKind.String)
                 {
-                    resolvedExtras[key] = ExpandEnv(text, name);
+                    resolvedExtras[key] = JsonValues.FromString(ExpandEnv(value.GetString(), name));
+                }
+                else if (string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase) && value.ValueKind == JsonValueKind.Object)
+                {
+                    resolvedExtras[key] = ExpandHeadersObject(value, name);
                 }
             }
         }
@@ -99,6 +106,31 @@ public static partial class ProfileResolver
             ApiKey = ExpandEnv(filled.ApiKey, name),
             Extras = resolvedExtras
         };
+    }
+
+    private static JsonElement ExpandHeadersObject(JsonElement headers, string? profileName)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            foreach (var property in headers.EnumerateObject())
+            {
+                writer.WritePropertyName(property.Name);
+                if (property.Value.ValueKind == JsonValueKind.String)
+                {
+                    writer.WriteStringValue(ExpandEnv(property.Value.GetString(), profileName));
+                }
+                else
+                {
+                    property.Value.WriteTo(writer);
+                }
+            }
+
+            writer.WriteEndObject();
+        }
+
+        return JsonElement.Parse(buffer.WrittenSpan);
     }
 
     /// <summary>

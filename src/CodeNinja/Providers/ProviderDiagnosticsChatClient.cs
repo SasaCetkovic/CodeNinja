@@ -24,7 +24,7 @@ public sealed record ProviderCallRecord(
 {
     public JsonObject ToJsonObject()
     {
-        return DiagnosticFields.From(this, ProvidersJsonContext.Diagnostics.GetTypeInfo<ProviderCallRecord>());
+        return DiagnosticFields.From(this, ProvidersJsonContext.Diagnostics.ProviderCallRecord);
     }
 }
 

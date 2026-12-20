@@ -85,13 +85,9 @@ public sealed class ReplHarnessChildTests : IDisposable
         }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    private static string Text(string content) => FakeChatSse.Text(content);
 
-    private static string Agent(object arguments) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[]
-        {
-            new { index = 0, id = "spawn", type = "function", function = new { name = "Agent", arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
-        } } } } }, TestJson.Options);
+    private static string Agent(object arguments) => FakeChatSse.ToolCall("Agent", arguments, "spawn");
 
     private static string Result(JsonElement request) => request.GetProperty("messages").EnumerateArray()
         .Last(m => m.GetProperty("role").GetString() == "tool").GetProperty("content").GetString()!;

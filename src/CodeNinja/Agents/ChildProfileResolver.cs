@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace CodeNinja.Agents;
 
 /// <summary>
@@ -115,7 +117,7 @@ public static class ChildProfileResolver
 
         // Child selection owns these wire fields, even when the profile's effort is null.
         // Other extras retain their existing provider behavior; the original dictionary stays untouched.
-        var extras = profile.Extras is null ? null : new Dictionary<string, object?>(profile.Extras, StringComparer.Ordinal);
+        var extras = profile.Extras is null ? null : new Dictionary<string, JsonElement>(profile.Extras, StringComparer.Ordinal);
         extras?.Remove("model");
         extras?.Remove("reasoning_effort");
 

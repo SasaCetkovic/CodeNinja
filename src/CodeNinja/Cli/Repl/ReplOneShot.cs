@@ -25,7 +25,6 @@ public partial class Repl
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
         using var logScope = _logger.BeginScope(_logContext);
-        using var fallbacks = ObserveSerializationFallbacks();
         var trimmedPrompt = prompt.Trim();
 
         // A one-shot run's claude children run in print mode; with agents.claude.interactive on, a note says so.

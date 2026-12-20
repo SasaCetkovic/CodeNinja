@@ -1,8 +1,6 @@
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Decisions;
 
 namespace CodeNinja.Search;
@@ -55,7 +53,10 @@ public sealed class SearchRerankPoint : DecisionPoint<SearchRerankInput, SearchR
         _projectRoot = Path.GetFullPath(projectRoot);
     }
 
-    public override JsonTypeInfo<SearchRerankChoice> ChosenTypeInfo => SearchJsonContext.Diagnostics.GetTypeInfo<SearchRerankChoice>();
+    public override JsonElement? FormatChosen(SearchRerankChoice value)
+    {
+        return JsonSerializer.SerializeToElement(value, SearchJsonContext.Diagnostics.SearchRerankChoice);
+    }
 
     /// <summary>The id of the hit at zero-based Grep-order <paramref name="index" />.</summary>
     private static string HitId(int index)
@@ -84,7 +85,7 @@ public sealed class SearchRerankPoint : DecisionPoint<SearchRerankInput, SearchR
         // Halve the snippet cap until state plus the longest question fits; DecisionLimits.Enforce truncates as a last resort.
         var state = BuildState(input, _MaxSnippetChars);
         for (var cap = _MaxSnippetChars / 2;
-             cap >= 0 && Encoding.UTF8.GetByteCount(state) + questionBytes > DecisionLimits.MaxStateAndQuestionBytes;
+             cap >= 0 && state.Utf8ByteCount() + questionBytes > DecisionLimits.MaxStateAndQuestionBytes;
              cap = cap == 0 ? -1 : cap / 2)
         {
             state = BuildState(input, cap);
@@ -128,11 +129,11 @@ public sealed class SearchRerankPoint : DecisionPoint<SearchRerankInput, SearchR
         return new DecisionInterpretation<SearchRerankChoice>(new SearchRerankChoice(order, NoRelevantHits: p < 0.5), Math.Max(p, 1 - p));
     }
 
-    private string BuildState(SearchRerankInput input, int snippetCap)
+    private DecisionState BuildState(SearchRerankInput input, int snippetCap)
     {
         var hits = input.Hits.Select((hit, index) => new StateHit(HitId(index), Location(hit), Snippet(hit.LineContent, snippetCap)));
 
-        return JsonSerializer.Serialize(new State(input.Query, hits.ToList()), SearchJsonContext.Wire.GetTypeInfo<State>());
+        return DecisionState.FromObject(new State(input.Query, hits.ToList()), SearchJsonContext.Wire.State);
     }
 
     private string Location(SearchHit hit)

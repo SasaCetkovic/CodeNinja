@@ -127,14 +127,47 @@ public sealed class SessionStoreTests : IDisposable
     }
 
     [Fact]
-    public void AppendUnit_ValueWithoutMetadata_IsWrittenAsItsJsonOrText_WithNoPartialLine_AndTheSessionOpens()
+    public void AppendUnit_ValueWithoutMetadata_ThrowsNotSupportedException_WithoutCorruptingTheFile()
     {
-        using var fallback = TestJson.ExpectTextFallback();
-        var id = Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e");
-        ChatMessage Assistant(object guid, object custom) => new(ChatRole.Assistant,
+        var assistant = new ChatMessage(ChatRole.Assistant,
         [
-            new TextContent("let me look") { AdditionalProperties = new AdditionalPropertiesDictionary { ["seen"] = guid } },
-            new FunctionCallContent("call_1", "Read", new Dictionary<string, object?> { ["file_path"] = "/repo/a.cs", ["id"] = guid, ["custom"] = custom })
+            new FunctionCallContent("call_1", "Read", new Dictionary<string, object?> { ["custom"] = new TestJson.Opaque() })
+        ]);
+
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            Assert.Throws<NotSupportedException>(() => store.AppendUnit(new AssistantExchangeUnit(assistant, [])));
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "next")));
+            path = store.FilePath;
+        }
+
+        var (opened, loaded) = SessionStore.Open(path);
+        using (opened)
+        {
+            Assert.Equal(2, loaded.Units.Count);
+        }
+    }
+
+    [Fact]
+    public void AppendUnit_AcceptedJsonShapedClrValues_NormalizeForPersistenceAndRoundTrip()
+    {
+        var guid = Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e");
+        var timestamp = new DateTime(2026, 10, 17, 9, 30, 15, DateTimeKind.Utc);
+        var assistant = new ChatMessage(ChatRole.Assistant,
+        [
+            new TextContent("checking") { AdditionalProperties = new AdditionalPropertiesDictionary { ["seen"] = guid } },
+            new FunctionCallContent("call_1", "Read", new Dictionary<string, object?>
+            {
+                ["file_path"] = "/repo/a.cs",
+                ["id"] = guid,
+                ["at"] = timestamp,
+                ["nums"] = new[] { 1, 2 },
+                ["map"] = new Dictionary<int, string> { [1] = "one" },
+                ["node"] = new System.Text.Json.Nodes.JsonObject { ["flag"] = true },
+                ["none"] = null
+            })
             {
                 AdditionalProperties = new AdditionalPropertiesDictionary { ["stamp"] = guid }
             }
@@ -143,31 +176,43 @@ public sealed class SessionStoreTests : IDisposable
             MessageId = "msg_1",
             AdditionalProperties = new AdditionalPropertiesDictionary { ["cn.origin"] = "o", ["id"] = guid }
         };
-        ChatMessage Tool(object result) => new(ChatRole.Tool, [new FunctionResultContent("call_1", result)]);
+        var tool = new ChatMessage(ChatRole.Tool,
+        [
+            new FunctionResultContent("call_1", new Dictionary<string, object?> { ["id"] = guid, ["count"] = 2 })
+        ]);
 
         string path;
         using (var store = NewStore())
         {
             store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
-            store.AppendUnit(new AssistantExchangeUnit(Assistant(id, new TestJson.Opaque()), [Tool(new TestJson.Opaque())]));
-            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "next")));
+            store.AppendUnit(new AssistantExchangeUnit(assistant, [tool]));
             path = store.FilePath;
         }
-
-        // The Guid as its JSON string, the opaque values as their text; every other member as it is.
-        var lines = File.ReadAllLines(path);
-        Assert.Equal(["header", "msg", "msg", "msg", "msg"], lines.Select(Kind));
-        string Msg(string line) => JsonDocument.Parse(line).RootElement.GetProperty("msg").GetRawText();
-        string Compact(ChatMessage m) => JsonSerializer.Serialize(m, new JsonSerializerOptions(AIJsonUtilities.DefaultOptions) { WriteIndented = false });
-        Assert.Equal(Compact(Assistant(id.ToString(), "opaque value")), Msg(lines[2]));
-        Assert.Equal(Compact(Tool("opaque value")), Msg(lines[3]));
 
         var (opened, loaded) = SessionStore.Open(path);
         using (opened)
         {
-            Assert.Equal(3, loaded.Units.Count);
-            var result = Assert.IsType<FunctionResultContent>(loaded.Units[1].Messages[1].Contents[0]);
-            Assert.Equal("opaque value", ((JsonElement)result.Result!).GetString());
+            Assert.Equal(2, loaded.Units.Count);
+            var loadedAssistant = loaded.Units[1].Messages[0];
+            Assert.Equal(guid.ToString(), Assert.IsType<JsonElement>(loadedAssistant.AdditionalProperties!["id"]).GetString());
+            var loadedText = Assert.IsType<TextContent>(loadedAssistant.Contents[0]);
+            Assert.Equal(guid.ToString(), Assert.IsType<JsonElement>(loadedText.AdditionalProperties!["seen"]).GetString());
+
+            var loadedCall = Assert.IsType<FunctionCallContent>(loadedAssistant.Contents[1]);
+            Assert.Equal("call_1", loadedCall.CallId);
+            Assert.Equal("/repo/a.cs", Assert.IsType<JsonElement>(loadedCall.Arguments!["file_path"]).GetString());
+            Assert.Equal(guid.ToString(), Assert.IsType<JsonElement>(loadedCall.Arguments["id"]).GetString());
+            Assert.Equal(timestamp, Assert.IsType<JsonElement>(loadedCall.Arguments["at"]).GetDateTime());
+            Assert.Equal([1, 2], Assert.IsType<JsonElement>(loadedCall.Arguments["nums"]).EnumerateArray().Select(e => e.GetInt32()).ToArray());
+            Assert.Equal("one", Assert.IsType<JsonElement>(loadedCall.Arguments["map"]).GetProperty("1").GetString());
+            Assert.True(Assert.IsType<JsonElement>(loadedCall.Arguments["node"]).GetProperty("flag").GetBoolean());
+            Assert.Null(loadedCall.Arguments["none"]);
+            Assert.Equal(guid.ToString(), Assert.IsType<JsonElement>(loadedCall.AdditionalProperties!["stamp"]).GetString());
+
+            var loadedResult = Assert.IsType<FunctionResultContent>(loaded.Units[1].Messages[1].Contents[0]);
+            var resultElement = Assert.IsType<JsonElement>(loadedResult.Result);
+            Assert.Equal(guid.ToString(), resultElement.GetProperty("id").GetString());
+            Assert.Equal(2, resultElement.GetProperty("count").GetInt32());
         }
     }
 

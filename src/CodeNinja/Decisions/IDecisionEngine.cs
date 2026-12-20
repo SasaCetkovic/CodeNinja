@@ -12,5 +12,5 @@ public interface IDecisionEngine
     ///     an unparseable body or a missing or mistyped answer, and <see cref="HttpRequestException" /> on a transport failure;
     ///     cancellation surfaces as <see cref="OperationCanceledException" />.
     /// </summary>
-    Task<DecisionResult> AskAsync(string state, IReadOnlyList<DecisionQuestion> questions, CancellationToken cancellationToken);
+    Task<DecisionResult> AskAsync(DecisionState state, IReadOnlyList<DecisionQuestion> questions, CancellationToken cancellationToken);
 }

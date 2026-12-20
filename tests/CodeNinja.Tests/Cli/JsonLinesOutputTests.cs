@@ -5,6 +5,7 @@ using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tools;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
@@ -142,6 +143,49 @@ public sealed class JsonLinesOutputTests
         {
             Assert.Equal(before, _stdout.ToString());
         }
+    }
+
+    private sealed class ThrowingOpaque
+    {
+        public override string ToString() => throw new InvalidOperationException("ToString must not be called");
+    }
+
+    [Fact]
+    public void ToolCallCompletedAndCallNotExecuted_WithOpaqueArgs_EmitBothEventsPreservingValidSiblingsWithoutToString()
+    {
+        var output = new JsonLinesOutput(_stdout);
+        output.Start("s", "p", AgentMode.Ask);
+        var invalidArgs = new AIFunctionArguments(new Dictionary<string, object?>
+        {
+            ["path"] = "keep.txt",
+            ["bad"] = new ThrowingOpaque()
+        });
+        var context = Context("call_bad", "Probe", invalidArgs);
+
+        output.ToolCallCompleted(Completed(context, started: false, ToolCallOutcome.Failed, "error: invalid arguments for Probe: bad"));
+        output.CallNotExecuted(new FunctionCallContent("call_skipped", "Probe", new Dictionary<string, object?>
+        {
+            ["path"] = "other.txt",
+            ["bad"] = new ThrowingOpaque()
+        }));
+
+        var lines = Lines();
+        Assert.Equal(["start", "assistant", "toolCall", "toolResult", "toolCall", "toolResult"], Types(lines));
+
+        Assert.Equal("call_bad", lines[2].GetProperty("id").GetString());
+        Assert.Equal("Probe", lines[2].GetProperty("name").GetString());
+        Assert.Equal("keep.txt", lines[2].GetProperty("input").GetProperty("path").GetString());
+        Assert.Equal(typeof(ThrowingOpaque).FullName,
+            lines[2].GetProperty("input").GetProperty("bad").GetProperty(MeaiJson.UnsupportedTypeProperty).GetString());
+        Assert.Equal("call_bad", lines[3].GetProperty("id").GetString());
+        Assert.Equal("failed", lines[3].GetProperty("outcome").GetString());
+
+        Assert.Equal("call_skipped", lines[4].GetProperty("id").GetString());
+        Assert.Equal("other.txt", lines[4].GetProperty("input").GetProperty("path").GetString());
+        Assert.Equal(typeof(ThrowingOpaque).FullName,
+            lines[4].GetProperty("input").GetProperty("bad").GetProperty(MeaiJson.UnsupportedTypeProperty).GetString());
+        Assert.Equal("call_skipped", lines[5].GetProperty("id").GetString());
+        Assert.Equal("notExecuted", lines[5].GetProperty("outcome").GetString());
     }
 
     [Fact]

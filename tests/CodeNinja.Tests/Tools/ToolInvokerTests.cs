@@ -840,8 +840,6 @@ public sealed class ToolInvokerTests : IDisposable
     [Fact]
     public async Task LoopLimit_ArgumentsWithNoJsonForm_NeverCountAsARepeat_EvenWithTheSameText()
     {
-        // In the scope, a text fallback in the repeat check would not throw, and the same text would count as a repeat.
-        using var fallback = TestJson.ExpectTextFallback();
         var probe = new ToolFunction("Probe", "d", ProbeSchema, ToolAccess.Read, (_, _) => Task.FromResult("ok"));
         var invoker = CreateInvoker();
         invoker.SetLoopLimit(1, "p");
@@ -856,14 +854,14 @@ public sealed class ToolInvokerTests : IDisposable
     }
 
     [Fact]
-    public async Task Result_OfATypeWithNoMetadata_IsItsTextInItsPlace()
+    public async Task Result_OfATypeWithNoJsonForm_FailsTheCallInsteadOfStringifying()
     {
-        using var fallback = TestJson.ExpectTextFallback();
         var probe = new AnyResultFunction("Probe", new Dictionary<string, object?> { ["custom"] = new TestJson.Opaque(), ["n"] = 2 });
 
         var result = await CreateInvoker().InvokeAsync(Context(probe, "c1"), CancellationToken.None);
 
-        Assert.Equal(JsonSerializer.Serialize(new Dictionary<string, object?> { ["custom"] = "opaque value", ["n"] = 2 }, AIJsonUtilities.DefaultOptions), result);
+        Assert.StartsWith("error:", Assert.IsType<string>(result));
+        Assert.Contains(typeof(TestJson.Opaque).Name, result.ToString());
     }
 
     /// <summary>A function with no schema whose result is <paramref name="result" /> as it is, not text.</summary>
@@ -875,18 +873,18 @@ public sealed class ToolInvokerTests : IDisposable
             ValueTask.FromResult(result);
     }
 
-    /// <summary>A result of a type no metadata covers, which counts how often its text is taken (the text fallback).</summary>
-    private sealed class CountedResult
+    /// <summary>A JSON-shaped enumerable result that counts how often it is enumerated during serialization.</summary>
+    private sealed class CountedSequence : System.Collections.IEnumerable
     {
-        private int _textTaken;
+        private int _enumerated;
 
-        public int TextTaken => _textTaken;
+        public int Enumerated => _enumerated;
 
-        public override string ToString()
+        public System.Collections.IEnumerator GetEnumerator()
         {
-            Interlocked.Increment(ref _textTaken);
+            Interlocked.Increment(ref _enumerated);
 
-            return "counted";
+            return new[] { "counted" }.GetEnumerator();
         }
     }
 
@@ -897,8 +895,7 @@ public sealed class ToolInvokerTests : IDisposable
     [Fact]
     public async Task Result_IsSerializedOnce_AndTheObserversAndTheDebugEventShareTheOutcome()
     {
-        using var fallback = TestJson.ExpectTextFallback();
-        var result = new CountedResult();
+        var result = new CountedSequence();
         var recorder = new RecordingLoggerProvider();
         using var factory = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Trace).AddProvider(recorder));
         var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(), factory.CreateLogger<ToolInvoker>());
@@ -906,8 +903,8 @@ public sealed class ToolInvokerTests : IDisposable
 
         var text = await invoker.InvokeAsync(Context(new AnyResultFunction("Probe", result), "c1"), CancellationToken.None);
 
-        Assert.Equal("\"counted\"", text);
-        Assert.Equal(1, result.TextTaken);
+        Assert.Equal("""["counted"]""", text);
+        Assert.Equal(1, result.Enumerated);
         var call = Assert.Single(completed);
         Assert.Equal(ToolCallOutcome.Succeeded, call.Outcome);
         Assert.Equal(text, call.Result);

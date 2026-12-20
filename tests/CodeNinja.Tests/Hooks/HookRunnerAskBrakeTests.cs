@@ -4,6 +4,7 @@ using CodeNinja.Decisions;
 using CodeNinja.Exceptions;
 using CodeNinja.Hooks;
 using CodeNinja.Tests.Search;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tests.Hooks;
@@ -33,7 +34,7 @@ public sealed class HookRunnerAskBrakeTests
         TranscriptPath: "/tmp/s.jsonl",
         Cwd: Path.GetTempPath(),
         ToolName: "Bash",
-        ToolInput: new Dictionary<string, object?> { ["command"] = JsonSerializer.SerializeToElement("./deploy.sh --prod", TestJson.Options) });
+        ToolInput: JsonValues.FromStringMap(new Dictionary<string, string> { ["command"] = "./deploy.sh --prod" }));
 
     private static (HookRunner Runner, RecordingDecisionEngine Client, CapturingJevDiagnostics Diagnostics) Create(
         HookSettings settings, Func<string, string> stdout, RecordingDecisionEngine? client = null)

@@ -3,7 +3,7 @@
 # its xunit tests and the e2e harness self-tests (tests/e2e/harness). The fixture's own tests
 # (tests/e2e/fixture/TextStats.slnx) are not run here; they run in the e2e image build (--docker). The harness tests
 # that start codeninja use the tool packed from the current source into e2e-out/tools (gitignored; not /tmp: /tmp can
-# be a small tmpfs and the install is ~700 MB). With --aot they run once more against the Native AOT binary published
+# be a small tmpfs). With --aot they run once more against the Native AOT binary published
 # into e2e-out/aot, whose CLI output must equal the tool's (docs/native-aot.md). Works from any directory; see --help.
 set -euo pipefail
 
@@ -132,7 +132,7 @@ else
 EOF
   dotnet tool install codeninja --tool-path "$TOOLS/bin" --configfile "$TOOLS/nuget.config"
   # The tool runs with reflection-based System.Text.Json off, as the native binary does (docs/native-aot.md)
-  runtimeconfig=("$TOOLS"/bin/.store/codeninja/*/codeninja/*/tools/net11.0/any/CodeNinja.runtimeconfig.json)
+  runtimeconfig=("$TOOLS"/bin/.store/codeninja/*/codeninja*/*/tools/net11.0/*/CodeNinja.runtimeconfig.json)
   reflection_switch='.runtimeOptions.configProperties["System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault"]'
   if [[ ${#runtimeconfig[@]} -ne 1 || ! -f ${runtimeconfig[0]} ]] ||
     [[ "$(jq "$reflection_switch" "${runtimeconfig[0]}")" != false ]]; then

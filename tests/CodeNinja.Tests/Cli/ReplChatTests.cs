@@ -133,23 +133,11 @@ public sealed class ReplChatTests : IDisposable
         }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    private static string Text(string content) => FakeChatSse.Text(content);
 
-    private static string Call(string name, object arguments, string id) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new
-        {
-            tool_calls = new[] { new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } } }
-        } } } }, TestJson.Options);
+    private static string Call(string name, object arguments, string id) => FakeChatSse.ToolCall(name, arguments, id);
 
-    private static string Batch(params (string Name, object Arguments, string Id)[] calls) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new
-        {
-            tool_calls = calls.Select((call, index) => new
-            {
-                index, id = call.Id, type = "function",
-                function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments, TestJson.Options) }
-            }).ToArray()
-        } } } }, TestJson.Options);
+    private static string Batch(params (string Name, object Arguments, string Id)[] calls) => FakeChatSse.ToolCalls(calls);
 
     private static string Agent(string prompt = "independent task", string id = "spawn", string description = "inspect repository") =>
         Call("Agent", new { description, prompt }, id);

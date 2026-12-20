@@ -1,18 +1,28 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 
 namespace CodeNinja.Config;
 
 /// <summary>
-///     Source-generated serialization metadata for the settings records, so reading and writing settings needs no
-///     reflection over them. <see cref="Resolver" /> adds the BCL types' metadata for the runtime types of free-form
-///     values, such as a profile's <c>extras</c>: JSON elements when read from a file, primitives and strings when built in.
+///     Source-generated serialization metadata for the settings records, exposed as compile-time typed contexts for
+///     default, case-insensitive reading and indented writing — no reflection and no runtime <c>GetTypeInfo&lt;T&gt;</c>.
 /// </summary>
 [JsonSerializable(typeof(Settings))]
 [JsonSerializable(typeof(HookSettings))]
 [JsonSerializable(typeof(McpServerSettings))]
-internal partial class SettingsJsonContext : JsonSerializerContext
+internal sealed partial class SettingsJsonContext : JsonSerializerContext
 {
-    /// <summary>This context, then the BCL types.</summary>
-    public static IJsonTypeInfoResolver Resolver => field ??= JsonTypeInfoResolver.Combine(Default, CommonJsonContext.Default);
+    /// <summary>Case-insensitive deserialization for settings files and <c>.mcp.json</c> / <c>.claude</c> hooks.</summary>
+    public static SettingsJsonContext Read { get; } = new(new JsonSerializerOptions
+    {
+        PropertyNameCaseInsensitive = true
+    });
+
+    /// <summary>CamelCase JSON, 2-space indent, unset keys left out (for seeded settings and <c>defaults</c> output).</summary>
+    public static SettingsJsonContext Write { get; } = new(new JsonSerializerOptions
+    {
+        WriteIndented = true,
+        IndentSize = 2,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    });
 }

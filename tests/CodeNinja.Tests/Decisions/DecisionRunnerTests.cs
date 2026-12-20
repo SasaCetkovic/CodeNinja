@@ -58,8 +58,12 @@ public class DecisionRunnerTests
         public Func<string, DecisionRequest>? BuildOverride { get; init; }
         public bool ThrowInInterpret { get; init; }
         public bool InterpretNull { get; init; }
+        public bool ThrowInFormatChosen { get; init; }
 
-        public override JsonTypeInfo<string>? ChosenTypeInfo => null;
+        public override JsonElement? FormatChosen(string value) =>
+            ThrowInFormatChosen
+                ? throw new InvalidOperationException("formatter bug")
+                : CodeNinja.Utilities.JsonValues.FromString(value);
 
         public override DecisionRequest BuildRequest(string input) =>
             BuildOverride?.Invoke(input) ?? new DecisionRequest(
@@ -218,7 +222,7 @@ public class DecisionRunnerTests
         var log = Assert.IsType<DecisionLogEntry>(diagnostics.Events[^1].Fields);
         Assert.Equal("jev-1.13.0", log.Model);
         Assert.Equal(threshold - 0.005, log.Confidence);
-        Assert.Equal("fallback", log.Chosen);
+        Assert.Equal("fallback", log.Chosen?.GetString());
         Assert.NotNull(log.Answers);
     }
 
@@ -256,7 +260,7 @@ public class DecisionRunnerTests
         Assert.Null(log.Model);
         Assert.Null(log.Answers);
         Assert.Null(log.Confidence);
-        Assert.Equal("fallback", log.Chosen);
+        Assert.Equal("fallback", log.Chosen?.GetString());
 
         // Every other point still asks Jev.
         foreach (var other in Enum.GetValues<DecisionPointId>().Where(p => p != point))
@@ -314,7 +318,7 @@ public class DecisionRunnerTests
             Assert.Null(log.Model);
             Assert.Null(log.Answers);
             Assert.Null(log.Confidence);
-            Assert.Equal("fallback", log.Chosen);
+            Assert.Equal("fallback", log.Chosen?.GetString());
         });
     }
 
@@ -531,7 +535,7 @@ public class DecisionRunnerTests
             Assert.Null(log.Model);
             Assert.Null(log.Answers);
             Assert.Null(log.Confidence);
-            Assert.Equal("fallback", log.Chosen);
+            Assert.Equal("fallback", log.Chosen?.GetString());
         });
     }
 
@@ -680,5 +684,38 @@ public class DecisionRunnerTests
 
         Assert.Equal(1, handler.RequestCount);
         Assert.Equal(["http-error", "canceled", "disabled", "filter-error", "invalid-request", "backoff"], Reasons(diagnostics));
+    }
+
+    [Fact]
+    public async Task Run_FormatChosenFailure_DoesNotAlterSuccessOrFallbackResult()
+    {
+        var successDiagnostics = new CapturingDiagnostics();
+        var successPoint = new TestPoint { ThrowInFormatChosen = true };
+        var success = await Runner(FakeJevHandler.Json(ChoiceResponse(0.9)), successDiagnostics)
+            .RunAsync(successPoint, "fix it", CancellationToken.None);
+
+        Assert.Equal("edit", success.Value);
+        Assert.False(success.FallbackUsed);
+        Assert.Null(success.FallbackReason);
+        Assert.Equal(0.9, success.Confidence);
+        Assert.Equal("jev-1.13.0", success.Model);
+        var successLog = successDiagnostics.Single();
+        Assert.False(successLog.FallbackUsed);
+        Assert.Null(successLog.Chosen);
+
+        var fallbackDiagnostics = new CapturingDiagnostics();
+        var fallbackPoint = new TestPoint { ThrowInFormatChosen = true };
+        var fallback = await Runner(FakeJevHandler.Json(ChoiceResponse(0.2)), fallbackDiagnostics)
+            .RunAsync(fallbackPoint, "fix it", CancellationToken.None);
+
+        Assert.Equal("fallback", fallback.Value);
+        Assert.True(fallback.FallbackUsed);
+        Assert.Equal(DecisionFallbackReasons.LowConfidence, fallback.FallbackReason);
+        Assert.Equal(0.2, fallback.Confidence);
+        Assert.Equal("jev-1.13.0", fallback.Model);
+        var fallbackLog = fallbackDiagnostics.Single();
+        Assert.True(fallbackLog.FallbackUsed);
+        Assert.Equal(DecisionFallbackReasons.LowConfidence, fallbackLog.FallbackReason);
+        Assert.Null(fallbackLog.Chosen);
     }
 }

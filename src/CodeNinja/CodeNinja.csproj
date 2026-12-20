@@ -10,6 +10,9 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>codeninja</ToolCommandName>
     <PackageId>codeninja</PackageId>
+    <!-- RID-specific tool packages: each platform package carries only its own tree-sitter native libraries instead of
+         every RID (~75-100 MB installed instead of ~735 MB), with 'any' as the framework-dependent fallback. -->
+    <RuntimeIdentifiers>linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64;win-arm64;any</RuntimeIdentifiers>
     <Version>0.1.0</Version>
     <Description>CodeNinja CLI coding agent</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>

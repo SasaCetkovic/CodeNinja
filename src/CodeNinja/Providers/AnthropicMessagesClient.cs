@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
@@ -126,49 +125,38 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
     private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin)
     {
         var (system, messages) = BuildMessages(chatMessages, origin);
-        var body = new JsonObject
+        var body = new AnthropicRequest
         {
-            ["model"] = effectiveModelId,
-            ["max_tokens"] = options?.MaxOutputTokens ?? _DefaultMaxTokens,
-            ["stream"] = true,
+            Model = effectiveModelId,
+            MaxTokens = options?.MaxOutputTokens ?? _DefaultMaxTokens,
+            Stream = true,
 
             // Automatic prompt caching: the provider places the breakpoint at the end of the cacheable prefix.
-            ["cache_control"] = new JsonObject { ["type"] = "ephemeral" }
+            CacheControl = new AnthropicCacheControl("ephemeral"),
+            System = system.Length > 0 ? system : null,
+            Messages = messages,
+
+            // Summarized thinking, so the reasoning stays visible; the models default to omitting it.
+            Thinking = new AnthropicThinking("adaptive", "summarized"),
+            OutputConfig = !string.IsNullOrWhiteSpace(_profile.Effort) ? new AnthropicOutputConfig(_profile.Effort) : null
         };
 
-        if (system.Length > 0)
-        {
-            body["system"] = system;
-        }
-
-        body["messages"] = messages;
         AddTools(body, options);
-
-        // Summarized thinking, so the reasoning stays visible; the models default to omitting it.
-        body["thinking"] = new JsonObject { ["type"] = "adaptive", ["display"] = "summarized" };
-
-        if (!string.IsNullOrWhiteSpace(_profile.Effort))
-        {
-            body["output_config"] = new JsonObject { ["effort"] = _profile.Effort };
-        }
-
         AddSampling(body, options);
 
         // Body extras last: one with the name of a field above replaces it (extras.max_tokens, extras.thinking, …).
         // Header extras and client flags stay out.
         foreach (var (key, value) in ProtocolClientSupport.BodyExtras(_profile))
         {
-            if (ProtocolClientSupport.IsSupportedJsonType(value))
-            {
-                body[key] = JsonFreeForm.ToNode(value, unknownAsText: true);
-            }
+            body.ClearDeclaredProperty(key);
+            (body.Extras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal))[key] = value;
         }
 
-        return JsonSerializer.SerializeToUtf8Bytes(body, CommonJsonContext.Default.JsonObject);
+        return JsonSerializer.SerializeToUtf8Bytes(body, ProvidersJsonContext.Default.AnthropicRequest);
     }
 
     /// <summary>The function tools and, when there are any, the tool choice of the tool mode.</summary>
-    private static void AddTools(JsonObject body, ChatOptions? options)
+    private static void AddTools(AnthropicRequest body, ChatOptions? options)
     {
         var tools = BuildTools(options);
         if (tools.Count == 0)
@@ -176,32 +164,29 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             return;
         }
 
-        body["tools"] = tools;
-        if (BuildToolChoice(options) is { } toolChoice)
-        {
-            body["tool_choice"] = toolChoice;
-        }
+        body.Tools = tools;
+        body.ToolChoice = BuildToolChoice(options);
     }
 
     /// <summary>The temperature, <c>top_p</c> and <c>top_k</c>.</summary>
-    private void AddSampling(JsonObject body, ChatOptions? options)
+    private void AddSampling(AnthropicRequest body, ChatOptions? options)
     {
         var temperature = options?.Temperature ?? _profile.Sampling?.Temperature;
         if (temperature.HasValue)
         {
-            body["temperature"] = temperature.Value;
+            body.Temperature = temperature.Value;
         }
 
         var topP = options?.TopP ?? _profile.Sampling?.TopP;
         if (topP.HasValue)
         {
-            body["top_p"] = topP.Value;
+            body.TopP = topP.Value;
         }
 
         var topK = options?.TopK ?? _profile.Sampling?.TopK;
         if (topK.HasValue)
         {
-            body["top_k"] = topK.Value;
+            body.TopK = topK.Value;
         }
     }
 
@@ -276,14 +261,14 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
     }
 
     /// <summary>
-    ///     The <c>messages</c> array: consecutive turns of one role merged into one message, empty text blocks dropped, and
+    ///     The <c>messages</c> list: consecutive turns of one role merged into one message, empty text blocks dropped, and
     ///     a turn left without blocks dropped.
     /// </summary>
-    private static JsonArray MergeTurns(List<Turn> turns)
+    private static List<AnthropicMessage> MergeTurns(List<Turn> turns)
     {
-        var messages = new JsonArray();
+        var messages = new List<AnthropicMessage>();
         string? role = null;
-        var merged = new List<JsonObject>();
+        var merged = new List<AnthropicContentBlock>();
         foreach (var (turnRole, blocks) in turns)
         {
             var kept = blocks.Where(b => !IsEmptyText(b)).ToList();
@@ -308,7 +293,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
     }
 
     /// <summary>Adds the message of <paramref name="role" /> with <paramref name="blocks" />; nothing for no role or no blocks.</summary>
-    private static void AddMessage(JsonArray messages, string? role, List<JsonObject> blocks)
+    private static void AddMessage(List<AnthropicMessage> messages, string? role, List<AnthropicContentBlock> blocks)
     {
         if (role == null || blocks.Count == 0)
         {
@@ -316,29 +301,25 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         }
 
         // Tool results lead their user message, as the API requires.
-        var content = new JsonArray();
-        foreach (var block in blocks.Where(IsToolResult).Concat(blocks.Where(b => !IsToolResult(b))))
-        {
-            content.Add((JsonNode)block);
-        }
+        var content = blocks.Where(IsToolResult).Concat(blocks.Where(b => !IsToolResult(b))).ToList();
 
-        messages.Add((JsonNode)new JsonObject { ["role"] = role, ["content"] = content });
+        messages.Add(new AnthropicMessage(role, content));
     }
 
     /// <summary>A text block with no visible text, which the API rejects.</summary>
-    private static bool IsEmptyText(JsonObject block)
+    private static bool IsEmptyText(AnthropicContentBlock block)
     {
-        return block["type"]?.GetValue<string>() == "text" && string.IsNullOrWhiteSpace(block["text"]?.GetValue<string>());
+        return block is AnthropicTextBlock text && string.IsNullOrWhiteSpace(text.Text);
     }
 
-    private static bool IsToolResult(JsonObject block)
+    private static bool IsToolResult(AnthropicContentBlock block)
     {
-        return block["type"]?.GetValue<string>() == "tool_result";
+        return block is AnthropicToolResultBlock;
     }
 
-    private static JsonArray BuildTools(ChatOptions? options)
+    private static List<AnthropicTool> BuildTools(ChatOptions? options)
     {
-        var tools = new JsonArray();
+        var tools = new List<AnthropicTool>();
 
         if (options?.Tools == null)
         {
@@ -349,12 +330,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         {
             if (tool is AIFunction function)
             {
-                tools.Add((JsonNode)new JsonObject
-                {
-                    ["name"] = function.Name,
-                    ["description"] = function.Description,
-                    ["input_schema"] = InputSchema(function.JsonSchema)
-                });
+                tools.Add(new AnthropicTool(function.Name, function.Description, InputSchema(function.JsonSchema)));
             }
         }
 
@@ -366,29 +342,49 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
     ///     (for example <c>Symbols</c>' "exactly one of"). The tool still validates its arguments against the whole
     ///     schema at the choke point, and the same schema always gives the same bytes.
     /// </summary>
-    private static JsonNode? InputSchema(JsonElement schema)
+    private static JsonElement InputSchema(JsonElement schema)
     {
-        var node = JsonSerializer.SerializeToNode(schema, CommonJsonContext.Default.JsonElement);
-        if (node is JsonObject root)
+        if (schema.ValueKind != JsonValueKind.Object)
         {
-            foreach (var combinator in _topLevelCombinators)
+            return schema;
+        }
+
+        var hasCombinator = false;
+        foreach (var combinator in _topLevelCombinators)
+        {
+            if (schema.TryGetProperty(combinator, out _))
             {
-                root.Remove(combinator);
+                hasCombinator = true;
+                break;
             }
         }
 
-        return node;
+        if (!hasCombinator)
+        {
+            return schema;
+        }
+
+        var filtered = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var property in schema.EnumerateObject())
+        {
+            if (!_topLevelCombinators.Contains(property.Name, StringComparer.Ordinal))
+            {
+                filtered[property.Name] = property.Value;
+            }
+        }
+
+        return JsonValues.FromObject(filtered);
     }
 
     /// <summary>The <c>tool_choice</c> for the tool mode; null for auto, the API's default.</summary>
-    private static JsonObject? BuildToolChoice(ChatOptions? options)
+    private static AnthropicToolChoice? BuildToolChoice(ChatOptions? options)
     {
         return options?.ToolMode switch
         {
-            NoneChatToolMode => new JsonObject { ["type"] = "none" },
+            NoneChatToolMode => new AnthropicToolChoice("none"),
             RequiredChatToolMode { RequiredFunctionName: { Length: > 0 } name } =>
-                new JsonObject { ["type"] = "tool", ["name"] = name },
-            RequiredChatToolMode => new JsonObject { ["type"] = "any" },
+                new AnthropicToolChoice("tool", name),
+            RequiredChatToolMode => new AnthropicToolChoice("any"),
             _ => null
         };
     }
@@ -433,7 +429,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         ///     stubs. Null without a thinking block, when no signature is at stake.
         /// </summary>
         public override string? ProtectedReasoning => _blocks.Any(b => b is CapturedBlock)
-            ? new JsonArray(_blocks.Select(b => (JsonNode?)b.ToJson()).ToArray()).ToJsonString()
+            ? JsonSerializer.Serialize(_blocks.Select(b => b.ToEntry()).ToList(), ProvidersJsonContext.Default.ListAnthropicRecordedEntry)
             : null;
 
         /// <summary>
@@ -614,7 +610,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
                     return AppendText(index, Text(block, "text"));
 
                 case "thinking":
-                    var thinking = new CapturedBlock((JsonObject)JsonNode.Parse(block.GetRawText())!);
+                    var thinking = new CapturedBlock(CopyFields(block));
                     _blocks.Add(thinking);
                     _thinkingByIndex[index] = thinking;
 
@@ -622,8 +618,8 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
                     return new TextReasoningContent(string.Empty);
 
                 case "redacted_thinking":
-                    // Kept as raw JSON, so the block goes back to the provider with every value unchanged.
-                    _blocks.Add(new CapturedBlock((JsonObject)JsonNode.Parse(block.GetRawText())!));
+                    // Kept as raw JSON fields, so the block goes back to the provider with every value unchanged.
+                    _blocks.Add(new CapturedBlock(CopyFields(block)));
 
                     return null;
 
@@ -766,8 +762,8 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
     }
 
     /// <summary>A request's <c>system</c> text and its <c>messages</c>.</summary>
-    private sealed record RequestMessages(string System, JsonArray Messages);
+    private sealed record RequestMessages(string System, List<AnthropicMessage> Messages);
 
     /// <summary>One message's role and content blocks, before consecutive turns of one role are merged.</summary>
-    private sealed record Turn(string Role, List<JsonObject> Blocks);
+    private sealed record Turn(string Role, List<AnthropicContentBlock> Blocks);
 }

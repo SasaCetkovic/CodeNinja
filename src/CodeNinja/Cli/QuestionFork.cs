@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeNinja.Hooks;
@@ -41,8 +40,6 @@ internal static partial class QuestionFork
     private const string _AnswerMarker = "ANSWER:";
     private const string _AskUserMarker = "ASK USER:";
     private const string _DefaultMarker = "DEFAULT:";
-
-    private static readonly JsonWriterOptions _writerOptions = new() { Indented = false, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     /// <summary>
     ///     The fork's user message: a <c>&lt;cn-context kind="question"&gt;</c> block holding one JSON object with the asking
@@ -253,58 +250,38 @@ internal static partial class QuestionFork
 
     private static string QuestionJson(string agent, string description, string prompt, IReadOnlyList<SessionChatMessage> resolved, string question)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer, _writerOptions))
+        var items = new List<QuestionForkResolvedDto>();
+        foreach (var record in resolved)
         {
-            writer.WriteStartObject();
-            writer.WriteString("agent", HookModels.EscapeContextTags(agent));
-            writer.WriteString("description", HookModels.EscapeContextTags(description));
-            writer.WriteString("prompt", HookModels.EscapeContextTags(prompt));
-            writer.WriteStartArray("resolved");
-            foreach (var record in resolved)
+            if (record is not { IsQuestion: true, Resolution: { } resolution })
             {
-                if (record is not { IsQuestion: true, Resolution: { } resolution })
-                {
-                    continue;
-                }
-
-                writer.WriteStartObject();
-                writer.WriteNumber("id", record.Id);
-                writer.WriteString("agent", HookModels.EscapeContextTags(record.Sender));
-                writer.WriteString("question", HookModels.EscapeContextTags(record.Text));
-                writer.WriteString("source", resolution.Source);
-                writer.WriteString("label", SessionChat.ResolutionLabel(resolution.Source));
-                if (resolution.Answer is { } answer)
-                {
-                    writer.WriteString("answer", HookModels.EscapeContextTags(answer));
-                }
-                else
-                {
-                    writer.WriteNull("answer");
-                }
-
-                writer.WriteEndObject();
+                continue;
             }
 
-            writer.WriteEndArray();
-            writer.WriteString("question", HookModels.EscapeContextTags(question));
-            writer.WriteEndObject();
+            items.Add(new QuestionForkResolvedDto(
+                record.Id,
+                HookModels.EscapeContextTags(record.Sender),
+                HookModels.EscapeContextTags(record.Text),
+                resolution.Source,
+                SessionChat.ResolutionLabel(resolution.Source),
+                resolution.Answer is { } answer ? HookModels.EscapeContextTags(answer) : null));
         }
 
-        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+        var payload = new QuestionForkPayloadDto(
+            HookModels.EscapeContextTags(agent),
+            HookModels.EscapeContextTags(description),
+            HookModels.EscapeContextTags(prompt),
+            items,
+            HookModels.EscapeContextTags(question));
+
+        return JsonSerializer.Serialize(payload, CliJsonContext.Relaxed.QuestionForkPayloadDto);
     }
 
     private static string LineJson(string line)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer, _writerOptions))
-        {
-            writer.WriteStartObject();
-            writer.WriteString("line", HookModels.EscapeContextTags(line));
-            writer.WriteEndObject();
-        }
-
-        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+        return JsonSerializer.Serialize(
+            new QuestionFollowUpPayloadDto(HookModels.EscapeContextTags(line)),
+            CliJsonContext.Relaxed.QuestionFollowUpPayloadDto);
     }
 
     /// <summary>An option line: a number, <c>.</c> or <c>)</c>, then its text; emphasis may wrap the number (<c>**1.**</c>).</summary>

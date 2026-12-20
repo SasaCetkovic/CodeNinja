@@ -1,7 +1,5 @@
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tools;
@@ -24,8 +22,6 @@ public sealed class JsonLinesOutput
 {
     private const int _SchemaVersion = 1;
 
-    // Tool arguments hold MEAI values (JsonElement, primitives, dictionaries); AIJsonUtilities knows them all.
-    private static readonly JsonSerializerOptions _inputOptions = new(AIJsonUtilities.DefaultOptions) { WriteIndented = false };
     private readonly Lock _lock = new();
     private readonly StringBuilder _responseReasoning = new();
 
@@ -69,14 +65,7 @@ public sealed class JsonLinesOutput
             }
 
             _started = true;
-            WriteLine(new JsonObject
-            {
-                ["type"] = "start",
-                ["schemaVersion"] = _SchemaVersion,
-                ["sessionId"] = sessionId,
-                ["profile"] = profile,
-                ["mode"] = mode.ToWire()
-            });
+            WriteLine(new JsonLineStartEvent(_SchemaVersion, sessionId, profile, mode.ToWire()));
         }
     }
 
@@ -94,15 +83,7 @@ public sealed class JsonLinesOutput
     public void ToolCallCompleted(ToolCallCompleted call, string? agentId = null)
     {
         ArgumentNullException.ThrowIfNull(call);
-        var result = new JsonObject
-        {
-            ["type"] = "toolResult",
-            ["id"] = call.Context.CallContent?.CallId,
-            ["outcome"] = OutcomeName(call.Outcome),
-            ["result"] = call.Result
-        };
-
-        AddAgentId(result, agentId);
+        var result = new JsonLineToolResultEvent(call.Context.CallContent?.CallId, OutcomeName(call.Outcome), call.Result, agentId);
         if (call.Started)
         {
             Write(agentId == null, result);
@@ -121,24 +102,8 @@ public sealed class JsonLinesOutput
     public void CallNotExecuted(FunctionCallContent call, string? agentId = null)
     {
         ArgumentNullException.ThrowIfNull(call);
-        var toolCall = new JsonObject
-        {
-            ["type"] = "toolCall",
-            ["id"] = call.CallId,
-            ["name"] = call.Name,
-            ["input"] = Input(call.Arguments)
-        };
-
-        AddAgentId(toolCall, agentId);
-        var result = new JsonObject
-        {
-            ["type"] = "toolResult",
-            ["id"] = call.CallId,
-            ["outcome"] = "notExecuted",
-            ["result"] = TurnLoop.NotExecutedResult
-        };
-
-        AddAgentId(result, agentId);
+        var toolCall = new JsonLineToolCallEvent(call.CallId, call.Name, MeaiJson.ArgumentsToRecordedElement(call.Arguments), agentId);
+        var result = new JsonLineToolResultEvent(call.CallId, "notExecuted", TurnLoop.NotExecutedResult, agentId);
         Write(agentId == null, toolCall, result);
     }
 
@@ -180,7 +145,7 @@ public sealed class JsonLinesOutput
         {
             if (!_responseWritten)
             {
-                WriteOpen(AssistantEvent(text, reasoning));
+                WriteOpen(new JsonLineAssistantEvent(text, reasoning));
             }
 
             _responseWritten = false;
@@ -195,53 +160,28 @@ public sealed class JsonLinesOutput
     /// </summary>
     public void SubagentStart(string agentId, string? parentCallId, string description, string profile, long? wokenBy = null)
     {
-        var start = new JsonObject
-        {
-            ["type"] = "subagentStart",
-            ["agentId"] = agentId,
-            ["parentCallId"] = parentCallId,
-            ["description"] = description,
-            ["profile"] = profile
-        };
-
-        if (wokenBy is { } messageId)
-        {
-            start["wokenBy"] = messageId;
-        }
-
-        Write(start);
+        Write(new JsonLineSubagentStartEvent(agentId, parentCallId, description, profile, wokenBy));
     }
 
     /// <param name="outcome"><c>completed</c>, <c>canceled</c> or <c>failed</c>.</param>
     public void SubagentFinish(string agentId, string outcome, int toolCalls)
     {
-        Write(new JsonObject
-        {
-            ["type"] = "subagentFinish",
-            ["agentId"] = agentId,
-            ["outcome"] = outcome,
-            ["toolCalls"] = toolCalls
-        });
+        Write(new JsonLineSubagentFinishEvent(agentId, outcome, toolCalls));
     }
 
     /// <summary>One provider request, including a failed one and each repair attempt.</summary>
     public void Usage(ProviderCallRecord record, string? agentId = null)
     {
         ArgumentNullException.ThrowIfNull(record);
-        var usage = new JsonObject
-        {
-            ["type"] = "usage",
-            ["model"] = record.Model,
-            ["outcome"] = record.Outcome,
-            ["finishReason"] = record.FinishReason,
-            ["inputTokens"] = record.InputTokens,
-            ["cachedInputTokens"] = record.CachedInputTokens,
-            ["outputTokens"] = record.OutputTokens,
-            ["reasoningTokens"] = record.ReasoningTokens
-        };
-
-        AddAgentId(usage, agentId);
-        Write(usage);
+        Write(new JsonLineUsageEvent(
+            record.Model,
+            record.Outcome,
+            record.FinishReason,
+            record.InputTokens,
+            record.CachedInputTokens,
+            record.OutputTokens,
+            record.ReasoningTokens,
+            agentId));
     }
 
     /// <summary>
@@ -250,13 +190,7 @@ public sealed class JsonLinesOutput
     /// </summary>
     public void Handoff(string file, string from, string to)
     {
-        Write(new JsonObject
-        {
-            ["type"] = "handoff",
-            ["file"] = file,
-            ["from"] = from,
-            ["to"] = to
-        });
+        Write(new JsonLineHandoffEvent(file, from, to));
     }
 
     /// <summary>
@@ -265,13 +199,7 @@ public sealed class JsonLinesOutput
     /// </summary>
     public void Goal(string verdict, string reason, int turns)
     {
-        Write(new JsonObject
-        {
-            ["type"] = "goal",
-            ["verdict"] = verdict,
-            ["reason"] = reason,
-            ["turns"] = turns
-        });
+        Write(new JsonLineGoalEvent(verdict, reason, turns));
     }
 
     /// <summary>
@@ -280,13 +208,7 @@ public sealed class JsonLinesOutput
     /// </summary>
     public void QuestionAsked(string agentId, string? callId, string question)
     {
-        Write(new JsonObject
-        {
-            ["type"] = "questionAsked",
-            ["agentId"] = agentId,
-            ["callId"] = callId,
-            ["question"] = question
-        });
+        Write(new JsonLineQuestionAskedEvent(agentId, callId, question));
     }
 
     /// <summary>
@@ -295,75 +217,24 @@ public sealed class JsonLinesOutput
     /// </summary>
     public void QuestionResolved(string agentId, string? callId, string source, string? answer)
     {
-        Write(new JsonObject
-        {
-            ["type"] = "questionResolved",
-            ["agentId"] = agentId,
-            ["callId"] = callId,
-            ["source"] = source,
-            ["answer"] = answer
-        });
+        Write(new JsonLineQuestionResolvedEvent(agentId, callId, source, answer));
     }
 
     /// <summary>The final answer text mode prints; it closes the stream.</summary>
     public void Result(string text)
     {
-        Close(new JsonObject { ["type"] = "result", ["text"] = text }, isResult: true);
+        Close(new JsonLineResultEvent(text), isResult: true);
     }
 
     /// <summary>A failed or canceled run's last line; it closes the stream.</summary>
     public void Error(string message, bool canceled)
     {
-        Close(new JsonObject { ["type"] = "error", ["message"] = message, ["canceled"] = canceled }, isResult: false);
+        Close(new JsonLineErrorEvent(message, canceled), isResult: false);
     }
 
-    private static JsonObject AssistantEvent(string text, string? reasoning)
+    private static JsonLineToolCallEvent ToolCallEvent(FunctionInvocationContext context, AIFunction function, AIFunctionArguments arguments, string? agentId)
     {
-        return new JsonObject { ["type"] = "assistant", ["text"] = text, ["reasoning"] = reasoning };
-    }
-
-    private static JsonObject ToolCallEvent(FunctionInvocationContext context, AIFunction function, AIFunctionArguments arguments, string? agentId)
-    {
-        var toolCall = new JsonObject
-        {
-            ["type"] = "toolCall",
-            ["id"] = context.CallContent?.CallId,
-            ["name"] = function.Name,
-            ["input"] = Input(arguments)
-        };
-
-        AddAgentId(toolCall, agentId);
-
-        return toolCall;
-    }
-
-    private static JsonNode Input(IEnumerable<KeyValuePair<string, object?>>? arguments)
-    {
-        var input = new JsonObject();
-        foreach (var (name, value) in arguments ?? [])
-        {
-            JsonNode? node;
-            try
-            {
-                node = JsonFreeForm.ToNode(value, _inputOptions, unknownAsText: true);
-            }
-            catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException)
-            {
-                node = Convert.ToString(value, CultureInfo.InvariantCulture);
-            }
-
-            input[name] = node;
-        }
-
-        return input;
-    }
-
-    private static void AddAgentId(JsonObject node, string? agentId)
-    {
-        if (agentId != null)
-        {
-            node["agentId"] = agentId;
-        }
+        return new JsonLineToolCallEvent(context.CallContent?.CallId, function.Name, MeaiJson.ArgumentsToRecordedElement(arguments), agentId);
     }
 
     private static string OutcomeName(ToolCallOutcome outcome)
@@ -381,7 +252,7 @@ public sealed class JsonLinesOutput
         };
     }
 
-    private void Write(params ReadOnlySpan<JsonObject> events)
+    private void Write(params ReadOnlySpan<JsonLineEvent> events)
     {
         Write(rootToolEvent: false, events);
     }
@@ -390,14 +261,14 @@ public sealed class JsonLinesOutput
     ///     True for a root call's event, which first writes the open response's
     ///     <c>assistant</c> event when it is not written yet.
     /// </param>
-    private void Write(bool rootToolEvent, params ReadOnlySpan<JsonObject> events)
+    private void Write(bool rootToolEvent, params ReadOnlySpan<JsonLineEvent> events)
     {
         lock (_lock)
         {
             if (rootToolEvent && !_responseWritten)
             {
                 _responseWritten = true;
-                WriteOpen(AssistantEvent(_responseText.ToString(), _responseReasoning.Length > 0 ? _responseReasoning.ToString() : null));
+                WriteOpen(new JsonLineAssistantEvent(_responseText.ToString(), _responseReasoning.Length > 0 ? _responseReasoning.ToString() : null));
             }
 
             foreach (var item in events)
@@ -408,7 +279,7 @@ public sealed class JsonLinesOutput
     }
 
     // Callers hold _lock. Drops the line before Start and after the stream is closed.
-    private void WriteOpen(JsonObject item)
+    private void WriteOpen(JsonLineEvent item)
     {
         if (_started && !_closed)
         {
@@ -416,7 +287,7 @@ public sealed class JsonLinesOutput
         }
     }
 
-    private void Close(JsonObject last, bool isResult)
+    private void Close(JsonLineEvent last, bool isResult)
     {
         lock (_lock)
         {
@@ -432,9 +303,9 @@ public sealed class JsonLinesOutput
     }
 
     // Callers hold _lock, so the event and its line break are one line on stdout.
-    private void WriteLine(JsonObject item)
+    private void WriteLine(JsonLineEvent item)
     {
-        _stdout.Write(item.ToJsonString(JsonText.Relaxed));
+        _stdout.Write(JsonSerializer.Serialize(item, CliJsonContext.Relaxed.JsonLineEvent));
         _stdout.Write('\n');
         _stdout.Flush();
     }

@@ -1,6 +1,8 @@
+using System.Text.Json;
 using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Tests.Agents;
 
@@ -117,7 +119,12 @@ public sealed class ChildProfileResolverTests
     public void ChildSelection_StripsTheModelAndEffortExtras()
     {
         var settings = new Settings(Profiles: [new("x", Provider: "zhipu", Model: "m", ApiKey: "k",
-            Extras: new() { ["model"] = "other", ["reasoning_effort"] = "low", ["top_k"] = 20 })]);
+            Extras: new Dictionary<string, JsonElement>
+            {
+                ["model"] = JsonValues.FromString("other"),
+                ["reasoning_effort"] = JsonValues.FromString("low"),
+                ["top_k"] = JsonValues.FromNumber(20)
+            })]);
 
         var resolved = ChildProfileResolver.Resolve(settings, "parent", new Profile("parent"), "x", null, null, new ChildRouteOpinion());
 

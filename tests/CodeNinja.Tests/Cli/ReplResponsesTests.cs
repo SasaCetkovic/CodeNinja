@@ -89,7 +89,7 @@ public sealed class ReplResponsesTests : IDisposable
 
     /// <summary>A Chat Completions stream with one text chunk, for the profile that speaks that protocol.</summary>
     private static string ChatCompletionsAnswer(string text) =>
-        "data: " + JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options) + "\n\ndata: [DONE]\n\n";
+        "data: " + FakeChatSse.Text(text) + "\n\ndata: [DONE]\n\n";
 
     private List<JsonElement> ProviderLines(string sessionId) =>
         File.ReadLines(Path.Combine(Sessions, sessionId + ".log.jsonl"))

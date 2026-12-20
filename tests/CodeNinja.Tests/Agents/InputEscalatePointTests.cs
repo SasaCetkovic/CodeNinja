@@ -25,7 +25,7 @@ public sealed class InputEscalatePointTests
     {
         Assert.Equal("input.escalate", Point.Name);
         Assert.Equal(DecisionPointId.InputEscalate, Point.Point);
-        Assert.Null(Point.ChosenTypeInfo);
+        Assert.Equal("askUser", Point.FormatChosen("askUser")?.GetString());
         Assert.Equal(0.7, Point.DefaultThreshold);
         var settings = new JevSettings(Input: new JevInputSettings(Escalate: new JevDecisionPointSettings(0.8, false)));
         Assert.Equal(0.8, DecisionPointId.InputEscalate.ConfiguredThreshold(settings));
@@ -40,7 +40,7 @@ public sealed class InputEscalatePointTests
         var request = Point.BuildRequest(Input());
 
         Assert.Equal("""{"task":"inspect the repository","mode":"plan","question":"Which port should the dev server use?","options":["8080","9090"],"recommended":"9090"}""",
-            request.State);
+            request.State.ToWireText());
         var question = Assert.IsType<NoulQuestion>(Assert.Single(request.Questions));
         Assert.Equal("needsUser", question.Id);
         Assert.Contains("Does this question need the user's own answer, rather than the recommended option being one they would accept?",
@@ -51,7 +51,7 @@ public sealed class InputEscalatePointTests
         Assert.False(string.IsNullOrWhiteSpace(question.TrueCriteria));
         Assert.False(string.IsNullOrWhiteSpace(question.FalseCriteria));
         // Within every request limit: nothing asks the engine to count or calculate.
-        Assert.Equal(request.State, DecisionLimits.Enforce(request).State);
+        Assert.Equal(request.State.ToWireText(), DecisionLimits.Enforce(request).State.ToWireText());
     }
 
     [Fact]
@@ -61,7 +61,7 @@ public sealed class InputEscalatePointTests
         var input = Input(task: Long(2_100), question: Long(4_100), options: Enumerable.Range(0, 25).Select(_ => Long(1_100)).ToList(),
             recommended: Long(1_100));
 
-        var state = JsonDocument.Parse(Point.BuildRequest(input).State!).RootElement;
+        var state = JsonDocument.Parse(Point.BuildRequest(input).State.ToWireText()).RootElement;
 
         void Capped(string text, int max)
         {
@@ -77,7 +77,7 @@ public sealed class InputEscalatePointTests
         Assert.All(options, o => Capped(o, InputEscalatePoint.MaxOptionBytes));
         // A text that fits is kept whole, emoji included.
         string fits = new string('a', 996) + "😀";
-        Assert.Equal(fits, JsonDocument.Parse(Point.BuildRequest(Input(recommended: fits)).State!).RootElement.GetProperty("recommended").GetString());
+        Assert.Equal(fits, JsonDocument.Parse(Point.BuildRequest(Input(recommended: fits)).State.ToWireText()).RootElement.GetProperty("recommended").GetString());
     }
 
     [Theory]
@@ -111,7 +111,7 @@ public sealed class InputEscalatePointTests
             on => on with { Input = new JevInputSettings(Escalate: new JevDecisionPointSettings(Enabled: false)) });
 
         Assert.Equal((InputEscalatePoint.AskUser, true, reason), (decision.Value, decision.FallbackUsed, decision.FallbackReason));
-        Assert.Equal(("input.escalate", reason, InputEscalatePoint.AskUser), (log.Point, log.FallbackReason, log.Chosen));
+        Assert.Equal(("input.escalate", reason, InputEscalatePoint.AskUser), (log.Point, log.FallbackReason, log.Chosen?.GetString()));
         Assert.Equal(failure is "jev-off" or "point-off" or "no-engine" ? 0 : 1, requests);
     }
 

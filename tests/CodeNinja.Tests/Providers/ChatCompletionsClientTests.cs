@@ -4,6 +4,7 @@ using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
 using CodeNinja.Providers;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Providers;
@@ -278,8 +279,9 @@ public class ChatCompletionsClientTests
             """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_u1","type":"function","function":{"name":"Read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}""",
             .. usageChunk is null ? Array.Empty<string>() : [usageChunk]
         ];
-        var extras = new Dictionary<string, object?> { ["top_k"] = 20 };
-        if (streamUsage is not null) extras["streamUsage"] = streamUsage;
+        var extras = new Dictionary<string, JsonElement> { ["top_k"] = JsonValues.FromNumber(20) };
+        if (streamUsage is bool flag) extras["streamUsage"] = JsonValues.FromBool(flag);
+        else if (streamUsage is string text) extras["streamUsage"] = JsonValues.FromString(text);
         var handler = ResponsesHandler.Streams(Answer(chunks), Answer(chunks));
         using var client = Client(handler, DeepSeekProfile() with { Extras = extras });
 
@@ -358,13 +360,12 @@ public class ChatCompletionsClientTests
             Endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1",
             Protocol: "chat-completions",
             Effort: "high",
-            Extras: new Dictionary<string, object?>
+            Extras: new Dictionary<string, JsonElement>
             {
-                ["top_k"] = 20,
-                ["preserve_thinking"] = true,
-                ["parallel_tool_calls"] = false,
-                ["sessionAffinity"] = "cluster-pod-1234",
-                ["unsupported_delegate"] = new Func<int>(() => 42) // Unsupported type, must be skipped
+                ["top_k"] = JsonValues.FromNumber(20),
+                ["preserve_thinking"] = JsonValues.FromBool(true),
+                ["parallel_tool_calls"] = JsonValues.FromBool(false),
+                ["sessionAffinity"] = JsonValues.FromString("cluster-pod-1234")
             });
         var handler = ResponsesHandler.Streams(Answer(Content("Profile options tested")));
         using var client = Client(handler, profile);
@@ -378,43 +379,86 @@ public class ChatCompletionsClientTests
         Assert.True(body.GetProperty("preserve_thinking").GetBoolean());
         Assert.False(body.GetProperty("parallel_tool_calls").GetBoolean());
 
-        // The affinity goes as a header, never in the body; a value that is no JSON type is skipped.
+        // The affinity goes as a header, never in the body.
         Assert.Equal("cluster-pod-1234",
             request.Headers.TryGetValue("session-affinity", out string? affinity) ? affinity : request.Headers["x-session-affinity"]);
         Assert.False(body.TryGetProperty("sessionAffinity", out _));
-        Assert.False(body.TryGetProperty("unsupported_delegate", out _));
 
         Assert.Equal("dashscope|qwen3.8|chat-completions", update.AdditionalProperties![OriginKey]);
     }
 
-    [Fact]
-    public async Task ToolResultAndCallArgument_OfATypeWithNoMetadata_GoAsTheirTextInTheirPlace()
+    [Theory]
+    [InlineData("20", "20")]
+    [InlineData("20.0", "20")]
+    [InlineData("1e2", "100")]
+    [InlineData("20.5", "20.5")]
+    [InlineData("\"20\"", "20")]
+    [InlineData("\"20.0\"", "20")]
+    [InlineData("\"20.5\"", "20.5")]
+    [InlineData("\"NaN\"", null)]
+    [InlineData("\"Infinity\"", null)]
+    [InlineData("\"20,5\"", null)]
+    [InlineData("\"not-a-number\"", null)]
+    public async Task TopKExtra_NormalizesWholeFloatingNumbersToIntegerTokens_AndParsesStringsInvariantly(string rawExtraJson, string? expectedWireToken)
     {
-        using var fallback = TestJson.ExpectTextFallback();
-        var transcript = new List<ChatMessage>
+        var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+        try
         {
-            new(ChatRole.User, "Do tasks"),
-            new(ChatRole.Assistant,
-            [
-                new FunctionCallContent("call_1", "Read", new Dictionary<string, object?> { ["path"] = "file.cs", ["custom"] = new TestJson.Opaque() }),
-                new FunctionCallContent("call_2", "Read", new Dictionary<string, object?> { ["path"] = "other.cs" })
-            ]),
-            new(ChatRole.Tool,
-            [
-                new FunctionResultContent("call_1", new TestJson.Opaque()),
-                new FunctionResultContent("call_2", new Dictionary<string, object?> { ["status"] = new TestJson.Opaque(), ["count"] = 42 })
-            ])
-        };
+            // Verify string parsing is intentionally invariant even under a comma-decimal culture.
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+            var profile = DeepSeekProfile() with
+            {
+                Extras = new Dictionary<string, JsonElement>
+                {
+                    ["top_k"] = JsonElement.Parse(rawExtraJson)
+                }
+            };
+            var handler = ResponsesHandler.Streams(Answer(Content("ok")));
+            using var client = Client(handler, profile);
+
+            await Collect(client);
+
+            var body = handler.Requests[0].Json();
+            if (expectedWireToken is null)
+            {
+                Assert.False(body.TryGetProperty("top_k", out _));
+            }
+            else
+            {
+                var topK = body.GetProperty("top_k");
+                Assert.Equal(JsonValueKind.Number, topK.ValueKind);
+                Assert.Equal(expectedWireToken, topK.GetRawText());
+                if (!expectedWireToken.Contains('.'))
+                {
+                    Assert.Equal(long.Parse(expectedWireToken, System.Globalization.CultureInfo.InvariantCulture), topK.GetInt64());
+                }
+            }
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previousCulture;
+        }
+    }
+
+    [Fact]
+    public async Task ToolResultAndCallArgument_OfATypeWithNoJsonForm_ThrowNotSupportedException()
+    {
         var handler = ResponsesHandler.Streams(Answer(Content("Final answer")));
         using var client = Client(handler);
 
-        await Collect(client, transcript);
+        await Assert.ThrowsAsync<NotSupportedException>(() => Collect(client,
+        [
+            new(ChatRole.User, "Do tasks"),
+            new(ChatRole.Assistant, [new FunctionCallContent("call_1", "Read", new Dictionary<string, object?> { ["custom"] = new TestJson.Opaque() })])
+        ]));
 
-        var messages = handler.Requests[0].Json().GetProperty("messages");
-        Assert.Equal("""{"path":"file.cs","custom":"opaque value"}""",
-            messages[1].GetProperty("tool_calls")[0].GetProperty("function").GetProperty("arguments").GetString());
-        Assert.Equal("\"opaque value\"", messages[2].GetProperty("content").GetString());
-        Assert.Equal("""{"status":"opaque value","count":42}""", messages[3].GetProperty("content").GetString());
+        await Assert.ThrowsAsync<NotSupportedException>(() => Collect(client,
+        [
+            new(ChatRole.User, "Do tasks"),
+            new(ChatRole.Tool, [new FunctionResultContent("call_1", new TestJson.Opaque())])
+        ]));
+
+        Assert.Empty(handler.Requests);
     }
 
     [Fact]

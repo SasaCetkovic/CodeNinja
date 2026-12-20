@@ -45,7 +45,7 @@ public sealed class ReplConfigTests : IDisposable
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
-            string[] chunks = [JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = "done" } } } }, TestJson.Options)];
+            string[] chunks = [FakeChatSse.Text("done")];
             if (promptTokens.Length > 0)
             {
                 long tokens = promptTokens[Math.Min(Bodies.Count - 1, promptTokens.Length - 1)];

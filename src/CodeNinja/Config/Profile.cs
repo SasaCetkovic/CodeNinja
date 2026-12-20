@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace CodeNinja.Config;
@@ -51,7 +52,7 @@ public record Profile(
     [property: JsonPropertyName("editFormat")]
     string? EditFormat = null,
     [property: JsonPropertyName("extras")]
-    Dictionary<string, object?>? Extras = null,
+    Dictionary<string, JsonElement>? Extras = null,
     [property: JsonPropertyName("contextWindow")]
     int? ContextWindow = null,
     [property: JsonPropertyName("loopLimit")]

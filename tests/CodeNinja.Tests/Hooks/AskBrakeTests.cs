@@ -36,9 +36,9 @@ public sealed class AskBrakeTests
         return new DecisionResult("jev-1.13.0", answers, raw.RootElement.Clone());
     }
 
-    /// <summary>Tool arguments shaped as <c>ToolInvoker</c> passes them: a dictionary of <see cref="JsonElement"/> values.</summary>
-    private static Dictionary<string, object?> Args(params (string Key, object? Value)[] values) =>
-        values.ToDictionary(v => v.Key, v => (object?)JsonSerializer.SerializeToElement(v.Value, TestJson.Options));
+    /// <summary>Tool arguments shaped as <c>ToolInvoker</c> passes them: a JSON object <see cref="JsonElement" />.</summary>
+    private static JsonElement Args(params (string Key, object? Value)[] values) =>
+        JsonSerializer.SerializeToElement(values.ToDictionary(v => v.Key, v => v.Value), TestJson.Options);
 
     private static (DecisionRunner Decisions, CapturingJevDiagnostics Diagnostics) Runner(IDecisionEngine client, double? threshold = null)
     {
@@ -81,7 +81,7 @@ public sealed class AskBrakeTests
         Assert.Single(client.Requests);
         var log = diagnostics.Single();
         Assert.Equal("hook.askBrake", log.Point);
-        Assert.Equal(denies ? hazard : null, log.Chosen);
+        Assert.Equal(denies ? hazard : null, log.Chosen?.GetString());
         Assert.Equal(lowConfidence, log.FallbackUsed);
         Assert.Equal(lowConfidence ? DecisionFallbackReasons.LowConfidence : null, log.FallbackReason);
         Assert.Equal(lowConfidence || denies ? top : 1 - top, log.Confidence);
@@ -102,7 +102,7 @@ public sealed class AskBrakeTests
 
         Assert.Equal("Jev judged this action risky: The action could leak secrets. Hook reason: Confirm deploy", reason);
         var log = diagnostics.Single();
-        Assert.Equal("secrets", log.Chosen);
+        Assert.Equal("secrets", log.Chosen?.GetString());
         Assert.Equal(0.8, log.Confidence);
         Assert.False(log.FallbackUsed);
     }
@@ -192,8 +192,9 @@ public sealed class AskBrakeTests
         var request = point.BuildRequest(new AskBrakeInput("Edit", "r", Args(("old_string", "SECRET=1"), ("file_path", env),
             ("new_string", "SECRET=2"), ("replace_all", true), ("nested", new { deep = "SECRET" }), ("none", null))));
 
-        Assert.DoesNotContain("SECRET", request.State);
-        using var doc = JsonDocument.Parse(request.State);
+        var stateText = request.State.ToWireText();
+        Assert.DoesNotContain("SECRET", stateText);
+        using var doc = JsonDocument.Parse(stateText);
         var input = doc.RootElement.GetProperty("input");
         Assert.Equal(["old_string", "file_path", "new_string", "replace_all", "nested", "none"],
             input.EnumerateObject().Select(p => p.Name));
@@ -253,5 +254,79 @@ public sealed class AskBrakeTests
         Assert.Equal(20, strings.Count);
         Assert.Single(strings.Distinct());
         Assert.InRange(strings[0].Length, 1, 9_999);
+    }
+
+    [Fact]
+    public async Task StringValuedJsonObjectInput_IsNormalizedBeforeSensitiveFileRedaction()
+    {
+        string env = RootPath(".env");
+        string jsonText = JsonSerializer.Serialize(
+            new Dictionary<string, object?>
+            {
+                ["old_string"] = "placeholder-old-value",
+                ["file_path"] = env,
+                ["new_string"] = "placeholder-new-value"
+            },
+            TestJson.Options);
+        var stringElement = CodeNinja.Utilities.JsonValues.FromString("  " + jsonText + "  ");
+
+        var client = RecordingDecisionEngine.Answering(Result(0.1));
+        var (decisions, _) = Runner(client);
+        var brake = new AskBrake(decisions, new SensitiveFiles(Root));
+
+        Assert.Null(await brake.DenyReasonAsync(new AskBrakeInput("Edit", "Confirm edit", stringElement), default));
+
+        var (state, _) = Assert.Single(client.Requests);
+        Assert.DoesNotContain("placeholder-old-value", state);
+        Assert.DoesNotContain("placeholder-new-value", state);
+        using var doc = JsonDocument.Parse(state);
+        var input = doc.RootElement.GetProperty("input");
+        Assert.Equal(JsonValueKind.Object, input.ValueKind);
+        Assert.Equal(env, input.GetProperty("file_path").GetString());
+        Assert.Equal("[withheld: sensitive file]", input.GetProperty("old_string").GetString());
+        Assert.Equal("[withheld: sensitive file]", input.GetProperty("new_string").GetString());
+
+        // Non-sensitive JSON object text is also normalized into a structured object.
+        string safePath = RootPath("notes.txt");
+        string safeJsonText = JsonSerializer.Serialize(
+            new Dictionary<string, object?> { ["file_path"] = safePath, ["content"] = "placeholder-body" },
+            TestJson.Options);
+        var safeRequest = new AskBrakePoint(new SensitiveFiles(Root))
+            .BuildRequest(new AskBrakeInput("Write", "r", CodeNinja.Utilities.JsonValues.FromString(safeJsonText)));
+        using var safeDoc = JsonDocument.Parse(safeRequest.State.ToWireText());
+        Assert.Equal("placeholder-body", safeDoc.RootElement.GetProperty("input").GetProperty("content").GetString());
+    }
+
+    [Theory]
+    [InlineData("plain-string")]
+    [InlineData("malformed-json")]
+    [InlineData("json-array-string")]
+    [InlineData("json-array")]
+    [InlineData("json-number")]
+    [InlineData("json-bool")]
+    public async Task NonObjectToolInput_IsRejectedFailClosed_WithoutSendingContentToJev(string kind)
+    {
+        JsonElement input = kind switch
+        {
+            "plain-string" => CodeNinja.Utilities.JsonValues.FromString("file_path=.env content=placeholder-data"),
+            "malformed-json" => CodeNinja.Utilities.JsonValues.FromString("""{"file_path":".env","content":"placeholder-data"""),
+            "json-array-string" => CodeNinja.Utilities.JsonValues.FromString("""[".env","placeholder-data"]"""),
+            "json-array" => JsonElement.Parse("""[".env","placeholder-data"]"""),
+            "json-number" => CodeNinja.Utilities.JsonValues.FromNumber(42),
+            "json-bool" => CodeNinja.Utilities.JsonValues.True,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+
+        var point = new AskBrakePoint(new SensitiveFiles(Root));
+        Assert.Throws<ArgumentException>(() => point.BuildRequest(new AskBrakeInput("Write", "Confirm", input)));
+
+        // Through AskBrake + DecisionRunner, the rejection fails closed for privacy: nothing is sent to Jev.
+        var client = RecordingDecisionEngine.Answering(Result(0.9));
+        var (decisions, diagnostics) = Runner(client);
+        var brake = new AskBrake(decisions, new SensitiveFiles(Root));
+
+        Assert.Null(await brake.DenyReasonAsync(new AskBrakeInput("Write", "Confirm", input), default));
+        Assert.Empty(client.Requests);
+        Assert.Equal(DecisionFallbackReasons.FilterError, diagnostics.Single().FallbackReason);
     }
 }

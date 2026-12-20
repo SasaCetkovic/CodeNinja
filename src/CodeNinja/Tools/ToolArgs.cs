@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
@@ -102,5 +103,113 @@ public static class ToolArgs
             string s when bool.TryParse(s, out var pb) => pb,
             _ => null
         };
+    }
+
+    /// <summary>
+    ///     Reads a string array argument strictly: accepts a JSON array (<see cref="JsonElement" />, <see cref="JsonArray" />
+    ///     or <see cref="JsonDocument" />) of strings or a CLR sequence of strings (every item a string, JSON string element
+    ///     or JSON string value). Returns false when the value is null, not an array, or holds any non-string item.
+    /// </summary>
+    public static bool TryGetStringArray(object? value, [NotNullWhen(true)] out string[]? items)
+    {
+        items = null;
+        switch (value)
+        {
+            case null or string or byte[]:
+                return false;
+            case string[] array:
+                if (array.Any(item => item is null))
+                {
+                    return false;
+                }
+
+                items = [.. array];
+                return true;
+            case JsonElement { ValueKind: JsonValueKind.Array } element:
+            {
+                var list = new List<string>(element.GetArrayLength());
+                foreach (var entry in element.EnumerateArray())
+                {
+                    if (entry.ValueKind != JsonValueKind.String)
+                    {
+                        return false;
+                    }
+
+                    list.Add(entry.GetString()!);
+                }
+
+                items = list.ToArray();
+                return true;
+            }
+            case JsonDocument document:
+                return TryGetStringArray(document.RootElement, out items);
+            case JsonArray array:
+            {
+                var list = new List<string>(array.Count);
+                foreach (var entry in array)
+                {
+                    if (!TryGetJsonValueString(entry, out var text))
+                    {
+                        return false;
+                    }
+
+                    list.Add(text);
+                }
+
+                items = list.ToArray();
+                return true;
+            }
+            case JsonNode:
+                return false;
+            case System.Collections.IEnumerable sequence
+                when value is not System.Collections.IDictionary
+                     and not IReadOnlyDictionary<string, object?>
+                     and not IReadOnlyDictionary<string, JsonElement>:
+            {
+                var list = new List<string>();
+                foreach (var entry in sequence)
+                {
+                    switch (entry)
+                    {
+                        case string text:
+                            list.Add(text);
+                            break;
+                        case JsonElement { ValueKind: JsonValueKind.String } element:
+                            list.Add(element.GetString()!);
+                            break;
+                        case JsonNode node when TryGetJsonValueString(node, out var text):
+                            list.Add(text);
+                            break;
+                        default:
+                            return false;
+                    }
+                }
+
+                items = list.ToArray();
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryGetJsonValueString(JsonNode? node, [NotNullWhen(true)] out string? text)
+    {
+        if (node is JsonValue jv && jv.GetValueKind() == JsonValueKind.String)
+        {
+            if (jv.TryGetValue<string>(out text))
+            {
+                return true;
+            }
+
+            if (jv.TryGetValue<JsonElement>(out var element) && element.ValueKind == JsonValueKind.String)
+            {
+                text = element.GetString()!;
+                return true;
+            }
+        }
+
+        text = null;
+        return false;
     }
 }

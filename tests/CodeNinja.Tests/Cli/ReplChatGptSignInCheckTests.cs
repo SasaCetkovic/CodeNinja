@@ -57,7 +57,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
         }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    private static string Text(string content) => FakeChatSse.Text(content);
 
     /// <summary>An Agent call that names the ChatGPT profile as the child's model.</summary>
     private static string Spawn() =>

@@ -34,9 +34,8 @@ public sealed class JevClient : IDecisionEngine
     /// <summary>The requested model id (e.g. <c>jev-latest</c>); the response names the model that answered.</summary>
     public string Model { get; }
 
-    public async Task<DecisionResult> AskAsync(string state, IReadOnlyList<DecisionQuestion> questions, CancellationToken cancellationToken)
+    public async Task<DecisionResult> AskAsync(DecisionState state, IReadOnlyList<DecisionQuestion> questions, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(questions);
 
         var body = JevWire.Body(Model, state, questions);

@@ -58,9 +58,6 @@ public sealed partial class SettingsEditor
 {
     private const string _None = "(none)";
 
-    // The settings as the serializer's defaults write them, from the source-generated metadata.
-    private static readonly JsonSerializerOptions _mergedOptions = new() { TypeInfoResolver = SettingsJsonContext.Resolver };
-
     // Hand-edited files stay readable: characters such as '<', '&' and non-ASCII letters are written as they are.
     private static readonly JsonSerializerOptions _writeOptions = new()
     {
@@ -561,7 +558,7 @@ public sealed partial class SettingsEditor
     /// <summary>The settings as JSON with their camelCase names, without the profiles.</summary>
     private static JsonElement Merged(Settings settings)
     {
-        return JsonSerializer.SerializeToElement(settings with { Profiles = null }, _mergedOptions.GetTypeInfo<Settings>());
+        return JsonSerializer.SerializeToElement(settings with { Profiles = null }, SettingsJsonContext.Default.Settings);
     }
 
     private static string EffectiveText(JsonElement merged, SettingsKey key)
@@ -636,7 +633,7 @@ public sealed partial class SettingsEditor
 
     private static string Text(JsonElement value)
     {
-        return JsonSerializer.Serialize(value, JsonText.Relaxed.GetTypeInfo<JsonElement>());
+        return JsonSerializer.Serialize(value, CommonJsonContext.Relaxed.JsonElement);
     }
 
     private static string Text(JsonNode value)
@@ -712,49 +709,40 @@ public sealed partial class SettingsEditor
         return keys;
     }
 
-    // One overload per default type, each naming a generated metadata property, which fixes T at compile time: a default
-    // of a type no overload takes and no implicit conversion reaches does not compile. Implicit numeric conversions still
-    // bind a float, long, short, byte or char default to Json(double) or Json(int). The metadata actually used is looked
-    // up at run time from JsonText.Relaxed for that T, for its escaping; CommonJsonContext backs both, so it is there,
-    // and the metadata argument only proves that at compile time.
+    // One overload per default type, each naming a compile-time generated metadata property on CommonJsonContext.Relaxed.
     private static string Json(int value)
     {
-        return Json(value, CommonJsonContext.Default.Int32);
+        return JsonSerializer.Serialize(value, CommonJsonContext.Relaxed.Int32);
     }
 
     private static string Json(int? value)
     {
-        return Json(value, CommonJsonContext.Default.NullableInt32);
+        return JsonSerializer.Serialize(value, CommonJsonContext.Relaxed.NullableInt32);
     }
 
     private static string Json(bool value)
     {
-        return Json(value, CommonJsonContext.Default.Boolean);
+        return JsonSerializer.Serialize(value, CommonJsonContext.Relaxed.Boolean);
     }
 
     private static string Json(bool? value)
     {
-        return Json(value, CommonJsonContext.Default.NullableBoolean);
+        return JsonSerializer.Serialize(value, CommonJsonContext.Relaxed.NullableBoolean);
     }
 
     private static string Json(double value)
     {
-        return Json(value, CommonJsonContext.Default.Double);
+        return JsonSerializer.Serialize(value, CommonJsonContext.Relaxed.Double);
     }
 
     private static string Json(string? value)
     {
-        return Json(value, CommonJsonContext.Default.String);
+        return JsonText.Quote(value);
     }
 
     private static string Json(IReadOnlyList<string> value)
     {
-        return Json(value, CommonJsonContext.Default.IReadOnlyListString);
-    }
-
-    private static string Json<T>(T value, JsonTypeInfo<T> metadata)
-    {
-        return JsonSerializer.Serialize(value, JsonText.Relaxed.GetTypeInfo<T>());
+        return JsonSerializer.Serialize(value, CommonJsonContext.Relaxed.IReadOnlyListString);
     }
 
     private sealed record Layer(SettingsLayer Kind, string Path, Settings Settings, JsonElement Raw);

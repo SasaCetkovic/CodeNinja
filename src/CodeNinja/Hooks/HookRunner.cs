@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 
@@ -133,8 +132,8 @@ public class HookRunner
             context.EffectivePermissionMode,
             eventName,
             context.ToolName,
-            SafeConvertObject(context.ToolInput),
-            SafeConvertObject(context.ToolResponse),
+            context.ToolInput,
+            ParsedJsonOrText(context.ToolResponse),
             context.Prompt,
             context.Source,
             context.StopHookActive,
@@ -142,100 +141,32 @@ public class HookRunner
             context.AgentTranscriptPath,
             context.AgentType);
 
-        try
-        {
-            var node = JsonSerializer.SerializeToNode(payload, HookJsonContext.Default.HookStdinPayload) as JsonObject ?? new JsonObject();
-            if (context.ExtraFields != null)
-            {
-                foreach (var (key, value) in context.ExtraFields)
-                {
-                    if (!node.ContainsKey(key))
-                    {
-                        node[key] = SafeConvertNode(value);
-                    }
-                }
-            }
-
-            return node.ToJsonString();
-        }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException or ArgumentException or FormatException)
-        {
-            // Malformed parameters omitted or serialized safely
-            var safePayload = new HookStdinPayload(
-                context.SessionId,
-                context.TranscriptPath,
-                context.Cwd,
-                context.EffectivePermissionMode,
-                eventName,
-                context.ToolName,
-                Prompt: context.Prompt,
-                Source: context.Source,
-                StopHookActive: context.StopHookActive,
-                AgentId: context.AgentId,
-                AgentTranscriptPath: context.AgentTranscriptPath,
-                AgentType: context.AgentType);
-
-            return JsonSerializer.Serialize(safePayload, HookJsonContext.Default.HookStdinPayload);
-        }
+        return JsonSerializer.Serialize(payload, HookJsonContext.Default.HookStdinPayload);
     }
 
-    private static JsonNode? SafeConvertNode(object? obj)
+    /// <summary>A string holding a JSON object or array is parsed; any other string, or one that does not parse, is kept as a JSON string.</summary>
+    private static JsonElement? ParsedJsonOrText(string? text)
     {
-        if (obj == null)
+        if (text is null)
         {
             return null;
         }
 
-        try
-        {
-            return JsonFreeForm.ToNode(obj, unknownAsText: true);
-        }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException or ArgumentException or FormatException)
-        {
-            return JsonValue.Create(obj.ToString());
-        }
-    }
-
-    private static JsonNode? SafeConvertObject(object? obj)
-    {
-        if (obj == null)
-        {
-            return null;
-        }
-
-        if (obj is string text)
-        {
-            return ParsedJsonOrText(text);
-        }
-
-        try
-        {
-            return JsonFreeForm.ToNode(obj, unknownAsText: true);
-        }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException or ArgumentException or FormatException)
-        {
-            return obj.ToString();
-        }
-    }
-
-    /// <summary>A string holding a JSON object or array is parsed; any other string, or one that does not parse, is kept.</summary>
-    private static JsonNode? ParsedJsonOrText(string text)
-    {
         var trimmed = text.Trim();
-        if ((trimmed.StartsWith("{") && trimmed.EndsWith("}")) ||
-            (trimmed.StartsWith("[") && trimmed.EndsWith("]")))
+        if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) ||
+            (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
         {
             try
             {
-                return JsonFreeForm.ToNode(JsonSerializer.Deserialize(trimmed, CommonJsonContext.Default.JsonElement));
+                return JsonElement.Parse(trimmed);
             }
-            catch
+            catch (JsonException)
             {
-                return text;
+                return JsonValues.FromString(text);
             }
         }
 
-        return text;
+        return JsonValues.FromString(text);
     }
 
     /// <summary>
@@ -295,7 +226,7 @@ public class HookRunner
         try
         {
             // Judge the input that would actually run: a hook's updatedInput replaces the original arguments.
-            object? toolInput = merged.UpdatedInput.HasValue ? merged.UpdatedInput.Value : context.ToolInput;
+            var toolInput = merged.UpdatedInput ?? context.ToolInput;
             var input = new AskBrakeInput(context.ToolName, FirstReason(results, HookDecision.Ask), toolInput);
             denyReason = await _askBrake.DenyReasonAsync(input, cancellationToken);
         }
@@ -714,24 +645,5 @@ public class HookRunner
         }
 
         public Regex? Pattern { get; }
-    }
-
-    /// <summary>The fields of one hook run's <c>hook</c> event.</summary>
-    private sealed record HookRunFields(string Event, string? Command, long DurationMs, string Outcome, int? ExitCode, string? Reason, string? Stderr)
-        : IDiagnosticFields
-    {
-        public JsonObject ToJsonObject()
-        {
-            return new JsonObject
-            {
-                ["event"] = Event,
-                ["command"] = Command,
-                ["durationMs"] = DurationMs,
-                ["outcome"] = Outcome,
-                ["exitCode"] = ExitCode,
-                ["reason"] = Reason,
-                ["stderr"] = Stderr
-            };
-        }
     }
 }

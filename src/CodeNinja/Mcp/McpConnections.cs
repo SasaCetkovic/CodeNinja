@@ -30,7 +30,7 @@ public sealed record McpStderrDiagnostic(string Server) : IOncePerLogFields
 
     public JsonObject ToJsonObject()
     {
-        return new JsonObject { ["server"] = Server, ["reason"] = Reason };
+        return DiagnosticFields.From(this, McpJsonContext.Diagnostics.McpStderrDiagnostic);
     }
 }
 

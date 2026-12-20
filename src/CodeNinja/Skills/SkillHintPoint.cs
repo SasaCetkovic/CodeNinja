@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Decisions;
 
 namespace CodeNinja.Skills;
@@ -39,8 +38,10 @@ public sealed class SkillHintPoint : DecisionPoint<SkillHintInput, string?>
     {
     }
 
-    /// <summary>None: a skill name is written as it is.</summary>
-    public override JsonTypeInfo<string?>? ChosenTypeInfo => null;
+    public override JsonElement? FormatChosen(string? value)
+    {
+        return value is null ? null : JsonValues.FromString(value);
+    }
 
     /// <summary>The candidate skills: catalog order, distinct by name, at most <see cref="DecisionLimits.MaxChoiceOptions" />.</summary>
     public static IReadOnlyList<SkillMetadata> Candidates(IReadOnlyList<SkillMetadata> skills)
@@ -83,7 +84,7 @@ public sealed class SkillHintPoint : DecisionPoint<SkillHintInput, string?>
         // Halve the description cap until state plus the longest question fits; DecisionLimits.Enforce truncates as a last resort.
         var state = BuildState(request, candidates, _MaxDescriptionChars);
         for (var cap = _MaxDescriptionChars / 2;
-             cap >= 0 && Encoding.UTF8.GetByteCount(state) + questionBytes > DecisionLimits.MaxStateAndQuestionBytes;
+             cap >= 0 && state.Utf8ByteCount() + questionBytes > DecisionLimits.MaxStateAndQuestionBytes;
              cap = cap == 0 ? -1 : cap / 2)
         {
             state = BuildState(request, candidates, cap);
@@ -91,14 +92,14 @@ public sealed class SkillHintPoint : DecisionPoint<SkillHintInput, string?>
 
         // Still over at cap 0: cut the prompt further (same rule) so the state stays whole JSON, shrinking the prompt
         // budget by the overflow until it fits. DecisionLimits.Enforce remains the last resort.
-        var over = Encoding.UTF8.GetByteCount(state) + questionBytes - DecisionLimits.MaxStateAndQuestionBytes;
+        var over = state.Utf8ByteCount() + questionBytes - DecisionLimits.MaxStateAndQuestionBytes;
         for (var promptBudget = Encoding.UTF8.GetByteCount(request) - over;
              over > 0 && promptBudget >= 0;
              promptBudget -= over)
         {
             request = CutPrompt(input.Prompt, promptBudget);
             state = BuildState(request, candidates, 0);
-            over = Encoding.UTF8.GetByteCount(state) + questionBytes - DecisionLimits.MaxStateAndQuestionBytes;
+            over = state.Utf8ByteCount() + questionBytes - DecisionLimits.MaxStateAndQuestionBytes;
         }
 
         return new DecisionRequest(state, questions);
@@ -173,11 +174,11 @@ public sealed class SkillHintPoint : DecisionPoint<SkillHintInput, string?>
         return string.Concat(collapsed.AsSpan(0, length).TrimEnd(), Ellipsis);
     }
 
-    private static string BuildState(string request, IReadOnlyList<SkillMetadata> candidates, int descriptionCap)
+    private static DecisionState BuildState(string request, IReadOnlyList<SkillMetadata> candidates, int descriptionCap)
     {
-        return JsonSerializer.Serialize(
+        return DecisionState.FromObject(
             new State(request, candidates.Select(s => new StateSkill(s.Name, Description(s.Description, descriptionCap))).ToList()),
-            SkillsJsonContext.Wire.GetTypeInfo<State>());
+            SkillsJsonContext.Wire.State);
     }
 
     internal sealed record State([property: JsonPropertyName("request")] string Request, [property: JsonPropertyName("skills")] IReadOnlyList<StateSkill> Skills);

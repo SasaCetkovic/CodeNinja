@@ -36,7 +36,7 @@ public sealed class ReplSubProfileTests : IDisposable
         Jev: new JevSettings(ApiKey: ""));
 
     private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
+        FakeChatSse.Text(text);
 
     private async Task<(int ExitCode, ReplDiffTests.ScriptedHandler Handler)> RunAsync(string input)
     {

@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-
 namespace CodeNinja.Decisions;
 
 /// <summary>
@@ -11,14 +9,8 @@ public sealed record ChoiceQuestion(string Id, string Instructions, IReadOnlyDic
 {
     public override string Type => "choice";
 
-    internal override JsonNode? CriteriaNode()
+    public override DecisionQuestionWire ToWire()
     {
-        var criteria = new JsonObject();
-        foreach (var (option, description) in Options)
-        {
-            criteria[option] = description;
-        }
-
-        return criteria;
+        return new ChoiceQuestionWire(Instructions, Options);
     }
 }

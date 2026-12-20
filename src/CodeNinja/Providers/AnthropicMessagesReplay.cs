@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
@@ -23,7 +22,7 @@ public sealed partial class AnthropicMessagesClient
     private const string _TextType = "text";
     private const string _ToolUseType = "tool_use";
 
-    private static List<JsonObject> AssistantBlocks(ChatMessage message, bool inCurrentTurn, string origin)
+    private static List<AnthropicContentBlock> AssistantBlocks(ChatMessage message, bool inCurrentTurn, string origin)
     {
         // The raw thinking blocks, exactly as received and in the recorded order, only back to the origin that produced
         // them. Readable reasoning text is never sent on its own.
@@ -33,21 +32,16 @@ public sealed partial class AnthropicMessagesClient
         }
 
         // No signature is at stake: text, then the calls.
-        List<JsonObject> blocks = [TextBlock(ProtocolClientSupport.ExtractText(message))];
+        List<AnthropicContentBlock> blocks = [TextBlock(ProtocolClientSupport.ExtractText(message))];
         blocks.AddRange(message.Contents.OfType<FunctionCallContent>().Select(ToolUseBlock));
 
         return blocks;
     }
 
-    private static List<JsonObject> ToolBlocks(ChatMessage message)
+    private static List<AnthropicContentBlock> ToolBlocks(ChatMessage message)
     {
         var blocks = message.Contents.OfType<FunctionResultContent>()
-            .Select(result => new JsonObject
-            {
-                ["type"] = "tool_result",
-                ["tool_use_id"] = WireId(result.CallId),
-                ["content"] = ProtocolClientSupport.ToolResultText(result)
-            })
+            .Select(result => (AnthropicContentBlock)new AnthropicToolResultBlock(WireId(result.CallId), ProtocolClientSupport.ToolResultText(result)))
             .ToList();
 
         // A tool message without results has no call to answer; its text still reaches the model.
@@ -76,16 +70,16 @@ public sealed partial class AnthropicMessagesClient
         return ProtocolClientSupport.ReplaceInvalidIdChars(callId) + "_" + hash;
     }
 
-    private static JsonObject TextBlock(string text)
+    private static AnthropicTextBlock TextBlock(string text)
     {
-        return new JsonObject { ["type"] = "text", ["text"] = text };
+        return new AnthropicTextBlock(text);
     }
 
     /// <summary>
     ///     The blocks of an assistant message whose thinking goes back: in the recorded order when the protected data has
     ///     stubs, else thinking, then text, then the calls.
     /// </summary>
-    private static List<JsonObject> ReplayedBlocks(ChatMessage message)
+    private static List<AnthropicContentBlock> ReplayedBlocks(ChatMessage message)
     {
         var recorded = new List<RecordedBlock>();
         foreach (var reasoning in message.Contents.OfType<TextReasoningContent>())
@@ -100,7 +94,7 @@ public sealed partial class AnthropicMessagesClient
             return OrderedBlocks(recorded, text, calls);
         }
 
-        var blocks = recorded.OfType<RecordedThinking>().Select(r => r.Block).ToList();
+        var blocks = recorded.OfType<RecordedThinking>().Select(r => (AnthropicContentBlock)r.Block).ToList();
         blocks.Add(TextBlock(text));
         blocks.AddRange(calls.Select(ToolUseBlock));
 
@@ -112,9 +106,9 @@ public sealed partial class AnthropicMessagesClient
     ///     otherwise all of it goes at the first text stub and later ones give nothing. With no text stub it goes before the
     ///     first tool_use block, as in the old order. Calls take the tool_use stubs in position order; calls left over go last.
     /// </summary>
-    private static List<JsonObject> OrderedBlocks(List<RecordedBlock> recorded, string text, List<FunctionCallContent> calls)
+    private static List<AnthropicContentBlock> OrderedBlocks(List<RecordedBlock> recorded, string text, List<FunctionCallContent> calls)
     {
-        var blocks = new List<JsonObject>();
+        var blocks = new List<AnthropicContentBlock>();
         var lengths = recorded.OfType<RecordedText>().Select(r => r.Length).ToList();
         var split = lengths.Count > 0 && lengths.All(l => l.HasValue) && lengths.Sum(l => (long)l.GetValueOrDefault()) == text.Length;
 
@@ -177,96 +171,118 @@ public sealed partial class AnthropicMessagesClient
     /// </summary>
     private static void ReadRecorded(List<RecordedBlock> recorded, string? protectedData)
     {
-        if (ParseArray(protectedData) is not { } items)
+        if (string.IsNullOrWhiteSpace(protectedData))
         {
             return;
         }
 
-        foreach (var item in items)
+        JsonDocument document;
+        try
         {
-            if (item is not JsonObject block || block[_TypeField] is not JsonValue type || !type.TryGetValue<string>(out var name))
+            document = JsonDocument.Parse(protectedData);
+        }
+        catch (JsonException)
+        {
+            return;
+        }
+
+        using (document)
+        {
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
             {
-                continue;
+                return;
             }
 
-            switch (name)
+            foreach (var item in document.RootElement.EnumerateArray())
             {
-                case "thinking" or "redacted_thinking":
-                    recorded.Add(new RecordedThinking((JsonObject)block.DeepClone()));
+                if (item.ValueKind != JsonValueKind.Object ||
+                    !item.TryGetProperty(_TypeField, out var type) ||
+                    type.ValueKind != JsonValueKind.String)
+                {
+                    continue;
+                }
 
-                    break;
+                switch (type.GetString())
+                {
+                    case "thinking" or "redacted_thinking":
+                        recorded.Add(new RecordedThinking(new AnthropicRawBlock { Fields = CopyFields(item) }));
 
-                case _TextType:
-                    recorded.Add(new RecordedText(StubLength(block)));
+                        break;
 
-                    break;
+                    case _TextType:
+                        recorded.Add(new RecordedText(StubLength(item)));
 
-                case _ToolUseType:
-                    recorded.Add(new RecordedToolUse());
+                        break;
 
-                    break;
+                    case _ToolUseType:
+                        recorded.Add(new RecordedToolUse());
+
+                        break;
+                }
             }
         }
     }
 
-    /// <summary>The JSON array <paramref name="protectedData" /> holds; null for anything else.</summary>
-    private static JsonArray? ParseArray(string? protectedData)
+    /// <summary>Copies every top-level property of a JSON object into a detached dictionary.</summary>
+    private static Dictionary<string, JsonElement> CopyFields(JsonElement obj)
     {
-        if (string.IsNullOrWhiteSpace(protectedData))
+        var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var property in obj.EnumerateObject())
         {
-            return null;
+            fields[property.Name] = property.Value.Clone();
         }
 
-        try
-        {
-            return JsonNode.Parse(protectedData) as JsonArray;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
+        return fields;
     }
 
     /// <summary>A text stub's length; null when it has none or it is not a non-negative integer.</summary>
-    private static int? StubLength(JsonObject stub)
+    private static int? StubLength(JsonElement stub)
     {
-        return stub[_LengthField] is JsonValue value && value.TryGetValue<int>(out var length) && length >= 0 ? length : null;
+        return stub.TryGetProperty(_LengthField, out var value) &&
+               value.ValueKind == JsonValueKind.Number &&
+               value.TryGetInt32(out var length) &&
+               length >= 0
+            ? length
+            : null;
     }
 
-    private static JsonObject ToolUseBlock(FunctionCallContent call)
+    private static AnthropicToolUseBlock ToolUseBlock(FunctionCallContent call)
     {
-        return new JsonObject
-        {
-            [_TypeField] = _ToolUseType,
-            ["id"] = WireId(call.CallId),
-            ["name"] = call.Name,
-            ["input"] = InputObject(call)
-        };
+        return new AnthropicToolUseBlock(WireId(call.CallId), call.Name, InputObject(call));
     }
 
     /// <summary>A call's arguments as the JSON object <c>tool_use.input</c> must be; <c>{}</c> when they are not one.</summary>
-    private static JsonObject InputObject(FunctionCallContent call)
+    private static JsonElement InputObject(FunctionCallContent call)
     {
-        try
+        if (call.Arguments != null)
         {
-            if (JsonNode.Parse(ProtocolClientSupport.ArgumentsJson(call)) is JsonObject input)
-            {
-                return input;
-            }
-        }
-        catch (JsonException)
-        {
-            // Arguments that never parsed have no object to send.
+            return MeaiJson.ArgumentsToElement(call.Arguments);
         }
 
-        return new JsonObject();
+        if (call.RawRepresentation is string rawArguments && !string.IsNullOrWhiteSpace(rawArguments))
+        {
+            try
+            {
+                var parsed = JsonElement.Parse(rawArguments);
+                if (parsed.ValueKind == JsonValueKind.Object)
+                {
+                    return parsed;
+                }
+            }
+            catch (JsonException)
+            {
+                // Arguments that never parsed have no object to send.
+            }
+        }
+
+        return JsonValues.EmptyObject;
     }
 
     /// <summary>One entry of recorded protected data: a thinking block, a text stub or a tool_use stub.</summary>
     private closed record RecordedBlock;
 
     /// <summary>A <c>thinking</c> or <c>redacted_thinking</c> block, its value unchanged.</summary>
-    private sealed record RecordedThinking(JsonObject Block) : RecordedBlock;
+    private sealed record RecordedThinking(AnthropicRawBlock Block) : RecordedBlock;
 
     /// <summary>A text stub, with its length when it is valid.</summary>
     private sealed record RecordedText(int? Length) : RecordedBlock;
@@ -277,7 +293,7 @@ public sealed partial class AnthropicMessagesClient
     /// <summary>A content block as the stream records it, in arrival order, for <see cref="StreamState.ProtectedReasoning" />.</summary>
     private abstract class StreamedBlock
     {
-        public abstract JsonObject ToJson();
+        public abstract AnthropicRecordedEntry ToEntry();
     }
 
     /// <summary>A text block's stub: the length of its streamed text (start text plus <c>text_delta</c>s).</summary>
@@ -285,47 +301,49 @@ public sealed partial class AnthropicMessagesClient
     {
         public int Length { get; set; }
 
-        public override JsonObject ToJson()
+        public override AnthropicRecordedEntry ToEntry()
         {
-            return new JsonObject { [_TypeField] = _TextType, [_LengthField] = Length };
+            return new AnthropicTextStub(Length);
         }
     }
 
     /// <summary>A tool_use block's stub; the call itself travels as a <see cref="FunctionCallContent" />.</summary>
     private sealed class StreamedToolUse : StreamedBlock
     {
-        public override JsonObject ToJson()
+        public override AnthropicRecordedEntry ToEntry()
         {
-            return new JsonObject { [_TypeField] = _ToolUseType };
+            return new AnthropicToolUseStub();
         }
     }
 
     /// <summary>A <c>thinking</c> or <c>redacted_thinking</c> block as it arrived: its start, plus the deltas of a thinking block.</summary>
-    private sealed class CapturedBlock(JsonObject start) : StreamedBlock
+    private sealed class CapturedBlock(Dictionary<string, JsonElement> start) : StreamedBlock
     {
         public StringBuilder Thinking { get; } = new();
 
         public StringBuilder Signature { get; } = new();
 
         /// <summary>The block with its streamed text and signature appended to the start's values.</summary>
-        public override JsonObject ToJson()
+        public override AnthropicRecordedEntry ToEntry()
         {
-            var block = (JsonObject)start.DeepClone();
-            Append(block, "thinking", Thinking);
-            Append(block, "signature", Signature);
+            var fields = new Dictionary<string, JsonElement>(start, StringComparer.Ordinal);
+            Append(fields, "thinking", Thinking);
+            Append(fields, "signature", Signature);
 
-            return block;
+            return new AnthropicRawRecordedBlock { Fields = fields };
         }
 
-        private static void Append(JsonObject block, string name, StringBuilder streamed)
+        private static void Append(Dictionary<string, JsonElement> fields, string name, StringBuilder streamed)
         {
             if (streamed.Length == 0)
             {
                 return;
             }
 
-            var initial = block[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : string.Empty;
-            block[name] = initial + streamed;
+            var initial = fields.TryGetValue(name, out var existing) && existing.ValueKind == JsonValueKind.String
+                ? existing.GetString() ?? string.Empty
+                : string.Empty;
+            fields[name] = JsonValues.FromString(initial + streamed);
         }
     }
 }

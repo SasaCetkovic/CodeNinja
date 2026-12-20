@@ -257,13 +257,10 @@ internal sealed class ScriptedProvider(Func<int, JsonElement, CancellationToken,
         get { lock (_requests) return _requests.ToArray(); }
     }
 
-    public static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    public static string Text(string content) => FakeChatSse.Text(content);
 
     public static string Call(string name, object arguments, string id) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new
-        {
-            tool_calls = new[] { new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } } }
-        } } } }, TestJson.Options);
+        FakeChatSse.ToolCall(name, arguments, id);
 
     /// <summary>The content of the tool message answering <paramref name="callId"/> in <paramref name="request"/>.</summary>
     public static string ToolResult(JsonElement request, string callId) => request.GetProperty("messages").EnumerateArray()

@@ -48,7 +48,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Requests.Add(JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken)).RootElement.Clone());
-            string chunk = JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = "done" } } } }, TestJson.Options);
+            string chunk = FakeChatSse.Text("done");
             return new(HttpStatusCode.OK)
             {
                 Content = new StringContent("data: " + chunk + "\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream")

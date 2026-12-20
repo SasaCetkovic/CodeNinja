@@ -26,7 +26,7 @@ public sealed record DiscardedAttempt(
 {
     public JsonObject ToJsonObject()
     {
-        return DiagnosticFields.From(this, ProvidersJsonContext.Diagnostics.GetTypeInfo<DiscardedAttempt>());
+        return DiagnosticFields.From(this, ProvidersJsonContext.Diagnostics.DiscardedAttempt);
     }
 }
 

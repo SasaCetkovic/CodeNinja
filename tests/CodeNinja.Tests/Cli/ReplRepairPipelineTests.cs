@@ -44,7 +44,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
     }
 
     private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
+        FakeChatSse.Text(text);
 
     private static string Reasoning(string text) =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { reasoning_content = text } } } }, TestJson.Options);
@@ -54,23 +54,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
         "\",\"type\":\"function\",\"function\":{\"name\":\"Foo\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
 
     private static string ToolCall(string id, string name, object arguments) =>
-        JsonSerializer.Serialize(new
-        {
-            choices = new[]
-            {
-                new
-                {
-                    delta = new
-                    {
-                        tool_calls = new[]
-                        {
-                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
-                        }
-                    },
-                    finish_reason = "tool_calls"
-                }
-            }
-        }, TestJson.Options);
+        FakeChatSse.ToolCall(name, arguments, id, finishReason: "tool_calls");
 
     private static IEnumerable<string> Keys(JsonElement element) =>
         element.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal);

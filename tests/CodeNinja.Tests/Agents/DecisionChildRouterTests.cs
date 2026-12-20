@@ -63,7 +63,7 @@ public sealed class DecisionChildRouterTests
         Assert.False(log.FallbackUsed);
         Assert.Equal(0.9, log.Confidence);
         Assert.Equal("jev-1.13.0", log.Model);
-        Assert.Equal(opinion, log.Chosen);
+        Assert.Equal(opinion, log.Chosen!.Value.Deserialize(AgentsJsonContext.Diagnostics.ChildRouteOpinion));
     }
 
     /// <summary>The pick's confidence decides against the point's threshold, 0.7 unless configured.</summary>
@@ -84,7 +84,7 @@ public sealed class DecisionChildRouterTests
         Assert.Equal(profile is null, log.FallbackUsed);
         Assert.Equal(profile is null ? DecisionFallbackReasons.LowConfidence : null, log.FallbackReason);
         Assert.Equal(confidence, log.Confidence);
-        Assert.Equal(opinion, log.Chosen);
+        Assert.Equal(opinion, log.Chosen!.Value.Deserialize(AgentsJsonContext.Diagnostics.ChildRouteOpinion));
     }
 
     /// <summary>
@@ -149,7 +149,7 @@ public sealed class DecisionChildRouterTests
         var log = diagnostics.Single();
         Assert.True(log.FallbackUsed);
         Assert.Equal(failure == "http" ? DecisionFallbackReasons.HttpError : DecisionFallbackReasons.NoInterpretation, log.FallbackReason);
-        Assert.Equal(new ChildRouteOpinion(), log.Chosen);
+        Assert.Equal(new ChildRouteOpinion(), log.Chosen!.Value.Deserialize(AgentsJsonContext.Diagnostics.ChildRouteOpinion));
     }
 
     [Fact]

@@ -22,9 +22,26 @@ public sealed class JsonRpcConnectionTests : IAsyncDisposable
         _connectionInput = new AnonymousPipeClientStream(PipeDirection.In, _toConnection.ClientSafePipeHandle);
         _connectionOutput = new AnonymousPipeClientStream(PipeDirection.Out, _fromConnection.ClientSafePipeHandle);
         _connection = new JsonRpcConnection(_connectionInput, _connectionOutput,
-            (method, _) => method == "known" ? new JsonRpcReply(new JsonObject { ["ok"] = true }) : JsonRpcReply.Error(-32601, "nope"),
+            (method, _) => method switch
+            {
+                "known" => new JsonRpcReply(JsonElement.Parse("""{"ok":true}"""u8)),
+                "undefined-result" => new JsonRpcReply(default(JsonElement)),
+                "disposed-result" => DisposedElementReply(),
+                _ => JsonRpcReply.Error(-32601, "nope")
+            },
             (method, parameters) => { lock (_notifications) _notifications.Add((method, parameters)); });
         _connection.Start();
+    }
+
+    private static JsonRpcReply DisposedElementReply()
+    {
+        JsonElement disposed;
+        using (var doc = JsonDocument.Parse("""{"stale":true}"""))
+        {
+            disposed = doc.RootElement;
+        }
+
+        return new JsonRpcReply(disposed);
     }
 
     public async ValueTask DisposeAsync()
@@ -77,7 +94,7 @@ public sealed class JsonRpcConnectionTests : IAsyncDisposable
     [Fact]
     public async Task ConcurrentRequests_AreMatchedToTheirAnswersById()
     {
-        var first = _connection.RequestAsync("a", new JsonObject { ["n"] = 1 }, CancellationToken.None);
+        var first = _connection.RequestAsync("a", JsonElement.Parse("""{"n":1}"""u8), CancellationToken.None);
         var firstSent = await ReceiveAsync();
         var second = _connection.RequestAsync("b", null, CancellationToken.None);
         var secondSent = await ReceiveAsync();
@@ -120,6 +137,41 @@ public sealed class JsonRpcConnectionTests : IAsyncDisposable
         Assert.True(known.GetProperty("result").GetProperty("ok").GetBoolean());
         Assert.Equal(7, unknown.GetProperty("id").GetInt32());
         Assert.Equal(-32601, unknown.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("18446744073709551615")]
+    [InlineData("99999999999999999999999")]
+    [InlineData("1.5")]
+    public async Task PeerRequests_WithNumericIdsOutsideInt64_PreserveOpaqueNumericIdToken(string rawId)
+    {
+        await SendAsync($$$"""{"jsonrpc":"2.0","id":{{{rawId}}},"method":"known","params":{}}""");
+        var reply = await ReceiveAsync();
+
+        var id = reply.GetProperty("id");
+        Assert.Equal(JsonValueKind.Number, id.ValueKind);
+        Assert.Equal(rawId, id.GetRawText());
+        Assert.True(reply.GetProperty("result").GetProperty("ok").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("undefined-result")]
+    [InlineData("disposed-result")]
+    public async Task MalformedHandlerReply_ReturnsInternalErrorWithoutClosingConnection(string method)
+    {
+        await SendAsync($$$"""{"jsonrpc":"2.0","id":18446744073709551615,"method":"{{{method}}}","params":{}}""");
+        var errorReply = await ReceiveAsync();
+
+        Assert.Equal(JsonValueKind.Number, errorReply.GetProperty("id").ValueKind);
+        Assert.Equal("18446744073709551615", errorReply.GetProperty("id").GetRawText());
+        Assert.Equal(JsonRpcException.InternalError, errorReply.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.False(_connection.IsClosed);
+
+        // Subsequent requests on the same connection still succeed.
+        await SendAsync("""{"jsonrpc":"2.0","id":"after","method":"known","params":{}}""");
+        var followUp = await ReceiveAsync();
+        Assert.Equal("after", followUp.GetProperty("id").GetString());
+        Assert.True(followUp.GetProperty("result").GetProperty("ok").GetBoolean());
     }
 
     [Fact]

@@ -57,13 +57,31 @@ public class DecisionLimitsTests
         var question = Choice(10);
 
         var enforced = DecisionLimits.Enforce(new DecisionRequest(state, [question]));
+        var enforcedText = enforced.State.ToWireText();
 
-        Assert.EndsWith(TruncationMarker, enforced.State);
-        int total = Encoding.UTF8.GetByteCount(enforced.State) + DecisionLimits.QuestionBytes(question);
+        Assert.EndsWith(TruncationMarker, enforcedText);
+        int total = Encoding.UTF8.GetByteCount(enforcedText) + DecisionLimits.QuestionBytes(question);
         Assert.InRange(total, DecisionLimits.MaxStateAndQuestionBytes - 8, DecisionLimits.MaxStateAndQuestionBytes);
-        string prefix = enforced.State[..^TruncationMarker.Length];
+        string prefix = enforcedText[..^TruncationMarker.Length];
         Assert.StartsWith(prefix, state, StringComparison.Ordinal);
         Assert.False(char.IsHighSurrogate(prefix[^1]));
-        Assert.Equal(enforced.State, DecisionLimits.Enforce(new DecisionRequest(state, [question])).State);
+        Assert.Equal(enforcedText, DecisionLimits.Enforce(new DecisionRequest(state, [question])).State.ToWireText());
+    }
+
+    [Theory]
+    [InlineData(32, true)]
+    [InlineData(33, false)]
+    public void Enforce_StructuredStateOverMaxDepth_BecomesTextState(int depth, bool staysObject)
+    {
+        var leaf = new System.Text.Json.Nodes.JsonObject();
+        var current = leaf;
+        for (int i = 1; i < depth; i++)
+        {
+            current = new System.Text.Json.Nodes.JsonObject { ["a"] = current };
+        }
+
+        var enforced = DecisionLimits.Enforce(new DecisionRequest(current, [new NoulQuestion("q", "Is it risky?")]));
+
+        Assert.Equal(staysObject, enforced.State.IsObject);
     }
 }

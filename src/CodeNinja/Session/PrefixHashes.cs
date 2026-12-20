@@ -89,16 +89,7 @@ public sealed record PrefixHashes(
 
     public JsonObject ToJson()
     {
-        return new JsonObject
-        {
-            ["tools"] = Tools,
-            ["variant"] = Variant,
-            ["projectRoot"] = ProjectRoot,
-            ["typePrompt"] = TypePrompt,
-            ["instructions"] = Instructions,
-            ["catalog"] = Catalog,
-            ["repoMap"] = RepoMap
-        };
+        return JsonSerializer.SerializeToNode(this, SessionJsonContext.Default.PrefixHashes)?.AsObject() ?? new JsonObject();
     }
 
     /// <summary>
@@ -140,21 +131,13 @@ public sealed record PrefixHashes(
     /// </summary>
     private static string CanonicalToolsJson(IEnumerable<AITool> tools)
     {
-        var array = new JsonArray();
+        var entries = new List<CanonicalToolEntry>();
         foreach (var tool in tools.OrderBy(t => t.Name, StringComparer.Ordinal))
         {
-            var schema = tool is AIFunctionDeclaration function
-                ? JsonNode.Parse(function.JsonSchema.GetRawText())
-                : null;
-
-            array.Add((JsonNode)new JsonObject
-            {
-                ["name"] = tool.Name,
-                ["description"] = tool.Description,
-                ["schema"] = schema
-            });
+            JsonElement? schema = tool is AIFunctionDeclaration function ? function.JsonSchema : null;
+            entries.Add(new CanonicalToolEntry(tool.Name, tool.Description, schema));
         }
 
-        return array.ToJsonString();
+        return JsonSerializer.Serialize(entries, SessionJsonContext.Default.ListCanonicalToolEntry);
     }
 }

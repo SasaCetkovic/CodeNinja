@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using CodeNinja.Providers.ChatGpt;
 using Microsoft.Extensions.AI;
 
@@ -140,26 +139,22 @@ public sealed class ResponsesClient : ProtocolChatClient
     private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin)
     {
         var (instructions, input) = BuildInput(chatMessages, origin);
-        var body = new JsonObject
+        var tools = BuildTools(options);
+        var body = new ResponsesRequest
         {
-            ["model"] = effectiveModelId,
-            ["stream"] = true,
-            ["instructions"] = instructions,
-            ["input"] = input
+            Model = effectiveModelId,
+            Stream = true,
+            Instructions = instructions,
+            Input = input,
+            Tools = tools.Count > 0 ? tools : null,
+            ToolChoice = BuildToolChoice(options),
+            ParallelToolCalls = true,
+            Reasoning = BuildReasoning(),
+            Store = false,
+            Include = ["reasoning.encrypted_content"],
+            PromptCacheKey = SessionId
         };
 
-        var tools = BuildTools(options);
-        if (tools.Count > 0)
-        {
-            body["tools"] = tools;
-        }
-
-        body["tool_choice"] = BuildToolChoice(options);
-        body[_ParallelToolCallsExtra] = true;
-        body["reasoning"] = BuildReasoning();
-        body["store"] = false;
-        body["include"] = new JsonArray("reasoning.encrypted_content");
-        body["prompt_cache_key"] = SessionId;
         AddSampling(body, options);
 
         // Body extras last: one with the name of a field above replaces it. Header extras and client flags stay out.
@@ -168,59 +163,54 @@ public sealed class ResponsesClient : ProtocolChatClient
             AddBodyExtra(body, key, value);
         }
 
-        return JsonSerializer.SerializeToUtf8Bytes(body, CommonJsonContext.Default.JsonObject);
+        return JsonSerializer.SerializeToUtf8Bytes(body, ProvidersJsonContext.Default.ResponsesRequest);
     }
 
-    private JsonObject BuildReasoning()
+    private ResponsesReasoning BuildReasoning()
     {
-        var reasoning = new JsonObject();
-        if (!string.IsNullOrWhiteSpace(_profile.Effort))
-        {
-            reasoning["effort"] = _profile.Effort;
-        }
+        var effort = !string.IsNullOrWhiteSpace(_profile.Effort) ? _profile.Effort : null;
 
-        reasoning["summary"] = "auto";
-
-        return reasoning;
+        return new ResponsesReasoning(effort, "auto");
     }
 
     /// <summary>The temperature, <c>top_p</c> and <c>max_output_tokens</c>.</summary>
-    private void AddSampling(JsonObject body, ChatOptions? options)
+    private void AddSampling(ResponsesRequest body, ChatOptions? options)
     {
         var temperature = options?.Temperature ?? _profile.Sampling?.Temperature;
         if (temperature.HasValue)
         {
-            body["temperature"] = temperature.Value;
+            body.Temperature = temperature.Value;
         }
 
         var topP = options?.TopP ?? _profile.Sampling?.TopP;
         if (topP.HasValue)
         {
-            body["top_p"] = topP.Value;
+            body.TopP = topP.Value;
         }
 
         if (options?.MaxOutputTokens is int maxOutputTokens)
         {
-            body["max_output_tokens"] = maxOutputTokens;
+            body.MaxOutputTokens = maxOutputTokens;
         }
     }
 
     /// <summary>
-    ///     One body extra: <c>parallel_tool_calls</c> as a boolean, left out when it does not convert; any other extra of a
-    ///     supported JSON type as it is.
+    ///     One body extra: <c>parallel_tool_calls</c> as a boolean, left out when it does not convert; any other extra as
+    ///     it is.
     /// </summary>
-    private static void AddBodyExtra(JsonObject body, string key, object value)
+    private static void AddBodyExtra(ResponsesRequest body, string key, JsonElement value)
     {
         if (string.Equals(key, _ParallelToolCallsExtra, StringComparison.OrdinalIgnoreCase))
         {
             if (ProtocolClientSupport.TryConvertBool(value, out var parallel))
             {
-                body[_ParallelToolCallsExtra] = parallel;
+                body.ParallelToolCalls = parallel;
             }
         }
-        else if (ProtocolClientSupport.IsSupportedJsonType(value))
+        else
         {
-            body[key] = JsonFreeForm.ToNode(value, unknownAsText: true);
+            body.ClearDeclaredProperty(key);
+            (body.Extras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal))[key] = value;
         }
     }
 
@@ -231,7 +221,7 @@ public sealed class ResponsesClient : ProtocolChatClient
     private static RequestInput BuildInput(IEnumerable<ChatMessage> chatMessages, string origin)
     {
         var instructions = new List<string>();
-        var input = new JsonArray();
+        var input = new List<ResponsesInputItem>();
         var leadingSystem = true;
 
         foreach (var message in chatMessages)
@@ -248,7 +238,7 @@ public sealed class ResponsesClient : ProtocolChatClient
             else
             {
                 // A system message later in the transcript cannot change the instructions; it is a developer message.
-                input.Add((JsonNode)MessageItem("developer", "input_text", ProtocolClientSupport.ExtractText(message)));
+                input.Add(MessageItem("developer", "input_text", ProtocolClientSupport.ExtractText(message)));
             }
         }
 
@@ -256,11 +246,11 @@ public sealed class ResponsesClient : ProtocolChatClient
     }
 
     /// <summary>The input items of a message that is not a system message.</summary>
-    private static void AddInputItems(JsonArray input, ChatMessage message, string origin)
+    private static void AddInputItems(List<ResponsesInputItem> input, ChatMessage message, string origin)
     {
         if (message.Role == ChatRole.User)
         {
-            input.Add((JsonNode)MessageItem("user", "input_text", ProtocolClientSupport.ExtractText(message)));
+            input.Add(MessageItem("user", "input_text", ProtocolClientSupport.ExtractText(message)));
         }
         else if (message.Role == ChatRole.Assistant)
         {
@@ -272,11 +262,11 @@ public sealed class ResponsesClient : ProtocolChatClient
         }
         else
         {
-            input.Add((JsonNode)MessageItem(message.Role.Value, "input_text", ProtocolClientSupport.ExtractText(message)));
+            input.Add(MessageItem(message.Role.Value, "input_text", ProtocolClientSupport.ExtractText(message)));
         }
     }
 
-    private static void AddAssistantItems(JsonArray input, ChatMessage message, string origin)
+    private static void AddAssistantItems(List<ResponsesInputItem> input, ChatMessage message, string origin)
     {
         // Encrypted reasoning first, and only back to the origin that produced it. Readable reasoning
         // text is never sent on this protocol.
@@ -291,89 +281,84 @@ public sealed class ResponsesClient : ProtocolChatClient
         var text = ProtocolClientSupport.ExtractText(message);
         if (!string.IsNullOrEmpty(text))
         {
-            input.Add((JsonNode)MessageItem("assistant", "output_text", text));
+            input.Add(MessageItem("assistant", "output_text", text));
         }
 
         foreach (var call in message.Contents.OfType<FunctionCallContent>())
         {
-            input.Add((JsonNode)new JsonObject
-            {
-                ["type"] = "function_call",
-                ["call_id"] = call.CallId,
-                ["name"] = call.Name,
-                ["arguments"] = ProtocolClientSupport.ArgumentsJson(call)
-            });
+            input.Add(new ResponsesFunctionCallItem(call.CallId, call.Name, ProtocolClientSupport.ArgumentsJson(call)));
         }
     }
 
-    private static void AddToolItems(JsonArray input, ChatMessage message)
+    private static void AddToolItems(List<ResponsesInputItem> input, ChatMessage message)
     {
         var results = message.Contents.OfType<FunctionResultContent>().ToList();
         foreach (var result in results)
         {
-            input.Add((JsonNode)new JsonObject
-            {
-                ["type"] = "function_call_output",
-                ["call_id"] = result.CallId,
-                ["output"] = ProtocolClientSupport.ToolResultText(result)
-            });
+            input.Add(new ResponsesFunctionCallOutputItem(result.CallId, ProtocolClientSupport.ToolResultText(result)));
         }
 
         // A tool message without results has no call to answer; its text still reaches the model.
         if (results.Count == 0 && ProtocolClientSupport.ExtractText(message) is { Length: > 0 } toolText)
         {
-            input.Add((JsonNode)MessageItem("user", "input_text", toolText));
+            input.Add(MessageItem("user", "input_text", toolText));
         }
     }
 
-    private static JsonObject MessageItem(string role, string contentType, string text)
+    private static ResponsesMessageItem MessageItem(string role, string contentType, string text)
     {
-        return new JsonObject
-        {
-            ["type"] = "message",
-            ["role"] = role,
-            ["content"] = new JsonArray(new JsonObject { ["type"] = contentType, ["text"] = text })
-        };
+        return new ResponsesMessageItem(role, [new ResponsesTextContent(contentType, text)]);
     }
 
     /// <summary>
     ///     Puts each reasoning item of <paramref name="protectedData" /> (the JSON array this client emitted) into
     ///     <paramref name="input" /> with its value unchanged. Data that is not such an array is left out.
     /// </summary>
-    private static void AddReasoningItems(JsonArray input, string? protectedData)
+    private static void AddReasoningItems(List<ResponsesInputItem> input, string? protectedData)
     {
         if (string.IsNullOrWhiteSpace(protectedData))
         {
             return;
         }
 
-        JsonNode? parsed;
+        JsonDocument document;
         try
         {
-            parsed = JsonNode.Parse(protectedData);
+            document = JsonDocument.Parse(protectedData);
         }
         catch (JsonException)
         {
             return;
         }
 
-        if (parsed is not JsonArray items)
+        using (document)
         {
-            return;
-        }
-
-        foreach (var item in items)
-        {
-            if (item is JsonObject)
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
             {
-                input.Add(item.DeepClone());
+                return;
+            }
+
+            foreach (var item in document.RootElement.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                foreach (var property in item.EnumerateObject())
+                {
+                    fields[property.Name] = property.Value.Clone();
+                }
+
+                input.Add(new ResponsesRawItem { Fields = fields });
             }
         }
     }
 
-    private static JsonArray BuildTools(ChatOptions? options)
+    private static List<ResponsesTool> BuildTools(ChatOptions? options)
     {
-        var tools = new JsonArray();
+        var tools = new List<ResponsesTool>();
 
         if (options?.Tools == null)
         {
@@ -384,29 +369,22 @@ public sealed class ResponsesClient : ProtocolChatClient
         {
             if (tool is AIFunction function)
             {
-                tools.Add((JsonNode)new JsonObject
-                {
-                    ["type"] = "function",
-                    ["name"] = function.Name,
-                    ["description"] = function.Description,
-                    ["strict"] = false,
-                    ["parameters"] = JsonSerializer.SerializeToNode(function.JsonSchema, CommonJsonContext.Default.JsonElement)
-                });
+                tools.Add(new ResponsesTool("function", function.Name, function.Description, Strict: false, function.JsonSchema));
             }
         }
 
         return tools;
     }
 
-    private static JsonNode? BuildToolChoice(ChatOptions? options)
+    private static ResponsesToolChoice BuildToolChoice(ChatOptions? options)
     {
         return options?.ToolMode switch
         {
-            NoneChatToolMode => "none",
+            NoneChatToolMode => new ResponsesToolChoice("none"),
             RequiredChatToolMode { RequiredFunctionName: { Length: > 0 } name } =>
-                new JsonObject { ["type"] = "function", ["name"] = name },
-            RequiredChatToolMode => "required",
-            _ => "auto"
+                new ResponsesToolChoice(new ResponsesNamedToolChoice("function", name)),
+            RequiredChatToolMode => new ResponsesToolChoice("required"),
+            _ => new ResponsesToolChoice("auto")
         };
     }
 
@@ -688,5 +666,5 @@ public sealed class ResponsesClient : ProtocolChatClient
     }
 
     /// <summary>A request's <c>instructions</c> and its <c>input</c> items.</summary>
-    private sealed record RequestInput(string Instructions, JsonArray Input);
+    private sealed record RequestInput(string Instructions, List<ResponsesInputItem> Input);
 }

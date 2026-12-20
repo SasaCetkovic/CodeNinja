@@ -153,6 +153,11 @@ public sealed class CommandLineProfileTests : IDisposable
                             "api_key": "abc-extra-secret",
                             "header:Authorization": "Bearer xyz-header-secret",
                             "x-auth-token": "t-token-secret",
+                            "headers": {
+                                "X-Custom": "literal-nested-header-val",
+                                "Authorization": "Bearer ${NESTED_MIXED_REF}",
+                                "X-Pure-Ref": "${NESTED_PURE_REF}"
+                            },
                             "top_k": 40,
                             "provider": { "order": ["alpha-route"], "secret": "nested-secret-value" }
                         }
@@ -173,6 +178,8 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.DoesNotContain("abc-extra-secret", output);
         Assert.DoesNotContain("xyz-header-secret", output);
         Assert.DoesNotContain("t-token-secret", output);
+        Assert.DoesNotContain("literal-nested-header-val", output);
+        Assert.DoesNotContain("${NESTED_MIXED_REF}", output);
         Assert.DoesNotContain("nested-secret-value", output);
         Assert.DoesNotContain("${SOME_TOKEN}", output);
         Assert.Contains("      API Key: [redacted]", ProfileBlock(output, "  - literal-top:"));
@@ -181,6 +188,7 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.Contains("api_key=[redacted]", output);
         Assert.Contains("header:Authorization=[redacted]", output);
         Assert.Contains("x-auth-token=[redacted]", output);
+        Assert.Contains("headers={X-Custom=[redacted], Authorization=[redacted], X-Pure-Ref=${NESTED_PURE_REF}}", output);
         Assert.Contains("secret=[redacted]", output);
 
         Assert.Contains("https://example.test/v1/", output);

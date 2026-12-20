@@ -404,7 +404,7 @@ public sealed class ToolInvoker
             Gate?.ProjectRoot ?? Directory.GetCurrentDirectory(),
             Gate?.Mode.ToPermissionMode(),
             toolName,
-            new Dictionary<string, object?>(arguments),
+            MeaiJson.ArgumentsToElement(arguments),
             AgentId: AgentIdentity?.AgentId,
             AgentTranscriptPath: AgentIdentity?.AgentTranscriptPath,
             AgentType: AgentIdentity?.AgentType);
@@ -852,18 +852,7 @@ public sealed class ToolInvoker
 
     private static string ResultToString(object? result)
     {
-        switch (result)
-        {
-            case null:
-                return string.Empty;
-            case string s:
-                return s;
-            case JsonElement { ValueKind: JsonValueKind.String } je:
-                return je.GetString() ?? string.Empty;
-        }
-
-        // A value of a type no metadata covers (reflection-based serialization is off) becomes its text in its place.
-        return JsonFreeForm.ToJsonString(result, AIJsonUtilities.DefaultOptions, unknownAsText: true);
+        return MeaiJson.ResultToString(result);
     }
 
     private string? Validate(AIFunction function, AIFunctionArguments arguments)
@@ -881,7 +870,7 @@ public sealed class ToolInvoker
         JsonElement instance;
         try
         {
-            instance = JsonFreeForm.ToElement(new Dictionary<string, object?>(arguments, StringComparer.Ordinal), AIJsonUtilities.DefaultOptions);
+            instance = MeaiJson.ArgumentsToElement(arguments);
         }
         catch (NotSupportedException)
         {
@@ -905,7 +894,7 @@ public sealed class ToolInvoker
         {
             try
             {
-                JsonFreeForm.ToNode(value, AIJsonUtilities.DefaultOptions);
+                _ = MeaiJson.ToElement(value);
             }
             catch (NotSupportedException)
             {

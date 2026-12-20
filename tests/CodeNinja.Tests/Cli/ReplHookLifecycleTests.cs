@@ -84,27 +84,10 @@ public sealed class ReplHookLifecycleTests : IDisposable
         }
     }
 
-    private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
+    private static string Content(string text) => FakeChatSse.Text(text);
 
     private static string ToolCall(string id, string name, object arguments) =>
-        JsonSerializer.Serialize(new
-        {
-            choices = new[]
-            {
-                new
-                {
-                    delta = new
-                    {
-                        tool_calls = new[]
-                        {
-                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
-                        }
-                    },
-                    finish_reason = "tool_calls"
-                }
-            }
-        }, TestJson.Options);
+        FakeChatSse.ToolCall(name, arguments, id, finishReason: "tool_calls");
 
     private static Settings CreateSettingsWithHooks(HookSettings hookSettings) => new(
         DefaultProfile: "p",

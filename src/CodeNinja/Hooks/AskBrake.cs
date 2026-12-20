@@ -1,17 +1,17 @@
-using System.Collections;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization.Metadata;
+using System.Text.Json.Serialization;
 using CodeNinja.Decisions;
 
 namespace CodeNinja.Hooks;
 
 /// <summary>
 ///     The <c>hook.askBrake</c> input: the tool being called, the first non-blank reason an <c>ask</c> hook gave (may be
-///     null), and the tool input as the PreToolUse hooks saw it.
+///     null), and the tool input JSON object (or JSON object text, normalized before sensitive-file redaction; any other
+///     non-null JSON value is rejected fail-closed so unredacted content is never sent) as the PreToolUse hooks saw it.
 /// </summary>
-public sealed record AskBrakeInput(string? ToolName, string? HookReason, object? ToolInput);
+public sealed record AskBrakeInput(string? ToolName, string? HookReason, JsonElement? ToolInput);
 
 /// <summary>
 ///     One hazard <c>hook.askBrake</c> asks about: its question id, its question, the deny reason it gives and the
@@ -92,8 +92,10 @@ public sealed class AskBrakePoint : DecisionPoint<AskBrakeInput, string?>
         _sensitiveFiles = sensitiveFiles ?? new SensitiveFiles(Environment.CurrentDirectory);
     }
 
-    /// <summary>None: a hazard id is written as it is.</summary>
-    public override JsonTypeInfo<string?>? ChosenTypeInfo => null;
+    public override JsonElement? FormatChosen(string? value)
+    {
+        return value is null ? null : JsonValues.FromString(value);
+    }
 
     /// <summary>
     ///     The deny reason for a confident <paramref name="hazard" /> (one of the <see cref="Hazards" /> ids): its reason,
@@ -113,7 +115,7 @@ public sealed class AskBrakePoint : DecisionPoint<AskBrakeInput, string?>
         ArgumentNullException.ThrowIfNull(input);
         var questionBytes = _questions.Max(DecisionLimits.QuestionBytes);
         var hookReason = input.HookReason == null ? null : Cut(input.HookReason, _MaxHookReasonBytes);
-        var toolInput = WithSensitiveValuesWithheld(ToNode(input.ToolInput));
+        var toolInput = WithSensitiveValuesWithheld(NormalizeToolInput(input.ToolInput));
 
         // Halve the string cap (down to 0) until state plus the longest question fits; then replace the input with a marker
         // so the state stays whole JSON. DecisionLimits.Enforce remains the last resort.
@@ -170,20 +172,62 @@ public sealed class AskBrakePoint : DecisionPoint<AskBrakeInput, string?>
     }
 
     /// <summary>
-    ///     The state filter for withheld content: when <paramref name="node" /> is an object whose top-level
+    ///     Normalizes <paramref name="toolInput" /> into a <see cref="JsonObject" /> before sensitive-file redaction:
+    ///     null/<see cref="JsonValueKind.Null" />/<see cref="JsonValueKind.Undefined" /> becomes null; a JSON object is
+    ///     copied eagerly; a JSON string whose trimmed text parses as a JSON object is parsed so callers migrating from
+    ///     JSON text receive identical redaction. Any other non-null JSON value (plain/malformed text, array, number,
+    ///     boolean) is rejected fail-closed so unredacted content is never sent.
+    /// </summary>
+    private static JsonObject? NormalizeToolInput(JsonElement? toolInput)
+    {
+        if (toolInput is not { } element || element.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return null;
+        }
+
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            return (JsonObject)FromElement(element)!;
+        }
+
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            var text = element.GetString()?.Trim();
+            if (text is { Length: >= 2 } && text[0] == '{' && text[^1] == '}')
+            {
+                try
+                {
+                    using var document = JsonDocument.Parse(text);
+                    if (document.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        return (JsonObject)FromElement(document.RootElement)!;
+                    }
+                }
+                catch (JsonException ex)
+                {
+                    throw new ArgumentException("ToolInput JSON text must be a valid JSON object.", nameof(toolInput), ex);
+                }
+            }
+        }
+
+        throw new ArgumentException($"ToolInput must be a JSON object or JSON object text (got {element.ValueKind}).", nameof(toolInput));
+    }
+
+    /// <summary>
+    ///     The state filter for withheld content: when <paramref name="obj" /> is an object whose top-level
     ///     <c>file_path</c> is a string naming a sensitive file, a copy with every other top-level value replaced by
     ///     <see cref="_SensitiveFileWithheld" />; property names, their order and <c>file_path</c> are kept. Anything else is
     ///     returned unchanged.
     /// </summary>
-    private JsonNode? WithSensitiveValuesWithheld(JsonNode? node)
+    private JsonObject? WithSensitiveValuesWithheld(JsonObject? obj)
     {
-        if (node is not JsonObject obj
+        if (obj is null
             || !obj.TryGetPropertyValue(_FilePathKey, out var filePath)
             || filePath is not JsonValue value
             || value.GetValueKind() != JsonValueKind.String
             || !_sensitiveFiles.IsSensitive(value.GetValue<string>()))
         {
-            return node;
+            return obj;
         }
 
         var withheld = new JsonObject();
@@ -195,95 +239,20 @@ public sealed class AskBrakePoint : DecisionPoint<AskBrakeInput, string?>
         return withheld;
     }
 
-    private static bool Fits(string state, int questionBytes)
+    private static bool Fits(DecisionState state, int questionBytes)
     {
-        return Encoding.UTF8.GetByteCount(state) + questionBytes <= DecisionLimits.MaxStateAndQuestionBytes;
+        return state.Utf8ByteCount() + questionBytes <= DecisionLimits.MaxStateAndQuestionBytes;
     }
 
-    private static string BuildState(string? tool, string? hookReason, JsonNode? input)
+    private static DecisionState BuildState(string? tool, string? hookReason, JsonNode? input)
     {
-        return new JsonObject
-        {
-            ["tool"] = tool,
-            ["hookReason"] = hookReason,
-            ["input"] = input
-        }.ToJsonString(DecisionJson.Options);
+        return DecisionState.FromObject(new State(tool, hookReason, input), HookJsonContext.Wire.AskBrakeState);
     }
 
-    /// <summary>
-    ///     Converts the tool input to a JSON node, keeping key order. A string holding a JSON object or array is parsed (as
-    ///     <c>HookRunner.SafeConvertObject</c> does); a value that cannot be converted becomes its <c>ToString()</c>.
-    /// </summary>
-    private static JsonNode? ToNode(object? value)
-    {
-        try
-        {
-            switch (value)
-            {
-                case null:
-                    return null;
-                case JsonNode node:
-                    return node.DeepClone();
-                case JsonElement element:
-                    return FromElement(element);
-                case string text:
-                    return FromText(text);
-                case IEnumerable<KeyValuePair<string, object?>> pairs:
-                    return FromPairs(pairs);
-                case IDictionary dictionary:
-                    return FromDictionary(dictionary);
-                default:
-                    return JsonFreeForm.ToNode(value);
-            }
-        }
-        catch (Exception)
-        {
-            return JsonValue.Create(SafeToString(value));
-        }
-    }
-
-    /// <summary>A string holding a JSON object or array is parsed; any other string, or one that does not parse, is kept.</summary>
-    private static JsonNode? FromText(string text)
-    {
-        var trimmed = text.Trim();
-        if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) || (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
-        {
-            try
-            {
-                using var document = JsonDocument.Parse(trimmed);
-
-                return FromElement(document.RootElement);
-            }
-            catch (JsonException)
-            {
-                return JsonValue.Create(text);
-            }
-        }
-
-        return JsonValue.Create(text);
-    }
-
-    private static JsonObject FromPairs(IEnumerable<KeyValuePair<string, object?>> pairs)
-    {
-        var obj = new JsonObject();
-        foreach (var (key, item) in pairs)
-        {
-            obj[key] = ToNode(item);
-        }
-
-        return obj;
-    }
-
-    private static JsonObject FromDictionary(IDictionary dictionary)
-    {
-        var obj = new JsonObject();
-        foreach (DictionaryEntry entry in dictionary)
-        {
-            obj[entry.Key.ToString() ?? string.Empty] = ToNode(entry.Value);
-        }
-
-        return obj;
-    }
+    internal sealed record State(
+        [property: JsonPropertyName("tool")] string? Tool,
+        [property: JsonPropertyName("hookReason")] string? HookReason,
+        [property: JsonPropertyName("input")] JsonNode? Input);
 
     /// <summary>An eager, detached copy of <paramref name="element" />; a repeated key keeps its last value.</summary>
     private static JsonNode? FromElement(JsonElement element)
@@ -320,18 +289,6 @@ public sealed class AskBrakePoint : DecisionPoint<AskBrakeInput, string?>
                 return JsonValue.Create(false);
             default:
                 return null;
-        }
-    }
-
-    private static string SafeToString(object? value)
-    {
-        try
-        {
-            return value?.ToString() ?? string.Empty;
-        }
-        catch (Exception)
-        {
-            return string.Empty;
         }
     }
 

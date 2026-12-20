@@ -1,9 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Decisions;
@@ -27,43 +24,13 @@ public sealed record DecisionLogEntry(
     string? Model,
     JsonElement? Answers,
     double? Confidence,
-    object? Chosen,
+    JsonElement? Chosen,
     bool FallbackUsed,
     string? FallbackReason) : IDiagnosticFields
 {
-    /// <summary>
-    ///     The metadata <see cref="Chosen" /> is written with, the point's <see cref="DecisionPoint{TInput,TResult}.ChosenTypeInfo" />;
-    ///     without it a BCL value is written as it is and any other value as its text.
-    /// </summary>
-    [JsonIgnore]
-    public JsonTypeInfo? ChosenTypeInfo { get; init; }
-
     public JsonObject ToJsonObject()
     {
-        return new JsonObject
-        {
-            ["point"] = Point,
-            ["model"] = Model,
-            ["answers"] = JsonFreeForm.ToNode(Answers),
-            ["confidence"] = Confidence,
-            ["chosen"] = ChosenNode(),
-            ["fallbackUsed"] = FallbackUsed,
-            ["fallbackReason"] = FallbackReason
-        };
-    }
-
-    private JsonNode? ChosenNode()
-    {
-        try
-        {
-            return Chosen is not null && ChosenTypeInfo is { } typeInfo
-                ? JsonSerializer.SerializeToNode(Chosen, typeInfo)
-                : JsonFreeForm.ToNode(Chosen, DiagnosticFields.Options);
-        }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or InvalidCastException)
-        {
-            return Convert.ToString(Chosen, CultureInfo.InvariantCulture);
-        }
+        return DiagnosticFields.From(this, DecisionsJsonContext.Diagnostics.DecisionLogEntry);
     }
 }
 
@@ -328,14 +295,7 @@ public sealed class DecisionRunner : IDecisionRunner
             return FallBack(point, input, name, DecisionFallbackReasons.LowConfidence, result, interpretation.Confidence);
         }
 
-        Log(new DecisionLogEntry(
-            name,
-            result.Model,
-            result.RawAnswers,
-            interpretation.Confidence,
-            interpretation.Value,
-            FallbackUsed: false,
-            FallbackReason: null) { ChosenTypeInfo = point.ChosenTypeInfo });
+        Log(point, interpretation.Value, name, result.Model, result.RawAnswers, interpretation.Confidence, fallbackUsed: false, fallbackReason: null);
 
         return new Decision<TResult>(interpretation.Value, FallbackUsed: false, FallbackReason: null, interpretation.Confidence, result.Model);
     }
@@ -349,7 +309,7 @@ public sealed class DecisionRunner : IDecisionRunner
         double? confidence = null)
     {
         var value = point.Fallback(input);
-        Log(new DecisionLogEntry(name, result?.Model, result?.RawAnswers, confidence, value, FallbackUsed: true, reason) { ChosenTypeInfo = point.ChosenTypeInfo });
+        Log(point, value, name, result?.Model, result?.RawAnswers, confidence, fallbackUsed: true, reason);
 
         return new Decision<TResult>(value, FallbackUsed: true, reason, confidence, result?.Model);
     }
@@ -365,6 +325,36 @@ public sealed class DecisionRunner : IDecisionRunner
             Chosen: null,
             FallbackUsed: true,
             DecisionFallbackReasons.Canceled));
+    }
+
+    private void Log<TInput, TResult>(
+        DecisionPoint<TInput, TResult> point,
+        TResult chosen,
+        string name,
+        string? model,
+        JsonElement? answers,
+        double? confidence,
+        bool fallbackUsed,
+        string? fallbackReason)
+    {
+        try
+        {
+            JsonElement? formatted;
+            try
+            {
+                formatted = point.FormatChosen(chosen);
+            }
+            catch
+            {
+                formatted = null;
+            }
+
+            _logger.Decision(new DecisionLogEntry(name, model, answers, confidence, formatted, fallbackUsed, fallbackReason));
+        }
+        catch
+        {
+            // Diagnostics never break a decision.
+        }
     }
 
     private void Log(DecisionLogEntry entry)

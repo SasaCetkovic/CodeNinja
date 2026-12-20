@@ -458,7 +458,8 @@ public class TurnLoop
             assistantContents.Add(new TextContent(round.Text.ToString()));
         }
 
-        assistantContents.AddRange(round.Calls);
+        var committedCalls = round.Calls.Select(NormalizeCommittedCall).ToList();
+        assistantContents.AddRange(committedCalls);
 
         var assistantMessage = new ChatMessage(ChatRole.Assistant, assistantContents)
         {
@@ -472,12 +473,12 @@ public class TurnLoop
         }
 
         IReadOnlyList<ChatMessage>? functionResults = null;
-        var notExecuted = round.Calls.Where(call => !round.Results.ContainsKey(call.CallId)).ToList();
-        if (round.Calls.Count > 0)
+        var notExecuted = committedCalls.Where(call => !round.Results.ContainsKey(call.CallId)).ToList();
+        if (committedCalls.Count > 0)
         {
-            var resultContents = round.Calls
+            var resultContents = committedCalls
                 .Select(call => round.Results.TryGetValue(call.CallId, out var result)
-                    ? result
+                    ? NormalizeCommittedResult(result)
                     : new FunctionResultContent(call.CallId, NotExecutedResult))
                 .Cast<AIContent>()
                 .ToList();
@@ -496,6 +497,75 @@ public class TurnLoop
         _terminal.ResponseCompleted(round.Text.ToString(), round.Reasoning.Length > 0 ? round.Reasoning.ToString() : null);
 
         return assistantMessage;
+    }
+
+    /// <summary>
+    ///     Normalizes a committed tool call's arguments for history, persistence and replay: accepted JSON-shaped values
+    ///     become detached <see cref="System.Text.Json.JsonElement" /> values, and any rejected non-JSON CLR value becomes
+    ///     the deterministic <c>{"$unsupportedType":"…"}</c> placeholder without calling <c>ToString()</c>, preserving
+    ///     valid siblings and call metadata. Runs only at round commit, never before tool validation/invocation.
+    /// </summary>
+    private static FunctionCallContent NormalizeCommittedCall(FunctionCallContent call)
+    {
+        return new FunctionCallContent(
+            call.CallId,
+            call.Name,
+            MeaiJson.NormalizeArguments(call.Arguments, allowUnsupportedPlaceholder: true))
+        {
+            InformationalOnly = call.InformationalOnly,
+            RawRepresentation = call.RawRepresentation,
+            AdditionalProperties = NormalizeAdditionalProperties(call.AdditionalProperties)
+        };
+    }
+
+    /// <summary>Normalizes a committed tool result for persistence while keeping string results untouched.</summary>
+    private static FunctionResultContent NormalizeCommittedResult(FunctionResultContent result)
+    {
+        if (MeaiJson.IsNormalizedValue(result.Result) && !AdditionalPropertiesNeedNormalization(result.AdditionalProperties))
+        {
+            return result;
+        }
+
+        return new FunctionResultContent(
+            result.CallId,
+            MeaiJson.NormalizeValue(result.Result, allowUnsupportedPlaceholder: true))
+        {
+            AdditionalProperties = NormalizeAdditionalProperties(result.AdditionalProperties)
+        };
+    }
+
+    private static bool AdditionalPropertiesNeedNormalization(AdditionalPropertiesDictionary? properties)
+    {
+        if (properties is null)
+        {
+            return false;
+        }
+
+        foreach (var (_, value) in properties)
+        {
+            if (!MeaiJson.IsNormalizedValue(value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static AdditionalPropertiesDictionary? NormalizeAdditionalProperties(AdditionalPropertiesDictionary? properties)
+    {
+        if (properties is null)
+        {
+            return null;
+        }
+
+        var normalized = new AdditionalPropertiesDictionary();
+        foreach (var (key, value) in properties)
+        {
+            normalized[key] = MeaiJson.NormalizeValue(value, allowUnsupportedPlaceholder: true);
+        }
+
+        return normalized;
     }
 
     /// <summary>

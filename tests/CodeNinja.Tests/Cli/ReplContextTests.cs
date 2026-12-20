@@ -73,7 +73,7 @@ public sealed class ReplContextTests : IDisposable
     }
 
     private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
+        FakeChatSse.Text(text);
 
     private static string Usage(long promptTokens) =>
         JsonSerializer.Serialize(new { choices = Array.Empty<object>(), usage = new { prompt_tokens = promptTokens, completion_tokens = 3, total_tokens = promptTokens + 3 } }, TestJson.Options);
@@ -82,23 +82,7 @@ public sealed class ReplContextTests : IDisposable
         promptTokens is long tokens ? [Content(text), Usage(tokens)] : [Content(text)];
 
     private static string ToolCall(string id, string name, object arguments) =>
-        JsonSerializer.Serialize(new
-        {
-            choices = new[]
-            {
-                new
-                {
-                    delta = new
-                    {
-                        tool_calls = new[]
-                        {
-                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
-                        }
-                    },
-                    finish_reason = "tool_calls"
-                }
-            }
-        }, TestJson.Options);
+        FakeChatSse.ToolCall(name, arguments, id, finishReason: "tool_calls");
 
     /// <summary>
     /// Profile <c>p</c> (the default, with <paramref name="window"/>), plus each of <paramref name="extraProfiles"/>

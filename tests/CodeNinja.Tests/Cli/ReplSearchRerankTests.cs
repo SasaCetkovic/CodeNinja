@@ -39,7 +39,7 @@ public sealed class ReplSearchRerankTests : IDisposable
         }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    private static string Text(string content) => FakeChatSse.Text(content);
 
     private static string Call(string name, object arguments, string id = "call") =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[]

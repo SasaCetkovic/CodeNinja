@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
@@ -42,17 +41,9 @@ public class ChatCompletionsClient : ProtocolChatClient
 
     private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin)
     {
-        // The payload holds strings, numbers, booleans, JSON elements, lists and dictionaries, which convert without
-        // metadata; an extras value of any other type goes as its text. It is written straight to the body, with the
-        // writer's default escaping, without a node tree in between.
-        var payload = BuildRequestPayload(chatMessages, options, effectiveModelId, isStreaming: true);
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            JsonFreeForm.WriteTo(writer, payload, unknownAsText: true);
-        }
+        var request = BuildRequestPayload(chatMessages, options, effectiveModelId, isStreaming: true);
 
-        return buffer.WrittenSpan.ToArray();
+        return JsonSerializer.SerializeToUtf8Bytes(request, ProvidersJsonContext.Default.ChatCompletionsRequest);
     }
 
     private protected override ValueTask<PreparedRequest> PrepareRequestAsync(byte[] body, CancellationToken cancellationToken)
@@ -83,145 +74,137 @@ public class ChatCompletionsClient : ProtocolChatClient
         return new StreamState();
     }
 
-    private Dictionary<string, object?> BuildRequestPayload(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, bool isStreaming)
+    private ChatCompletionsRequest BuildRequestPayload(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, bool isStreaming)
     {
-        var payload = new Dictionary<string, object?>
+        var request = new ChatCompletionsRequest
         {
-            ["model"] = effectiveModelId,
-            ["messages"] = BuildWireMessages(chatMessages, effectiveModelId)
+            Model = effectiveModelId,
+            Messages = BuildWireMessages(chatMessages, effectiveModelId)
         };
 
         if (isStreaming)
         {
-            AddStreaming(payload);
+            AddStreaming(request);
         }
 
-        AddSamplingAndLimits(payload, options);
-        AddBodyExtras(payload);
-        AddTools(payload, options);
+        AddSamplingAndLimits(request, options);
+        AddTools(request, options);
+        AddBodyExtras(request);
 
-        return payload;
+        return request;
     }
 
-    private void AddStreaming(Dictionary<string, object?> payload)
+    private void AddStreaming(ChatCompletionsRequest request)
     {
-        payload["stream"] = true;
+        request.Stream = true;
 
         // Ask for the final usage chunk (token and cached-token counts) unless the profile opts out.
         if (!IsStreamUsageDisabled())
         {
-            payload["stream_options"] = new Dictionary<string, object?> { ["include_usage"] = true };
+            request.StreamOptions = new ChatCompletionsStreamOptions(IncludeUsage: true);
         }
     }
 
     /// <summary>The sampling settings, <c>max_tokens</c>, <c>stop</c> and the reasoning effort.</summary>
-    private void AddSamplingAndLimits(Dictionary<string, object?> payload, ChatOptions? options)
+    private void AddSamplingAndLimits(ChatCompletionsRequest request, ChatOptions? options)
     {
         var temperature = options?.Temperature ?? _profile.Sampling?.Temperature;
         if (temperature.HasValue)
         {
-            payload["temperature"] = temperature.Value;
+            request.Temperature = temperature.Value;
         }
 
         var topP = options?.TopP ?? _profile.Sampling?.TopP;
         if (topP.HasValue)
         {
-            payload["top_p"] = topP.Value;
+            request.TopP = topP.Value;
         }
 
         var topK = _profile.Sampling?.TopK;
         if (topK.HasValue)
         {
-            payload["top_k"] = topK.Value;
+            request.TopK = JsonValues.FromNumber(topK.Value);
         }
 
         // Forward MaxOutputTokens and StopSequences
         if (options?.MaxOutputTokens.HasValue == true)
         {
-            payload["max_tokens"] = options.MaxOutputTokens.Value;
+            request.MaxTokens = options.MaxOutputTokens.Value;
         }
 
         if (options?.StopSequences != null && options.StopSequences.Count > 0)
         {
-            payload["stop"] = options.StopSequences;
+            request.Stop = options.StopSequences;
         }
 
         // Reasoning effort
         if (!string.IsNullOrWhiteSpace(_profile.Effort))
         {
-            payload["reasoning_effort"] = _profile.Effort;
+            request.ReasoningEffort = _profile.Effort;
         }
     }
 
-    /// <summary>Extras into the request body (header extras, client flags and unsupported types stay out).</summary>
-    private void AddBodyExtras(Dictionary<string, object?> payload)
+    /// <summary>Extras into the request body (header extras and client flags stay out).</summary>
+    private void AddBodyExtras(ChatCompletionsRequest request)
     {
         foreach (var (key, value) in ProtocolClientSupport.BodyExtras(_profile))
         {
-            AddBodyExtra(payload, key, value);
+            AddBodyExtra(request, key, value);
         }
     }
 
     /// <summary>
     ///     One body extra: <c>top_k</c> (or <c>topK</c>) as a number and <c>preserve_thinking</c> and
     ///     <c>parallel_tool_calls</c> as booleans, each under its wire name and left out when it does not convert; any
-    ///     other extra of a supported JSON type as it is.
+    ///     other extra as it is.
     /// </summary>
-    private static void AddBodyExtra(Dictionary<string, object?> payload, string key, object value)
+    private static void AddBodyExtra(ChatCompletionsRequest request, string key, JsonElement value)
     {
         if (string.Equals(key, "top_k", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(key, "topK", StringComparison.OrdinalIgnoreCase))
         {
             if (TryConvertNumber(value, out var number))
             {
-                payload["top_k"] = number;
+                request.TopK = number;
             }
         }
         else if (string.Equals(key, "preserve_thinking", StringComparison.OrdinalIgnoreCase))
         {
-            AddBoolExtra(payload, "preserve_thinking", value);
+            if (ProtocolClientSupport.TryConvertBool(value, out var flag))
+            {
+                request.PreserveThinking = flag;
+            }
         }
         else if (string.Equals(key, "parallel_tool_calls", StringComparison.OrdinalIgnoreCase))
         {
-            AddBoolExtra(payload, "parallel_tool_calls", value);
+            if (ProtocolClientSupport.TryConvertBool(value, out var flag))
+            {
+                request.ParallelToolCalls = flag;
+            }
         }
-        else if (ProtocolClientSupport.IsSupportedJsonType(value))
+        else
         {
-            payload[key] = value;
-        }
-    }
-
-    private static void AddBoolExtra(Dictionary<string, object?> payload, string name, object value)
-    {
-        if (ProtocolClientSupport.TryConvertBool(value, out var flag))
-        {
-            payload[name] = flag;
+            request.ClearDeclaredProperty(key);
+            (request.Extras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal))[key] = value;
         }
     }
 
     /// <summary>The function tools and, when there are any, the tool choice of the tool mode.</summary>
-    private static void AddTools(Dictionary<string, object?> payload, ChatOptions? options)
+    private static void AddTools(ChatCompletionsRequest request, ChatOptions? options)
     {
         if (options?.Tools == null || options.Tools.Count == 0)
         {
             return;
         }
 
-        var toolsList = new List<object>();
+        var toolsList = new List<ChatCompletionsTool>();
         foreach (var tool in options.Tools)
         {
             if (tool is AIFunction aiFunction)
             {
-                toolsList.Add(new Dictionary<string, object?>
-                {
-                    ["type"] = "function",
-                    ["function"] = new Dictionary<string, object?>
-                    {
-                        ["name"] = aiFunction.Name,
-                        ["description"] = aiFunction.Description,
-                        ["parameters"] = aiFunction.JsonSchema
-                    }
-                });
+                toolsList.Add(new ChatCompletionsTool(
+                    "function",
+                    new ChatCompletionsFunctionDef(aiFunction.Name, aiFunction.Description, aiFunction.JsonSchema)));
             }
         }
 
@@ -230,33 +213,27 @@ public class ChatCompletionsClient : ProtocolChatClient
             return;
         }
 
-        payload["tools"] = toolsList;
-        if (ToolChoice(options.ToolMode) is { } toolChoice)
-        {
-            payload["tool_choice"] = toolChoice;
-        }
+        request.Tools = toolsList;
+        request.ToolChoice = ToolChoice(options.ToolMode);
     }
 
     /// <summary>The <c>tool_choice</c> of a tool mode; null for a mode that sets none.</summary>
-    private static object? ToolChoice(ChatToolMode? toolMode)
+    private static ChatCompletionsToolChoice? ToolChoice(ChatToolMode? toolMode)
     {
         return toolMode switch
         {
-            AutoChatToolMode => "auto",
-            NoneChatToolMode => "none",
-            RequiredChatToolMode { RequiredFunctionName: { Length: > 0 } name } => new Dictionary<string, object?>
-            {
-                ["type"] = "function",
-                ["function"] = new Dictionary<string, object?> { ["name"] = name }
-            },
-            RequiredChatToolMode => "required",
-            _ => null
+            AutoChatToolMode => new ChatCompletionsToolChoice("auto"),
+            NoneChatToolMode => new ChatCompletionsToolChoice("none"),
+            RequiredChatToolMode { RequiredFunctionName: { Length: > 0 } name } => new ChatCompletionsToolChoice(
+                new ChatCompletionsNamedToolChoice("function", new ChatCompletionsNamedFunction(name))),
+            RequiredChatToolMode => new ChatCompletionsToolChoice("required"),
+            _ => (ChatCompletionsToolChoice?)null
         };
     }
 
-    private List<Dictionary<string, object?>> BuildWireMessages(IEnumerable<ChatMessage> chatMessages, string targetModelId)
+    private List<ChatCompletionsMessage> BuildWireMessages(IEnumerable<ChatMessage> chatMessages, string targetModelId)
     {
-        var wireMessages = new List<Dictionary<string, object?>>();
+        var wireMessages = new List<ChatCompletionsMessage>();
 
         foreach (var message in chatMessages)
         {
@@ -285,17 +262,13 @@ public class ChatCompletionsClient : ProtocolChatClient
         return wireMessages;
     }
 
-    private static Dictionary<string, object?> TextMessage(string role, ChatMessage message)
+    private static ChatCompletionsTextMessage TextMessage(string role, ChatMessage message)
     {
-        return new Dictionary<string, object?>
-        {
-            ["role"] = role,
-            ["content"] = ProtocolClientSupport.ExtractText(message)
-        };
+        return new ChatCompletionsTextMessage(role, ProtocolClientSupport.ExtractText(message));
     }
 
     /// <summary>One <c>tool</c> message per function result; a tool message without results goes as its text.</summary>
-    private static void AddToolMessages(List<Dictionary<string, object?>> wireMessages, ChatMessage message)
+    private static void AddToolMessages(List<ChatCompletionsMessage> wireMessages, ChatMessage message)
     {
         var functionResults = message.Contents.OfType<FunctionResultContent>().ToList();
         if (functionResults.Count == 0)
@@ -307,75 +280,42 @@ public class ChatCompletionsClient : ProtocolChatClient
 
         foreach (var result in functionResults)
         {
-            wireMessages.Add(new Dictionary<string, object?>
-            {
-                ["role"] = "tool",
-                ["tool_call_id"] = result.CallId,
-                ["content"] = ProtocolClientSupport.ToolResultText(result)
-            });
+            wireMessages.Add(new ChatCompletionsToolMessage("tool", result.CallId, ProtocolClientSupport.ToolResultText(result)));
         }
     }
 
-    private Dictionary<string, object?> AssistantMessage(ChatMessage message, string targetModelId)
+    private ChatCompletionsAssistantMessage AssistantMessage(ChatMessage message, string targetModelId)
     {
-        var assistantEntry = new Dictionary<string, object?>
-        {
-            ["role"] = "assistant"
-        };
-
-        // Check origin for reasoning replay
-        var stripReasoning = ShouldStripReasoning(message, targetModelId);
-
-        // Collect reasoning content
-        if (!stripReasoning)
+        string? reasoningContent = null;
+        if (!ShouldStripReasoning(message, targetModelId))
         {
             var reasoningItems = message.Contents.OfType<TextReasoningContent>().ToList();
             if (reasoningItems.Count > 0)
             {
-                var reasoningText = string.Join(string.Empty, reasoningItems.Select(r => r.Text ?? string.Empty));
-
                 // Wire field name reasoning_content encapsulated solely within ChatCompletionsClient
-                assistantEntry["reasoning_content"] = reasoningText;
+                reasoningContent = string.Join(string.Empty, reasoningItems.Select(r => r.Text ?? string.Empty));
             }
         }
 
-        // Tool calls
         var toolCalls = message.Contents.OfType<FunctionCallContent>().ToList();
-        if (toolCalls.Count > 0)
-        {
-            assistantEntry["tool_calls"] = toolCalls.Select(WireToolCall).ToList();
-        }
+        var wireCalls = toolCalls.Count > 0 ? toolCalls.Select(WireToolCall).ToList() : null;
 
-        // Text content
         var text = ProtocolClientSupport.ExtractText(message);
-        if (!string.IsNullOrEmpty(text))
-        {
-            assistantEntry["content"] = text;
-        }
-        else if (toolCalls.Count > 0)
-        {
-            assistantEntry["content"] = null;
-        }
-        else
-        {
-            assistantEntry["content"] = string.Empty;
-        }
+        string? content = !string.IsNullOrEmpty(text)
+            ? text
+            : toolCalls.Count > 0
+                ? null
+                : string.Empty;
 
-        return assistantEntry;
+        return new ChatCompletionsAssistantMessage("assistant", reasoningContent, wireCalls, content);
     }
 
-    private static Dictionary<string, object?> WireToolCall(FunctionCallContent call)
+    private static ChatCompletionsToolCall WireToolCall(FunctionCallContent call)
     {
-        return new Dictionary<string, object?>
-        {
-            ["id"] = call.CallId,
-            ["type"] = "function",
-            ["function"] = new Dictionary<string, object?>
-            {
-                ["name"] = call.Name,
-                ["arguments"] = ProtocolClientSupport.ArgumentsJson(call)
-            }
-        };
+        return new ChatCompletionsToolCall(
+            call.CallId,
+            "function",
+            new ChatCompletionsToolCallFunction(call.Name, ProtocolClientSupport.ArgumentsJson(call)));
     }
 
     private bool ShouldStripReasoning(ChatMessage message, string targetModelId)
@@ -470,7 +410,7 @@ public class ChatCompletionsClient : ProtocolChatClient
         foreach (var (key, value) in _profile.Extras)
         {
             if (string.Equals(key, StreamUsageExtra, StringComparison.OrdinalIgnoreCase) &&
-                value != null && ProtocolClientSupport.TryConvertBool(value, out var enabled) && !enabled)
+                ProtocolClientSupport.TryConvertBool(value, out var enabled) && !enabled)
             {
                 return true;
             }
@@ -509,49 +449,68 @@ public class ChatCompletionsClient : ProtocolChatClient
         };
     }
 
-    private static bool TryConvertNumber(object value, out object result)
+    /// <summary>
+    ///     Converts a <c>top_k</c>/<c>topK</c> extra to a normalized JSON number: whole numbers (including floating-point
+    ///     tokens such as <c>20.0</c> or <c>1e2</c>) become integer tokens (e.g. <c>20</c>), finite fractional numbers
+    ///     stay floating-point tokens, and string values are parsed intentionally with
+    ///     <see cref="System.Globalization.CultureInfo.InvariantCulture" /> (rejecting locale-dependent separators and
+    ///     non-finite literals like <c>NaN</c>/<c>Infinity</c>).
+    /// </summary>
+    private static bool TryConvertNumber(JsonElement value, out JsonElement result)
     {
-        if (value is int or long or double or float or decimal)
+        if (value.ValueKind == JsonValueKind.Number)
         {
-            result = value;
-
-            return true;
-        }
-
-        if (value is JsonElement je && je.ValueKind == JsonValueKind.Number)
-        {
-            if (je.TryGetInt64(out var l))
+            if (value.TryGetInt64(out var l))
             {
-                result = l;
+                result = JsonValues.FromNumber(l);
 
                 return true;
             }
 
-            if (je.TryGetDouble(out var d))
+            if (value.TryGetDouble(out var d) && double.IsFinite(d))
             {
-                result = d;
+                result = FromNormalizedDouble(d);
+
+                return true;
+            }
+
+            result = default;
+
+            return false;
+        }
+
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            var text = value.GetString();
+            if (long.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var l))
+            {
+                result = JsonValues.FromNumber(l);
+
+                return true;
+            }
+
+            if (double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) && double.IsFinite(d))
+            {
+                result = FromNormalizedDouble(d);
 
                 return true;
             }
         }
 
-        if (int.TryParse(value?.ToString(), out var i))
-        {
-            result = i;
-
-            return true;
-        }
-
-        if (double.TryParse(value?.ToString(), out var dbl))
-        {
-            result = dbl;
-
-            return true;
-        }
-
-        result = 0;
+        result = default;
 
         return false;
+    }
+
+    private static JsonElement FromNormalizedDouble(double value)
+    {
+        // Integral finite doubles (such as 20.0 or 1e2) normalize to integer JSON tokens (20, 100).
+        if (Math.Truncate(value) == value && value >= long.MinValue && value < 9223372036854775808.0)
+        {
+            return JsonValues.FromNumber((long)value);
+        }
+
+        return JsonValues.FromNumber(value);
     }
 
     /// <summary>

@@ -207,7 +207,7 @@ public sealed class CodeNinjaServicesTests
     /// <summary>A throwaway choice point for the runner the container's factory makes.</summary>
     private sealed class PickPoint() : DecisionPoint<string, string>(DecisionPointId.SkillHint)
     {
-        public override JsonTypeInfo<string>? ChosenTypeInfo => null;
+        public override JsonElement? FormatChosen(string value) => CodeNinja.Utilities.JsonValues.FromString(value);
 
         public override DecisionRequest BuildRequest(string input) =>
             new("Task: " + input, [new ChoiceQuestion("pick", "Which action fits the task?", new Dictionary<string, string?> { ["edit"] = null, ["read"] = null })]);

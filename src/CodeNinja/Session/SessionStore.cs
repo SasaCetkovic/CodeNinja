@@ -75,11 +75,6 @@ public sealed class SessionStore : IDisposable
     // MEAI's own source-generated metadata for ChatMessage and its contents.
     private static readonly JsonTypeInfo<ChatMessage> _messageType = AIJsonUtilities.DefaultOptions.GetTypeInfo<ChatMessage>();
 
-    // The same metadata with every object-typed value (a tool result, a call argument, an additional property of the
-    // message or of a content) written by JsonFreeForm, so a value of a type MEAI has no metadata for becomes its text.
-    private static readonly JsonTypeInfo<ChatMessage> _freeFormMessageType =
-        new JsonSerializerOptions(AIJsonUtilities.DefaultOptions) { Converters = { new FreeFormValueConverter() } }.GetTypeInfo<ChatMessage>();
-
     // What File.GetLastWriteTimeUtc reports for a file that does not exist.
     private static readonly DateTime _missingFileTime = DateTime.FromFileTimeUtc(0);
 
@@ -261,12 +256,10 @@ public sealed class SessionStore : IDisposable
     }
 
     /// <summary>
-    ///     Writes every message of <paramref name="unit" /> as one buffered write, then flushes. A message holding a value
-    ///     MEAI has no metadata for (reflection-based serialization is off, <c>docs/native-aot.md</c>) is written again
-    ///     with its tool result, call arguments and additional properties converted by <see cref="JsonFreeForm" />, a value
-    ///     of an unknown type as its text, so the turn goes on. A value with no metadata nested inside one MEAI has
-    ///     metadata for (an <see cref="AIContent" /> used as a tool result, say, whose additional properties hold one) is
-    ///     written by that metadata, so it still fails the retry, and the turn with it.
+    ///     Writes every message of <paramref name="unit" /> as one buffered write, then flushes. Accepted JSON-shaped CLR
+    ///     values in MEAI <see cref="object" /> slots (call arguments, tool results and additional properties) are
+    ///     normalized to <see cref="JsonElement" /> before serialization so reflection-free metadata handles them;
+    ///     unnormalized non-JSON CLR objects still throw <see cref="NotSupportedException" /> without touching the file.
     /// </summary>
     public void AppendUnit(ExchangeUnit unit)
     {
@@ -275,22 +268,129 @@ public sealed class SessionStore : IDisposable
         var buffer = new MemoryStream();
         foreach (var message in unit.Messages)
         {
-            // Each line goes to its own buffer first: a failed write leaves a partial line in it, never in the unit.
-            var line = new MemoryStream();
-            try
-            {
-                WriteMessageLine(line, message, _messageType);
-            }
-            catch (NotSupportedException)
-            {
-                line = new MemoryStream();
-                WriteMessageLine(line, message, _freeFormMessageType);
-            }
-
-            line.WriteTo(buffer);
+            WriteMessageLine(buffer, NormalizeForPersistence(message), _messageType);
         }
 
         Append(buffer);
+    }
+
+    private static ChatMessage NormalizeForPersistence(ChatMessage message)
+    {
+        var propertiesNeedNormalization = NeedsNormalization(message.AdditionalProperties);
+        var contentsNeedNormalization = false;
+        foreach (var content in message.Contents)
+        {
+            if (ContentNeedsNormalization(content))
+            {
+                contentsNeedNormalization = true;
+                break;
+            }
+        }
+
+        if (!propertiesNeedNormalization && !contentsNeedNormalization)
+        {
+            return message;
+        }
+
+        var normalizedContents = new List<AIContent>(message.Contents.Count);
+        foreach (var content in message.Contents)
+        {
+            normalizedContents.Add(NormalizeContent(content));
+        }
+
+        return new ChatMessage(message.Role, normalizedContents)
+        {
+            MessageId = message.MessageId,
+            AuthorName = message.AuthorName,
+            CreatedAt = message.CreatedAt,
+            AdditionalProperties = NormalizeProperties(message.AdditionalProperties)
+        };
+    }
+
+    private static bool ContentNeedsNormalization(AIContent content)
+    {
+        if (NeedsNormalization(content.AdditionalProperties))
+        {
+            return true;
+        }
+
+        return content switch
+        {
+            FunctionCallContent { Arguments: { } arguments } => arguments.Values.Any(v => !MeaiJson.IsNormalizedValue(v)),
+            FunctionResultContent result => !MeaiJson.IsNormalizedValue(result.Result),
+            _ => false
+        };
+    }
+
+    private static AIContent NormalizeContent(AIContent content)
+    {
+        if (!ContentNeedsNormalization(content))
+        {
+            return content;
+        }
+
+        return content switch
+        {
+            FunctionCallContent call => new FunctionCallContent(
+                call.CallId,
+                call.Name,
+                MeaiJson.NormalizeArguments(call.Arguments, allowUnsupportedPlaceholder: false))
+            {
+                InformationalOnly = call.InformationalOnly,
+                RawRepresentation = call.RawRepresentation,
+                AdditionalProperties = NormalizeProperties(call.AdditionalProperties)
+            },
+            FunctionResultContent result => new FunctionResultContent(
+                result.CallId,
+                MeaiJson.NormalizeValue(result.Result, allowUnsupportedPlaceholder: false))
+            {
+                AdditionalProperties = NormalizeProperties(result.AdditionalProperties)
+            },
+            TextContent text => new TextContent(text.Text)
+            {
+                AdditionalProperties = NormalizeProperties(text.AdditionalProperties)
+            },
+            TextReasoningContent reasoning => new TextReasoningContent(reasoning.Text)
+            {
+                ProtectedData = reasoning.ProtectedData,
+                AdditionalProperties = NormalizeProperties(reasoning.AdditionalProperties)
+            },
+            _ => content
+        };
+    }
+
+    private static bool NeedsNormalization(AdditionalPropertiesDictionary? properties)
+    {
+        if (properties is null)
+        {
+            return false;
+        }
+
+        foreach (var (_, value) in properties)
+        {
+            if (!MeaiJson.IsNormalizedValue(value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static AdditionalPropertiesDictionary? NormalizeProperties(AdditionalPropertiesDictionary? properties)
+    {
+        if (properties is null)
+        {
+            return null;
+        }
+
+        var normalized = new AdditionalPropertiesDictionary();
+        foreach (var (key, value) in properties)
+        {
+            normalized[key] = MeaiJson.NormalizeValue(value, allowUnsupportedPlaceholder: false);
+        }
+
+        return normalized;
     }
 
     private static void WriteMessageLine(MemoryStream buffer, ChatMessage message, JsonTypeInfo<ChatMessage> typeInfo)
@@ -755,23 +855,6 @@ public sealed class SessionStore : IDisposable
         }
 
         return true;
-    }
-
-    /// <summary>
-    ///     Writes an object-typed value as <see cref="JsonFreeForm.WriteTo" /> does with MEAI's options, a value of an
-    ///     unknown type as its text. Write-only: a session file reads back through <see cref="_messageType" />.
-    /// </summary>
-    private sealed class FreeFormValueConverter : JsonConverter<object>
-    {
-        public override object Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
-        {
-            throw new NotSupportedException("Session lines are read through MEAI's own metadata.");
-        }
-
-        public override void Write(Utf8JsonWriter writer, object value, JsonSerializerOptions options)
-        {
-            JsonFreeForm.WriteTo(writer, value, AIJsonUtilities.DefaultOptions, unknownAsText: true);
-        }
     }
 
     /// <summary>

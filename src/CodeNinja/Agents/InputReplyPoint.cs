@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Decisions;
 
 namespace CodeNinja.Agents;
@@ -71,8 +70,10 @@ public sealed class InputReplyPoint : DecisionPoint<InputReplyInput, string>
     {
     }
 
-    /// <summary>None: the value is a string.</summary>
-    public override JsonTypeInfo<string>? ChosenTypeInfo => null;
+    public override JsonElement? FormatChosen(string value)
+    {
+        return JsonValues.FromString(value);
+    }
 
     public override DecisionRequest BuildRequest(InputReplyInput input)
     {
@@ -90,7 +91,7 @@ public sealed class InputReplyPoint : DecisionPoint<InputReplyInput, string>
             InputPointText.Cut(input.Line.Trim(), MaxLineBytes));
 
         return new DecisionRequest(
-            JsonSerializer.Serialize(state, AgentsJsonContext.Wire.GetTypeInfo<State>()),
+            DecisionState.FromObject(state, AgentsJsonContext.Wire.InputReplyState),
             [new NoulQuestion(_IsAnswerQuestionId, _Instructions, _TrueCriteria, _FalseCriteria)]);
     }
 

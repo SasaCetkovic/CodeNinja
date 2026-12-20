@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Decisions;
 
 namespace CodeNinja.Agents;
@@ -41,8 +40,10 @@ public sealed class ClaudeDialogPoint : DecisionPoint<ClaudeDialogInput, string?
     {
     }
 
-    /// <summary>None: a label is written as it is.</summary>
-    public override JsonTypeInfo<string?>? ChosenTypeInfo => null;
+    public override JsonElement? FormatChosen(string? value)
+    {
+        return value is null ? null : JsonValues.FromString(value);
+    }
 
     /// <summary>The labels the question offers: screen order, distinct, at most <see cref="DecisionLimits.MaxChoiceOptions" />.</summary>
     public static IReadOnlyList<string> Choices(IReadOnlyList<string> options)
@@ -69,7 +70,7 @@ public sealed class ClaudeDialogPoint : DecisionPoint<ClaudeDialogInput, string?
         var state = new State(Cut(input.Screen.TrimEnd(), MaxDialogBytes), Cut(DecisionText.Collapse(input.Task), MaxTaskBytes), input.Mode);
 
         return new DecisionRequest(
-            JsonSerializer.Serialize(state, AgentsJsonContext.Wire.GetTypeInfo<State>()),
+            DecisionState.FromObject(state, AgentsJsonContext.Wire.ClaudeDialogState),
             [new ChoiceQuestion(_OptionQuestionId, _Instructions, options)]);
     }
 

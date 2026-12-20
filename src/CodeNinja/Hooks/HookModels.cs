@@ -14,14 +14,13 @@ public record HookContext(
     string Cwd,
     string? PermissionMode = null,
     string? ToolName = null,
-    object? ToolInput = null,
-    object? ToolResponse = null,
+    JsonElement? ToolInput = null,
+    string? ToolResponse = null,
     string? Prompt = null,
     string? Source = null,
     bool? StopHookActive = null,
     string? AgentId = null,
     string? AgentTranscriptPath = null,
-    IReadOnlyDictionary<string, object?>? ExtraFields = null,
     string? AgentType = null)
 {
     /// <summary>
@@ -117,9 +116,9 @@ public record HookStdinPayload(
     [property: JsonPropertyName("tool_name")]
     string? ToolName = null,
     [property: JsonPropertyName("tool_input")]
-    JsonNode? ToolInput = null,
+    JsonElement? ToolInput = null,
     [property: JsonPropertyName("tool_response")]
-    JsonNode? ToolResponse = null,
+    JsonElement? ToolResponse = null,
     [property: JsonPropertyName("prompt")]
     string? Prompt = null,
     [property: JsonPropertyName("source")]
@@ -133,12 +132,37 @@ public record HookStdinPayload(
     [property: JsonPropertyName("agent_type")]
     string? AgentType = null);
 
+/// <summary>The fields of one hook run's <c>hook</c> diagnostics event.</summary>
+internal sealed record HookRunFields(
+    string Event,
+    string? Command,
+    long DurationMs,
+    string Outcome,
+    int? ExitCode,
+    string? Reason,
+    string? Stderr) : IDiagnosticFields
+{
+    public JsonObject ToJsonObject()
+    {
+        return DiagnosticFields.From(this, HookJsonContext.Diagnostics.HookRunFields);
+    }
+}
+
 /// <summary>
-///     Source-generated serialization metadata for <see cref="HookStdinPayload" />; its free-form members are JSON nodes
-///     already, so it needs no other metadata.
+///     Source-generated serialization metadata for Hooks: <see cref="HookStdinPayload" />, <see cref="HookRunFields" />
+///     and <see cref="AskBrakePoint.State" />.
 /// </summary>
 [JsonSerializable(typeof(HookStdinPayload))]
-internal sealed partial class HookJsonContext : JsonSerializerContext;
+[JsonSerializable(typeof(HookRunFields))]
+[JsonSerializable(typeof(AskBrakePoint.State), TypeInfoPropertyName = "AskBrakeState")]
+internal sealed partial class HookJsonContext : JsonSerializerContext
+{
+    /// <summary>Decision request options (relaxed escaping) with this context's metadata.</summary>
+    public static HookJsonContext Wire { get; } = new(JsonText.CreateRelaxedOptions());
+
+    /// <summary>Diagnostics field options (camelCase) with this context's metadata.</summary>
+    public static HookJsonContext Diagnostics { get; } = new(DiagnosticFields.CreateOptions());
+}
 
 /// <summary>
 ///     Raw output from executing a hook subprocess.

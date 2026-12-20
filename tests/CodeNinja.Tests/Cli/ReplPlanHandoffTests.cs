@@ -60,27 +60,10 @@ public sealed class ReplPlanHandoffTests : IDisposable
         public override int Read() => throw new InvalidOperationException("stdin read");
     }
 
-    private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
+    private static string Content(string text) => FakeChatSse.Text(text);
 
     private static string ToolCall(string id, string name, object arguments) =>
-        JsonSerializer.Serialize(new
-        {
-            choices = new[]
-            {
-                new
-                {
-                    delta = new
-                    {
-                        tool_calls = new[]
-                        {
-                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
-                        }
-                    },
-                    finish_reason = "tool_calls"
-                }
-            }
-        }, TestJson.Options);
+        FakeChatSse.ToolCall(name, arguments, id, finishReason: "tool_calls");
 
     private string[] WritePlan(string? path = null, string content = PlanContent) =>
         [ToolCall("call_plan", "Write", new { file_path = path ?? _planFile, content })];

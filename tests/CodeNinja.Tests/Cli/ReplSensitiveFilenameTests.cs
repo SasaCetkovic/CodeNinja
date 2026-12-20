@@ -40,7 +40,7 @@ public sealed class ReplSensitiveFilenameTests : IDisposable
         }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    private static string Text(string content) => FakeChatSse.Text(content);
 
     private static string Call(string name, Dictionary<string, object> arguments) =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[]

@@ -1,4 +1,4 @@
-using System.Text.Json.Serialization.Metadata;
+using System.Text.Json;
 
 namespace CodeNinja.Decisions;
 
@@ -33,11 +33,10 @@ public abstract class DecisionPoint<TInput, TResult>
     public virtual double DefaultThreshold => 0.7;
 
     /// <summary>
-    ///     The metadata the <c>jev</c> diagnostics event writes a chosen value with: for a value of the point's own type, its
-    ///     component's metadata under <see cref="DiagnosticFields.OptionsWith" />. Null for a BCL value (a string or a
-    ///     boolean), which needs none. Abstract, so a new point states which it is.
+    ///     Formats a chosen <typeparamref name="TResult" /> value into the typed JSON written to the <c>jev</c>
+    ///     diagnostics event (null when no value was chosen). Abstract, so every point owns its typed serialization.
     /// </summary>
-    public abstract JsonTypeInfo<TResult>? ChosenTypeInfo { get; }
+    public abstract JsonElement? FormatChosen(TResult value);
 
     /// <summary>The deterministic state filter: same input, same request.</summary>
     public abstract DecisionRequest BuildRequest(TInput input);

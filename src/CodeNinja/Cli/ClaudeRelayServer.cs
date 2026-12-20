@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace CodeNinja.Cli;
@@ -32,8 +30,6 @@ internal interface IClaudeRelayChild
 /// </summary>
 internal static class ClaudeRelayProtocol
 {
-    private static readonly JsonWriterOptions _writerOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-
     /// <summary>
     ///     A request line, without its line break; <paramref name="hookJson" /> must be one JSON value, which may have
     ///     whitespace around it (Claude Code ends the hook's stdin with a line break) and is written on one line.
@@ -41,35 +37,15 @@ internal static class ClaudeRelayProtocol
     /// <exception cref="JsonException"><paramref name="hookJson" /> is not JSON.</exception>
     public static byte[] Request(string token, string hookJson)
     {
-        using var hook = JsonDocument.Parse(hookJson);
+        var hook = JsonElement.Parse(hookJson);
 
-        return Write(w =>
-        {
-            w.WriteStartObject();
-            w.WriteString("token", token);
-            w.WritePropertyName("hook");
-            hook.RootElement.WriteTo(w);
-            w.WriteEndObject();
-        });
+        return JsonSerializer.SerializeToUtf8Bytes(new ClaudeRelayRequestDto(token, hook), CliJsonContext.Relaxed.ClaudeRelayRequestDto);
     }
 
     /// <summary>A reply line, without its line break.</summary>
     public static byte[] Reply(string? output)
     {
-        return Write(w =>
-        {
-            w.WriteStartObject();
-            if (output is null)
-            {
-                w.WriteNull("output");
-            }
-            else
-            {
-                w.WriteString("output", output);
-            }
-
-            w.WriteEndObject();
-        });
+        return JsonSerializer.SerializeToUtf8Bytes(new ClaudeRelayReplyDto(output), CliJsonContext.Relaxed.ClaudeRelayReplyDto);
     }
 
     /// <summary>A reply line's output; null when it has none or is no reply.</summary>
@@ -77,12 +53,7 @@ internal static class ClaudeRelayProtocol
     {
         try
         {
-            using var document = JsonDocument.Parse(line.ToArray());
-
-            return document.RootElement.ValueKind == JsonValueKind.Object &&
-                   document.RootElement.TryGetProperty("output", out var output) && output.ValueKind == JsonValueKind.String
-                ? output.GetString()
-                : null;
+            return JsonSerializer.Deserialize(line, CliJsonContext.Relaxed.ClaudeRelayReplyDto)?.Output;
         }
         catch (JsonException)
         {
@@ -93,42 +64,23 @@ internal static class ClaudeRelayProtocol
     /// <summary>The <c>PreToolUse</c> reply that stops the command, with <paramref name="reason" /> as its result.</summary>
     public static string Deny(string reason)
     {
-        return Text(w =>
-        {
-            w.WriteStartObject();
-            w.WriteStartObject("hookSpecificOutput");
-            w.WriteString("hookEventName", "PreToolUse");
-            w.WriteString("permissionDecision", "deny");
-            w.WriteString("permissionDecisionReason", reason);
-            w.WriteEndObject();
-            w.WriteEndObject();
-        });
+        return JsonSerializer.Serialize(
+            new ClaudeHookDenyReply(new ClaudeHookDenySpecific("PreToolUse", "deny", reason)),
+            CliJsonContext.Relaxed.ClaudeHookDenyReply);
     }
 
     /// <summary>The reply of <paramref name="hookEvent" /> that adds <paramref name="context" /> for the model.</summary>
     public static string AdditionalContext(string hookEvent, string context)
     {
-        return Text(w =>
-        {
-            w.WriteStartObject();
-            w.WriteStartObject("hookSpecificOutput");
-            w.WriteString("hookEventName", hookEvent);
-            w.WriteString("additionalContext", context);
-            w.WriteEndObject();
-            w.WriteEndObject();
-        });
+        return JsonSerializer.Serialize(
+            new ClaudeHookContextReply(new ClaudeHookContextSpecific(hookEvent, context)),
+            CliJsonContext.Relaxed.ClaudeHookContextReply);
     }
 
     /// <summary>The <c>Stop</c> reply that makes the session go on with <paramref name="reason" />.</summary>
     public static string Block(string reason)
     {
-        return Text(w =>
-        {
-            w.WriteStartObject();
-            w.WriteString("decision", "block");
-            w.WriteString("reason", reason);
-            w.WriteEndObject();
-        });
+        return JsonSerializer.Serialize(new ClaudeHookBlockReply("block", reason), CliJsonContext.Relaxed.ClaudeHookBlockReply);
     }
 
     /// <summary>The hook's <c>hook_event_name</c>; null when it has none.</summary>
@@ -143,22 +95,6 @@ internal static class ClaudeRelayProtocol
         return element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
-    }
-
-    private static string Text(Action<Utf8JsonWriter> write)
-    {
-        return Encoding.UTF8.GetString(Write(write));
-    }
-
-    private static byte[] Write(Action<Utf8JsonWriter> write)
-    {
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer, _writerOptions))
-        {
-            write(writer);
-        }
-
-        return buffer.ToArray();
     }
 }
 

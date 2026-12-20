@@ -33,12 +33,6 @@ internal static class ProtocolClientSupport
     /// <summary>An error response body is cut to this many characters in the exception message.</summary>
     public const int MaxErrorBodyChars = 1000;
 
-    private static readonly JsonSerializerOptions _jsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        TypeInfoResolver = CommonJsonContext.Default
-    };
-
     /// <summary>The extras keys that set the session-affinity headers, matched ignoring case.</summary>
     private static readonly FrozenSet<string> _affinitySpellings =
         new[] { "sessionAffinity", "session-affinity", "session_affinity", "x-session-affinity" }
@@ -179,12 +173,12 @@ internal static class ProtocolClientSupport
     /// <summary>The non-blank text of the profile's <c>provider</c> extra, or null.</summary>
     private static string? ExtrasProvider(Profile profile)
     {
-        if (profile.Extras == null || !profile.Extras.TryGetValue("provider", out var value) || value == null)
+        if (profile.Extras == null || !profile.Extras.TryGetValue("provider", out var value) || value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
         {
             return null;
         }
 
-        var name = value.ToString()!;
+        var name = value.ValueKind == JsonValueKind.String ? value.GetString() : value.ToString();
 
         return string.IsNullOrWhiteSpace(name) ? null : name;
     }
@@ -258,7 +252,7 @@ internal static class ProtocolClientSupport
 
         foreach (var (key, value) in profile.Extras)
         {
-            if (value != null)
+            if (value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
             {
                 ApplyHeaderExtra(request.Headers, key, value, replace);
             }
@@ -266,21 +260,21 @@ internal static class ProtocolClientSupport
     }
 
     /// <summary>Applies one extra, if it is a header extra; any other extra is left for the body.</summary>
-    private static void ApplyHeaderExtra(HttpRequestHeaders headers, string key, object value, bool replace)
+    private static void ApplyHeaderExtra(HttpRequestHeaders headers, string key, JsonElement value, bool replace)
     {
         if (_affinitySpellings.Contains(key))
         {
-            var affinity = value.ToString() ?? string.Empty;
+            var affinity = HeaderText(value);
             SetHeader(headers, "session-affinity", affinity, replace);
             SetHeader(headers, "x-session-affinity", affinity, replace);
         }
         else if (key.StartsWith("header:", StringComparison.OrdinalIgnoreCase))
         {
-            SetHeader(headers, key["header:".Length..], value.ToString(), replace);
+            SetHeader(headers, key["header:".Length..], HeaderText(value), replace);
         }
         else if (key.StartsWith("x-", StringComparison.OrdinalIgnoreCase))
         {
-            SetHeader(headers, key, value.ToString(), replace);
+            SetHeader(headers, key, HeaderText(value), replace);
         }
         else if (string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase))
         {
@@ -288,24 +282,24 @@ internal static class ProtocolClientSupport
         }
     }
 
-    /// <summary>Applies each entry of the <c>headers</c> extra, a JSON object or a dictionary; a null entry is skipped.</summary>
-    private static void ApplyHeadersObject(HttpRequestHeaders headers, object value, bool replace)
+    private static string HeaderText(JsonElement value)
     {
-        if (value is JsonElement { ValueKind: JsonValueKind.Object } element)
+        return value.ValueKind == JsonValueKind.String ? value.GetString() ?? string.Empty : value.ToString();
+    }
+
+    /// <summary>Applies each entry of the <c>headers</c> extra, a JSON object; a null entry is skipped.</summary>
+    private static void ApplyHeadersObject(HttpRequestHeaders headers, JsonElement value, bool replace)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
         {
-            foreach (var property in element.EnumerateObject())
-            {
-                SetHeader(headers, property.Name, property.Value.GetString() ?? property.Value.ToString(), replace);
-            }
+            return;
         }
-        else if (value is IDictionary<string, object?> entries)
+
+        foreach (var property in value.EnumerateObject())
         {
-            foreach (var (name, entry) in entries)
+            if (property.Value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
             {
-                if (entry != null)
-                {
-                    SetHeader(headers, name, entry.ToString(), replace);
-                }
+                SetHeader(headers, property.Name, HeaderText(property.Value), replace);
             }
         }
     }
@@ -322,10 +316,10 @@ internal static class ProtocolClientSupport
     }
 
     /// <summary>
-    ///     The profile's extras that go into a request body, in order: every one with a value that is neither a header extra
+    ///     The profile's extras that go into a request body, in order: every non-null one that is neither a header extra
     ///     nor a client flag.
     /// </summary>
-    public static IEnumerable<KeyValuePair<string, object>> BodyExtras(Profile profile)
+    public static IEnumerable<KeyValuePair<string, JsonElement>> BodyExtras(Profile profile)
     {
         if (profile.Extras == null)
         {
@@ -334,9 +328,9 @@ internal static class ProtocolClientSupport
 
         foreach (var (key, value) in profile.Extras)
         {
-            if (value != null && !IsHeaderExtra(key) && !IsClientFlagExtra(key))
+            if (value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) && !IsHeaderExtra(key) && !IsClientFlagExtra(key))
             {
-                yield return new KeyValuePair<string, object>(key, value);
+                yield return new KeyValuePair<string, JsonElement>(key, value);
             }
         }
     }
@@ -667,23 +661,16 @@ internal static class ProtocolClientSupport
         return string.IsNullOrEmpty(secret) || string.IsNullOrEmpty(text) ? text : text.Replace(secret, "[redacted]", StringComparison.Ordinal);
     }
 
-    public static bool TryConvertBool(object value, out bool result)
+    public static bool TryConvertBool(JsonElement value, out bool result)
     {
-        if (value is bool b)
+        if (value.ValueKind is JsonValueKind.True or JsonValueKind.False)
         {
-            result = b;
+            result = value.GetBoolean();
 
             return true;
         }
 
-        if (value is JsonElement je && (je.ValueKind == JsonValueKind.True || je.ValueKind == JsonValueKind.False))
-        {
-            result = je.GetBoolean();
-
-            return true;
-        }
-
-        if (bool.TryParse(value?.ToString(), out result))
+        if (value.ValueKind == JsonValueKind.String && bool.TryParse(value.GetString(), out result))
         {
             return true;
         }
@@ -691,12 +678,6 @@ internal static class ProtocolClientSupport
         result = false;
 
         return false;
-    }
-
-    public static bool IsSupportedJsonType(object value)
-    {
-        return value is string or bool or byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal
-            or JsonElement or IDictionary<string, object?> or IList<object?> or Array;
     }
 
     /// <summary>The text of a message: its text contents joined, else the message's own text.</summary>
@@ -715,24 +696,7 @@ internal static class ProtocolClientSupport
     /// <summary>A tool result as the string a provider is sent: a string as it is, anything else as JSON, null as empty.</summary>
     public static string ToolResultText(FunctionResultContent result)
     {
-        if (result.Result is string text)
-        {
-            return text;
-        }
-
-        // A result restored from a session file comes back as a JsonElement string.
-        if (result.Result is JsonElement { ValueKind: JsonValueKind.String } restored)
-        {
-            return restored.GetString() ?? string.Empty;
-        }
-
-        if (result.Result != null)
-        {
-            // A value of a type no metadata covers (reflection-based serialization is off) goes as its text in its place.
-            return JsonFreeForm.ToJsonString(result.Result, _jsonOptions, unknownAsText: true);
-        }
-
-        return string.Empty;
+        return MeaiJson.ResultToString(result.Result);
     }
 
     /// <summary>A call's arguments as the JSON string a provider is sent; the raw text when they never parsed, else <c>{}</c>.</summary>
@@ -740,7 +704,7 @@ internal static class ProtocolClientSupport
     {
         if (call.Arguments != null)
         {
-            return JsonFreeForm.ToJsonString(call.Arguments, _jsonOptions, unknownAsText: true);
+            return MeaiJson.ArgumentsToJsonString(call.Arguments);
         }
 
         if (call.RawRepresentation is string rawArguments && !string.IsNullOrWhiteSpace(rawArguments))

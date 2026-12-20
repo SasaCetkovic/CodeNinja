@@ -272,30 +272,25 @@ public partial class Repl
             return true;
         }
 
-        JsonElement effortElement;
-        try
+        string? value = effortValue switch
         {
-            effortElement = JsonFreeForm.ToElement(effortValue);
-        }
-        catch (NotSupportedException)
-        {
-            return false;
-        }
-
-        if (effortElement.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(effortElement.GetString()))
+            string text => text,
+            JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
+            _ => null
+        };
+        if (string.IsNullOrWhiteSpace(value))
         {
             return false;
         }
 
-        effort = effortElement.GetString();
+        effort = value;
 
         return true;
     }
 
     /// <summary>
     ///     The child's write scope: the call's <c>writeScope</c>, else its type's. Null when it is usable, else the call's
-    ///     <c>error:</c> result: the call's value is not an array of strings (an item that is not a string, or of a type
-    ///     that cannot be read as JSON), or it holds a blank glob.
+    ///     <c>error:</c> result: the call's value is not an array of strings, or it holds a blank glob.
     /// </summary>
     internal static string? ReadWriteScope(AIFunctionArguments arguments, AgentTypeDefinition? type, out string[]? scope)
     {
@@ -305,13 +300,8 @@ public partial class Repl
             return null;
         }
 
-        try
+        if (!ToolArgs.TryGetStringArray(value, out scope))
         {
-            scope = JsonFreeForm.ToElement(value).EnumerateArray().Select(v => v.GetString()!).ToArray();
-        }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException)
-        {
-            // An item of a type with no JSON form, a value that is not an array, or an item that is not a string.
             return "error: Agent writeScope must be an array of strings";
         }
 

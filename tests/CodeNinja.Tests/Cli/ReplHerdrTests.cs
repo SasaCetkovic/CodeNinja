@@ -92,7 +92,7 @@ public sealed class ReplHerdrTests : IDisposable
 
     private static string? LastState(FakeHerdr herdr) => herdr.Reports.LastOrDefault() is { } last ? FakeHerdr.Value(last, "--state") : null;
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    private static string Text(string content) => FakeChatSse.Text(content);
 
     private static string Call(string name, object arguments, string id) =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[] { new
@@ -239,10 +239,12 @@ public sealed class ReplHerdrTests : IDisposable
         {
             var running = Task.Run(() => repl.RunAsync());
             input.Give("hello");
-            await Until(() => SessionFiles.All(Sessions).Count == 1 && LastState(herdr) == "idle" && herdr.Reports.Length >= 2);
+            await Until(() => SessionFiles.All(Sessions).Count == 1 && LastState(herdr) == "idle" &&
+                              LogLines(Path.Combine(Sessions, RootId() + ".log.jsonl"), "herdr").Length == 1);
             input.Give("/clear");
             input.Give("again");
-            await Until(() => SessionFiles.All(Sessions).Count == 2 && LastState(herdr) == "idle");
+            await Until(() => SessionFiles.All(Sessions).Count == 2 && LastState(herdr) == "idle" &&
+                              LogLines(Path.Combine(Sessions, SessionFiles.IdOf(SessionFiles.All(Sessions)[0]) + ".log.jsonl"), "herdr").Length == 1);
             input.Give(null);
             Assert.Equal(0, await running.WaitAsync(Wait));
         }
@@ -305,10 +307,17 @@ public sealed class ReplHerdrTests : IDisposable
     public async Task WithoutCodeNinjaOnPath_NoReportNamesASession()
     {
         var herdr = new FakeHerdr();
-        var terminal = new ConsoleTerminal(new StringReader("hello\nagain\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        using var input = new GatedInput();
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
         await using (var repl = await CreateAsync(new Handler(), terminal, herdr, codeninjaOnPath: false))
         {
-            Assert.Equal(0, await repl.RunAsync());
+            var running = Task.Run(() => repl.RunAsync());
+            input.Give("hello");
+            await Until(() => SessionFiles.All(Sessions).Count == 1 && LastState(herdr) == "idle");
+            input.Give("again");
+            await Until(() => herdr.Reports.Length >= 2 && LastState(herdr) == "idle");
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
         }
 
         Assert.NotEmpty(herdr.Reports);
@@ -373,7 +382,8 @@ public sealed class ReplHerdrTests : IDisposable
         {
             using var stdout = new StringWriter();
             using var stderr = new StringWriter();
-            var terminal = new ConsoleTerminal(new StringReader("hello\n/plan\nagain\n"), stdout, stderr, onExit: _ => { }, width: 200);
+            using var input = new GatedInput();
+            using var terminal = new ConsoleTerminal(input, stdout, stderr, onExit: _ => { }, width: 200);
             var settings = Settings();
             await using (var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("parent"), terminal, new ReplOptions
                          {
@@ -385,7 +395,16 @@ public sealed class ReplHerdrTests : IDisposable
                              HerdrRunner = herdr
                          }))
             {
-                Assert.Equal(0, await repl.RunAsync());
+                var running = Task.Run(() => repl.RunAsync());
+                input.Give("hello");
+                if (herdr is not null)
+                {
+                    await Until(() => SessionFiles.All(Run(folder)).Count == 1 && LastState(herdr) == "idle");
+                }
+                input.Give("/plan");
+                input.Give("again");
+                input.Give(null);
+                Assert.Equal(0, await running.WaitAsync(Wait));
             }
 
             string id = SessionFiles.IdOf(SessionFiles.Single(Run(folder)));

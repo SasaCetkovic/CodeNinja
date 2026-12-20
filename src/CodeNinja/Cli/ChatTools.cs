@@ -105,15 +105,8 @@ internal static class ChatTools
     /// <summary>The call's <c>mentions</c>: none when absent; the schema has checked it is an array of strings.</summary>
     private static List<string>? Mentions(AIFunctionArguments arguments)
     {
-        if (!arguments.TryGetValue("mentions", out var value) || value is null)
-        {
-            return null;
-        }
-
-        var element = JsonFreeForm.ToElement(value);
-
-        return element.ValueKind == JsonValueKind.Array
-            ? element.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()!).ToList()
+        return arguments.TryGetValue("mentions", out var value) && ToolArgs.TryGetStringArray(value, out var items)
+            ? [.. items]
             : null;
     }
 }

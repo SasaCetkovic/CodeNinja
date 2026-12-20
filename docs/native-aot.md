@@ -1,15 +1,15 @@
 # Native AOT build (experimental)
 
-CodeNinja ships as a framework-dependent .NET tool (`dotnet pack`, see [release.md](release.md)). On the
-experimental `native-aot` branch, which is not merged into `master`, the same source also publishes as a Native AOT
-binary: one self-contained executable per platform that needs no .NET runtime. The tool package's layout and the
-release flow are unchanged, and AOT is chosen only at publish time. On this branch, though, the tool runs with the
-native binary's JSON behaviour: reflection-based System.Text.Json is off in both (see [What changed](#what-changed)).
-This page covers how to build the binary, what the code does differently so the binary works, what it costs and
-gains measured on one machine, and every compromise found.
+CodeNinja ships as a framework-dependent RID-specific .NET tool (`dotnet pack`, see [release.md](release.md)). On the
+`native-aot` branch, which is not merged into `master`, the same source also publishes as a Native AOT binary: one
+self-contained executable per platform that needs no .NET runtime. AOT is chosen only at publish time, while both the
+tool and the native binary run with reflection-based System.Text.Json disabled and compile-time source-generated
+metadata everywhere (see [What changed](#what-changed)). This page covers how to build the binary, what the code does
+so both builds are reflection-free and strongly typed, what it costs and gains measured on .NET 11, and every
+compromise found.
 
 Only `linux-arm64` was built and verified (see [Measured comparison](#measured-comparison)). What this page says
-about other platforms comes from the .NET documentation and was not tried.
+about other platforms comes from the .NET documentation and SDK targets and was not tried.
 
 ## Build
 
@@ -23,14 +23,16 @@ runtime identifier (RID) of the build machine's OS (`linux-x64`, `linux-arm64`, 
 
 - the binary, named after the assembly: `CodeNinja` on Linux and macOS, `CodeNinja.exe` on Windows. The tool's
   `codeninja` command name does not apply here; link or rename the binary to put it on `PATH` as `codeninja`;
-- the tree-sitter native libraries of that RID (`libtree-sitter-*.so` on Linux, `.dylib` on macOS, `.dll` on Windows);
+- the tree-sitter native libraries of that RID (`libtree-sitter*.so` on Linux, `libtree-sitter*.dylib` on macOS,
+  `tree-sitter*.dll` on Windows);
 - `CodeIntel/`, the query licenses and provenance and the native-library notices that the tool package also carries;
 - the native debug symbols: `CodeNinja.dbg` on Linux, a `CodeNinja.dSYM` folder on macOS, `CodeNinja.pdb` on Windows
   (see [Debug symbols](#debug-symbols)).
 
 Keep these files in one folder. The binary loads the tree-sitter libraries from its own directory. At run time it
 needs `git`, `bash` and `rg` >= 15, as the tool does ([Prerequisites](../README.md#prerequisites)), but no .NET
-runtime. A Linux binary still loads two system libraries the .NET runtime also needs there:
+runtime. A Linux binary links only `libc` and `libm` directly (`ldd`) and dynamically loads two system libraries the
+.NET runtime also needs there:
 
 - ICU (`libicu`), for globalization, since the project does not set `InvariantGlobalization`;
 - OpenSSL (`libssl`), for every HTTPS request to a provider, Jev or an HTTP MCP server.
@@ -39,7 +41,7 @@ Building needs:
 
 - the .NET 11 SDK. The first publish downloads the ILCompiler and Native AOT runtime packages from NuGet
   (`microsoft.dotnet.ilcompiler`, `runtime.<rid>.microsoft.dotnet.ilcompiler` and
-  `microsoft.netcore.app.runtime.nativeaot.<rid>`, 11.0.0 here);
+  `microsoft.netcore.app.runtime.nativeaot.<rid>`, `11.0.1` here);
 - a native toolchain for the build OS:
   - Linux: `clang`, or `gcc`, which the ILCompiler falls back to when `clang` is missing (this machine linked with gcc
     15.2), and `objcopy` (binutils) or `llvm-objcopy`, which the publish uses to strip the symbols into `CodeNinja.dbg`
@@ -65,13 +67,13 @@ Building needs:
 
 When the tool step ran too (no `--no-tool`), the step sets `E2E_REFERENCE_CMD` to the installed tool, and the
 harness's `CliBasicsTests` (`tests/e2e/harness/test_cli.py`) then run `--version`, `--help`, `prompt list`,
-`profiles` and `profiles defaults` with both, each in fresh isolated folders of its own, and require the same exit code, stdout and stderr and
-the same files, by relative path and contents, written under `HOME` and the XDG folders; `OperatorLogTests` runs its
-`logging.file` one-shot with both and requires the same exit code and stdout and the same logged entries (level,
-category and event, in order). With `--no-tool` there is no
-tool to compare with, so nothing is compared (and nothing is skipped); the step says so. The tool step itself
-fails unless the installed tool's `CodeNinja.runtimeconfig.json` sets
-`System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault` to `false` (see [What changed](#what-changed)).
+`profiles` and `profiles defaults` with both, each in fresh isolated folders of its own, and require the same exit
+code, stdout and stderr and the same files, by relative path and contents, written under `HOME` and the XDG folders;
+`OperatorLogTests` runs its `logging.file` one-shot with both and requires the same exit code and stdout and the same
+logged entries (level, category and event, in order). With `--no-tool` there is no tool to compare with, so nothing is
+compared (and nothing is skipped); the step says so. The tool step itself fails unless the installed tool's
+`CodeNinja.runtimeconfig.json` sets `System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault` to `false` (see
+[What changed](#what-changed)).
 
 To check the warnings by hand:
 
@@ -90,139 +92,109 @@ both of them to be there.
 ## What changed
 
 Native AOT has no runtime code generation and keeps only the code it can see is used. In this codebase that affects
-System.Text.Json. Its reflection-based serializer is disabled in a native binary, so about 70 product call sites
-failed at run time. Before this branch, `prompt list` threw `Reflection-based serialization has been disabled`.
+System.Text.Json. Its reflection-based serializer is disabled in both the native binary and the framework-dependent
+tool, and every wire and persistence shape is represented by typed C# records, C# 15 unions and closed polymorphic
+hierarchies backed by compile-time source-generated metadata.
 
 - **Analyzers in every build.** `src/CodeNinja/CodeNinja.csproj` sets `IsAotCompatible=true`, so the trim and AOT
-  analyzers run in the normal build. Under the `-warnaserror` build of `tests/run-all.sh`, a call site the
-  analyzers see needing reflection (IL2026, IL3050, IL2091), such as a serializer overload without metadata, is an
-  error. They do not see a type missing from a context's metadata: `options.GetTypeInfo<T>()` and the
-  `object`-typed `JsonFreeForm` calls compile for any type, and an unregistered one fails only at run time. Where
-  the type is fixed, a call names the generated property instead (for example `CommonJsonContext.Default.Int32` for
-  the `codeninja config` defaults), which does not compile without the metadata. `PublishAot` is not set in the
-  project, because it would change what `dotnet pack` produces (see [Tool packaging](#tool-packaging-is-not-converted)).
+  analyzers run in the normal build. Under the `-warnaserror` build of `tests/run-all.sh`, any call site the analyzers
+  see needing reflection (IL2026, IL3050, IL2091) is an error. `PublishAot` stays a publish-time choice; the project
+  sets `<RuntimeIdentifiers>linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64;win-arm64;any</RuntimeIdentifiers>` so
+  `dotnet pack` ships RID-specific framework-dependent tool packages (see [Tool packaging](#tool-packaging-is-framework-dependent)).
 - **Reflection-based JSON off at run time.** The product and the test project set
   `JsonSerializerIsReflectionEnabledByDefault=false`. The framework-dependent tool and the xunit test host therefore
-  have the native binary's JSON behaviour. This catches what the analyzers cannot see, such as a third-party library
-  that serializes an `object` whose runtime type it has no metadata for. `ReflectionSwitchTests` checks the switch in
-  the product's runtimeconfig, and the tool step of `tests/run-all.sh` in the installed tool's.
-- **Source-generated metadata per component.** Each component declares a `JsonSerializerContext` for its own types,
-  following the dependency rules of the architecture spine:
-  - `Utilities/CommonJsonContext`: the BCL types every component serializes (primitives, strings and string lists,
-    string-keyed dictionaries, `JsonElement` and `JsonNode`);
-  - `Config/SettingsJsonContext`: the settings records, now combined with the BCL metadata instead of a reflection
-    fallback;
-  - `Hooks/HookJsonContext`: the hook stdin payload, whose free-form `tool_input` and `tool_response` members are now
-    JSON nodes;
-  - `Providers/ProvidersJsonContext`: the `provider` and `retry` diagnostics records;
-  - `Search/SearchJsonContext`, `Agents/AgentsJsonContext` and `Skills/SkillsJsonContext`: the Jev decision states and
-    the chosen values the `jev` diagnostics event logs.
-
-  Session files keep using Microsoft.Extensions.AI's own source-generated metadata for `ChatMessage`
-  (`AIJsonUtilities.DefaultOptions`); a message holding a value that metadata does not cover falls back (see
-  [Free-form values](#free-form-values-of-an-unknown-type)). Options still decide naming and escaping. For example,
-  `JsonText.Relaxed` now carries the BCL metadata, and `JsonText.RelaxedWith` and `DecisionJson.OptionsWith` add a
-  component's own.
-- **Free-form values.** Tool arguments and results, hook payload members, profile `extras` and diagnostics values are
-  converted by `Utilities/JsonFreeForm`, which handles exactly these shapes as the serializer's default converters
-  write them:
-  - null, strings, booleans and numbers as they are, and a character as a one-character string;
-  - JSON nodes and elements unchanged, and a `JsonDocument` as its root element;
-  - a byte array as base64;
-  - a non-generic `IDictionary` as an object keyed by each key's invariant text, and an
-    `IDictionary<string, object?>` or `IReadOnlyDictionary<string, object?>` as an object with its keys as they are;
-  - a `KeyValuePair<string, object?>` as `{"Key":…,"Value":…}`, the two names through the options' naming policy,
-    so a `List<KeyValuePair<string, object?>>` is an array of such objects, as the serializer writes it;
-  - any other sequence as an array, item by item;
-  - an enum always as its number.
-
-  Every other type goes through the metadata of the caller's options, then of the BCL context. The converters the
-  caller's options add, and a polymorphic `$type` discriminator, therefore apply only there: MEAI's options write
-  enums as strings when reflection is on, and a `List<AIContent>` is written item by item with each item's own
-  metadata, without `$type`. No free-form value CodeNinja produces holds either. A type with no metadata is written
-  as its text, in its place, so the rest of the value survives (see
-  [Free-form values](#free-form-values-of-an-unknown-type)).
+  have the native binary's JSON behaviour. `ReflectionSwitchTests` checks the switch in the product's runtimeconfig,
+  and the tool step of `tests/run-all.sh` in the installed tool's.
+- **Compile-time typed metadata per component.** Every component declares its own `JsonSerializerContext` following
+  the architecture spine and exposes static context singletons configured for each escaping/naming profile (for example
+  `SettingsJsonContext.Read`, `SettingsJsonContext.Write`, `AgentsJsonContext.Wire`, `AgentsJsonContext.Diagnostics`,
+  `CliJsonContext.Relaxed`). Every product serializer call names the generated `JsonTypeInfo<T>` property directly
+  (such as `CommonJsonContext.Relaxed.Int32` or `ProvidersJsonContext.Default.ChatCompletionsRequest`), so forgetting
+  a `[JsonSerializable]` entry is a compile error rather than a runtime failure. There are no runtime
+  `options.GetTypeInfo<T>()` lookups anywhere in CodeNinja's own code (the only one in the assembly is
+  `AIJsonUtilities.DefaultOptions.GetTypeInfo<ChatMessage>()` for Microsoft.Extensions.AI's own `ChatMessage` metadata
+  in `Session/SessionStore.cs`).
+  - `Utilities/CommonJsonContext`: BCL primitives, string collections, `Dictionary<string, JsonElement>`, `JsonElement`,
+    `JsonNode` (`Default`, `Relaxed`, `AllowTrailingCommas`) — no `object` or `Dictionary<string, object?>`;
+  - `Config/SettingsJsonContext`: `Settings`, `HookSettings`, `McpServerSettings` (`Default`, `Read`, `Write`);
+    `Profile.Extras` is typed as `Dictionary<string, JsonElement>?`;
+  - `Hooks/HookModels.cs` (`HookJsonContext`): `HookStdinPayload` (whose `tool_input` and `tool_response` are
+    `JsonElement?`), `HookRunFields`, and `AskBrakePoint.State`; `HookContext.ToolInput` is `JsonElement?` and
+    `HookContext.ToolResponse` is `string?`;
+  - `Providers/ProvidersJsonContext` & `Providers/WireModels.cs`: typed request DTOs for Chat Completions, Anthropic
+    Messages (including replay entries) and Responses — using C# 15 `union` (`ChatCompletionsToolChoice`,
+    `ResponsesToolChoice`), `closed record` polymorphic hierarchies (`ChatCompletionsMessage`, `AnthropicContentBlock`,
+    `AnthropicRecordedEntry`, `ResponsesInputItem`), and `[JsonExtensionData]` for profile `extras` — plus the
+    `ProviderCallRecord` and `DiscardedAttempt` diagnostics records;
+  - `Decisions/DecisionsJsonContext` & `Jev/JevJsonContext`: `DecisionState` (C# 15 `union(JsonObject, string)` so
+    structured states within the 32-level depth boundary reach Jev directly with no JSON-string round-tripping, deeper
+    structured states serialize to text in both `DecisionLimits` and `JevWire`, and explicit `string` states stay
+    text), `DecisionQuestionWire` (`closed record` polymorphism for `noul`, `choice`, `score`), `JevRequest`, and
+    `DecisionLogEntry` (whose `Chosen` is `JsonElement?`, formatted by each decision point's `FormatChosen` inside
+    `DecisionRunner`'s guarded logging path);
+  - `Search/SearchJsonContext`, `Agents/AgentsJsonContext`, `Skills/SkillsJsonContext`: each decision point's state
+    records and chosen diagnostic records (`SearchRerankChoice`, `ChildRouteOpinion`);
+  - `Mcp/McpJsonContext`: `McpStderrDiagnostic`;
+  - `Lsp/LspJsonContext`: JSON-RPC 2.0 envelopes (`JsonRpcResponseEnvelope` closed hierarchy echoing opaque
+    `JsonElement` peer IDs verbatim, including numbers outside `Int64`) and every LSP parameter and reply payload;
+  - `Session/SessionJsonContext`: `PrefixHashes`, `CanonicalToolEntry`, `SessionChatLine` (`closed record` hierarchy
+    for `header`, `msg`, `question`, `resolution`, `cursor`), and rendered session-chat messages/questions;
+  - `Cli/CliJsonContext`: `JsonLineEvent` (`closed record` hierarchy for all 13 `--output-format jsonl` events),
+    Claude relay and hook-settings payloads, `QuestionFork` context payloads, and `ToolEstimateDto`.
+- **Strict MEAI `object?` boundary.** `Microsoft.Extensions.AI` types `FunctionCallContent.Arguments` as
+  `IDictionary<string, object?>?` and `FunctionResultContent.Result` as `object?`. `Utilities/MeaiJson` handles that
+  one boundary strictly: JSON elements/nodes/documents, primitives, byte arrays, sequences and string-keyed maps of
+  JSON values are written straight to UTF-8 JSON, and any non-JSON CLR type throws `NotSupportedException` instead of
+  silently stringifying (see [MEAI `object?` boundary](#meai-object-boundary)). `JsonValues` provides typed
+  `JsonElement` constructors and canonical key-sorted JSON output.
 - **Diagnostics fields.** Each diagnostics event is a source-generated `[LoggerMessage]` method in
   `Config/DiagnosticEvents.cs`, logged through an `ILogger` the container injects; its template's placeholders are the
-  fields, in the order they are written. Two providers in the container's one logger factory read the state with
-  `DiagnosticState`, with no serializer: strings, numbers, booleans and JSON nodes are written as they are, by type,
-  and anything else as its invariant text. `SessionLogProvider` (filter rule `Information`, the lowest diagnostics
-  kind) writes a diagnostics event to the session log of the innermost `SessionLogContext` log scope, and
-  `FileLogProvider` writes every entry its rules allow to the `logging.file` operator log, both with
-  `Utf8JsonWriter`. Neither needs `Microsoft.Extensions.Logging.Configuration` or the configuration binder, whose
-  binding is reflection-based: `Cli/CodeNinjaLogging.cs` turns `logging.logLevel` into `LoggerFilterOptions` rules
-  for `FileLogProvider` in code, an `IConfigureOptions<LoggerFilterOptions>`, and an
-  `IOptionsChangeTokenSource<LoggerFilterOptions>` makes the factory reload them when the settings are applied. A record that serializes itself, an `IDiagnosticFields` such as a Jev decision, a provider call, a
-  hook run or MCP stderr, is the event's one parameter, `record`, which the fixed message text leaves out (`SYSLIB1015`
-  is suppressed in the catalog only); it reaches the session log's context (`IDiagnosticsSink.Write`) as itself and
-  writes the fields. The record overload has no default body, so every sink implements both and sees the record's type
-  (the context keeps an `IOncePerLogFields` record, MCP stderr, once per server and log file); most forward
-  `ToJsonObject()`. Field names are spelled by hand in the templates and the `JsonObject` initializers, so
-  `DiagnosticsKeyTests` checks against camelCase, in the source, every placeholder of a `[LoggerMessage]` template
-  and every key of a `JsonObject` initializer passed straight to `Write`, of a `DiagnosticsFields:` initializer and
-  of a `ToJsonObject()` block body. A `JsonObject` built elsewhere and passed in later is not scanned.
-- **Request bodies.** The Chat Completions body is built from dictionaries in place of anonymous objects and written
-  by `JsonFreeForm.WriteTo` straight into the request bytes, with the writer's default escaping and no node tree in
-  between, so a long transcript is not copied into nodes first. A `JsonArray.Add` call passes a `JsonNode`, because
-  the generic `Add<T>` needs reflection.
-
-None of this changes what CodeNinja writes. With the same scripted session (a repair retry, a `Write` with a syntax
-error, a `Read`, hooks on four events, non-ASCII text and characters such as `<`, `&` and `'`) the baseline build
-(`ee7846c`), the tool build of this branch and the native binary wrote identical provider request bodies,
-`--output-format jsonl` stdout, session file, diagnostics log, hook stdin and stderr. Identical here means after
-masking session ids and timestamps. The commands `profiles`, `prompt list`, `prompt show` and `mcp add`/`list`
-produced identical stdout and wrote byte-identical settings files, prompt copies and `.written.json`.
-`--version`, `--help`, `prompt list` and `profiles` printed the same output from the tool build and the native binary;
-every `tests/run-all.sh --aot` run now checks that (see [Build](#build)).
+  fields, in the order they are written. `SessionLogProvider` writes diagnostics events to the innermost
+  `SessionLogContext` log scope and `FileLogProvider` writes filtered entries to the `logging.file` operator log, both
+  via `Utf8JsonWriter` and `DiagnosticState` without `Microsoft.Extensions.Logging.Configuration` or reflection-based
+  configuration binding (`Cli/CodeNinjaLogging.cs` translates `logging.logLevel` to `LoggerFilterOptions` rules in
+  code). Typed `IDiagnosticFields` records (`DecisionLogEntry`, `HookRunFields`, `ProviderCallRecord`,
+  `DiscardedAttempt`, `McpStderrDiagnostic`) serialize themselves through their component's camelCase
+  `JsonSerializerContext.Diagnostics` singleton.
 
 ## Measured comparison
 
-Measured on 2026-10-18, at commit `66aef4d` (the product source of this branch's head when the table was taken; every
-figure below was measured in that run, none is carried over from an earlier one), on one machine: an OrbStack Linux VM
-(Ubuntu 26.04.1 LTS, kernel 7.2.9) on Apple silicon, `linux-arm64`, 11 vCPUs, 11 GiB RAM, .NET SDK 10.0.112, runtime
-`Microsoft.NETCore.App` 10.0.12, ILCompiler 10.0.12, gcc 15.2.0. "Tool" is the package `tests/run-all.sh` packs and
-installs into `e2e-out/tools`, started through its `codeninja` shim. "AOT" is the binary `tests/run-all.sh --aot`
-publishes into `e2e-out/aot`. Sizes are in MB (10^6 bytes), memory in MiB.
+Measured on 2026-12-19, on this branch after moving to .NET 11, typed wire models and RID-specific tool packages, on
+one machine: an OrbStack Linux VM (Ubuntu 26.04.1 LTS, kernel 7.2.12) on Apple silicon, `linux-arm64`, 12 vCPUs,
+11 GiB RAM, .NET SDK `11.0.101`, runtime `Microsoft.NETCore.App` `11.0.1`, ILCompiler `11.0.1`, gcc `15.2.0`. "Tool"
+is the RID-specific package `tests/run-all.sh` packs and installs into `e2e-out/tools`, started through its
+`codeninja` shim. "AOT" is the binary `tests/run-all.sh --aot` publishes into `e2e-out/aot`. Sizes are in MB
+(`10^6` bytes), memory in MiB.
 
-The table predates the move to .NET 11: it was measured on the .NET SDK 10.0.112 and runtime 10.0.12 named above,
-and has not been measured again since.
-
-| | Tool | AOT |
+| | Tool (RID-specific) | AOT |
 | --- | --- | --- |
-| Package or publish folder | `codeninja.0.1.0.nupkg`: 54.9 MB | publish folder: 171.6 MB, 92.8 MB without `CodeNinja.dbg` |
-| Installed size | 735.2 MB (`e2e-out/tools/bin`), of which 616.9 MB is tree-sitter natives for 9 RIDs | the publish folder |
-| .NET runtime needed | yes: `Microsoft.NETCore.App` 10.0.12 is 83.0 MB | no |
-| Program | 24 managed assemblies, 7.2 MB, of which `CodeNinja.dll` is 2.0 MB | `CodeNinja` 24.0 MB, plus `CodeNinja.dbg` 78.8 MB |
-| Tree-sitter natives | every RID: 616.9 MB | the host RID only: 28 libraries (27 grammars and `libtree-sitter.so`), 68.7 MB |
-| Build time (median of 3, warm NuGet cache, fresh artifacts folder) | `dotnet pack`: 9.0 s | `dotnet publish -p:PublishAot=true`: 27.6 s |
-| `--version`, median wall time of 21 runs | 52.8 ms | 9.0 ms |
-| One-shot against the fake provider, median wall time of 21 runs | 326.7 ms | 26.3 ms |
-| `--version`, peak RSS (median of 21) | 57.9 MiB | 37.6 MiB |
-| One-shot against the fake provider, peak RSS (median of 21) | 116.7 MiB | 70.2 MiB |
+| Package or publish folder | `codeninja.0.1.0.nupkg`: 0.1 MB (pointer) + `codeninja.linux-arm64.0.1.0.nupkg`: 9.2 MB (`any` fallback: 55.6 MB) | publish folder: 196.0 MB, 97.4 MB without `CodeNinja.dbg` |
+| Installed size | 97.7 MB (`e2e-out/tools/bin`), carrying only `linux-arm64` tree-sitter natives | the publish folder (97.4 MB without `CodeNinja.dbg`) |
+| .NET runtime needed | yes: `Microsoft.NETCore.App` 11.0.1 is 84.4 MB | no |
+| Program | 15 managed assemblies, 8.1 MB, of which `CodeNinja.dll` is 3.3 MB | `CodeNinja` 28.6 MB, plus `CodeNinja.dbg` 98.6 MB |
+| Tree-sitter natives | host RID only: 28 libraries (27 grammars and `libtree-sitter.so`), 68.7 MB (`any` fallback carries all 9 RIDs) | host RID only: 28 libraries (27 grammars and `libtree-sitter.so`), 68.7 MB |
+| Build time (median of 3, warm NuGet cache, fresh artifacts folder) | `dotnet pack` (all 7 RIDs + pointer): 25.3 s (`dotnet pack -r linux-arm64`: 3.6 s) | `dotnet publish -p:PublishAot=true`: 26.4 s |
+| `--version`, median wall time of 21 runs | 50.1 ms | 10.9 ms |
+| One-shot against the fake provider, median wall time of 21 runs | 364.1 ms | 26.9 ms |
+| `--version`, peak RSS (median of 21) | 56.1 MiB | 42.9 MiB |
+| One-shot against the fake provider, peak RSS (median of 21) | 119.7 MiB | 76.8 MiB |
 
 How it was measured:
 
-- The sizes are those of the files `tests/run-all.sh --aot` left in `e2e-out/` (the pack in `e2e-out/tools/nupkg`,
-  the install in `e2e-out/tools/bin`, the publish in `e2e-out/aot/bin`), summed file by file; the assemblies are the
-  `*.dll` files of the installed tool's `tools/net10.0/any` folder, the tool's natives its `runtimes` folder, and the
-  runtime the SDK's `shared/Microsoft.NETCore.App/10.0.12` folder.
-- The one-shot is `-p "Reply with OK"` with a profile pointing at the harness's `fake_provider.py`, scripted to
-  answer `OK` to every request. It runs in a git repository with one Python file and an isolated `HOME`, XDG folders
-  and `CODENINJA_PROJECT_ROOT`, one such root per command and pass. Each run does the startup checks (`git`, `bash`,
-  `rg`), loads the settings, builds the repo map, sends one request and writes the session file.
-- Each figure comes after two warm-up runs, from `python3 -I` timing every child process with `time.perf_counter`
-  and reading its `ru_maxrss` from `os.wait4`; the table is the first pass, tool first.
-- A second pass, AOT first, gave 52.0 ms and 328.2 ms for the tool and 9.0 ms and 26.0 ms for AOT, with peak RSS
-  within 2 MiB of the first pass (57.8 and 116.4 MiB for the tool, 37.6 and 68.5 MiB for AOT).
-- The build times, each with a fresh `--artifacts-path` and a warm NuGet cache, were 8.9, 9.0 and 10.5 s for the pack
-  and 27.4, 27.6 and 28.8 s for the AOT publish (with `-p:TrimmerSingleWarn=false`, as `tests/run-all.sh --aot`
-  publishes). The tool's `dotnet tool install` comes on top of its pack and is not included.
-- Nothing was left unmeasured on this host: it has the SDK, the ILCompiler package and gcc, so every row was taken
-  here. Only `linux-arm64` figures exist; no other RID was built.
-
-One bounded live run of the native binary also worked, on the binary built at `d374264` on 2026-10-17:
-`--profile fireworks/deepseek-v4.1-flash -p "Reply with OK"` with `FIREWORKS_API_KEY` returned `OK` with exit code 0
-in 1.5 s. It was not repeated for this table, which uses the fake provider only.
+- The sizes are those of the files `tests/run-all.sh --aot` left in `e2e-out/` (`e2e-out/tools/nupkg`,
+  `e2e-out/tools/bin`, `e2e-out/aot/bin`), summed file by file; the managed assemblies are the `*.dll` files under
+  `tools/net11.0/linux-arm64`, and the runtime is `/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1`.
+- The one-shot is `-p "Reply with OK"` with a profile pointing at `fake_provider.py`, scripted to answer `OK` to every
+  request, in a git repository with one Python file and isolated `HOME`, XDG folders and `CODENINJA_PROJECT_ROOT`.
+  Each run runs the startup checks (`git`, `bash`, `rg`), loads settings, builds the repo map, sends one request and
+  writes the session file.
+- Each figure comes after two warm-up runs, from `python3 -I` timing every child process with `time.perf_counter` and
+  reading `ru_maxrss` from `os.wait4`; the table is Pass 1 (tool first).
+- Pass 2 (AOT first) gave 49.9 ms / 56.2 MiB and 362.3 ms / 119.8 MiB for the tool, and 10.4 ms / 42.9 MiB and
+  27.7 ms / 75.2 MiB for AOT.
+- Build times (fresh `--artifacts-path`, warm NuGet cache) were 41.0, 25.3 and 24.6 s for all-RID `dotnet pack`; 3.5,
+  3.7 and 3.6 s for single-RID `dotnet pack -r linux-arm64`; and 26.7, 26.1 and 26.4 s for AOT publish (with
+  `-p:TrimmerSingleWarn=false`). `dotnet tool install` is not included.
 
 ## Compromises
 
@@ -230,58 +202,55 @@ in 1.5 s. It was not repeated for this table, which uses the fake provider only.
 
 - **Cost:** a native binary runs only on the OS and architecture it was built for. The SDK can cross-compile between
   x64 and arm64 when the toolchain for the other architecture is installed, but it cannot compile across operating
-  systems. A Linux binary also needs the glibc version it was built against, or a newer one, so Linux binaries are
-  built on the oldest distribution they must support.
-- **When it applies:** to anyone who distributes binaries, which needs a build per RID on matching machines, CI
-  runners or, for Linux, the `mcr.microsoft.com/dotnet/sdk:11.0-<distro>-aot` containers: pick the tag of the oldest
-  distribution the binaries must support. 11.0 has AOT images for Alpine, Azure Linux 3.0 and 4.0, and Ubuntu 26.04
-  (`resolute`), and none for Ubuntu 24.04. The tool package is one build for every platform with the .NET runtime.
+  systems. A Linux binary also needs the glibc version it was built against (or newer), and .NET 11 raised the minimum
+  CPU baseline to `x86-64-v2` on x64 and `LSE` on Linux/Windows arm64.
+- **When it applies:** to anyone who distributes native binaries, which needs a build per OS on matching machines, CI
+  runners or, for Linux, `mcr.microsoft.com/dotnet/sdk:11.0-<distro>-aot` containers. 11.0 has AOT images for
+  `azurelinux3.0`, `azurelinux4.0`, Ubuntu 26.04 (`resolute`) and Alpine (`alpine3.24`, `alpine3.25`), and none for
+  Ubuntu 24.04 (`noble`). **Do not use `11.0-alpine-aot` for CodeNinja:** `TreeSitter.DotNet 1.3.0` ships no
+  `linux-musl-*` native libraries (only glibc `linux-x64`/`linux-arm64`/`linux-arm`/`linux-x86`). For broader glibc
+  compatibility on Linux, build in `11.0-azurelinux3.0-aot`.
 
 ### A native toolchain to build
 
 - **Cost:** the build machine needs a C toolchain, plus a NuGet download of the ILCompiler and the Native AOT runtime
-  pack on the first publish (see [Build](#build)). In the [measured comparison](#measured-comparison), taken before the
-  move to .NET 11, a publish took about three times as long as a pack (27.6 s against 9.0 s).
+  pack on the first publish (see [Build](#build)). In the [measured comparison](#measured-comparison), an AOT publish
+  took 26.4 s (about the same as packing all 7 framework-dependent RID packages at 25.3 s, and ~7× a single-RID pack
+  at 3.6 s).
 - **When it applies:** to building only. People running the binary need neither the toolchain nor the .NET runtime;
   on Linux they still need ICU and OpenSSL (see [Build](#build)).
 
-### Tool packaging is not converted
+### Tool packaging is framework-dependent (not AOT)
 
-- **Cost:** the release stays the framework-dependent `dotnet pack` package ([release.md](release.md)), so `dotnet
-  tool install` still installs the all-RID tool (735 MB in the [measured comparison](#measured-comparison), taken
-  before the move to .NET 11) and needs the .NET runtime. None of the startup or size gains reach tool users.
-- **When it applies:** until releases change. .NET 11 can ship native binaries as a tool through RID-specific tool
-  packages. That would need:
-  - `ToolPackageRuntimeIdentifiers` (for example `linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64;win-arm64;any`)
-    and `PublishAot=true` in the project;
-  - `dotnet pack` once for the top-level pointer package;
-  - `dotnet pack -r <rid>` on a machine of each RID's OS for its AOT package;
-  - `dotnet pack -r any -p:PublishAot=false` for a framework-dependent fallback on other platforms;
-  - every RID package pushed before the pointer package.
-
-  Each RID package would carry only its own tree-sitter libraries. The release checklist, the README install section
-  and a CI matrix across operating systems would change with it. With `PublishAot=true` in the project, a plain
-  `dotnet pack` produces only the pointer package. That is why this branch does not set it.
+- **Cost:** `dotnet pack` now produces RID-specific framework-dependent tool packages (`linux-x64`, `linux-arm64`,
+  `osx-x64`, `osx-arm64`, `win-x64`, `win-arm64`, plus `any` fallback) from one machine, cutting the installed tool
+  from ~735 MB to **97.7 MB** (only the host RID's tree-sitter natives). However, the tool still requires the .NET 11
+  runtime and pays JIT startup (~364 ms vs 26.9 ms for a fake-provider one-shot).
+- **When it applies:** until releases switch to AOT RID tool packages. In .NET 11 (`Microsoft.NET.PackTool.targets`),
+  setting `PublishAot=true` alongside `<RuntimeIdentifiers>` (or `<ToolPackageRuntimeIdentifiers>`) is smoother than
+  it was in .NET 10:
+  - plain `dotnet pack` produces the TFM-agnostic pointer package (`tools/any/any/DotnetToolSettings.xml`) **plus**
+    every RID AOT package the current host can build (the host RID on Linux; `win-x64` and `win-arm64` on Windows x64;
+    `osx-x64` and `osx-arm64` on macOS);
+  - `dotnet pack -r any` automatically turns `PublishAot` off for the framework-dependent fallback package;
+  - a 3-OS CI matrix (Linux `azurelinux3.0-aot` x64 + arm64, macOS arm64, Windows x64) suffices to build all 6 native
+    RID packages plus `any`, pushing the RID packages before the pointer package.
 
 ### Keeping the metadata up to date
 
-- **Cost:** every newly serialized type needs a `[JsonSerializable]` entry in its component's context and a call
-  through that metadata. Free-form values go through `JsonFreeForm`, diagnostics fields are `[LoggerMessage]`
-  parameters or an `IDiagnosticFields` record, and `JsonArray.Add` takes a `JsonNode`. A serializer call without
-  metadata fails the `-warnaserror` build. A type missing from a context does not: `options.GetTypeInfo<T>()`, a
-  `JsonFreeForm` call or a runtime type the analyzers cannot see compiles, and fails only at run time, where the
-  affected test fails or the value falls back to its text, which the test host also turns into a failure (see
-  [Free-form values](#free-form-values-of-an-unknown-type)). A call whose type is fixed can name the generated
-  property (`CommonJsonContext.Default.Int32`), which the build does check.
-- **When it applies:** to every change that serializes a new type, on this branch and in the tool build alike, since
-  both run with reflection-based JSON off.
+- **Cost:** every newly serialized type needs a `[JsonSerializable]` entry in its component's `JsonSerializerContext`.
+  Because every product call passes a compile-time generated `JsonTypeInfo<T>` property on its context singleton
+  (rather than `options.GetTypeInfo<T>()`), forgetting an entry is a **compile error**, not a runtime failure.
+- **When it applies:** to any change that adds a serialized wire, config, session or diagnostics type. Only MEAI's
+  external `object?` boundary remains checked at run time (see [MEAI `object?` boundary](#meai-object-boundary)).
 
 ### Test JSON options
 
-- **Cost:** the test host also runs with reflection-based JSON off, so every test-side `JsonSerializer` call passes
-  `TestJson.Options` (reflection-based options; tests may use reflection). That meant about 146 calls in 66 test
-  files. A call without it throws `Reflection-based serialization has been disabled`.
-- **When it applies:** when writing tests.
+- **Cost:** the test host runs with reflection-based JSON off, like the product, so test-side reflection calls pass
+  `TestJson.Options` (or `TestJson.Serialize` / `TestJson.ToElement`). Consolidating 26 CLI test files onto the typed
+  `FakeChatSse` helper reduced `TestJson.Options` references to 135 calls across 76 test files. A reflection call
+  without it throws `Reflection-based serialization has been disabled`.
+- **When it applies:** when writing tests that serialize ad-hoc anonymous fixtures instead of typed records.
 
 ### TreeSitter warning
 
@@ -290,111 +259,73 @@ in 1.5 s. It was not repeated for this table, which uses the fake provider only.
   them as one IL2104 and one IL3053 summary for the assembly. The warnings are not suppressed, and the package is not
   edited. The publish succeeds with them. `tests/run-all.sh --aot` requires exactly this pair, so when a package
   bump or another RID changes it, the step fails and points here; update this section with the new set.
-- **Runtime result:** the native binary built the same repo map as the tool build for a project with Python and C#
-  files. Its syntax check reported the same nodes for a broken `.py` file (`MISSING ())`) and a broken `.cs` file
-  (`ERROR (ERROR)`), and the request bodies were byte-identical to the tool build's. No marshalling fault showed up. The
-  harness's `CodeParsingTests` (`tests/e2e/harness/test_cli.py`) checks the repo map and both reports on every
-  `tests/run-all.sh --aot` run, against the tool and the binary.
-- **When it applies:** if a later TreeSitter.DotNet version, or another RID, reaches marshalling code the AOT
-  compiler did not generate. The failure would surface as the syntax-check warning a parse failure already gives, and
-  the harness would show it.
+- **Why it is safe on 1.3.0:** IL inspection of `TreeSitter.dll` shows `MarshalArrayItem<T>` has only five callers
+  (`Language.SupertypeSymbols`, `Language.GetSubtypeSymbols`, `QueryMatch..ctor`, `QueryPattern.ParsePredicateSteps`,
+  and `RangeCollection.get_Item`), and every `T` passed to it (`ushort`, `TSQueryCapture`, `TSQueryPredicateStep`,
+  `TSRange`) is a 100% blittable `SequentialLayout` struct requiring no runtime marshalling stub. `CodeParser.Parse`
+  already exercises `QueryMatch` and `QueryPattern` on every repo-map build, and `CodeParsingTests` in
+  `tests/e2e/harness/test_cli.py` verifies the repo map and Python/C# syntax diagnostics in both the tool and the
+  native binary on every `tests/run-all.sh --aot` run.
+- **When it applies:** if a future TreeSitter.DotNet version introduces a non-blittable marshalled type.
 
 ### Debug symbols
 
-- **Cost:** the publish writes the native debug symbols next to the binary: `CodeNinja.dbg` on Linux (78.8 MB here),
+- **Cost:** the publish writes the native debug symbols next to the binary: `CodeNinja.dbg` on Linux (98.6 MB here),
   a `CodeNinja.dSYM` folder on macOS and `CodeNinja.pdb` on Windows (neither built here). The binary does not need them
   to run, but debugging and reading crash dumps do.
-- **When it applies:** when distributing. Ship the folder without them (92.8 MB here) and archive them per build. On
+- **When it applies:** when distributing. Ship the folder without them (97.4 MB here) and archive them per build. On
   Linux and macOS, `StripSymbols=false` keeps the symbols inside a larger binary instead.
 
-### Free-form values of an unknown type
+### MEAI `object?` boundary
 
-- **Cost:** a free-form value whose runtime type has no metadata and no supported shape, such as an anonymous object
-  or an arbitrary class, is no longer serialized through reflection:
-  - in provider request bodies (tool results, call arguments, `extras`), a tool's result text, the jsonl `input`, the
-    hook payload and `/context`, it is written as a JSON string of its text in its place, so a dictionary with one
-    such value keeps its other entries;
-  - in a session file, a message that holds one is written again with every `object`-typed value in it (its tool
-    result, its call arguments and the additional properties of the message and of its contents) converted by
-    `JsonFreeForm` with MEAI's options: a value the BCL metadata covers (a `Guid`, say) as its JSON, any other as its
-    text, in its place. Every other member, and every message without such a value, is written byte for byte as
-    before; the line is built in a buffer of its own, so a failed first attempt leaves nothing behind, and the turn
-    goes on. One exception: a value with no metadata nested inside one MEAI has metadata for (an `AIContent` used as a
-    tool result, say, whose additional properties hold one) is written by that metadata, so the retry fails too, and
-    so does the turn;
-  - the argument check against the tool's schema does not run the tool: the call's result is
-    `error: invalid arguments for <tool>: argument '<name>' has no JSON form (<type>)`, because as its text the value
-    could pass a `"string"` schema it does not meet;
-  - the repeat check never counts such a call as a repeat: two values with the same text may differ, so each starts a
-    new run;
-  - an `Agent` call's `writeScope` with such an item is refused with `error: Agent writeScope must be an array of
-    strings` (the argument check refuses it first in a session; this covers a direct call), as is one that is not an
-    array or holds an item that is not a string;
-  - the activity line writes such an argument as its text, and so does the `hook.askBrake` state for a value that is
-    not a dictionary;
-  - a `jev` event's `chosen` value of a type its decision point gives no metadata for is logged as its text. Every
-    decision point states its `ChosenTypeInfo`, which is abstract: null for a string or boolean, else its
-    component's metadata, so a new point cannot leave it out by accident.
-
-  Each `JsonFreeForm` text fallback in a REPL or one-shot run (provider request bodies, a tool's result text, the
-  session file, the jsonl `input`, the hook payload and `/context`) is logged as a `serialization-fallback` line in the
-  session diagnostics log (`<sessionId>.log.jsonl`), `{"ts":…,"session":…,"kind":"serialization-fallback","type":"<full
-  type name>"}`, once per type per session log in a run: a session resumed in a new process logs the type again. Only
-  the run's own flow is observed (`JsonFreeForm.ObserveTextFallbacks`), so two REPLs in one process never log each
-  other's types. A CodeNinja sub-agent runs in its parent's flow, so its fallbacks are logged in the parent session's
-  log, not the child's. The activity line, the `hook.askBrake` state and a `jev` event's `chosen` value fall back
-  through their own catches, not `JsonFreeForm`'s text fallback, so they are not logged.
-
-  In the xunit host, a module initializer sets `JsonFreeForm.UnknownTypeObserved` (internal) to throw
-  `TestJson.UnexpectedTextFallbackException`, naming the type, for any `JsonFreeForm` text fallback outside a
-  `TestJson.ExpectTextFallback()` scope. The exception derives from neither `InvalidOperationException` nor
-  `NotSupportedException`, which the product catches to fall back on its own, so no product catch swallows it: a
-  test that reaches the fallback without meaning to fails, and the tests that pin it say so. The three fallbacks
-  above that go through their own catches are not seen by it.
-- **When it applies:** only to values CodeNinja itself never produces. Provider-parsed arguments are JSON elements,
-  tool results are text, and settings values are JSON elements or primitives. The output comparison above found no
-  difference. Four tests passed anonymous objects as such values: a tool result in three provider-client tests and a
-  hook `ToolInput` in one `HookRunner` test. They now pass a dictionary, the shape the product produces, and their
-  expected output is unchanged. These `JsonFreeForm` fallbacks have a test with a value of a type no metadata covers:
-  a tool result in each protocol client, a Chat Completions call argument, the hook `tool_input` and `tool_response`,
-  a tool's result text, `/context`, the jsonl `input` and the session file. Profile `extras` and the `responses` and
-  `anthropic` call arguments (which go through the same `ProtocolClientSupport.ArgumentsJson` as Chat Completions)
-  have none, and neither do the activity line, the `hook.askBrake` state and the `chosen` value.
+- **Cost:** CodeNinja's own types carry no free-form `object?` values (`Profile.Extras` is `Dictionary<string, JsonElement>?`,
+  `HookContext.ToolInput` and `AskBrakeInput.ToolInput` are `JsonElement?`, `HookContext.ToolResponse` is `string?`,
+  `DecisionLogEntry.Chosen` is `JsonElement?`, and `DecisionRequest.State` is `union DecisionState(JsonObject, string)`).
+  The only `object?` slots come from `Microsoft.Extensions.AI` (`FunctionCallContent.Arguments`,
+  `FunctionResultContent.Result`, `ChatMessage.AdditionalProperties`). Instead of silently stringifying unknown CLR
+  types (the earlier `JsonFreeForm` / `serialization-fallback` machinery has been removed), `Utilities/MeaiJson`
+  enforces strict JSON shapes:
+  - in `ToolInvoker.Validate`, an argument with no JSON form does not run the tool and returns
+    `error: invalid arguments for <tool>: argument '<name>' has no JSON form (<type>)`;
+  - in `RepeatedCallGuard`, such a call never counts as a repeat;
+  - in `ReplSubagents.ReadWriteScope`, a non-string-array `writeScope` is refused with
+    `error: Agent writeScope must be an array of strings`;
+  - a tool returning a non-JSON CLR object fails the tool call (`error: ...`);
+  - in `SessionStore.AppendUnit`, accepted JSON-shaped CLR values (`Guid`, `DateTime`, `JsonNode`, `JsonDocument`,
+    sequences, maps, etc.) are normalized to detached `JsonElement` values for reflection-free persistence, while
+    unnormalized non-JSON CLR objects passed directly still throw `NotSupportedException` without corrupting the file;
+  - in `TurnLoop.CommitRound` and `JsonLinesOutput` (`toolCall` / `CallNotExecuted`), rejected or unexecuted tool-call
+    arguments preserve valid siblings in normalized JSON form and record non-JSON CLR values as a deterministic
+    `{"$unsupportedType":"<type>"}` sentinel without invoking arbitrary `ToString()`, so the model receives the
+    recoverable validation error, the exchange persists and replays cleanly, and both `toolCall` and `toolResult`
+    events are emitted;
+  - direct calls to `MeaiJson` strict methods, provider clients and `/context` throw `NotSupportedException` if handed
+    an unnormalized non-JSON CLR object.
+- **When it applies:** only to synthetic in-memory objects CodeNinja itself never produces (provider-parsed wire
+  arguments are `JsonElement`, tool results are `string`, and `cn.origin` is `string`).
 
 ### Features the native binary was not run with
 
-- **Cost:** the output comparison, the harness and the live run all use the Chat Completions protocol. The harness
-  also covers stdio MCP servers, skills, hooks, a sub-agent, plan mode and resume, and, since `OperatorLogTests`
-  (`tests/e2e/harness/test_cli.py`), the operator log (`logging.file`, [Logging](../README.md#logging)): every
-  `tests/run-all.sh --aot` run has the binary create the log's folder (`0700`) and file (`0600`), take the `fcntl`
-  file lock, expand the path through the generated `${VAR}` regex and write the `provider` and `tool-call-finished`
-  entries with the session id, and the same entries as the tool. The `anthropic` protocol client ran once, by hand
-  (below). These never ran in the native binary:
+- **Cost:** the harness runs offline against `fake_provider.py` (Chat Completions) and covers CLI basics, code parsing
+  (repo map and syntax check), planted-executable PATH isolation, stdio MCP servers, skills, hooks, a sub-agent, plan
+  mode, resume, and `logging.file` (`OperatorLogTests`: `0700`/`0600` creation, `fcntl` file lock, `${VAR}` expansion,
+  and entry parity with the tool). The `anthropic` protocol client was verified by hand on an earlier build (`bb6211e`).
+  These features have not been executed in the native binary:
   - the `responses` protocol client;
   - the Jev HTTP client;
   - the `LSP` tool's language-server client;
   - HTTP MCP servers;
   - ChatGPT sign-in (`codeninja login chatgpt` and token refresh);
-  - the external `claude` and `agy` runners.
-
-  On 2026-10-18 the binary built at `bb6211e` ran three bounded `claude-haiku-5-5` one-shots with
-  `ANTHROPIC_API_KEY`, in a temporary git project with `HOME`, the XDG folders and `CODENINJA_PROJECT_ROOT` pointing
-  into it, and `logging.file` at `Debug`. Each exited 0:
-  - `-p "Read a.txt and tell me the word in it"`: one `Read` call and the word; the second request read 5929 of its
-    6017 input tokens from the prompt cache.
-  - a prompt asking the model to think about `calc.py` before reading it: one `Read` call, a one-sentence answer, and
-    a signed `thinking` block in the session file.
-  - `--resume -p "…" --output-format jsonl` of that session: the model thought (44 reasoning tokens), then called
-    `Read`. The next request carried that signed `thinking` block back, and the API accepted it. The jsonl events
-    were `start`, `usage`, `assistant` with `reasoning`, `toolCall`, `toolResult`, `usage`, `assistant` and `result`.
-  - The operator log was `0600` and held all 6 `provider` entries, 3 `tool-call-finished`, 3 `session-log-bound` and
-    3 `settings-file-loaded` entries, each in-session entry with its session id.
-
-  This is not part of `tests/run-all.sh --aot`.
+  - the external runners (`claude`, `agy`, `codex`, `opencode`);
+  - interactive `claude` tmux panes and the `claude-relay` Unix domain socket server/client;
+  - `tmux` panes (`tmux.enabled`, `tmux.statusPane`);
+  - shared session chat (`SessionChat`, `ChatPost`/`ChatRead`), sub-agent questions (`RequestInput`/question panes)
+    and `HerdrReporter`;
+  - `--add-dir` / `/add-dir` and real `pwsh` execution.
 
   Their xunit tests run with reflection-based JSON off, which covers serialization metadata, but not trimming or
   native interop in a native binary. `tests/run-all.sh --aot` is opt-in, so a change can break the binary while
   `tests/run-all.sh` passes.
-- **When it applies:** run `tests/run-all.sh --aot` for any change that adds or changes serialization (a new
-  serialized type, options or a JSON call), touches native interop (P/Invoke, TreeSitter, process or socket
-  handling), or bumps or adds a package. Check one of the features above in the binary by hand before relying on it.
+- **When it applies:** run `tests/run-all.sh --aot` for any change that touches serialization, native interop
+  (P/Invoke, TreeSitter, process or socket handling), or package versions, and test any unverified feature above in
+  the binary before relying on it.

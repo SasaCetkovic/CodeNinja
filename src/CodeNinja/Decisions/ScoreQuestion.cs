@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-
 namespace CodeNinja.Decisions;
 
 /// <summary>
@@ -10,14 +8,8 @@ public sealed record ScoreQuestion(string Id, string Instructions, IReadOnlyList
 {
     public override string Type => "score";
 
-    internal override JsonNode? CriteriaNode()
+    public override DecisionQuestionWire ToWire()
     {
-        var criteria = new JsonArray();
-        foreach (var level in Levels)
-        {
-            criteria.Add((JsonNode?)level);
-        }
-
-        return criteria;
+        return new ScoreQuestionWire(Instructions, Levels);
     }
 }

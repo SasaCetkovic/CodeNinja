@@ -53,8 +53,8 @@ checkout; installing over an existing install keeps the old build.
 
 ### Native AOT build (experimental)
 
-On the experimental `native-aot` branch, the same source also publishes as a Native AOT binary for one platform. The
-binary needs no .NET runtime, starts in a fraction of the tool's time and installs at a fraction of its size:
+On the `native-aot` branch, the same source also publishes as a Native AOT binary for one platform. The binary needs
+no .NET runtime and starts in a fraction of the tool's time:
 
 ```bash
 dotnet publish src/CodeNinja -c Release --use-current-runtime -p:PublishAot=true -o out/aot
@@ -62,14 +62,12 @@ dotnet publish src/CodeNinja -c Release --use-current-runtime -p:PublishAot=true
 
 `--use-current-runtime` builds for the machine you build on; `-r <rid>` (for example `-r linux-x64`) names a runtime
 identifier of the build machine's OS instead. The build needs a native toolchain (on Linux also `objcopy` or
-`llvm-objcopy`, unless `-p:StripSymbols=false`), and the binary is named `CodeNinja` (`CodeNinja.exe` on Windows). The
-tool package's layout and the release flow above are unchanged, but on this branch the tool runs with the native
-binary's JSON behaviour: reflection-based System.Text.Json is off in both. A free-form value of a type no
-serialization metadata covers, such as a tool result or argument in a provider request or the session file, is
-written as its text, and the session diagnostics log (`<sessionId>.log.jsonl`) records the type in a
-`serialization-fallback` line, once per type per session log in a run; a sub-agent's fallbacks go to its parent's log.
-A few fallbacks are not logged (see the doc). Only `linux-arm64` has been built and verified. See [docs/native-aot.md](docs/native-aot.md) for the prerequisites, the measured comparison and the
-compromises.
+`llvm-objcopy`, unless `-p:StripSymbols=false`), and the binary is named `CodeNinja` (`CodeNinja.exe` on Windows).
+`dotnet pack` ships RID-specific framework-dependent tool packages (so each platform installs only its own tree-sitter
+natives, ~98 MB instead of ~735 MB), and both the tool and the native binary run with reflection-based
+System.Text.Json disabled and compile-time source-generated metadata throughout. Only `linux-arm64` has been built
+and verified. See [docs/native-aot.md](docs/native-aot.md) for the prerequisites, the .NET 11 measured comparison and
+the compromises.
 
 ## Usage
 
@@ -304,7 +302,7 @@ Each element of `profiles` is an object with these keys. Enumerated values match
 | `sampling` | no | `temperature`, `topP` and `topK`, each sent only when set. |
 | `promptVariant` | no | The [prompt](#prompts); unset or blank is `default`. |
 | `editFormat` | no | `searchReplace` (the `Edit` tool), the only value. |
-| `extras` | no | An object of provider-specific request fields, headers and client flags; `${VAR}` references in its strings are expanded. |
+| `extras` | no | An object of provider-specific request fields, headers and client flags; `${VAR}` references in direct string values and in `extras.headers` entries are expanded (in `codeninja profiles`, `header:*` and `extras.headers` entries are redacted unless a value is a single `${VAR}` reference). |
 | `contextWindow` | no | The model's context window in tokens, a positive integer (see below). |
 | `loopLimit` | no | The repeat stop, a positive integer (see below). |
 
@@ -2079,10 +2077,10 @@ The **session diagnostics log** is always on: `<sessionId>.log.jsonl` next to ea
 and `<parentId>.<n>.log.jsonl` for each sub-agent. Each line is one JSON object, `{"ts", "session", "kind", …fields}`,
 for one diagnostics event: `jev`, `hook`, `retry`, `provider`, `cache`, `mcp`, `settings-warning`, `baseline-warning`,
 `startupLoadFailed`, `skill-warning`, `agent-warning`, `agent-resolution`, `agent-runner`, `agent-route`,
-`repoMapFailed`, `startup-note`, `loop`, `serialization-fallback`, `tmux`, `chat`, `herdr` and `question`, each described where its feature is. All of them
+`repoMapFailed`, `startup-note`, `loop`, `tmux`, `chat`, `herdr` and `question`, each described where its feature is. All of them
 are `Information` or higher, and the log takes exactly those, whatever `logging.logLevel` says. A sub-agent's own
-events go to its log, and `agent-route` to its parent's; `serialization-fallback` always goes to the session's own
-(root) log, also for a value a sub-agent sent, and so does `question`, for a sub-agent's [question](#asking-questions). What is logged before the first session exists (settings warnings, the
+events go to its log, and `agent-route` to its parent's; `question`, for a sub-agent's [question](#asking-questions),
+always goes to the session's own (root) log. What is logged before the first session exists (settings warnings, the
 start note, MCP startup; at most 1000 lines) goes to that session's log, and is lost when no session starts, after a
 failed `--resume` for example. After a resume or [handoff](#handoff) the lines go to the new session's log. Work started
 inside a session or sub-agent (an MCP server's stderr reader, a late hook) can still write to its log after it ends, each
@@ -3227,9 +3225,9 @@ into `e2e-out/tools/` (from the local package only), which fails unless the inst
 reflection-based System.Text.Json off ([docs/native-aot.md](docs/native-aot.md)), and the e2e harness self-tests
 (`python3 -m unittest discover -s tests/e2e/harness -v`, its one-line-per-test report copied to
 `e2e-out/run-all-harness.log`) with `CODENINJA_CMD` set to the installed tool, where any
-skipped harness test fails the run. The install (~700 MB) goes to the gitignored, per-checkout `e2e-out/tools/` rather
-than a `mktemp` folder because `/tmp` can be a small tmpfs; it is emptied before each pack, since the package version
-is fixed.
+skipped harness test fails the run. The install (~100 MB with RID-specific packages) goes to the gitignored,
+per-checkout `e2e-out/tools/` rather than a `mktemp` folder because `/tmp` can be a small tmpfs; it is emptied before
+each pack, since the package version is fixed.
 
 - `--no-tool`: skips the pack and install; the harness tests that start `codeninja` are reported as skipped
   (`E2E_SKIP_CODENINJA=1`) and the others still run.

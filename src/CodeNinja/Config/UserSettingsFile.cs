@@ -107,7 +107,7 @@ public static class UserSettingsFile
             Herdr = new HerdrSettings(true)
         };
 
-        return JsonSerializer.Serialize(settings, DefaultProfiles.WriteOptions.GetTypeInfo<Settings>()) + "\n";
+        return JsonSerializer.Serialize(settings, SettingsJsonContext.Write.Settings) + "\n";
     }
 
     /// <summary>

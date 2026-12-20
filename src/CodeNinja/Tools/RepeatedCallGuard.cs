@@ -1,7 +1,5 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
@@ -142,26 +140,12 @@ internal sealed class RepeatedCallGuard
     {
         try
         {
-            var node = JsonFreeForm.ToNode(arguments ?? new Dictionary<string, object?>(), AIJsonUtilities.DefaultOptions);
-
-            return Sorted(node)?.ToJsonString() ?? "null";
+            return JsonValues.ToCanonicalJson(MeaiJson.ArgumentsToElement(arguments));
         }
         catch
         {
             return null;
         }
-    }
-
-    private static JsonNode? Sorted(JsonNode? node)
-    {
-        return node switch
-        {
-            JsonObject obj => new JsonObject(obj
-                .OrderBy(property => property.Key, StringComparer.Ordinal)
-                .Select(property => KeyValuePair.Create(property.Key, Sorted(property.Value)))),
-            JsonArray array => new JsonArray(array.Select(Sorted).ToArray()),
-            _ => node?.DeepClone()
-        };
     }
 
     /// <summary>A call's decision: stopped when its run (<c>Count</c>, this call included) is over <c>Limit</c>.</summary>

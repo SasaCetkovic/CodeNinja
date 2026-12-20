@@ -1,66 +1,30 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using CodeNinja.Decisions;
 
 namespace CodeNinja.Jev;
 
 /// <summary>
-///     The Jev request body, in the one JSON form <see cref="DecisionLimits" /> measures (<see cref="DecisionJson" />).
-///     Questions are measured as their serialized member; the state is measured as its raw UTF-8 text, because Jev's token
-///     limit applies to the decoded text, not its JSON escapes.
+///     The Jev request body, serialized directly from typed <see cref="DecisionState" /> and
+///     <see cref="DecisionQuestionWire" /> values with relaxed escaping. Enforces the
+///     <see cref="DecisionLimits.MaxStateDepth" /> (32-level) structured-state boundary directly so even direct
+///     <see cref="JevClient.AskAsync" /> callers send over-deep objects as JSON strings, while shallower structured
+///     objects stay objects without string round-tripping and explicit text states stay text.
 /// </summary>
 internal static class JevWire
 {
-    /// <summary>Deepest state object sent as an object; a deeper one goes as its text.</summary>
-    private const int _MaxStateDepth = 32;
-
-    internal static string Body(string model, string state, IReadOnlyList<DecisionQuestion> questions)
+    internal static string Body(string model, DecisionState state, IReadOnlyList<DecisionQuestion> questions)
     {
-        var questionsNode = new JsonObject();
+        var map = new Dictionary<string, DecisionQuestionWire>(questions.Count, StringComparer.Ordinal);
         foreach (var question in questions)
         {
-            if (questionsNode.ContainsKey(question.Id))
+            if (!map.TryAdd(question.Id, question.ToWire()))
             {
                 throw new ArgumentException($"Duplicate Jev question id '{question.Id}'.", nameof(questions));
             }
-
-            questionsNode[question.Id] = question.ToJson();
         }
 
-        var body = new JsonObject
-        {
-            ["model"] = model,
-            ["state"] = StateNode(state),
-            ["questions"] = questionsNode
-        };
+        var wireState = DecisionLimits.ApplyStateDepthBoundary(state);
 
-        return body.ToJsonString(DecisionJson.Options);
-    }
-
-    /// <summary>
-    ///     The wire <c>state</c>: the state's JSON object when it is one (at most <see cref="_MaxStateDepth" /> deep), so Jev
-    ///     reads its fields as fields; otherwise, or when it was cut to the byte budget, its text as a string.
-    /// </summary>
-    private static JsonNode? StateNode(string state)
-    {
-        if (!state.EndsWith(DecisionLimits.TruncationMarker, StringComparison.Ordinal))
-        {
-            try
-            {
-                if (JsonNode.Parse(state, documentOptions: new JsonDocumentOptions { MaxDepth = _MaxStateDepth }) is JsonObject obj)
-                {
-                    // A repeated property name surfaces only once the object is read.
-                    _ = obj.Count;
-
-                    return obj;
-                }
-            }
-            catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
-            {
-                // Not one JSON object: sent as text.
-            }
-        }
-
-        return state;
+        return JsonSerializer.Serialize(new JevRequest(model, wireState, map), JevJsonContext.Wire.JevRequest);
     }
 }

@@ -347,7 +347,7 @@ public sealed class TmuxLayoutTests : IDisposable
         }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    private static string Text(string content) => FakeChatSse.Text(content);
 
     private static string TenAgentCalls() => JsonSerializer.Serialize(new { choices = new[] { new { delta = new
     {

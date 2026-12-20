@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using CodeNinja.Mcp;
 using CodeNinja.Session;
 using Microsoft.Extensions.AI;
@@ -30,14 +29,6 @@ public static class ContextUsage
     private const string _ProviderNote = "(provider-reported prompt tokens of the last request)";
     private const string _EstimateNote = "(estimate: no request has reported prompt tokens yet)";
     private const string _Footer = "~ marks CodeNinja's estimate: one token per four UTF-8 bytes, not the model's tokenizer.";
-
-    // The options the protocol clients write tool results and arguments with (ProtocolClientSupport), so a tool or an
-    // argument object estimates the same compact JSON that is sent.
-    private static readonly JsonSerializerOptions _wireJsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        TypeInfoResolver = CommonJsonContext.Default
-    };
 
     /// <summary>The <c>/context</c> label of an MCP server's row; the name is shown through <c>DisplayText.Safe</c>.</summary>
     private static string McpServerLabel(string server)
@@ -103,12 +94,9 @@ public static class ContextUsage
         ArgumentNullException.ThrowIfNull(tool);
 
         return tool is AIFunction function
-            ? TokenEstimator.Estimate(new JsonObject
-            {
-                ["name"] = function.Name,
-                ["description"] = function.Description,
-                ["parameters"] = JsonFreeForm.ToNode(function.JsonSchema)
-            }.ToJsonString(_wireJsonOptions))
+            ? TokenEstimator.Estimate(JsonSerializer.Serialize(
+                new ToolEstimateDto(function.Name, function.Description, function.JsonSchema),
+                CliJsonContext.Default.ToolEstimateDto))
             : 0;
     }
 
@@ -140,7 +128,7 @@ public static class ContextUsage
     {
         if (call.Arguments != null)
         {
-            return SerializeOrText(call.Arguments);
+            return MeaiJson.ArgumentsToJsonString(call.Arguments);
         }
 
         return call.RawRepresentation is string raw && !string.IsNullOrWhiteSpace(raw) ? raw : "{}";
@@ -148,26 +136,7 @@ public static class ContextUsage
 
     private static string ResultText(object? result)
     {
-        return result switch
-        {
-            null => string.Empty,
-            string text => text,
-            JsonElement { ValueKind: JsonValueKind.String } element => element.GetString() ?? string.Empty,
-            _ => SerializeOrText(result)
-        };
-    }
-
-    // The display never fails on a value the serializer cannot write; it counts the value's text instead.
-    private static string SerializeOrText(object value)
-    {
-        try
-        {
-            return JsonFreeForm.ToJsonString(value, _wireJsonOptions, unknownAsText: true);
-        }
-        catch (Exception ex) when (ex is NotSupportedException or JsonException or InvalidOperationException)
-        {
-            return value.ToString() ?? string.Empty;
-        }
+        return MeaiJson.ResultToString(result);
     }
 
     /// <summary>

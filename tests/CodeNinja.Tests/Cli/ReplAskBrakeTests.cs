@@ -55,25 +55,9 @@ public sealed class ReplAskBrakeTests : IDisposable
             Task.FromResult(new HookProcessOutput(0, AskOutput, string.Empty, false, TimeSpan.FromMilliseconds(1)));
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    private static string Text(string content) => FakeChatSse.Text(content);
 
-    private static string ToolCall(string id, string name, object arguments) => JsonSerializer.Serialize(new
-    {
-        choices = new[]
-        {
-            new
-            {
-                delta = new
-                {
-                    tool_calls = new[]
-                    {
-                        new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
-                    }
-                },
-                finish_reason = "tool_calls"
-            }
-        }
-    }, TestJson.Options);
+    private static string ToolCall(string id, string name, object arguments) => FakeChatSse.ToolCall(name, arguments, id, finishReason: "tool_calls");
 
     private string Deploy(string id = "deploy") => ToolCall(id, "Bash", new { command = "touch '" + Marker + "'" });
 

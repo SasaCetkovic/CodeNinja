@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-
 namespace CodeNinja.Decisions;
 
 /// <summary>
@@ -12,29 +10,11 @@ public closed record DecisionQuestion(string Id, string Instructions)
     /// <summary>The question type: <c>noul</c>, <c>choice</c> or <c>score</c>.</summary>
     public abstract string Type { get; }
 
-    /// <summary>The <c>criteria</c> value, or null when the question has none.</summary>
-    internal abstract JsonNode? CriteriaNode();
-
-    /// <summary>The question as JSON, <c>{type, instructions, criteria?}</c>: what an engine sends and the byte budget measures.</summary>
-    internal JsonObject ToJson()
-    {
-        var node = new JsonObject
-        {
-            ["type"] = Type,
-            ["instructions"] = Instructions
-        };
-
-        var criteria = CriteriaNode();
-        if (criteria != null)
-        {
-            node["criteria"] = criteria;
-        }
-
-        return node;
-    }
+    /// <summary>The typed wire DTO for this question, <c>{type, instructions, criteria?}</c>.</summary>
+    public abstract DecisionQuestionWire ToWire();
 }
 
 /// <summary>
-///     One decision point's batched request: filtered state text plus its questions.
+///     One decision point's batched request: structured or plain filtered state plus its questions.
 /// </summary>
-public sealed record DecisionRequest(string State, IReadOnlyList<DecisionQuestion> Questions);
+public sealed record DecisionRequest(DecisionState State, IReadOnlyList<DecisionQuestion> Questions);

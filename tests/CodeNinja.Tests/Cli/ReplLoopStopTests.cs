@@ -58,7 +58,7 @@ public sealed class ReplLoopStopTests : IDisposable
     }
 
     private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
+        FakeChatSse.Text(text);
 
     private static string ToolCall(string id, string name, object arguments) => Batch((id, name, arguments));
 

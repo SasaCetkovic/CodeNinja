@@ -166,30 +166,19 @@ public sealed class AnthropicMessagesClientTests
     }
 
     [Fact]
-    public async Task Request_ToolResultOfATypeWithNoMetadata_GoesAsItsTextInItsPlace()
+    public async Task Request_ToolResultOfATypeWithNoJsonForm_ThrowsNotSupportedException()
     {
-        using var fallback = TestJson.ExpectTextFallback();
         ChatMessage[] messages =
         [
             new(ChatRole.User, "read a.txt"),
-            new(ChatRole.Assistant,
-            [
-                new FunctionCallContent("toolu_1", "Read", new Dictionary<string, object?> { ["file_path"] = "/p/a.txt" }),
-                new FunctionCallContent("toolu_2", "Read", new Dictionary<string, object?> { ["file_path"] = "/p/b.txt" })
-            ]),
-            new(ChatRole.Tool,
-            [
-                new FunctionResultContent("toolu_1", new TestJson.Opaque()),
-                new FunctionResultContent("toolu_2", new Dictionary<string, object?> { ["lines"] = new TestJson.Opaque() })
-            ])
+            new(ChatRole.Assistant, [new FunctionCallContent("toolu_1", "Read", new Dictionary<string, object?> { ["file_path"] = "/p/a.txt" })]),
+            new(ChatRole.Tool, [new FunctionResultContent("toolu_1", new TestJson.Opaque())])
         ];
         var handler = ResponsesHandler.Streams(AnthropicFixtures.Read("answer"));
         using var client = Client(handler);
 
-        await Collect(client, messages, new ChatOptions { Tools = [ReadTool()] });
-
-        Assert.Equal(["\"opaque value\"", """{"lines":"opaque value"}"""],
-            handler.Requests[0].Blocks("tool_result").Select(block => block.GetProperty("content").GetString()));
+        await Assert.ThrowsAsync<NotSupportedException>(() => Collect(client, messages, new ChatOptions { Tools = [ReadTool()] }));
+        Assert.Empty(handler.Requests);
     }
 
     // Found in the first live run: the API answers HTTP 400 "input_schema does not support oneOf, allOf, or anyOf at the

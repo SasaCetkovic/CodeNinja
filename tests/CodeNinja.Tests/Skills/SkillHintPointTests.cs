@@ -70,7 +70,7 @@ public sealed class SkillHintPointTests : IDisposable
         Assert.Equal("skill.hint", log.Point);
         Assert.Equal(lowConfidence, log.FallbackUsed);
         Assert.Equal(lowConfidence ? DecisionFallbackReasons.LowConfidence : null, log.FallbackReason);
-        Assert.Equal(chosen, log.Chosen);
+        Assert.Equal(chosen, log.Chosen?.GetString());
         Assert.Equal(confidence, log.Confidence!.Value, 10);
         Assert.Equal("jev-1.13.0", log.Model);
     }
@@ -115,6 +115,6 @@ public sealed class SkillHintPointTests : IDisposable
         Assert.StartsWith(preamble + " ", request.Questions[1].Instructions, StringComparison.Ordinal);
         // On the wire a null description is JSON null.
         Assert.EndsWith(""" Pick the skill that best fits the request.","criteria":{"docx":null,"pdf":null}}""",
-            DecisionJson.QuestionMember(choice), StringComparison.Ordinal);
+            JsonSerializer.Serialize(choice.ToWire(), DecisionsJsonContext.Wire.DecisionQuestionWire), StringComparison.Ordinal);
     }
 }

@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
-using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Search;
 
 namespace CodeNinja.Lsp;
@@ -240,7 +240,7 @@ public sealed class LspServer : IAsyncDisposable
                 await SyncOpenDocumentAsync(path, cancellationToken);
             }
 
-            var changes = new JsonArray();
+            var changes = new List<LspFileEvent>();
             foreach (var (path, stamp) in current.OrderBy(f => f.Key, StringComparer.Ordinal))
             {
                 if (opened.Contains(path))
@@ -250,11 +250,11 @@ public sealed class LspServer : IAsyncDisposable
 
                 if (!_snapshot.TryGetValue(path, out var previous))
                 {
-                    changes.Add((JsonNode)Change(path, _Created));
+                    changes.Add(new LspFileEvent(LspUri.FromPath(path), _Created));
                 }
                 else if (previous != stamp)
                 {
-                    changes.Add((JsonNode)Change(path, _Changed));
+                    changes.Add(new LspFileEvent(LspUri.FromPath(path), _Changed));
                 }
             }
 
@@ -262,13 +262,14 @@ public sealed class LspServer : IAsyncDisposable
             {
                 if (!opened.Contains(path) && !current.ContainsKey(path))
                 {
-                    changes.Add((JsonNode)Change(path, _Deleted));
+                    changes.Add(new LspFileEvent(LspUri.FromPath(path), _Deleted));
                 }
             }
 
             if (changes.Count > 0)
             {
-                await NotifyAsync("workspace/didChangeWatchedFiles", new JsonObject { ["changes"] = changes }, cancellationToken);
+                await NotifyAsync("workspace/didChangeWatchedFiles", new LspDidChangeWatchedFilesParams(changes),
+                    LspJsonContext.Default.LspDidChangeWatchedFilesParams, cancellationToken);
             }
 
             _snapshot = current;
@@ -344,13 +345,19 @@ public sealed class LspServer : IAsyncDisposable
     ///     after the readiness wait, until <paramref name="cancellationToken" /> ends it.
     /// </summary>
     /// <exception cref="LspException">The server answered with another error, or exited.</exception>
-    public async Task<JsonElement> RequestAsync(string method, JsonObject parameters, CancellationToken cancellationToken)
+    /// <summary>Sends a typed LSP request using its compile-time <see cref="JsonTypeInfo{T}" />.</summary>
+    public Task<JsonElement> RequestAsync<TParams>(string method, TParams parameters, JsonTypeInfo<TParams> typeInfo, CancellationToken cancellationToken)
+    {
+        return RequestAsync(method, JsonSerializer.SerializeToElement(parameters, typeInfo), cancellationToken);
+    }
+
+    public async Task<JsonElement> RequestAsync(string method, JsonElement? parameters, CancellationToken cancellationToken)
     {
         while (true)
         {
             try
             {
-                return await _connection.RequestAsync(method, parameters.DeepClone(), cancellationToken);
+                return await _connection.RequestAsync(method, parameters, cancellationToken);
             }
             catch (JsonRpcException ex) when (ex.Code is JsonRpcException.ContentModified or JsonRpcException.ServerCancelled)
             {
@@ -397,7 +404,8 @@ public sealed class LspServer : IAsyncDisposable
         JsonElement result;
         try
         {
-            result = await _connection.RequestAsync("initialize", InitializeParams(), cancellationToken);
+            var initParams = JsonSerializer.SerializeToElement(InitializeParams(), LspJsonContext.Default.LspInitializeParams);
+            result = await _connection.RequestAsync("initialize", initParams, cancellationToken);
         }
         catch (JsonRpcException ex)
         {
@@ -411,44 +419,37 @@ public sealed class LspServer : IAsyncDisposable
         _capabilities = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("capabilities", out var capabilities)
             ? capabilities.Clone()
             : default;
-        await NotifyAsync("initialized", new JsonObject(), cancellationToken);
+        await NotifyAsync("initialized", new LspEmptyObject(), LspJsonContext.Default.LspEmptyObject, cancellationToken);
         _initializedAt = Stopwatch.GetTimestamp();
     }
 
-    private JsonObject InitializeParams()
+    private LspInitializeParams InitializeParams()
     {
         var root = LspUri.FromPath(_projectRoot);
+        var folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(_projectRoot));
 
-        return new JsonObject
-        {
-            ["processId"] = Environment.ProcessId,
-            ["clientInfo"] = new JsonObject { ["name"] = "CodeNinja" },
-            ["rootUri"] = root,
-            ["rootPath"] = _projectRoot,
-            ["workspaceFolders"] = new JsonArray(new JsonObject { ["uri"] = root, ["name"] = Path.GetFileName(Path.TrimEndingDirectorySeparator(_projectRoot)) }),
-            ["capabilities"] = new JsonObject
-            {
-                ["general"] = new JsonObject { ["positionEncodings"] = new JsonArray("utf-16") },
-                ["window"] = new JsonObject { ["workDoneProgress"] = true },
-                ["workspace"] = new JsonObject
-                {
-                    ["configuration"] = true,
-                    ["didChangeWatchedFiles"] = new JsonObject { ["dynamicRegistration"] = true, ["relativePatternSupport"] = true },
-                    ["symbol"] = new JsonObject(),
-                    ["applyEdit"] = false
-                },
-                ["textDocument"] = new JsonObject
-                {
-                    ["synchronization"] = new JsonObject { ["didSave"] = false, ["willSave"] = false },
-                    ["definition"] = new JsonObject { ["linkSupport"] = true },
-                    ["implementation"] = new JsonObject { ["linkSupport"] = true },
-                    ["references"] = new JsonObject(),
-                    ["hover"] = new JsonObject { ["contentFormat"] = new JsonArray("markdown", "plaintext") },
-                    ["documentSymbol"] = new JsonObject { ["hierarchicalDocumentSymbolSupport"] = true },
-                    ["callHierarchy"] = new JsonObject()
-                }
-            }
-        };
+        return new LspInitializeParams(
+            Environment.ProcessId,
+            new LspClientInfo("CodeNinja"),
+            root,
+            _projectRoot,
+            [new LspWorkspaceFolder(root, folderName)],
+            new LspClientCapabilities(
+                new LspGeneralCapabilities(["utf-16"]),
+                new LspWindowCapabilities(WorkDoneProgress: true),
+                new LspWorkspaceCapabilities(
+                    Configuration: true,
+                    new LspDidChangeWatchedFilesCapabilities(DynamicRegistration: true, RelativePatternSupport: true),
+                    new LspEmptyObject(),
+                    ApplyEdit: false),
+                new LspTextDocumentCapabilities(
+                    new LspSynchronizationCapabilities(DidSave: false, WillSave: false),
+                    new LspLinkCapabilities(LinkSupport: true),
+                    new LspLinkCapabilities(LinkSupport: true),
+                    new LspEmptyObject(),
+                    new LspHoverCapabilities(["markdown", "plaintext"]),
+                    new LspDocumentSymbolCapabilities(HierarchicalDocumentSymbolSupport: true),
+                    new LspEmptyObject())));
     }
 
     /// <summary>
@@ -468,9 +469,13 @@ public sealed class LspServer : IAsyncDisposable
                     ? list.GetArrayLength()
                     : 0;
 
-                return new JsonRpcReply(new JsonArray(Enumerable.Repeat<JsonNode?>(null, items).ToArray()));
+                return new JsonRpcReply(JsonSerializer.SerializeToElement(
+                    Enumerable.Repeat(JsonValues.Null, items).ToArray(),
+                    LspJsonContext.Default.JsonElementArray));
             case "workspace/applyEdit":
-                return new JsonRpcReply(new JsonObject { ["applied"] = false });
+                return new JsonRpcReply(JsonSerializer.SerializeToElement(
+                    new LspApplyEditReply(Applied: false),
+                    LspJsonContext.Default.LspApplyEditReply));
             default:
                 return JsonRpcReply.Error(JsonRpcException.MethodNotFound, $"method not found: {method}");
         }
@@ -529,7 +534,8 @@ public sealed class LspServer : IAsyncDisposable
         var stamp = FileStamp.Of(path);
         if (stamp is null)
         {
-            await NotifyAsync("textDocument/didClose", new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = document.Uri } }, cancellationToken);
+            await NotifyAsync("textDocument/didClose", new LspDidCloseParams(new LspTextDocumentIdentifier(document.Uri)),
+                LspJsonContext.Default.LspDidCloseParams, cancellationToken);
             _open.Remove(path);
 
             return;
@@ -554,12 +560,10 @@ public sealed class LspServer : IAsyncDisposable
         if (text != document.Text)
         {
             var version = document.Version + 1;
-            var change = new JsonObject
-            {
-                ["textDocument"] = new JsonObject { ["uri"] = document.Uri, ["version"] = version },
-                ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = text })
-            };
-            await NotifyAsync("textDocument/didChange", change, cancellationToken);
+            var change = new LspDidChangeParams(
+                new LspVersionedTextDocumentIdentifier(document.Uri, version),
+                [new LspTextDocumentContentChange(text)]);
+            await NotifyAsync("textDocument/didChange", change, LspJsonContext.Default.LspDidChangeParams, cancellationToken);
             document.Version = version;
             document.Text = text;
         }
@@ -581,35 +585,25 @@ public sealed class LspServer : IAsyncDisposable
         }
 
         var document = new OpenDocument(LspUri.FromPath(path), text, stamp ?? default);
-        var open = new JsonObject
-        {
-            ["textDocument"] = new JsonObject
-            {
-                ["uri"] = document.Uri,
-                ["languageId"] = Definition.LanguageIdOf(path) ?? Definition.Id,
-                ["version"] = document.Version,
-                ["text"] = text
-            }
-        };
-        await NotifyAsync("textDocument/didOpen", open, cancellationToken);
+        var open = new LspDidOpenParams(new LspTextDocumentItem(
+            document.Uri,
+            Definition.LanguageIdOf(path) ?? Definition.Id,
+            document.Version,
+            text));
+        await NotifyAsync("textDocument/didOpen", open, LspJsonContext.Default.LspDidOpenParams, cancellationToken);
         _open[path] = document;
     }
 
-    private async Task NotifyAsync(string method, JsonObject parameters, CancellationToken cancellationToken)
+    private async Task NotifyAsync<TParams>(string method, TParams parameters, JsonTypeInfo<TParams> typeInfo, CancellationToken cancellationToken)
     {
         try
         {
-            await _connection.NotifyAsync(method, parameters, cancellationToken);
+            await _connection.NotifyAsync(method, JsonSerializer.SerializeToElement(parameters, typeInfo), cancellationToken);
         }
         catch (JsonRpcClosedException)
         {
             throw new LspException(await ExitedMessageAsync());
         }
-    }
-
-    private static JsonObject Change(string path, int type)
-    {
-        return new JsonObject { ["uri"] = LspUri.FromPath(path), ["type"] = type };
     }
 
     /// <summary>

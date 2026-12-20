@@ -1,4 +1,3 @@
-using System.Collections;
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Diagnostics.CodeAnalysis;
@@ -587,60 +586,44 @@ internal sealed partial class CommandLineBuilder
     private static partial Regex PureEnvReference();
 
     /// <summary>
-    ///     Renders a profile value for listing, redacting it when <paramref name="key" /> is secret-bearing. JSON objects,
-    ///     arrays and dictionaries are rendered recursively, applying the same rule to each property.
+    ///     Renders a profile extra value for listing, redacting it when <paramref name="key" /> is secret-bearing or when
+    ///     it is an <c>extras.headers</c> map (whose entries all become HTTP headers). JSON objects and arrays are rendered
+    ///     recursively, applying the same rule to each property.
     /// </summary>
-    private static string FormatProfileValue(string key, object? value)
+    private static string FormatProfileValue(string key, JsonElement value)
     {
+        if (string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase))
+        {
+            return FormatHeadersExtra(value);
+        }
+
         if (IsSecretKey(key))
         {
-            return value switch
-            {
-                null => string.Empty,
-                string text => RedactSecret(text),
-                JsonElement { ValueKind: JsonValueKind.String } element => RedactSecret(element.GetString()),
-                JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } => string.Empty,
-                _ => _RedactedPlaceholder
-            };
+            return RedactProfileValue(value);
         }
 
-        return FormatValue(value);
+        return FormatJsonElement(value);
     }
 
-    private static string FormatValue(object? value)
+    private static string FormatHeadersExtra(JsonElement value)
     {
-        switch (value)
+        if (value.ValueKind != JsonValueKind.Object)
         {
-            case null:
-                return string.Empty;
-            case string text:
-                return text;
-            case JsonElement element:
-                return FormatJsonElement(element);
-            case IDictionary dictionary:
-            {
-                var parts = new List<string>();
-                foreach (DictionaryEntry entry in dictionary)
-                {
-                    var entryKey = Convert.ToString(entry.Key, CultureInfo.InvariantCulture) ?? string.Empty;
-                    parts.Add($"{entryKey}={FormatProfileValue(entryKey, entry.Value)}");
-                }
-
-                return "{" + string.Join(", ", parts) + "}";
-            }
-            case IEnumerable sequence:
-            {
-                var parts = new List<string>();
-                foreach (var item in sequence)
-                {
-                    parts.Add(FormatValue(item));
-                }
-
-                return "[" + string.Join(", ", parts) + "]";
-            }
-            default:
-                return value.ToString() ?? string.Empty;
+            return RedactProfileValue(value);
         }
+
+        return "{" + string.Join(", ", value.EnumerateObject()
+            .Select(property => $"{property.Name}={RedactProfileValue(property.Value)}")) + "}";
+    }
+
+    private static string RedactProfileValue(JsonElement value)
+    {
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => RedactSecret(value.GetString()),
+            JsonValueKind.Null or JsonValueKind.Undefined => string.Empty,
+            _ => _RedactedPlaceholder
+        };
     }
 
     private static string FormatJsonElement(JsonElement element)

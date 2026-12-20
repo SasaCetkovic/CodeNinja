@@ -64,15 +64,18 @@ x64/arm64. The explicit runners are `ubuntu-24.04`, `ubuntu-24.04-arm`,
 [GitHub hosted runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 The workflow matrix verifies all four target platforms on GitHub Actions;
 local native execution tests only the host platform.
-CodeNinja also starts on native Windows, but the Windows RIDs are not part of the
-verified tree-sitter contract yet.
-Each matrix job packs the tool and inspects all four target RIDs for the core and
-seven native grammar libraries, managed assemblies, six embedded queries, and
-license/provenance notices. The verifier resolves exact manifest resource names
-and parses all supported samples from an isolated package extraction using its
-packaged dependency and runtime configuration. A negative check rejects missing
-native runtime metadata even when the native files remain present. Native assets
-remain in the dependency's RID layout.
+CodeNinja also starts on native Windows, but native execution on Windows runners
+is not part of the verified tree-sitter contract yet.
+Each matrix job packs the RID-specific tool packages (`codeninja.0.1.0.nupkg` pointer, `codeninja.<rid>.0.1.0.nupkg`
+for each RID, and `codeninja.any.0.1.0.nupkg`) and derives the pointer and sibling IDs and version from package
+metadata (`.nuspec` and `DotnetToolSettings.xml`). The verifier statically inspects the pointer, all six advertised
+RID packages (`linux-x64`, `linux-arm64`, `osx-x64`, `osx-arm64`, `win-x64`, `win-arm64`) and the `any` fallback for
+the core and seven native grammar libraries (`libtree-sitter*.so`, `libtree-sitter*.dylib`, and `tree-sitter*.dll`
+on Windows), managed assemblies, six embedded queries, and license/provenance notices. On the four verified Linux and
+macOS platforms, the verifier also resolves exact manifest resource names and parses all supported samples from
+isolated extractions of both the host RID package and the `any` fallback using their packaged dependency and runtime
+configuration. A negative check rejects missing native runtime metadata even when the native files remain present.
+Each RID package carries only its own native libraries; `any` retains the dependency's multi-RID layout.
 
 The binding also distributes additional grammars. Their pinned notices, plus
 the binding and core notices, are retained in `CodeIntel/NativeLicenses` with

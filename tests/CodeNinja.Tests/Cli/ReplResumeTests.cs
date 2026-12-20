@@ -61,7 +61,7 @@ public sealed class ReplResumeTests : IDisposable
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { reasoning_content = text } } } }, TestJson.Options);
 
     private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
+        FakeChatSse.Text(text);
 
     private static string ReadCall(string id, string filePath) =>
         JsonSerializer.Serialize(new

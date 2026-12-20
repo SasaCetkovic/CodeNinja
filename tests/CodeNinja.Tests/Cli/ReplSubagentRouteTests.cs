@@ -36,7 +36,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
         }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    private static string Text(string content) => FakeChatSse.Text(content);
 
     private static string Spawn() =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[]

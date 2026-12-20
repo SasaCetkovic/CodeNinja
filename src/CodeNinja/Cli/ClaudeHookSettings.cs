@@ -1,5 +1,3 @@
-using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace CodeNinja.Cli;
@@ -50,35 +48,13 @@ internal static class ClaudeHookSettings
         }
 
         var command = ShellQuote.Join(words);
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        var hooks = new Dictionary<string, ClaudeHookMatcherDto[]>(_events.Length, StringComparer.Ordinal);
+        foreach (var (name, matcher) in _events)
         {
-            writer.WriteStartObject();
-            writer.WriteStartObject("hooks");
-            foreach (var (name, matcher) in _events)
-            {
-                writer.WriteStartArray(name);
-                writer.WriteStartObject();
-                if (matcher is not null)
-                {
-                    writer.WriteString("matcher", matcher);
-                }
-
-                writer.WriteStartArray("hooks");
-                writer.WriteStartObject();
-                writer.WriteString("type", "command");
-                writer.WriteString("command", command);
-                writer.WriteNumber("timeout", name == "Stop" ? StopTimeoutSeconds : TimeoutSeconds);
-                writer.WriteEndObject();
-                writer.WriteEndArray();
-                writer.WriteEndObject();
-                writer.WriteEndArray();
-            }
-
-            writer.WriteEndObject();
-            writer.WriteEndObject();
+            var timeout = name == "Stop" ? StopTimeoutSeconds : TimeoutSeconds;
+            hooks[name] = [new ClaudeHookMatcherDto(matcher, [new ClaudeHookCommandDto("command", command, timeout)])];
         }
 
-        return Encoding.UTF8.GetString(buffer.ToArray());
+        return JsonSerializer.Serialize(new ClaudeSettingsPayloadDto(hooks), CliJsonContext.Relaxed.ClaudeSettingsPayloadDto);
     }
 }

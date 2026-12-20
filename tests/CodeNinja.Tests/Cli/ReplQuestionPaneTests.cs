@@ -159,23 +159,13 @@ public sealed partial class ReplQuestionPaneTests : IDisposable
     private static string LastUser(JsonElement request) => request.GetProperty("messages").EnumerateArray()
         .Where(m => m.GetProperty("role").GetString() == "user").Select(m => m.GetProperty("content").GetString() ?? "").Last();
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    private static string Text(string content) => FakeChatSse.Text(content);
 
     private static string Call(string name, object arguments, string id) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new
-        {
-            tool_calls = new[] { new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } } }
-        } } } }, TestJson.Options);
+        FakeChatSse.ToolCall(name, arguments, id);
 
     private static string Batch(params (string Name, object Arguments, string Id)[] calls) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new
-        {
-            tool_calls = calls.Select((call, index) => new
-            {
-                index, id = call.Id, type = "function",
-                function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments, TestJson.Options) }
-            }).ToArray()
-        } } } }, TestJson.Options);
+        FakeChatSse.ToolCalls(calls);
 
     private static string Agent(string id = "spawn") => Call("Agent", new { description = "inspect repository", prompt = "set up the dev server" }, id);
 

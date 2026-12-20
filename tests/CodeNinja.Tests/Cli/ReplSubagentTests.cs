@@ -87,20 +87,11 @@ public sealed class ReplSubagentTests : IDisposable
         protected override void Dispose(bool disposing) { Disposed = true; base.Dispose(disposing); }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    private static string Text(string content) => FakeChatSse.Text(content);
     private static string Call(string name, object arguments, string id = "call", string? content = null, string? reasoning = null) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content, reasoning_content = reasoning,
-            tool_calls = new[] { new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } } } } } } }, TestJson.Options);
+        FakeChatSse.ToolCall(name, arguments, id, content: content, reasoning: reasoning);
     private static string Agent(object? options = null) => Call("Agent", options ?? new { description = "inspect repository", prompt = "independent task" }, "spawn");
-    private static string Batch(params (string Name, object Arguments, string Id)[] calls) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new
-        {
-            tool_calls = calls.Select((call, index) => new
-            {
-                index, id = call.Id, type = "function",
-                function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments, TestJson.Options) }
-            }).ToArray()
-        } } } }, TestJson.Options);
+    private static string Batch(params (string Name, object Arguments, string Id)[] calls) => FakeChatSse.ToolCalls(calls);
     private static JsonElement[] Messages(JsonElement request, string role) => request.GetProperty("messages").EnumerateArray()
         .Where(m => m.GetProperty("role").GetString() == role).ToArray();
     private static string Prefix(JsonElement request) => Assert.Single(Messages(request, "system")).GetProperty("content").GetString()!;

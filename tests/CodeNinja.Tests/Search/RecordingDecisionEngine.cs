@@ -11,10 +11,11 @@ internal sealed class RecordingDecisionEngine(Func<string, IReadOnlyList<Decisio
 {
     public List<(string State, IReadOnlyList<DecisionQuestion> Questions)> Requests { get; } = [];
 
-    public Task<DecisionResult> AskAsync(string state, IReadOnlyList<DecisionQuestion> questions, CancellationToken cancellationToken)
+    public Task<DecisionResult> AskAsync(DecisionState state, IReadOnlyList<DecisionQuestion> questions, CancellationToken cancellationToken)
     {
-        lock (Requests) Requests.Add((state, questions));
-        return respond(state, questions, cancellationToken);
+        var wire = state.ToWireText();
+        lock (Requests) Requests.Add((wire, questions));
+        return respond(wire, questions, cancellationToken);
     }
 
     public static RecordingDecisionEngine Answering(DecisionResult result) => new((_, _, _) => Task.FromResult(result));

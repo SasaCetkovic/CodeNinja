@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace CodeNinja.Config;
 
@@ -18,15 +17,6 @@ public static class DefaultProfiles
 {
     private const string _ResourceName = "CodeNinja.Config.DefaultProfiles.json";
 
-    /// <summary>How the shipped profiles are written: camelCase JSON, 2-space indent, unset keys left out.</summary>
-    internal static readonly JsonSerializerOptions WriteOptions = new()
-    {
-        TypeInfoResolver = SettingsJsonContext.Resolver,
-        WriteIndented = true,
-        IndentSize = 2,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
-
     /// <summary>The shipped profiles, read through the settings validator, in file order.</summary>
     /// <exception cref="SettingsValidationException">The embedded file is not valid settings (a build defect).</exception>
     public static IReadOnlyList<Profile> Load()
@@ -40,7 +30,7 @@ public static class DefaultProfiles
     /// </summary>
     public static string Json()
     {
-        return JsonSerializer.Serialize(new Settings(Profiles: [.. Load()]), WriteOptions.GetTypeInfo<Settings>()) + "\n";
+        return JsonSerializer.Serialize(new Settings(Profiles: [.. Load()]), SettingsJsonContext.Write.Settings) + "\n";
     }
 
     /// <summary>The embedded file's text.</summary>

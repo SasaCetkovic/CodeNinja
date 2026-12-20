@@ -166,44 +166,83 @@ public class JevClientTests
     }
 
     /// <summary>
-    /// A state that is one JSON object (at most 32 deep) goes as that object, so Jev reads its fields; anything else, a cut
-    /// state included, goes as the string it is.
+    /// A structured <see cref="System.Text.Json.Nodes.JsonObject" /> state goes as a JSON object; a string state goes as a JSON string.
+    /// </summary>
+    [Fact]
+    public async Task AskAsync_SendsStructuredStateAsObject_AndTextStateAsString()
+    {
+        var handler = FakeJevHandler.Json(ThreeAnswers);
+        var structured = new System.Text.Json.Nodes.JsonObject
+        {
+            ["query"] = "Alpha",
+            ["hits"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["id"] = "h1", ["at"] = "a.cs:1" })
+        };
+
+        await Client(handler).AskAsync(structured, ThreeQuestions, CancellationToken.None);
+        await Client(handler).AskAsync("the state", ThreeQuestions, CancellationToken.None);
+
+        using var objBody = JsonDocument.Parse(handler.Bodies[0]);
+        var wireObj = objBody.RootElement.GetProperty("state");
+        Assert.Equal(JsonValueKind.Object, wireObj.ValueKind);
+        Assert.Equal("""{"query":"Alpha","hits":[{"id":"h1","at":"a.cs:1"}]}""", wireObj.GetRawText());
+
+        using var strBody = JsonDocument.Parse(handler.Bodies[1]);
+        var wireStr = strBody.RootElement.GetProperty("state");
+        Assert.Equal(JsonValueKind.String, wireStr.ValueKind);
+        Assert.Equal("the state", wireStr.GetString());
+    }
+
+    /// <summary>
+    /// Direct <see cref="JevClient.AskAsync" /> calls enforce the 32-level structured-state boundary without round-tripping
+    /// valid objects or re-parsing explicit text states: objects up to 32 levels stay JSON objects, objects at 33+ levels
+    /// (including nested arrays and depth > 64) serialize to JSON strings, and explicit JSON-like strings stay strings.
     /// </summary>
     [Theory]
-    [InlineData("""{"query":"Alpha","hits":[{"id":"h1","at":"a.cs:1"}]}""", true)]
-    [InlineData("""  {"a":{"b":null}}  """, true)]
-    [InlineData("the state", false)]
-    [InlineData("""["h1","h2"]""", false)]
-    [InlineData("42", false)]
-    [InlineData("""{"a":1} trailing""", false)]
-    [InlineData("""{"task":"fix it…[truncated]""", false)]
-    [InlineData("""{"a":1,"a":2}""", false)]
-    [InlineData("depth-32", true)]
-    [InlineData("depth-33", false)]
-    public async Task AskAsync_SendsAnObjectState_AsAnObject_AndAnyOtherState_AsAString(string state, bool asObject)
+    [InlineData(32, false, true)]
+    [InlineData(33, false, false)]
+    [InlineData(33, true, false)]
+    [InlineData(65, false, false)]
+    public async Task AskAsync_DirectCall_Enforces32LevelStructuredStateBoundary(int depth, bool leafIsArray, bool staysObject)
     {
-        state = state switch
-        {
-            "depth-32" => string.Concat(Enumerable.Repeat("{\"a\":", 31)) + "{}" + new string('}', 31),
-            "depth-33" => string.Concat(Enumerable.Repeat("{\"a\":", 32)) + "{}" + new string('}', 32),
-            _ => state
-        };
         var handler = FakeJevHandler.Json(ThreeAnswers);
-
-        await Client(handler).AskAsync(state, ThreeQuestions, CancellationToken.None);
-
-        using var body = JsonDocument.Parse(handler.Bodies[0], new JsonDocumentOptions { MaxDepth = 64 });
-        var wire = body.RootElement.GetProperty("state");
-        if (asObject)
+        System.Text.Json.Nodes.JsonNode current = leafIsArray
+            ? new System.Text.Json.Nodes.JsonArray(1)
+            : new System.Text.Json.Nodes.JsonObject { ["leaf"] = "ok" };
+        for (int i = 1; i < depth; i++)
         {
-            Assert.Equal(JsonValueKind.Object, wire.ValueKind);
-            using var expected = JsonDocument.Parse(state, new JsonDocumentOptions { MaxDepth = 64 });
-            Assert.Equal(expected.RootElement.GetRawText().Replace(" ", ""), wire.GetRawText());
+            current = new System.Text.Json.Nodes.JsonObject { ["a"] = current };
+        }
+
+        var rootObject = (System.Text.Json.Nodes.JsonObject)current;
+        await Client(handler).AskAsync(rootObject, ThreeQuestions, CancellationToken.None);
+
+        using var body = JsonDocument.Parse(handler.Bodies[0]);
+        var wireState = body.RootElement.GetProperty("state");
+        if (staysObject)
+        {
+            Assert.Equal(JsonValueKind.Object, wireState.ValueKind);
         }
         else
         {
-            Assert.Equal(state, wire.GetString());
+            Assert.Equal(JsonValueKind.String, wireState.ValueKind);
+            string serialized = wireState.GetString()!;
+            Assert.StartsWith("""{"a":""", serialized, StringComparison.Ordinal);
+            Assert.Contains(leafIsArray ? "[1]" : """{"leaf":"ok"}""", serialized, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public async Task AskAsync_ExplicitTextStateLookingLikeJsonObject_StaysJsonString()
+    {
+        var handler = FakeJevHandler.Json(ThreeAnswers);
+        const string jsonLikeText = """{"query":"Alpha","hits":[]}""";
+
+        await Client(handler).AskAsync(jsonLikeText, ThreeQuestions, CancellationToken.None);
+
+        using var body = JsonDocument.Parse(handler.Bodies[0]);
+        var wireState = body.RootElement.GetProperty("state");
+        Assert.Equal(JsonValueKind.String, wireState.ValueKind);
+        Assert.Equal(jsonLikeText, wireState.GetString());
     }
 
     [Fact]

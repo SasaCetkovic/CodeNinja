@@ -49,7 +49,7 @@ public sealed class ReplSkillHintTests : IDisposable
             CancellationToken cancellationToken = default) => Task.FromResult(respond(command));
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+    private static string Text(string content) => FakeChatSse.Text(content);
 
     private static Settings Settings(JevSettings? jev = null, HookSettings? hooks = null) => new(
         DefaultProfile: "p",

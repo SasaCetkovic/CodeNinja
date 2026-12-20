@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
@@ -115,33 +114,6 @@ public sealed class ToolFunction : AIFunction
     /// </summary>
     private static JsonElement Canonicalize(string schemaJson)
     {
-        var node = JsonNode.Parse(schemaJson);
-
-        return JsonSerializer.SerializeToElement(SortKeys(node), CommonJsonContext.Default.JsonNode);
-    }
-
-    private static JsonNode? SortKeys(JsonNode? node)
-    {
-        switch (node)
-        {
-            case JsonObject jsonObject:
-                var sorted = new JsonObject();
-                foreach (var property in jsonObject.OrderBy(p => p.Key, StringComparer.Ordinal).ToList())
-                {
-                    sorted[property.Key] = SortKeys(property.Value?.DeepClone());
-                }
-
-                return sorted;
-            case JsonArray array:
-                var copy = new JsonArray();
-                foreach (var item in array)
-                {
-                    copy.Add(SortKeys(item?.DeepClone()));
-                }
-
-                return copy;
-            default:
-                return node?.DeepClone();
-        }
+        return JsonElement.Parse(JsonValues.ToCanonicalJson(JsonElement.Parse(schemaJson)));
     }
 }

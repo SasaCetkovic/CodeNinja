@@ -21,7 +21,7 @@ internal static class McpResultFormatter
 
         if (result.StructuredContent is { } structured)
         {
-            parts.Add(JsonSerializer.Serialize(structured, JsonText.Relaxed.GetTypeInfo<JsonElement>()));
+            parts.Add(JsonSerializer.Serialize(structured, CommonJsonContext.Relaxed.JsonElement));
         }
 
         var output = string.Join('\n', parts);

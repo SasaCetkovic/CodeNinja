@@ -171,24 +171,19 @@ public sealed class ResponsesClientTests
     }
 
     [Fact]
-    public async Task Request_ToolResultOfATypeWithNoMetadata_GoesAsItsTextInItsPlace()
+    public async Task Request_ToolResultOfATypeWithNoJsonForm_ThrowsNotSupportedException()
     {
-        using var fallback = TestJson.ExpectTextFallback();
         ChatMessage[] messages =
         [
             new(ChatRole.User, "read it"),
             new(ChatRole.Assistant, [new FunctionCallContent("call_1", "Read", new Dictionary<string, object?> { ["file_path"] = "/p/a.txt" })]),
-            new(ChatRole.Tool, [new FunctionResultContent("call_1", new TestJson.Opaque()), new FunctionResultContent("call_2", new Dictionary<string, object?> { ["lines"] = new TestJson.Opaque() })])
+            new(ChatRole.Tool, [new FunctionResultContent("call_1", new TestJson.Opaque())])
         ];
         var handler = ResponsesHandler.Streams(ResponsesFixtures.Read("answer"));
         using var client = Client(handler);
 
-        await Collect(client, messages);
-
-        var outputs = handler.Requests[0].Json().GetProperty("input").EnumerateArray()
-            .Where(item => item.GetProperty("type").GetString() == "function_call_output")
-            .Select(item => item.GetProperty("output").GetString());
-        Assert.Equal(["\"opaque value\"", """{"lines":"opaque value"}"""], outputs);
+        await Assert.ThrowsAsync<NotSupportedException>(() => Collect(client, messages));
+        Assert.Empty(handler.Requests);
     }
 
     // ---- Stream events ----

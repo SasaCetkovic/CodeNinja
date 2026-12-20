@@ -30,15 +30,16 @@ public sealed class ClaudeDialogPointTests
         var request = Point.BuildRequest(Input());
 
         Assert.Equal("claude.dialog", Point.Name);
-        Assert.Null(Point.ChosenTypeInfo);
+        Assert.Equal("Yes", Point.FormatChosen("Yes")?.GetString());
+        Assert.Null(Point.FormatChosen(null));
         var question = Assert.IsType<ChoiceQuestion>(Assert.Single(request.Questions));
         Assert.Equal("option", question.Id);
         Assert.Equal(["No, exit", "Yes, I trust this folder"], question.Options.Keys);
         Assert.All(question.Options.Values, Assert.Null);
-        Assert.Equal("""{"dialog":"Trust this folder?","task":"explain the map","mode":"plan"}""", request.State);
+        Assert.Equal("""{"dialog":"Trust this folder?","task":"explain the map","mode":"plan"}""", request.State.ToWireText());
         // Within every request limit: nothing asks the engine to count or calculate.
         var enforced = DecisionLimits.Enforce(request);
-        Assert.Equal(request.State, enforced.State);
+        Assert.Equal(request.State.ToWireText(), enforced.State.ToWireText());
     }
 
     [Fact]
@@ -46,7 +47,7 @@ public sealed class ClaudeDialogPointTests
     {
         string screen = new string('a', 7_998) + "😀😀";
 
-        var state = JsonDocument.Parse(Point.BuildRequest(Input(screen)).State!).RootElement;
+        var state = JsonDocument.Parse(Point.BuildRequest(Input(screen)).State.ToWireText()).RootElement;
 
         string dialog = state.GetProperty("dialog").GetString()!;
         Assert.True(Encoding.UTF8.GetByteCount(dialog) <= ClaudeDialogPoint.MaxDialogBytes);

@@ -25,7 +25,7 @@ public static partial class DiagnosticEvents
     {
         "jev", "hook", "retry", "provider", "cache", "mcp", "settings-warning", "baseline-warning", "startupLoadFailed",
         "skill-warning", "agent-warning", "agent-resolution", "agent-runner", "agent-route", "repoMapFailed", "startup-note",
-        "loop", "serialization-fallback", "tmux", "chat", "herdr", "question"
+        "loop", "tmux", "chat", "herdr", "question"
     }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary><c>jev</c>: one decision of a decision point (<c>DecisionLogEntry</c>); the kind keeps its name.</summary>
@@ -132,13 +132,6 @@ public static partial class DiagnosticEvents
     [LoggerMessage(EventId = 23, EventName = "loop", Level = LogLevel.Warning,
         Message = "tool call blocked: {tool} repeated {count} times (limit {limit}, profile {profile})")]
     public static partial void LoopStopped(this ILogger logger, string tool, int count, int limit, string? profile);
-
-    /// <summary>
-    ///     <c>serialization-fallback</c>: a free-form value of a type no metadata covers was written as its text. The record
-    ///     writes <c>type</c> and is an <see cref="IOncePerLogFields" /> keyed by it, so a log records each type once.
-    /// </summary>
-    [LoggerMessage(EventId = 24, EventName = "serialization-fallback", Level = LogLevel.Warning, Message = "a value was written as text")]
-    public static partial void SerializationFallback(this ILogger logger, IOncePerLogFields record);
 
     /// <summary>
     ///     <c>tmux</c>: a tmux command of the sub-agent panes failed (a non-zero exit, a timeout, or tmux could not start):

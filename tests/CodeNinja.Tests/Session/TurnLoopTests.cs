@@ -4,6 +4,7 @@ using CodeNinja.Config;
 using CodeNinja.Exceptions;
 using CodeNinja.Providers;
 using CodeNinja.Session;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Session;
@@ -438,5 +439,186 @@ public class TurnLoopTests
         int retry = output.IndexOf("unknown tool 'Foo'", StringComparison.Ordinal);
         int done = output.IndexOf("done", StringComparison.Ordinal);
         Assert.True(partial >= 0 && retry > partial && done > retry, output);
+    }
+
+    private sealed class ThrowingOpaque
+    {
+        public override string ToString() => throw new InvalidOperationException("ToString must not be called");
+    }
+
+    /// <summary>
+    /// End-to-end turn regression for the MEAI tool boundary: an opaque argument is strictly rejected (tool never runs),
+    /// valid siblings and call IDs survive into persisted history and JSONL output via a deterministic placeholder without
+    /// calling ToString(), the model receives the recoverable validation error on round 2 and completes the turn, and the
+    /// persisted exchange reloads and replays cleanly.
+    /// </summary>
+    [Fact]
+    public async Task RunTurnAsync_OpaqueToolCallArgument_RejectsExecutionPersistsExchangeEmitsJsonlAndContinuesTurn()
+    {
+        string folder = Directory.CreateTempSubdirectory("cn-turn-opaque-").FullName;
+        try
+        {
+            var executedPaths = new List<string>();
+            var probe = new CodeNinja.Tools.ToolFunction(
+                "Probe",
+                "Inspect a path",
+                """{"type":"object","properties":{"path":{"type":"string"},"traceId":{"type":"string"}},"required":["path"]}""",
+                ToolAccess.Read,
+                (args, _) =>
+                {
+                    string path = CodeNinja.Tools.ToolArgs.GetString(args, "path") ?? "";
+                    lock (executedPaths) executedPaths.Add(path);
+                    return Task.FromResult("ok:" + path);
+                });
+
+            var traceId = Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e");
+            var seenRound2Results = new List<(string CallId, string Text)>();
+            var model = new CodeNinja.Tests.Contracts.ScriptedChatClient();
+            int request = 0;
+            model.OnGetStreamingResponse = (messages, _) =>
+            {
+                int req = Interlocked.Increment(ref request);
+                if (req == 2)
+                {
+                    foreach (var result in messages.SelectMany(m => m.Contents.OfType<FunctionResultContent>()))
+                    {
+                        seenRound2Results.Add((result.CallId, result.Result?.ToString() ?? ""));
+                    }
+                }
+
+                return Stream(req, traceId);
+            };
+
+            static async IAsyncEnumerable<ChatResponseUpdate> Stream(int req, Guid traceId)
+            {
+                await Task.Yield();
+                if (req == 1)
+                {
+                    yield return new ChatResponseUpdate
+                    {
+                        Role = ChatRole.Assistant,
+                        Contents =
+                        [
+                            new FunctionCallContent("call_bad", "Probe", new Dictionary<string, object?>
+                            {
+                                ["path"] = "blocked.txt",
+                                ["opaque"] = new ThrowingOpaque(),
+                                ["nested"] = new object?[] { "kept", new ThrowingOpaque() }
+                            }),
+                            new FunctionCallContent("call_ok", "Probe", new Dictionary<string, object?>
+                            {
+                                ["path"] = "ok.txt",
+                                ["traceId"] = traceId
+                            })
+                        ]
+                    };
+                }
+                else
+                {
+                    yield return new ChatResponseUpdate
+                    {
+                        Role = ChatRole.Assistant,
+                        Contents = [new TextContent("Recovered after validation error.")]
+                    };
+                }
+            }
+
+            string sessionId = Guid.CreateVersion7().ToString();
+            var hashes = PrefixHashes.Compute([], new PrefixParts("v", "i"));
+            var settings = new ToolSettings();
+            var invoker = new CodeNinja.Tools.ToolInvoker(
+                folder,
+                sessionId,
+                settings,
+                new CodeNinja.Tools.DisplayReadBudget(),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<CodeNinja.Tools.ToolInvoker>.Instance);
+
+            var stdout = new StringWriter();
+            var jsonLines = new JsonLinesOutput(stdout);
+            jsonLines.Start(sessionId, "p", AgentMode.Ask);
+            invoker.CallStarted += call => jsonLines.ToolCallStarted(call);
+            invoker.CallCompleted += call => jsonLines.ToolCallCompleted(call);
+
+            using var terminal = new OneShotTerminal(stdout, new StringWriter(), onExit: _ => { }, jsonLines: jsonLines);
+            var client = FunctionInvocation.Wrap(model, settings, invoker);
+
+            string sessionPath;
+            CodeNinja.Session.Session session;
+            TurnResult turnResult;
+            using (var store = SessionStore.Create(folder, sessionId, () => new SessionHeader(sessionId, "/tmp/repo", "p", hashes)))
+            {
+                session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile, sessionId, store);
+                turnResult = await new TurnLoop(session, client, terminal, [probe], invoker).RunTurnAsync("Run probe", _dummyPrefix);
+                sessionPath = store.FilePath;
+            }
+
+            // 1. Turn continued to round 2 and succeeded; opaque call never executed, valid sibling did.
+            Assert.True(turnResult.IsSuccess, turnResult.Error?.ToString());
+            Assert.Equal("Recovered after validation error.", turnResult.AssistantMessage?.Text);
+            Assert.Equal(2, request);
+            Assert.Equal(["ok.txt"], executedPaths);
+
+            // 2. Round 2 saw the recoverable validation error for call_bad and the success result for call_ok.
+            var badRound2 = Assert.Single(seenRound2Results, r => r.CallId == "call_bad");
+            Assert.StartsWith("error: invalid arguments for Probe: argument 'opaque' has no JSON form", badRound2.Text);
+            Assert.Contains(typeof(ThrowingOpaque).FullName!, badRound2.Text);
+            var okRound2 = Assert.Single(seenRound2Results, r => r.CallId == "call_ok");
+            Assert.Equal("ok:ok.txt", okRound2.Text);
+
+            // 3. JSONL output emitted toolCall + toolResult for BOTH calls without dropping the rejected call.
+            var events = stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => System.Text.Json.JsonDocument.Parse(line).RootElement.Clone())
+                .ToArray();
+            var badToolCall = Assert.Single(events, e => e.GetProperty("type").GetString() == "toolCall" && e.GetProperty("id").GetString() == "call_bad");
+            Assert.Equal("Probe", badToolCall.GetProperty("name").GetString());
+            Assert.Equal("blocked.txt", badToolCall.GetProperty("input").GetProperty("path").GetString());
+            Assert.Equal(typeof(ThrowingOpaque).FullName,
+                badToolCall.GetProperty("input").GetProperty("opaque").GetProperty(MeaiJson.UnsupportedTypeProperty).GetString());
+            Assert.Equal("kept", badToolCall.GetProperty("input").GetProperty("nested")[0].GetString());
+            Assert.Equal(typeof(ThrowingOpaque).FullName,
+                badToolCall.GetProperty("input").GetProperty("nested")[1].GetProperty(MeaiJson.UnsupportedTypeProperty).GetString());
+
+            var badToolResult = Assert.Single(events, e => e.GetProperty("type").GetString() == "toolResult" && e.GetProperty("id").GetString() == "call_bad");
+            Assert.Equal("failed", badToolResult.GetProperty("outcome").GetString());
+            Assert.StartsWith("error: invalid arguments for Probe:", badToolResult.GetProperty("result").GetString());
+
+            var okToolCall = Assert.Single(events, e => e.GetProperty("type").GetString() == "toolCall" && e.GetProperty("id").GetString() == "call_ok");
+            Assert.Equal(traceId.ToString(), okToolCall.GetProperty("input").GetProperty("traceId").GetString());
+            var okToolResult = Assert.Single(events, e => e.GetProperty("type").GetString() == "toolResult" && e.GetProperty("id").GetString() == "call_ok");
+            Assert.Equal("succeeded", okToolResult.GetProperty("outcome").GetString());
+
+            // 4. Persisted session reloads cleanly with call IDs, preserved valid siblings, deterministic placeholder and error result.
+            var (opened, loaded) = SessionStore.Open(sessionPath);
+            using (opened)
+            {
+                Assert.Equal(3, loaded.Units.Count);
+                var calls = loaded.Units[1].Messages[0].Contents.OfType<FunctionCallContent>().ToList();
+                Assert.Equal(["call_bad", "call_ok"], calls.Select(c => c.CallId));
+                Assert.Equal("blocked.txt", Assert.IsType<System.Text.Json.JsonElement>(calls[0].Arguments!["path"]).GetString());
+                Assert.Equal(typeof(ThrowingOpaque).FullName,
+                    Assert.IsType<System.Text.Json.JsonElement>(calls[0].Arguments!["opaque"]).GetProperty(MeaiJson.UnsupportedTypeProperty).GetString());
+                Assert.Equal(traceId.ToString(), Assert.IsType<System.Text.Json.JsonElement>(calls[1].Arguments!["traceId"]).GetString());
+
+                var persistedResults = loaded.Units[1].Messages[1].Contents.OfType<FunctionResultContent>().ToList();
+                Assert.Equal(["call_bad", "call_ok"], persistedResults.Select(r => r.CallId));
+                Assert.StartsWith("error: invalid arguments for Probe:", persistedResults[0].Result?.ToString());
+                Assert.Equal("ok:ok.txt", persistedResults[1].Result?.ToString());
+
+                // 5. Committed and reloaded history both work with /context and provider replay without throwing.
+                var reloadedTranscript = loaded.Units.SelectMany(u => u.Messages).ToList();
+                Assert.True(ContextUsage.MeasureParts(new PrefixParts("", ""), [probe], [], session.Transcript)[^1].Tokens > 0);
+                Assert.True(ContextUsage.MeasureParts(new PrefixParts("", ""), [probe], [], reloadedTranscript)[^1].Tokens > 0);
+
+                var replayHandler = CodeNinja.Tests.Providers.ResponsesHandler.Streams(
+                    """data: {"choices":[{"delta":{"content":"replayed"},"finish_reason":"stop"}]}""" + "\n\ndata: [DONE]\n\n");
+                using var replayClient = new ChatCompletionsClient(new HttpClient(replayHandler), _dummyProfile);
+                var replay = await replayClient.GetResponseAsync([_dummyPrefix, .. reloadedTranscript]);
+                Assert.Equal("replayed", replay.Text);
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 }

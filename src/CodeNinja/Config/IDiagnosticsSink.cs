@@ -50,13 +50,14 @@ public interface IOncePerLogFields : IDiagnosticFields
 /// <summary>The serializer settings of diagnostics fields.</summary>
 public static class DiagnosticFields
 {
-    /// <summary>The serializer's web defaults (camelCase names, nulls written) with only the BCL types' metadata.</summary>
-    public static JsonSerializerOptions Options { get; } = new(JsonSerializerDefaults.Web) { TypeInfoResolver = CommonJsonContext.Default };
-
-    /// <summary><see cref="Options" /> with <paramref name="resolver" />'s metadata ahead of the BCL types.</summary>
-    public static JsonSerializerOptions OptionsWith(IJsonTypeInfoResolver resolver)
+    /// <summary>
+    ///     Fresh mutable web-default options (camelCase names, nulls written) with no resolver, for instantiating a
+    ///     component's <see cref="System.Text.Json.Serialization.JsonSerializerContext" /> so callers pass compile-time
+    ///     generated <c>JsonTypeInfo&lt;T&gt;</c> properties.
+    /// </summary>
+    public static JsonSerializerOptions CreateOptions()
     {
-        return new JsonSerializerOptions(JsonSerializerDefaults.Web) { TypeInfoResolver = JsonTypeInfoResolver.Combine(resolver, CommonJsonContext.Default) };
+        return new JsonSerializerOptions(JsonSerializerDefaults.Web);
     }
 
     /// <summary><paramref name="value" />'s properties as diagnostics fields, through <paramref name="typeInfo" />.</summary>

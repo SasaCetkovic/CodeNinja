@@ -35,8 +35,6 @@ public sealed class ToolActivityRenderer
 
     private const string _Indent = "  ";
 
-    // AIJsonUtilities.DefaultOptions indents; an argument shown on one line needs compact JSON.
-    private static readonly JsonSerializerOptions _compactJson = new(AIJsonUtilities.DefaultOptions) { WriteIndented = false };
     private readonly Lock _lock = new();
     private readonly string _projectRoot;
 
@@ -261,22 +259,9 @@ public sealed class ToolActivityRenderer
     private static string? ChatPostArgument(AIFunctionArguments arguments)
     {
         var mentions = new List<string>();
-        if (arguments.TryGetValue("mentions", out var value) && value is not null)
+        if (arguments.TryGetValue("mentions", out var value) && ToolArgs.TryGetStringArray(value, out var items))
         {
-            try
-            {
-                var element = JsonFreeForm.ToElement(value);
-                if (element.ValueKind == JsonValueKind.Array)
-                {
-                    mentions.AddRange(element.EnumerateArray()
-                        .Where(item => item.ValueKind == JsonValueKind.String)
-                        .Select(item => "@" + item.GetString()!.TrimStart('@')));
-                }
-            }
-            catch (NotSupportedException)
-            {
-                // A value with no JSON form shows no mentions.
-            }
+            mentions.AddRange(items.Select(item => "@" + item.TrimStart('@')));
         }
 
         var text = FirstLine(ToolArgs.GetString(arguments, "text")?.TrimStart());
@@ -346,14 +331,7 @@ public sealed class ToolActivityRenderer
                 case null:
                     return "null";
                 default:
-                    try
-                    {
-                        return JsonFreeForm.ToJsonString(value, _compactJson);
-                    }
-                    catch
-                    {
-                        return Convert.ToString(value, CultureInfo.InvariantCulture);
-                    }
+                    return MeaiJson.ToRecordedJsonString(value);
             }
         }
 

@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-
 namespace CodeNinja.Decisions;
 
 /// <summary>
@@ -10,24 +8,12 @@ public sealed record NoulQuestion(string Id, string Instructions, string? TrueCr
 {
     public override string Type => "noul";
 
-    internal override JsonNode? CriteriaNode()
+    public override DecisionQuestionWire ToWire()
     {
-        if (TrueCriteria == null && FalseCriteria == null)
-        {
-            return null;
-        }
+        var criteria = TrueCriteria == null && FalseCriteria == null
+            ? null
+            : new NoulCriteriaWire(TrueCriteria, FalseCriteria);
 
-        var criteria = new JsonObject();
-        if (TrueCriteria != null)
-        {
-            criteria["true"] = TrueCriteria;
-        }
-
-        if (FalseCriteria != null)
-        {
-            criteria["false"] = FalseCriteria;
-        }
-
-        return criteria;
+        return new NoulQuestionWire(Instructions, criteria);
     }
 }

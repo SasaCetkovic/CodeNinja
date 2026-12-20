@@ -2,12 +2,11 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace CodeNinja.Lsp;
 
 /// <summary>Our answer to a request the peer sent: a result (null is a valid result), or an error code and message.</summary>
-public readonly record struct JsonRpcReply(JsonNode? Result, int? ErrorCode = null, string? ErrorMessage = null)
+public readonly record struct JsonRpcReply(JsonElement? Result, int? ErrorCode = null, string? ErrorMessage = null)
 {
     public static JsonRpcReply Error(int code, string message)
     {
@@ -69,7 +68,7 @@ public sealed class JsonRpcConnection : IAsyncDisposable
     /// <exception cref="OperationCanceledException">
     ///     <paramref name="cancellationToken" /> was canceled; <c>$/cancelRequest</c> was sent for a request already written.
     /// </exception>
-    public async Task<JsonElement> RequestAsync(string method, JsonNode? parameters, CancellationToken cancellationToken)
+    public async Task<JsonElement> RequestAsync(string method, JsonElement? parameters, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(method);
         cancellationToken.ThrowIfCancellationRequested();
@@ -84,13 +83,11 @@ public sealed class JsonRpcConnection : IAsyncDisposable
                 throw new JsonRpcClosedException(reason);
             }
 
-            var message = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method };
-            if (parameters is not null)
-            {
-                message["params"] = parameters;
-            }
+            var body = JsonSerializer.SerializeToUtf8Bytes(
+                new JsonRpcRequestEnvelope("2.0", id, method, parameters),
+                LspJsonContext.Default.JsonRpcRequestEnvelope);
 
-            await WriteAsync(message, cancellationToken);
+            await WriteAsync(body, cancellationToken);
             sent = true;
 
             return await answer.Task.WaitAsync(cancellationToken);
@@ -110,16 +107,14 @@ public sealed class JsonRpcConnection : IAsyncDisposable
 
     /// <summary>Sends a notification.</summary>
     /// <exception cref="JsonRpcClosedException">The connection is closed.</exception>
-    public Task NotifyAsync(string method, JsonNode? parameters, CancellationToken cancellationToken)
+    public Task NotifyAsync(string method, JsonElement? parameters, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(method);
-        var message = new JsonObject { ["jsonrpc"] = "2.0", ["method"] = method };
-        if (parameters is not null)
-        {
-            message["params"] = parameters;
-        }
+        var body = JsonSerializer.SerializeToUtf8Bytes(
+            new JsonRpcNotificationEnvelope("2.0", method, parameters),
+            LspJsonContext.Default.JsonRpcNotificationEnvelope);
 
-        return WriteAsync(message, cancellationToken);
+        return WriteAsync(body, cancellationToken);
     }
 
     /// <summary>Stops the read loop (waiting for it briefly) and fails every pending request. The streams are not closed.</summary>
@@ -147,7 +142,8 @@ public sealed class JsonRpcConnection : IAsyncDisposable
     {
         try
         {
-            await NotifyAsync("$/cancelRequest", new JsonObject { ["id"] = id }, _stop.Token);
+            var cancelParams = JsonSerializer.SerializeToElement(new LspCancelParams(id), LspJsonContext.Default.LspCancelParams);
+            await NotifyAsync("$/cancelRequest", cancelParams, _stop.Token);
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
         {
@@ -159,9 +155,8 @@ public sealed class JsonRpcConnection : IAsyncDisposable
     ///     Writes one frame. Only the wait for the write lock observes <paramref name="cancellationToken" />: a frame that has
     ///     started is always written whole, so a canceled caller never leaves a torn frame on the stream.
     /// </summary>
-    private async Task WriteAsync(JsonObject message, CancellationToken cancellationToken)
+    private async Task WriteAsync(byte[] body, CancellationToken cancellationToken)
     {
-        var body = Encoding.UTF8.GetBytes(message.ToJsonString());
         var header = Encoding.ASCII.GetBytes(string.Create(CultureInfo.InvariantCulture, $"Content-Length: {body.Length}\r\n\r\n"));
         await _writeLock.WaitAsync(cancellationToken);
         try
@@ -300,34 +295,42 @@ public sealed class JsonRpcConnection : IAsyncDisposable
     /// <summary>Answers a request from the peer. The write is not awaited: the read loop must keep draining the peer's output.</summary>
     private void Answer(JsonElement id, string method, JsonElement parameters)
     {
-        JsonRpcReply reply;
+        byte[] body;
         try
         {
-            reply = _onRequest(method, parameters);
+            var reply = _onRequest(method, parameters);
+            JsonRpcResponseEnvelope envelope = reply.ErrorCode is { } code
+                ? new JsonRpcErrorResponse("2.0", id, new JsonRpcErrorBody(code, reply.ErrorMessage ?? ""))
+                : new JsonRpcSuccessResponse("2.0", id, reply.Result);
+            body = JsonSerializer.SerializeToUtf8Bytes(envelope, LspJsonContext.Default.JsonRpcResponseEnvelope);
         }
         catch (Exception ex)
         {
-            reply = JsonRpcReply.Error(JsonRpcException.InternalError, ex.Message);
+            body = SerializeErrorReply(id, JsonRpcException.InternalError, ex.Message);
         }
 
-        var message = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = JsonNode.Parse(id.GetRawText()) };
-        if (reply.ErrorCode is { } code)
-        {
-            message["error"] = new JsonObject { ["code"] = code, ["message"] = reply.ErrorMessage ?? "" };
-        }
-        else
-        {
-            message["result"] = reply.Result;
-        }
-
-        _ = AnswerAsync(message);
+        _ = AnswerAsync(body);
     }
 
-    private async Task AnswerAsync(JsonObject message)
+    private static byte[] SerializeErrorReply(JsonElement id, int code, string message)
     {
         try
         {
-            await WriteAsync(message, _stop.Token);
+            JsonRpcResponseEnvelope envelope = new JsonRpcErrorResponse("2.0", id, new JsonRpcErrorBody(code, message));
+            return JsonSerializer.SerializeToUtf8Bytes(envelope, LspJsonContext.Default.JsonRpcResponseEnvelope);
+        }
+        catch (Exception)
+        {
+            JsonRpcResponseEnvelope envelope = new JsonRpcErrorResponse("2.0", id, new JsonRpcErrorBody(JsonRpcException.InternalError, "Internal error"));
+            return JsonSerializer.SerializeToUtf8Bytes(envelope, LspJsonContext.Default.JsonRpcResponseEnvelope);
+        }
+    }
+
+    private async Task AnswerAsync(byte[] body)
+    {
+        try
+        {
+            await WriteAsync(body, _stop.Token);
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
         {

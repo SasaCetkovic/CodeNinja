@@ -1,6 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using CodeNinja.Lsp;
 using Microsoft.Extensions.AI;
 
@@ -264,33 +263,37 @@ public sealed class LspTool
         switch (operation)
         {
             case "goToDefinition":
-                return LocationLines(await server.RequestAsync("textDocument/definition", PositionParams(), cancellationToken), sources)
+                return LocationLines(await server.RequestAsync("textDocument/definition", PositionParams(), LspJsonContext.Default.LspTextDocumentPositionParams, cancellationToken), sources)
                        ?? $"No definition found at {at}";
             case "goToImplementation":
-                return LocationLines(await server.RequestAsync("textDocument/implementation", PositionParams(), cancellationToken), sources)
+                return LocationLines(await server.RequestAsync("textDocument/implementation", PositionParams(), LspJsonContext.Default.LspTextDocumentPositionParams, cancellationToken), sources)
                        ?? $"No implementations found at {at}";
             case "findReferences":
-                var references = PositionParams();
-                references["context"] = new JsonObject { ["includeDeclaration"] = true };
+                var pos = position!.Value;
+                var references = new LspReferenceParams(
+                    new LspTextDocumentIdentifier(uri),
+                    new LspPositionParam(pos.Line, pos.Character),
+                    new LspReferenceContext(IncludeDeclaration: true));
 
-                return LocationLines(await server.RequestAsync("textDocument/references", references, cancellationToken), sources)
+                return LocationLines(await server.RequestAsync("textDocument/references", references, LspJsonContext.Default.LspReferenceParams, cancellationToken), sources)
                        ?? $"No references found at {at}";
             case "hover":
-                return HoverText(await server.RequestAsync("textDocument/hover", PositionParams(), cancellationToken))
+                return HoverText(await server.RequestAsync("textDocument/hover", PositionParams(), LspJsonContext.Default.LspTextDocumentPositionParams, cancellationToken))
                        ?? $"No hover information found at {at}";
             case "documentSymbol":
                 var outline = await server.RequestAsync(
                     "textDocument/documentSymbol",
-                    new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = uri } },
+                    new LspDocumentSymbolParams(new LspTextDocumentIdentifier(uri)),
+                    LspJsonContext.Default.LspDocumentSymbolParams,
                     cancellationToken);
 
                 return DocumentSymbolLines(outline, path) ?? $"No symbols found in {path}";
             case "workspaceSymbol":
-                return WorkspaceSymbolLines(await server.RequestAsync("workspace/symbol", new JsonObject { ["query"] = query }, cancellationToken))
+                return WorkspaceSymbolLines(await server.RequestAsync("workspace/symbol", new LspWorkspaceSymbolParams(query), LspJsonContext.Default.LspWorkspaceSymbolParams, cancellationToken))
                        ?? $"No symbols found for query '{DisplayText.OneLine(query!)}'";
         }
 
-        var items = await server.RequestAsync("textDocument/prepareCallHierarchy", PositionParams(), cancellationToken);
+        var items = await server.RequestAsync("textDocument/prepareCallHierarchy", PositionParams(), LspJsonContext.Default.LspTextDocumentPositionParams, cancellationToken);
         if (items.ValueKind != JsonValueKind.Array || items.GetArrayLength() == 0)
         {
             return $"No call hierarchy item found at {at}";
@@ -302,25 +305,23 @@ public sealed class LspTool
         }
 
         // The first item is the one the position names; it is sent back as the server returned it (with its data).
-        var item = new JsonObject { ["item"] = JsonNode.Parse(items[0].GetRawText()) };
+        var item = new LspCallHierarchyItemParams(items[0]);
         if (operation == "incomingCalls")
         {
-            return IncomingCallLines(await server.RequestAsync("callHierarchy/incomingCalls", item, cancellationToken), sources)
+            return IncomingCallLines(await server.RequestAsync("callHierarchy/incomingCalls", item, LspJsonContext.Default.LspCallHierarchyItemParams, cancellationToken), sources)
                    ?? $"No incoming calls found at {at}";
         }
 
-        return OutgoingCallLines(await server.RequestAsync("callHierarchy/outgoingCalls", item, cancellationToken))
+        return OutgoingCallLines(await server.RequestAsync("callHierarchy/outgoingCalls", item, LspJsonContext.Default.LspCallHierarchyItemParams, cancellationToken))
                ?? $"No outgoing calls found at {at}";
 
-        JsonObject PositionParams()
+        LspTextDocumentPositionParams PositionParams()
         {
             var pos = position!.Value;
 
-            return new JsonObject
-            {
-                ["textDocument"] = new JsonObject { ["uri"] = uri },
-                ["position"] = new JsonObject { ["line"] = pos.Line, ["character"] = pos.Character }
-            };
+            return new LspTextDocumentPositionParams(
+                new LspTextDocumentIdentifier(uri),
+                new LspPositionParam(pos.Line, pos.Character));
         }
     }
 

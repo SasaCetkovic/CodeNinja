@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Decisions;
 
 namespace CodeNinja.Agents;
@@ -62,7 +61,10 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
     {
     }
 
-    public override JsonTypeInfo<ChildRouteOpinion> ChosenTypeInfo => AgentsJsonContext.Diagnostics.GetTypeInfo<ChildRouteOpinion>();
+    public override JsonElement? FormatChosen(ChildRouteOpinion value)
+    {
+        return JsonSerializer.SerializeToElement(value, AgentsJsonContext.Diagnostics.ChildRouteOpinion);
+    }
 
     /// <summary>
     ///     The candidate profiles, deterministically from <see cref="Settings.Profiles" /> in order, either type: a profile is
@@ -209,25 +211,25 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
     }
 
     /// <summary>
-    ///     The state JSON, with the task collapsed and cut (rune-safe, with an ellipsis) so the state fits
+    ///     The structured state, with the task collapsed and cut (rune-safe, with an ellipsis) so the state fits
     ///     <paramref name="budgetBytes" /> UTF-8 bytes.
     /// </summary>
-    private static string BuildState(SubagentRouteInput input, int budgetBytes)
+    private static DecisionState BuildState(SubagentRouteInput input, int budgetBytes)
     {
         var request = input.Request;
         var task = DecisionText.Collapse(request.Prompt);
 
-        string Serialize(string t)
+        DecisionState Build(string t)
         {
-            return JsonSerializer.Serialize(new State(t, request.AgentType, request.ParentProfile, input.Policy), AgentsJsonContext.Wire.GetTypeInfo<State>());
+            return DecisionState.FromObject(new State(t, request.AgentType, request.ParentProfile, input.Policy), AgentsJsonContext.Wire.State);
         }
 
-        bool Fits(string state)
+        bool Fits(DecisionState state)
         {
-            return DecisionText.FitsUtf8(state, budgetBytes);
+            return state.Utf8ByteCount() <= budgetBytes;
         }
 
-        var full = Serialize(task);
+        var full = Build(task);
 
         if (Fits(full))
         {
@@ -244,11 +246,11 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
         }
 
         int lo = 0, hi = boundaries.Count - 1;
-        var best = Serialize(Ellipsis);
+        var best = Build(Ellipsis);
         while (lo <= hi)
         {
             var mid = lo + (hi - lo) / 2;
-            var candidate = Serialize(string.Concat(task.AsSpan(0, boundaries[mid]).TrimEnd(), Ellipsis));
+            var candidate = Build(string.Concat(task.AsSpan(0, boundaries[mid]).TrimEnd(), Ellipsis));
             if (Fits(candidate))
             {
                 best = candidate;

@@ -685,7 +685,6 @@ public partial class Repl : IAsyncDisposable
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
     {
         using var logScope = _logger.BeginScope(_logContext);
-        using var fallbacks = ObserveSerializationFallbacks();
         StartHerdr();
         ShowLogo();
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Decisions;
 using CodeNinja.Search;
@@ -58,7 +59,7 @@ public sealed class DecisionSearchRankerTests
         Assert.Equal("search.rerank", log.Point);
         Assert.False(log.FallbackUsed);
         Assert.Equal(confidence, log.Confidence!.Value, 10);
-        var chosen = Assert.IsType<SearchRerankChoice>(log.Chosen);
+        var chosen = log.Chosen!.Value.Deserialize(SearchJsonContext.Diagnostics.SearchRerankChoice)!;
         Assert.Equal(["h3", "h1", "h2"], chosen.Order);
         Assert.Equal(noneRelevant, chosen.NoRelevantHits);
     }
@@ -79,7 +80,7 @@ public sealed class DecisionSearchRankerTests
         Assert.True(log.FallbackUsed);
         Assert.Equal(DecisionFallbackReasons.LowConfidence, log.FallbackReason);
         Assert.Equal(confidence, log.Confidence!.Value, 10);
-        Assert.Equal(["h1", "h2", "h3"], Assert.IsType<SearchRerankChoice>(log.Chosen).Order);
+        Assert.Equal(["h1", "h2", "h3"], log.Chosen!.Value.Deserialize(SearchJsonContext.Diagnostics.SearchRerankChoice)!.Order);
     }
 
     /// <summary>The wire text: fields named in backticks, and the hit ids as options with null descriptions.</summary>
@@ -99,7 +100,8 @@ public sealed class DecisionSearchRankerTests
                      "(for a name, usually its definition or main use rather than an incidental mention).", rank.Instructions);
         Assert.Equal(["h1", "h2", "h3"], rank.Options.Keys);
         Assert.All(rank.Options.Values, Assert.Null);
-        Assert.EndsWith("\",\"criteria\":{\"h1\":null,\"h2\":null,\"h3\":null}}", DecisionJson.QuestionMember(rank),
+        Assert.EndsWith("\",\"criteria\":{\"h1\":null,\"h2\":null,\"h3\":null}}",
+            JsonSerializer.Serialize(rank.ToWire(), DecisionsJsonContext.Wire.DecisionQuestionWire),
             StringComparison.Ordinal);
         var relevant = Assert.IsType<NoulQuestion>(questions[1]);
         Assert.Equal(preamble + " Does at least one hit contain what the developer most likely wants to find with this query? " +
@@ -119,6 +121,6 @@ public sealed class DecisionSearchRankerTests
         var result = await Rank(ranker);
 
         Assert.Equal([GrepOrdered[1], GrepOrdered[2], GrepOrdered[0]], result.Hits);
-        Assert.Equal(["h2", "h3", "h1"], Assert.IsType<SearchRerankChoice>(diagnostics.Single().Chosen).Order);
+        Assert.Equal(["h2", "h3", "h1"], diagnostics.Single().Chosen!.Value.Deserialize(SearchJsonContext.Diagnostics.SearchRerankChoice)!.Order);
     }
 }
