@@ -114,7 +114,8 @@ public class TurnLoop
         ChatMessage stablePrefix,
         CancellationToken cancellationToken = default,
         IReadOnlyList<string>? contextBlocks = null,
-        AssistantExchangeUnit? leadingUnit = null)
+        AssistantExchangeUnit? leadingUnit = null,
+        PromptProvenance? provenance = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userPrompt);
         ArgumentNullException.ThrowIfNull(stablePrefix);
@@ -138,7 +139,7 @@ public class TurnLoop
         try
         {
             // 1. Commit user message unit; a session-store failure is reported as a turn failure.
-            CommitPrompt(userPrompt, contextBlocks, leadingUnit);
+            CommitPrompt(userPrompt, contextBlocks, leadingUnit, provenance);
 
             // 2. Build request: stable prefix held outside transcript, followed by all transcript messages
             var requestMessages = BuildRequest(stablePrefix);
@@ -177,6 +178,7 @@ public class TurnLoop
             if (_toolInvoker != null)
             {
                 _toolInvoker.PlanWritten -= onPlanWritten;
+                _toolInvoker.ClearUncommittedResultSteers();
             }
         }
     }
@@ -185,7 +187,7 @@ public class TurnLoop
     ///     Commits the user message (the context blocks, each on its own line, then the chat block, before the prompt) and
     ///     the leading unit.
     /// </summary>
-    private void CommitPrompt(string userPrompt, IReadOnlyList<string>? contextBlocks, AssistantExchangeUnit? leadingUnit)
+    private void CommitPrompt(string userPrompt, IReadOnlyList<string>? contextBlocks, AssistantExchangeUnit? leadingUnit, PromptProvenance? provenance)
     {
         var blocks = contextBlocks ?? [];
         if (_chatBlock?.Invoke() is { } chat)
@@ -198,6 +200,7 @@ public class TurnLoop
             : userPrompt;
 
         var userMessage = new ChatMessage(ChatRole.User, userText);
+        PromptProvenance.RecordPrompt(userMessage, userText.Length - userPrompt.Length, userPrompt, provenance);
         _session.CommitUserMessage(userMessage);
         if (leadingUnit != null)
         {
@@ -483,7 +486,14 @@ public class TurnLoop
                 .Cast<AIContent>()
                 .ToList();
 
-            functionResults = [new ChatMessage(ChatRole.Tool, resultContents)];
+            var toolMessage = new ChatMessage(ChatRole.Tool, resultContents);
+            if (_toolInvoker != null)
+            {
+                var resultIds = committedCalls.Where(call => round.Results.ContainsKey(call.CallId)).Select(call => call.CallId);
+                PromptProvenance.RecordSteers(toolMessage, _toolInvoker.TakeResultSteers(resultIds));
+            }
+
+            functionResults = [toolMessage];
         }
 
         _session.CommitAssistantExchange(assistantMessage, functionResults);

@@ -287,9 +287,11 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         var syncHandler = new Handler();
         var syncOut = new StringWriter();
         var syncErr = new StringWriter();
+        string? syncExitHint;
         await using (var sync = await CreateReplAsync(syncHandler, new ScriptedInput("hello", "/exit"), backgroundLoad: false, stdout: syncOut, stderr: syncErr))
         {
             Assert.Equal(0, await sync.RunAsync());
+            syncExitHint = sync.ExitHint;
         }
         string syncSession = SessionFiles.Single(Sessions);
         var (syncHeader, syncBaseline) = HeaderAndBaseline(syncSession);
@@ -297,7 +299,8 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         var handler = new Handler();
         await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true);
         Assert.Equal(0, await repl.RunAsync());
-        var (header, baseline) = HeaderAndBaseline(Assert.Single(SessionFiles.All(Sessions), path => path != syncSession));
+        string bgSession = Assert.Single(SessionFiles.All(Sessions), path => path != syncSession);
+        var (header, baseline) = HeaderAndBaseline(bgSession);
 
         Assert.Equal(Assert.Single(syncHandler.Bodies), Assert.Single(handler.Bodies));
         Assert.Contains("source.py", Prefix(handler.Bodies[0]));
@@ -306,7 +309,11 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Assert.Equal(syncBaseline, baseline);
         Assert.Matches("^[0-9a-f]{40}$|^[0-9a-f]{64}$", baseline);
         Assert.Equal(NonEmpty(syncErr), NonEmpty(_stderr).Where(line => line != Loading));
-        Assert.Equal(syncOut.ToString(), _stdout.ToString());
+        string syncId = SessionFiles.IdOf(syncSession);
+        string bgId = SessionFiles.IdOf(bgSession);
+        Assert.Equal($"Session {syncId}. Resume with: codeninja --resume {syncId}", syncExitHint);
+        Assert.Equal($"Session {bgId}. Resume with: codeninja --resume {bgId}", repl.ExitHint);
+        Assert.Equal(syncOut.ToString().Replace(syncId, "<id>"), _stdout.ToString().Replace(bgId, "<id>"));
 
         static (string Prefix, string Baseline) HeaderAndBaseline(string session)
         {

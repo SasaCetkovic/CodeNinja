@@ -587,7 +587,8 @@ public partial class Repl
             _terminal.WriteError(DisplayText.Safe(string.Create(CultureInfo.InvariantCulture, $"chat: main woken by message #{messageId} from {sender}")));
             LogChat("wake", SessionChat.MainAgent, messageId, sender);
 
-            var result = await RunRootTurnAsync(WakePrompt, BeginTurn().ToList(), cancellationToken: cancellationToken);
+            var result = await RunRootTurnAsync(WakePrompt, BeginTurn().ToList(), cancellationToken: cancellationToken,
+                provenance: PromptProvenance.Synthetic("chat-wake"));
             result = await HandleStopHooksAsync(result, cancellationToken);
             ShowTurnEnd(result);
         }

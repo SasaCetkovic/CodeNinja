@@ -131,7 +131,10 @@ text.
 Ctrl+D on an empty line at the prompt and Ctrl+C on an empty line (at the prompt, the plan offer or the handoff
 offer) both end the session cleanly, like `/exit`: work still running in the background, such as the startup
 repository map build, an MCP connect or the file listing for `@` suggestions, is canceled, and the exit waits only until it stops;
-the session file is released and the MCP servers the session started are shut down before CodeNinja exits. A Ctrl+C
+the session file is released and the MCP servers the session started are shut down before CodeNinja exits. When a
+session file was written (at least one prompt, a resumed session, a handoff or a goal), exiting the interactive REPL
+prints `Session <id>. Resume with: codeninja --resume <id>` (including `-w <worktree>` inside a worktree, styled gray
+when color is enabled) after releasing the session and worktree locks. A Ctrl+C
 sent as a signal while no turn is running (with the plain reader, for example) still exits with code 1 at once, and
 SIGTERM and SIGHUP still end the process by the signal.
 
@@ -153,8 +156,15 @@ typing is preserved as a draft that ↓ returns to. Recalled inputs can be edite
 to another entry drops those edits while retaining the draft. Pasted blocks return with their line breaks (displayed
 as `↵`). Recalled commands do not open a suggestion list until edited, allowing repeated ↑ presses to walk the history.
 Every non-blank input is kept, including answers to plan and handoff offers, deduplicating consecutive identical inputs.
-History starts empty on each run (including `--resume`) and is never written to disk. Pressing Ctrl+C clears the line,
-and the next ↑ starts again from the newest input.
+History starts empty on a fresh run. On `--resume` or `/resume`, the editor restores committed prompts and delivered
+steers from the session file, including multi-line prompts and skill or `/goal` commands. It skips harness-generated
+continuations and deduplicates consecutive identical entries. Older session files may only contain the text sent to the
+model, so exact recall isn't always possible.
+
+Interactive `--resume` shows the last saved assistant output below the logo and above the startup banner. The session ID,
+message count, profile, mode, and any restored goal or directories appear after the banner. With `/resume`, the preview
+follows those details. The preview starts with the preceding user prompt when available, or `Last output:` otherwise.
+Pressing Ctrl+C clears the input line, and the next ↑ starts again from the newest input.
 
 When you paste multiple lines, the editor keeps them together as a single prompt. While reading input, it enables terminal
 bracketed paste to distinguish pasted text from typing: pasted text, including line breaks, is inserted at the cursor and
@@ -1007,7 +1017,8 @@ printed by the profile listing (`codeninja profiles`, `codeninja profiles list` 
 after secret redaction. In the
 interactive REPL the same replacement applies to the model id in the `CodeNinja v<version> interactive session started` banner
 and the bare `/profile` reply, to the profile name in that reply (`Current profile:`) and in `Switched to profile`,
-to the session id and profile name in the `Resumed session` line, and to the profile name and the previous session id
+to the session id and profile name in the `Resumed session` line, to the session id (and worktree name) in the exit
+`Session <id>. Resume with: …` line, and to the profile name and the previous session id
 in the `Cleared:` line. On stderr, the same replacement applies to the
 description and the child's profile name in a sub-agent's `Agent <n>: started:` line, and to the header `schema`, line type and message role that a `session file corrupt:` resume error
 quotes from the session file and to the exception text after that error's `unreadable message:`.

@@ -3,7 +3,9 @@ using System.Text;
 using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Providers;
+using CodeNinja.Session;
 using CodeNinja.Tests.Config;
 using Microsoft.Extensions.AI;
 using Xunit;
@@ -569,5 +571,224 @@ public sealed class ReplResumeTests : IDisposable
         Assert.Equal(0, await repl.RunAsync());
         Assert.Equal(2, Lines(stderr).Count(l => l.Contains("Error:", StringComparison.Ordinal)));
         Assert.Equal("x", File.ReadAllText(blocked));
+    }
+
+    [Fact]
+    public void ExtractPromptHistory_StripsContextBlocks_PreservesMultiLine_Deduplicates_AndSkipsSyntheticPrompts()
+    {
+        var transcript = new List<ChatMessage>
+        {
+            new(ChatRole.User, "<cn-context kind=\"mode\">ask</cn-context>\n<cn-context kind=\"dirs\">dirs</cn-context>\nfirst prompt"),
+            new(ChatRole.Assistant, "reply 1"),
+            new(ChatRole.User, "first prompt"),
+            new(ChatRole.Assistant, "reply 2"),
+            new(ChatRole.User, "<cn-context kind=\"goal\">goal</cn-context>\ntests pass"),
+            new(ChatRole.Assistant, "working"),
+            new(ChatRole.User, "<cn-context kind=\"goal\">goal</cn-context>\nThe goal is not met yet: one failing test."),
+            new(ChatRole.Assistant, "fixed"),
+            new(ChatRole.User, "<cn-context kind=\"chat\">msg</cn-context>\n" + Repl.WakePrompt),
+            new(ChatRole.Assistant, "woken"),
+            new(ChatRole.User, "line 1\r\nline 2"),
+            new(ChatRole.Assistant, "multi"),
+            new(ChatRole.User, Handoff.NotesPrompt),
+            new(ChatRole.Assistant, "### Decisions\n- kept"),
+            new(ChatRole.User, "<cn-context kind=\"handoff\">h</cn-context>\n" + Handoff.ContinuePrompt),
+            new(ChatRole.Assistant, "continued")
+        };
+
+        var history = Repl.ExtractPromptHistory(transcript);
+
+        Assert.Equal(["first prompt", "tests pass", "line 1\nline 2"], history);
+    }
+
+    [Fact]
+    public void ExtractLastExchange_FindsLastAssistantOutputAndPrecedingPrompt_HandlesToolRoundsSyntheticAndEmpty()
+    {
+        // Multi-round tool call followed by final answer and then a trailing unanswered user message.
+        var toolCall = new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("c1", "Read")]);
+        var toolResult = new ChatMessage(ChatRole.Tool, [new FunctionResultContent("c1", "alpha")]);
+        var transcript = new List<ChatMessage>
+        {
+            new(ChatRole.User, "<cn-context kind=\"mode\">ask</cn-context>\nwhat is in a.txt?"),
+            toolCall,
+            toolResult,
+            new(ChatRole.Assistant, [new TextReasoningContent("thinking"), new TextContent("It says alpha.\n")]),
+            new(ChatRole.User, "aborted prompt")
+        };
+
+        var exchange = Repl.ExtractLastExchange(transcript);
+
+        Assert.Equal(new Repl.ResumedExchange("what is in a.txt?", "It says alpha."), exchange);
+
+        // Synthetic preceding user prompt (handoff notes) yields Prompt = null and keeps the assistant output.
+        var handoffTranscript = new List<ChatMessage>
+        {
+            new(ChatRole.User, Handoff.NotesPrompt),
+            new(ChatRole.Assistant, "### Decisions\n- done")
+        };
+        Assert.Equal(new Repl.ResumedExchange(null, "### Decisions\n- done"), Repl.ExtractLastExchange(handoffTranscript));
+
+        // Empty or no-assistant transcript yields null.
+        Assert.Null(Repl.ExtractLastExchange([]));
+        Assert.Null(Repl.ExtractLastExchange([new(ChatRole.User, "hello"), toolCall, toolResult]));
+    }
+
+    [Fact]
+    public async Task SlashResume_DisplaysLastOutput_ReplacesUpArrowHistory_AndFailureKeepsCurrentHistory()
+    {
+        var (id, _) = await PersistToolSessionAsync();
+        string unknown = Guid.CreateVersion7().ToString();
+
+        var up = new ConsoleKeyInfo('\0', ConsoleKey.UpArrow, false, false, false);
+        var enter = new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false);
+        var keys = new Queue<ConsoleKeyInfo>(
+            new object[]
+            {
+                "local prompt", enter,
+                $"/resume {unknown}", enter,
+                // Failed /resume kept current history: Up -> "/resume <unknown>", Up -> "local prompt"
+                up, up, enter,
+                $"/resume {id}", enter,
+                // Successful /resume replaced history with resumed session's prompt ("what is in a.txt?").
+                up, enter,
+                "/exit", enter
+            }.SelectMany(k => k switch
+            {
+                string text => text.Select(c => new ConsoleKeyInfo(c, 0, false, false, false)),
+                ConsoleKeyInfo key => [key],
+                _ => throw new ArgumentException("key")
+            }));
+
+        var handler = new ScriptedHandler([Content("local 1")], [Content("local 2")], [Content("replayed")]);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var settings = CreateSettings();
+        using var terminal = new ConsoleTerminal(new StringReader(""), stdout, stderr, onExit: _ => { }, width: 100,
+            readKey: () => keys.Count > 0 ? keys.Dequeue() : throw new InvalidOperationException("stdin closed"));
+        await using var repl = await TestRepl.CreateAsync(_projectRoot, settings, settings.ProfileNamed("ds"), terminal,
+            new ReplOptions
+            {
+                ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
+                SessionFolder = _sessionFolder,
+                ProfileName = "ds"
+            });
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        // The second request re-sent "local prompt" (failed /resume kept local history); the third re-sent
+        // "what is in a.txt?" (successful /resume loaded the resumed session's prompt history).
+        Assert.Equal(3, handler.Bodies.Count);
+        Assert.EndsWith("local prompt", Messages(handler.Bodies[1]).Last(m => m.GetProperty("role").GetString() == "user").GetProperty("content").GetString());
+        Assert.Equal("what is in a.txt?", Messages(handler.Bodies[2]).Last(m => m.GetProperty("role").GetString() == "user").GetProperty("content").GetString());
+
+        // /resume displayed the resumed session's last prompt and assistant output right after the Resumed session line.
+        string text = stdout.ToString();
+        int resumedAt = text.IndexOf($"Resumed session {id}", StringComparison.Ordinal);
+        int promptAt = text.IndexOf("> what is in a.txt?", resumedAt, StringComparison.Ordinal);
+        int outputAt = text.IndexOf("It says alpha.", promptAt, StringComparison.Ordinal);
+        Assert.True(resumedAt >= 0 && promptAt > resumedAt && outputAt > promptAt, text);
+        Assert.Equal($"Session {id}. Resume with: codeninja --resume {id}", repl.ExitHint);
+    }
+
+    [Fact]
+    public async Task Exit_CapturesHintForCreatedSessions_OnEofAndCtrlC()
+    {
+        // Uncreated session exited immediately: no session file, no hint.
+        await using (var repl = await CreateReplAsync(new ScriptedHandler(), "/exit\n"))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+            Assert.Null(repl.ExitHint);
+        }
+        Assert.Empty(SessionFiles.All(_sessionFolder));
+
+        // Created session exited via EOF (Ctrl+D): captures the hint, but leaves printing to the CLI.
+        var eofOut = new StringWriter();
+        string? eofHint;
+        await using (var repl = await CreateReplAsync(new ScriptedHandler([Content("hi")]), "hello\n", stdout: eofOut))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+            eofHint = repl.ExitHint;
+        }
+        string eofId = SessionFiles.IdOf(SessionFiles.Single(_sessionFolder));
+        Assert.Equal($"Session {eofId}. Resume with: codeninja --resume {eofId}", eofHint);
+        Assert.DoesNotContain("Resume with:", eofOut.ToString());
+
+        // Resumed session exited with no new prompts via Ctrl+C on an empty line: still captures the hint.
+        var ctrlC = new ConsoleKeyInfo('\u0003', ConsoleKey.C, false, false, true);
+        var ctrlCOut = new StringWriter();
+        var settings = CreateSettings();
+        using var ctrlCTerminal = new ConsoleTerminal(new StringReader(""), ctrlCOut, new StringWriter(), onExit: _ => { }, width: 100,
+            readKey: () => ctrlC);
+        await using (var repl = await TestRepl.CreateAsync(_projectRoot, settings, settings.ProfileNamed("ds"), ctrlCTerminal,
+            new ReplOptions
+            {
+                ClientFactory = p => new ChatCompletionsClient(new HttpClient(new ScriptedHandler()), p),
+                SessionFolder = _sessionFolder,
+                ProfileName = "ds",
+                WorktreeName = "feat"
+            }))
+        {
+            Assert.True(await repl.ResumeAsync(eofId, null));
+            await Assert.ThrowsAsync<SessionInterruptedException>(() => repl.RunAsync());
+            Assert.Equal($"Session {eofId}. Resume with: codeninja -w feat --resume {eofId}", repl.ExitHint);
+        }
+
+        Assert.DoesNotContain("Resume with:", ctrlCOut.ToString());
+    }
+
+    [Theory]
+    [InlineData("<cn-context kind=\"mode\">literal example</cn-context>")]
+    [InlineData("<cn-context kind=\"mode\">literal example</cn-context>\nWhat does this mean?")]
+    public async Task Resume_KeepsLiteralContextAndSanitizesOnlyThePreview(string prompt)
+    {
+        const string answer = "first line\n\t  indented\a text";
+        await using (var original = await CreateReplAsync(new ScriptedHandler([Content(answer)]), ""))
+        {
+            Assert.Equal(0, await original.RunOneShotAsync(prompt));
+        }
+
+        var path = SessionFiles.Single(_sessionFolder);
+        var before = File.ReadAllText(path);
+        var transcript = SessionFiles.Transcript(path);
+        Assert.Equal([prompt], Repl.ExtractPromptHistory(transcript));
+        Assert.Equal(new Repl.ResumedExchange(prompt, answer), Repl.ExtractLastExchange(transcript));
+
+        var stdout = new StringWriter();
+        await using (var resumed = await CreateReplAsync(new ScriptedHandler(), "/exit\n", stdout: stdout))
+        {
+            Assert.True(await resumed.ResumeAsync(SessionFiles.IdOf(path), null));
+            Assert.Equal(0, await resumed.RunAsync());
+        }
+
+        var output = stdout.ToString().ReplaceLineEndings("\n");
+        Assert.Contains("> " + prompt.Replace('\n', '↵'), output);
+        Assert.Contains("first line\n\t  indented_ text", output);
+        Assert.DoesNotContain('\a', output);
+        Assert.Equal(before, File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task Resume_SyntheticLastPrompt_ShowsLastOutputHeading()
+    {
+        var (id, path) = await PersistToolSessionAsync();
+        // Append a handoff notes exchange as the final unit in the session file.
+        using (var opened = SessionStore.Open(path).Store)
+        {
+            opened.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, Handoff.NotesPrompt)));
+            opened.AppendUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, "### Decisions\n- use X")));
+        }
+
+        var stdout = new StringWriter();
+        await using (var repl = await CreateReplAsync(new ScriptedHandler(), "/exit\n", stdout: stdout))
+        {
+            Assert.True(await repl.ResumeAsync(id, null));
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        string text = stdout.ToString();
+        Assert.Contains("Last output:", text);
+        Assert.Contains("### Decisions", text);
+        Assert.Contains("- use X", text);
+        Assert.DoesNotContain("> Write handoff notes", text);
     }
 }

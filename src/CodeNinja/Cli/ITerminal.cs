@@ -129,6 +129,14 @@ public interface ITerminal : ITurnTerminal
     }
 
     /// <summary>
+    ///     Replaces the line editor's input history with <paramref name="entries" /> (oldest first), skipping blank entries
+    ///     and consecutive duplicates. Non-interactive terminals ignore this.
+    /// </summary>
+    void SetHistory(IEnumerable<string> entries)
+    {
+    }
+
+    /// <summary>
     ///     Clears the screen and moves the cursor to its top-left corner (<c>ESC[H</c> <c>ESC[2J</c>, leaving the scrollback
     ///     as it is) where <see cref="IsInteractive" />; elsewhere, a one-shot run's terminal included, it does nothing.
     /// </summary>

@@ -15,7 +15,8 @@ namespace CodeNinja.Cli;
 ///     <see cref="SessionInterruptedException" />, so the REPL is disposed and the process exits with code 1). Otherwise it
 ///     reads a plain line. The editor recalls the
 ///     lines submitted through this terminal with ↑/↓: every non-blank submission is kept, a line equal to the previous
-///     entry once, in memory only for the life of this terminal (the answers to the plan and handoff offers included).
+///     entry once (the answers to the plan and handoff offers included), and <see cref="SetHistory" /> seeds it from a
+///     resumed session's prompt history.
 ///     While the line editor reads, bracketed paste is on (<c>ESC[?2004h</c>), so a pasted block stays one line; it is
 ///     switched off (<c>ESC[?2004l</c>) when the read ends on any path, and, if the process ends during a read, by a
 ///     process-exit handler (exit, SIGINT) or by SIGTERM and SIGHUP handlers, which leave the signal's default action (ending
@@ -185,6 +186,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     public void Dispose()
     {
         _activity?.Dispose();
+
         if (_isRealConsole)
         {
             _cancellation.UnsubscribeFromConsole();
@@ -249,6 +251,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
         _activity?.BeforeOutputLocked();
         _out.Write(UseColor ? TerminalStyle.StylePrompt(prompt) : prompt);
         _out.Flush();
+
         if (!string.IsNullOrEmpty(prompt))
         {
             _atLineStart = prompt[^1] == '\n';
@@ -313,6 +316,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     private void WriteLineCore(string? line)
     {
         _activity?.BeforeOutputLocked();
+
         if (line != null)
         {
             _out.WriteLine(line);
@@ -497,6 +501,21 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     }
 
     /// <summary>
+    ///     Replaces the line editor's input history with <paramref name="entries" /> (oldest first), skipping blank entries
+    ///     and consecutive duplicates, matching <see cref="AddToHistory" />.
+    /// </summary>
+    public void SetHistory(IEnumerable<string> entries)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        _history.Clear();
+
+        foreach (var entry in entries)
+        {
+            AddHistoryEntry(entry);
+        }
+    }
+
+    /// <summary>
     ///     With the line editor in use, writes <c>ESC[H</c> <c>ESC[2J</c> to stdout, leaving the cursor at a line start
     ///     with no prompt for the editor to redraw; otherwise writes nothing.
     /// </summary>
@@ -543,6 +562,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     private void WriteToolActivityCore(string lines)
     {
         _activity?.BeforeOutputLocked();
+
         if (!_atLineStart)
         {
             _out.WriteLine();
@@ -573,6 +593,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     public PromptRead ReadPromptLine(Func<bool> preempt)
     {
         ArgumentNullException.ThrowIfNull(preempt);
+
         if (!_useLineEditor || _keyAvailable is null)
         {
             return new PromptRead(ReadLine(), Preempted: false);
@@ -713,6 +734,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     private bool TakeControlCAsInput()
     {
         var treatControlCAsInput = false;
+
         if (_isRealConsole)
         {
             try
@@ -804,8 +826,16 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     /// <summary>Adds a submitted line to the history, unless it is blank or equal to the last entry.</summary>
     private void AddToHistory(LineEditorResult result)
     {
-        if (result is (LineEditorOutcome.Submitted, { } line) && !string.IsNullOrWhiteSpace(line)
-                                                              && (_history.Count == 0 || _history[^1] != line))
+        if (result is (LineEditorOutcome.Submitted, { } line))
+        {
+            AddHistoryEntry(line);
+        }
+    }
+
+    /// <summary>Appends <paramref name="line" /> to the history unless it is blank or equal to the last entry.</summary>
+    private void AddHistoryEntry(string? line)
+    {
+        if (!string.IsNullOrWhiteSpace(line) && (_history.Count == 0 || _history[^1] != line))
         {
             _history.Add(line);
         }

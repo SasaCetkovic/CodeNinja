@@ -10,6 +10,14 @@ namespace CodeNinja.Cli;
 /// <summary><c>/resume</c> and <c>--resume</c>: resuming a session from its file.</summary>
 public partial class Repl
 {
+    private const int _ResumedPromptMaxColumns = 200;
+    private const string _ContextOpen = "<cn-context kind=\"";
+    private const string _ContextClose = "</cn-context>";
+
+    // /resume displays its result immediately. Interactive --resume waits for the logo and banner.
+    private bool _interactiveStarted;
+    private (string Status, ResumedExchange? Exchange)? _pendingResume;
+
     /// <summary>
     ///     Resumes a saved session of this project: the latest one when <paramref name="id" /> is null
     ///     (excluding the currently open session). Restores its history with reasoning, strips the reasoning the target
@@ -27,12 +35,14 @@ public partial class Repl
     ///     Additional directories passed with <c>--resume --add-dir</c>, merged onto the resumed session's saved directories.
     /// </param>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
+    /// <param name="interactive">Restore editor history and prepare a preview for an interactive REPL.</param>
     public async Task<bool> ResumeAsync(
         string? id,
         string? profileOverride,
         AgentMode? modeOverride = null,
         IReadOnlyList<string>? additionalDirectories = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool interactive = true)
     {
         using var logScope = _logger.BeginScope(_logContext);
         var path = id == null ? FindLatestSessionPath() : FindSessionPath(id);
@@ -56,14 +66,271 @@ public partial class Repl
 
         var session = resumed.Session;
         await ReplaceChatPaneAsync(cancellationToken);
-        _terminal.WriteLine($"Resumed session {DisplayText.Safe(session.SessionId)} ({session.Transcript.Count} messages, profile '{DisplayText.Safe(resumed.ProfileName)}', mode '{Mode.ToWire()}').");
-        ShowRestoredGoal();
-        ShowRestoredDirs();
+        var status = $"Resumed session {DisplayText.Safe(session.SessionId)} ({session.Transcript.Count} messages, profile '{DisplayText.Safe(resumed.ProfileName)}', mode '{Mode.ToWire()}').";
+        if (!interactive)
+        {
+            ShowResumedStatus(status);
+        }
+        else
+        {
+            _terminal.SetHistory(ExtractPromptHistory(session.Transcript));
+            var lastExchange = ExtractLastExchange(session.Transcript);
+            if (_interactiveStarted)
+            {
+                ShowResumedStatus(status);
+                ShowResumedOutput(lastExchange, leadingBlankLine: true);
+            }
+            else
+            {
+                _pendingResume = (status, lastExchange);
+            }
+        }
 
         _sessionStartExecuted = false;
         await EnsureSessionStartAsync("resume", cancellationToken);
 
         return true;
+    }
+
+    private void ShowResumedStatus(string status)
+    {
+        _terminal.WriteLine(status);
+        ShowRestoredGoal();
+        ShowRestoredDirs();
+    }
+
+    /// <summary>Shows the startup logo, optional resume preview, banner, and restored session details.</summary>
+    private void ShowInteractiveBanner()
+    {
+        _interactiveStarted = true;
+        var pending = _pendingResume;
+        _pendingResume = null;
+
+        ShowLogo();
+        if (pending is { } resumed)
+        {
+            ShowResumedOutput(resumed.Exchange, leadingBlankLine: false);
+        }
+        else
+        {
+            ShowUnreviewedHandoffs();
+        }
+
+        var banner = $"CodeNinja v{BuildInfo.Version} interactive session started ({DisplayText.Safe(CurrentProfile.Model ?? string.Empty)}). Type /help for commands, Ctrl+C or /exit to quit.";
+        _terminal.WriteLine(_terminal.UseColor ? TerminalStyle.GrayText(banner) : banner);
+        if (pending is { } details)
+        {
+            ShowResumedStatus(details.Status);
+            ShowUnreviewedHandoffs();
+        }
+
+        _terminal.WriteLine();
+    }
+
+    /// <summary>
+    ///     Displays the resumed session's last assistant output (and its preceding non-synthetic user prompt when there is
+    ///     one). Display-only: nothing written here enters the transcript.
+    /// </summary>
+    private void ShowResumedOutput(ResumedExchange? exchange, bool leadingBlankLine)
+    {
+        if (exchange is null)
+        {
+            return;
+        }
+
+        if (leadingBlankLine)
+        {
+            _terminal.WriteLine();
+        }
+
+        if (exchange.Prompt is { } prompt)
+        {
+            var formatted = FormatResumedPrompt(prompt);
+            _terminal.WriteLine(_terminal.UseColor
+                ? TerminalStyle.StyleSubmittedCommand("> ", formatted)
+                : $"> {formatted}");
+        }
+        else
+        {
+            const string label = "Last output:";
+            _terminal.WriteLine(_terminal.UseColor ? TerminalStyle.GrayText(label) : label);
+        }
+
+        foreach (var line in exchange.Output.ReplaceLineEndings("\n").Split('\n'))
+        {
+            // Keep indentation intact, but do not replay terminal controls from model output.
+            _terminal.WriteLine(string.Join('\t', line.Split('\t').Select(DisplayText.Safe)));
+        }
+
+        _terminal.WriteLine();
+    }
+
+    /// <summary>
+    ///     The formatted resume hint captured on interactive exit while the store is still owned, or null if no session
+    ///     file was created. The CLI writes it after releasing the session and worktree locks.
+    /// </summary>
+    internal string? ExitHint { get; private set; }
+
+    private string? FormatExitHint()
+    {
+        if (!_store.IsCreated)
+        {
+            return null;
+        }
+
+        var id = DisplayText.Safe(Session.SessionId);
+        var resume = _worktreeName is { } worktree
+            ? $"codeninja -w {DisplayText.Safe(worktree)} --resume {id}"
+            : $"codeninja --resume {id}";
+        var line = $"Session {id}. Resume with: {resume}";
+        return _terminal.UseColor ? TerminalStyle.GrayText(line) : line;
+    }
+
+    /// <summary>Restores committed user prompts and delivered steers in order, skipping consecutive duplicates.</summary>
+    internal static IReadOnlyList<string> ExtractPromptHistory(IReadOnlyList<ChatMessage> transcript)
+    {
+        ArgumentNullException.ThrowIfNull(transcript);
+        var history = new List<string>();
+        foreach (var message in transcript)
+        {
+            if (message.Role == ChatRole.User && ExtractUserPrompt(message) is { } prompt)
+            {
+                Add(prompt);
+            }
+
+            if (message.Role == ChatRole.User || message.Role == ChatRole.Tool)
+            {
+                foreach (var steer in PromptProvenance.GetSteers(message))
+                {
+                    Add(steer);
+                }
+            }
+        }
+
+        return history;
+
+        void Add(string input)
+        {
+            if (history.Count == 0 || history[^1] != input)
+            {
+                history.Add(input);
+            }
+        }
+    }
+
+    /// <summary>
+    ///     Finds the last non-whitespace assistant text output in <paramref name="transcript" /> together with the
+    ///     preceding non-synthetic user prompt that led to it (null when none precedes it or the preceding user message was
+    ///     harness-generated). Returns null when the transcript contains no assistant text output.
+    /// </summary>
+    internal static ResumedExchange? ExtractLastExchange(IReadOnlyList<ChatMessage> transcript)
+    {
+        ArgumentNullException.ThrowIfNull(transcript);
+        var assistantIndex = -1;
+        string? output = null;
+        for (var i = transcript.Count - 1; i >= 0; i--)
+        {
+            if (transcript[i].Role != ChatRole.Assistant)
+            {
+                continue;
+            }
+
+            var text = transcript[i].Text;
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                assistantIndex = i;
+                output = text.TrimEnd('\r', '\n');
+                break;
+            }
+        }
+
+        if (assistantIndex < 0 || output is null)
+        {
+            return null;
+        }
+
+        string? prompt = null;
+        for (var i = assistantIndex - 1; i >= 0; i--)
+        {
+            var message = transcript[i];
+            if ((message.Role == ChatRole.User || message.Role == ChatRole.Tool) &&
+                PromptProvenance.GetSteers(message).LastOrDefault() is { } steer)
+            {
+                prompt = steer;
+                break;
+            }
+
+            if (message.Role == ChatRole.User)
+            {
+                prompt = ExtractUserPrompt(message);
+                break;
+            }
+        }
+
+        return new ResumedExchange(prompt, output);
+    }
+
+    private static string? ExtractUserPrompt(ChatMessage message)
+    {
+        if (PromptProvenance.TryGetEditorInput(message, out var input))
+        {
+            return string.IsNullOrWhiteSpace(input) ? null : input.ReplaceLineEndings("\n");
+        }
+
+        // Older files only contain the text sent to the model. Strip known leading blocks that have a prompt after them.
+        var text = message.Text.ReplaceLineEndings("\n").AsSpan();
+        var hasGoalBlock = false;
+        var hasPlanBlock = false;
+        while (text.StartsWith(_ContextOpen, StringComparison.Ordinal))
+        {
+            var headerEnd = text.IndexOf('>');
+            if (headerEnd <= _ContextOpen.Length || text[headerEnd - 1] != '"')
+            {
+                break;
+            }
+
+            var kind = text[_ContextOpen.Length..(headerEnd - 1)];
+            if (kind is not ("mode" or "dirs" or "plan" or "goal" or "chat" or "handoff" or "hook" or "skill-hint"))
+            {
+                break;
+            }
+
+            var close = text[(headerEnd + 1)..].IndexOf(_ContextClose, StringComparison.Ordinal);
+            if (close < 0)
+            {
+                break;
+            }
+
+            var after = text[(headerEnd + 1 + close + _ContextClose.Length)..];
+            if (after.Length == 0 || after[0] != '\n' || after.Trim().IsEmpty)
+            {
+                break;
+            }
+
+            hasGoalBlock |= kind.SequenceEqual("goal");
+            hasPlanBlock |= kind.SequenceEqual("plan");
+            text = after[1..];
+        }
+
+        text = text.Trim();
+        if (text.IsEmpty || text.SequenceEqual(Handoff.NotesPrompt) || text.SequenceEqual(Handoff.ContinuePrompt)
+                         || text.SequenceEqual(WakePrompt) || text.SequenceEqual("Stop hook continuation")
+                         || (hasPlanBlock && text.SequenceEqual(_DefaultPlanPrompt))
+                         || (hasGoalBlock && (text.SequenceEqual("The goal is not met yet.")
+                                              || text.StartsWith("The goal is not met yet: ", StringComparison.Ordinal))))
+        {
+            return null;
+        }
+
+        return text.ToString();
+    }
+
+    private string FormatResumedPrompt(string prompt)
+    {
+        var singleLine = prompt.ReplaceLineEndings("\n").Replace('\n', '↵');
+        var columns = Math.Clamp(_terminal.Width - 2, 1, _ResumedPromptMaxColumns);
+
+        return ToolActivityRenderer.Fit(singleLine, columns);
     }
 
     /// <summary>The latest session file of this project except the open one; null after printing why there is none.</summary>
@@ -307,4 +574,7 @@ public partial class Repl
 
     /// <summary>A committed resume: the resumed session, its profile's settings key and the prefix parts that changed.</summary>
     private sealed record ResumedSession(Session.Session Session, string ProfileName, IReadOnlyList<string> ChangedParts);
+
+    /// <summary>The last exchange extracted from a resumed session's transcript for display.</summary>
+    internal sealed record ResumedExchange(string? Prompt, string Output);
 }

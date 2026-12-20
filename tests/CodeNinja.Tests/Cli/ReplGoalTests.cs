@@ -656,7 +656,11 @@ public sealed class ReplGoalTests : IDisposable
             Assert.Equal(0, await repl.RunAsync());
         }
         Assert.Equal(4, first.Bodies.Count);
-        string id = SessionFiles.IdOf(SessionFiles.Single(Sessions));
+        var path = SessionFiles.Single(Sessions);
+        string id = SessionFiles.IdOf(path);
+        var transcript = SessionFiles.Transcript(path);
+        Assert.Equal(["/goal tests pass"], Repl.ExtractPromptHistory(transcript));
+        Assert.Equal(new Repl.ResumedExchange(null, "more"), Repl.ExtractLastExchange(transcript));
 
         _stdout.GetStringBuilder().Clear();
         _stderr.GetStringBuilder().Clear();

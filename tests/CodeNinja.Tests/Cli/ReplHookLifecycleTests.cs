@@ -398,6 +398,10 @@ public sealed class ReplHookLifecycleTests : IDisposable
         var assistantMessages = Messages(session, ChatRole.Assistant);
         Assert.Equal(2, assistantMessages.Count);
         Assert.Equal("turn 2 answer (linter fixed)", assistantMessages[1].Text);
+
+        var transcript = SessionFiles.Transcript(session);
+        Assert.Equal(["start work"], Repl.ExtractPromptHistory(transcript));
+        Assert.Equal(new Repl.ResumedExchange(null, "turn 2 answer (linter fixed)"), Repl.ExtractLastExchange(transcript));
     }
 
     [Fact]

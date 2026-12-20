@@ -17,6 +17,9 @@ internal sealed class SessionCommand(
     SessionSignIn sessionSignIn,
     ILogger<SessionCommand> logger)
 {
+    /// <summary>The interactive exit hint, if any, for the root action to write after teardown.</summary>
+    internal string? ExitHint { get; private set; }
+
     /// <summary>
     /// The ChatGPT sign-in of a new session, and its start check: a profile whose provider has <c>auth: "chatgpt"</c>
     /// and no sign-in to try is a prerequisite error like an unset <c>${VAR}</c> key, so the caller exits 2 before any
@@ -84,8 +87,8 @@ internal sealed class SessionCommand(
     /// action's token (the shutdown token as System.CommandLine hands it on), and that token is canceled in a
     /// <c>finally</c> before the action returns: the prerequisite probes and anything else still holding it see the
     /// cancellation. Each path builds the REPL with a startup token linked to the session token, which a Ctrl+C during
-    /// startup cancels and which the REPL's lifetime token is linked to, and disposes the REPL through <c>await using</c>
-    /// on every way out; that disposal cancels the REPL's lifetime token first.
+    /// startup cancels and which the REPL's lifetime token is linked to, and disposes the REPL on every way out;
+    /// that disposal cancels the REPL's lifetime token first.
     /// </summary>
     public async Task<int> RunAsync(CliRequest request, CancellationToken actionToken)
     {
@@ -208,7 +211,7 @@ internal sealed class SessionCommand(
         {
             using (terminal.RegisterTurnCancellation(startupCts))
             {
-                if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, mode, request.AdditionalDirectories, startupCts.Token))
+                if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, mode, request.AdditionalDirectories, startupCts.Token, interactive: false))
                 {
                     return 2;
                 }
@@ -292,7 +295,7 @@ internal sealed class SessionCommand(
 
         await using (repl)
         {
-            return await repl.RunAsync(cancellationToken);
+            return await RunInteractiveLoopAsync(repl, cancellationToken);
         }
     }
 
@@ -323,23 +326,37 @@ internal sealed class SessionCommand(
             resumeRepl = await replFactory.CreateAsync(request.ProjectRoot, request.Settings, initialProfile, resumeTerminal, options, cancellationToken: resumeCts.Token);
         }
 
+        var interactive = terminals.CanRunInteractive;
         await using (resumeRepl)
         {
             using (resumeTerminal.RegisterTurnCancellation(resumeCts))
             {
                 // An explicit --mode wins; otherwise the latest recorded mode is restored.
-                if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, request.AdditionalDirectories, resumeCts.Token))
+                if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, request.AdditionalDirectories, resumeCts.Token, interactive))
                 {
                     return 2;
                 }
             }
 
-            if (!terminals.CanRunInteractive)
+            if (!interactive)
             {
                 return 0;
             }
 
-            return await resumeRepl.RunAsync(cancellationToken);
+            return await RunInteractiveLoopAsync(resumeRepl, cancellationToken);
+        }
+    }
+
+    private async Task<int> RunInteractiveLoopAsync(Repl repl, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await repl.RunAsync(cancellationToken);
+        }
+        finally
+        {
+            // Pass the hint on even when Ctrl+C exits the loop with an exception.
+            ExitHint = repl.ExitHint;
         }
     }
 

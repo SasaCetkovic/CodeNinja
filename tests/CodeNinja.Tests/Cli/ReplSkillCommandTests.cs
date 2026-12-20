@@ -91,6 +91,8 @@ public sealed class ReplSkillCommandTests : IDisposable
         var transcript = SessionFiles.Transcript(SessionFiles.Single(Sessions));
         Assert.Equal(["user", "assistant", "tool", "assistant"], transcript.Select(m => m.Role.Value));
         Assert.Equal("Skill", Assert.Single(transcript[1].Contents.OfType<FunctionCallContent>()).Name);
+        Assert.Equal(["/review-guide check Foo"], Repl.ExtractPromptHistory(transcript));
+        Assert.Equal(new Repl.ResumedExchange("/review-guide check Foo", "done"), Repl.ExtractLastExchange(transcript));
     }
 
     [Fact]

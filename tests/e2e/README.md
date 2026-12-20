@@ -277,7 +277,8 @@ real-console wiring never runs there. `harness/test_console_paste.py` starts a r
 against `fake_provider.py`, with the same isolation as `scenario.py` and without `TYPESAFE_API_KEY`, and pins it:
 
 - a paste sent between bracketed-paste markers (`ESC[200~line one\rline two ESC[201~`, then Enter) reaches the model
-  as one prompt ending in `line one\nline two`, and the raw output ends with `ESC[?2004l` after `/exit`. Without the
+  as one prompt ending in `line one\nline two`, and after `/exit` bracketed paste is switched off (`ESC[?2004l` follows
+  the last `ESC[?2004h`) before the exit session id line. Without the
   `Console.KeyAvailable` fallback (`ConsoleTerminal.cs`, `_keyAvailable`) this test fails;
 - Ctrl+C typed on a line (`abc` then byte `0x03`) clears it and the REPL goes on (no request is sent); Ctrl+C typed
   at the empty prompt then exits with code 1 and the raw output ends with `ESC[?2004l`;

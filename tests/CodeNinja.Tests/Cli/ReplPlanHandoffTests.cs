@@ -143,6 +143,10 @@ public sealed class ReplPlanHandoffTests : IDisposable
         Assert.Equal("msg", next.GetProperty("t").GetString());
         Assert.Equal("user", next.GetProperty("msg").GetProperty("role").GetString());
         Assert.Equal(text, next.GetProperty("msg").GetProperty("contents")[0].GetProperty("text").GetString());
+
+        var transcript = SessionFiles.Transcript(SessionFiles.Single(_sessionFolder));
+        Assert.Equal(string.IsNullOrWhiteSpace(answer) ? ["go"] : new[] { "go", answer }, Repl.ExtractPromptHistory(transcript));
+        Assert.Equal(new Repl.ResumedExchange(string.IsNullOrWhiteSpace(answer) ? null : answer, "implemented"), Repl.ExtractLastExchange(transcript));
     }
 
     [Fact]

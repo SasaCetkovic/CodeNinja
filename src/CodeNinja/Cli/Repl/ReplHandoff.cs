@@ -213,7 +213,8 @@ public partial class Repl
             .Build();
 
         var turnLoop = new TurnLoop(Session, client, _terminal, Tools);
-        var result = await turnLoop.RunTurnAsync(Handoff.NotesPrompt, _currentPrefix, cancellationToken);
+        var result = await turnLoop.RunTurnAsync(Handoff.NotesPrompt, _currentPrefix, cancellationToken,
+            provenance: PromptProvenance.Synthetic("handoff-notes"));
 
         if (result.IsCanceled)
         {

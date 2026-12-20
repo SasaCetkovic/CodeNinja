@@ -18,6 +18,7 @@ public partial class Repl
     private readonly Lock _midTurnLock = new();
     private readonly List<string> _pendingSteers = [];
     private readonly Queue<string> _pendingFollowUps = new();
+    private long _steerDeliveryOrder;
 
     // Enabled only during interactive Repl.RunAsync; one-shot runs never capture mid-turn keyboard input.
     private bool _midTurnEnabled;
@@ -28,8 +29,8 @@ public partial class Repl
     /// </summary>
     private void EnqueueMidTurnInput(MidTurnInput input)
     {
-        var text = input.Text?.Trim();
-        if (string.IsNullOrEmpty(text))
+        var text = input.Text;
+        if (string.IsNullOrWhiteSpace(text))
         {
             return;
         }
@@ -47,62 +48,42 @@ public partial class Repl
         }
 
         var label = input.Kind == MidTurnInputKind.Steer ? "steer queued" : "follow-up queued";
-        _toolActivity.WriteStatus($"{label}: {MidTurnPreview(text)}");
+        _toolActivity.WriteStatus($"{label}: {MidTurnPreview(text.Trim())}");
     }
 
     /// <summary>
-    ///     Appended to every root tool result by <see cref="Tools.ToolInvoker.ResultSuffix" />: any pending steer
-    ///     messages as a <c>&lt;cn-context kind="steer"&gt;</c> block, followed by any unread session-chat messages.
+    ///     A root tool result's suffix: pending steers as a context block, followed by unread session-chat messages.
+    ///     The original steers and delivery order stay separate for local history.
     /// </summary>
-    private string? RootToolResultSuffix()
+    private (string? Text, long Order, string[]? Steers) RootToolResultSuffix()
     {
-        var steer = TakeSteerBlock();
+        var (steers, order) = TakeSteers();
+        var steer = steers == null ? null : FormatSteerBlock(steers.Select(text => text.Trim()).ToArray());
         var chat = RootChatBlock();
-
-        return (steer, chat) switch
+        var suffix = (steer, chat) switch
         {
-            (null, null) => null,
-            (not null, null) => steer,
-            (null, not null) => chat,
+            (null, _) => chat,
+            (_, null) => steer,
             _ => $"{steer}\n{chat}"
         };
+
+        return (suffix, order, steers);
     }
 
-    /// <summary>Atomically drains pending steer messages and formats them as a <c>&lt;cn-context kind="steer"&gt;</c> block.</summary>
-    private string? TakeSteerBlock()
-    {
-        List<string>? drained;
-        lock (_midTurnLock)
-        {
-            if (_pendingSteers.Count == 0)
-            {
-                return null;
-            }
-
-            drained = [.. _pendingSteers];
-            _pendingSteers.Clear();
-        }
-
-        return FormatSteerBlock(drained);
-    }
-
-    /// <summary>
-    ///     Atomically drains pending steer messages that arrived after a turn's last tool call, joined as the user prompt
-    ///     of an immediate continuation turn; null when none are pending.
-    /// </summary>
-    private string? TakeSteerContinuation()
+    /// <summary>Atomically drains steers, numbering batches in submission order even for parallel tool calls.</summary>
+    private (string[]? Steers, long Order) TakeSteers()
     {
         lock (_midTurnLock)
         {
             if (_pendingSteers.Count == 0)
             {
-                return null;
+                return (null, 0);
             }
 
-            var joined = string.Join("\n\n", _pendingSteers);
+            var drained = _pendingSteers.ToArray();
             _pendingSteers.Clear();
 
-            return joined;
+            return (drained, ++_steerDeliveryOrder);
         }
     }
 
@@ -152,20 +133,22 @@ public partial class Repl
         IReadOnlyList<string>? contextBlocks,
         AssistantExchangeUnit? leadingUnit = null,
         Func<bool>? handOffAfterRound = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        PromptProvenance? provenance = null)
     {
         var planPath = (string?)null;
         var toolCalls = 0;
         var nextPrompt = prompt;
         var nextBlocks = contextBlocks;
         var nextLeading = leadingUnit;
+        var nextProvenance = provenance;
         TurnResult result;
 
         while (true)
         {
             await using (_midTurnEnabled ? _terminal.BeginMidTurnInput(EnqueueMidTurnInput) : null)
             {
-                result = await RootTurnLoop(handOffAfterRound).RunTurnAsync(nextPrompt, _currentPrefix, cancellationToken, nextBlocks, nextLeading);
+                result = await RootTurnLoop(handOffAfterRound).RunTurnAsync(nextPrompt, _currentPrefix, cancellationToken, nextBlocks, nextLeading, nextProvenance);
             }
 
             if (result.PlanPath != null)
@@ -175,14 +158,15 @@ public partial class Repl
 
             toolCalls += result.ToolCalls;
 
-            if (!_midTurnEnabled || !result.IsSuccess || result.IsCanceled || TakeSteerContinuation() is not { } steer)
+            if (!_midTurnEnabled || !result.IsSuccess || result.IsCanceled || TakeSteers().Steers is not { } steers)
             {
                 break;
             }
 
-            nextPrompt = steer;
+            nextPrompt = string.Join("\n\n", steers.Select(text => text.Trim()));
             nextBlocks = BeginTurn().ToList();
             nextLeading = null;
+            nextProvenance = PromptProvenance.Steering(steers);
         }
 
         return result with { PlanPath = planPath, ToolCalls = toolCalls };

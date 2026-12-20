@@ -1,7 +1,9 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Session;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -159,22 +161,57 @@ public sealed class CommandLineWorktreeTests : IDisposable
         Assert.False(Directory.Exists(SessionFolder(_repo)));
     }
 
-    // An interactive session runs in the worktree too, and leaves it once the REPL has ended.
     [Fact]
-    public async Task Interactive_RunsTheSessionInTheWorktree_ThenRemovesItWhenUnchanged()
+    public async Task Interactive_ResumeHintIsPrintedAfterTheSessionAndWorktreeAreReleased()
     {
         string path = WorktreePath("feat");
+        var hints = new List<string>();
 
-        var (exitCode, stdout, stderr) = await ProgramHarness.RunAsync(["-w", "feat"], typedLines: ["hello", "/exit"],
-            clientFactory: _ => new MockChatClient(_ => Answer("hi there")), stateHome: _stateHome);
+        void CheckAtWrite(string line)
+        {
+            Assert.False(Path.Exists(path), "the worktree should already have been unlocked and removed");
+            string sessionFile = SessionFiles.Single(SessionFolder(path));
+            using var store = SessionStore.Open(sessionFile).Store;
+            hints.Add(line);
+        }
+
+        Task<ProgramHarness.Result> Run(string[] args, string[] lines) => ProgramHarness.RunAsync(args,
+            typedLines: lines, clientFactory: _ => new MockChatClient(_ => Answer("hi there")), stateHome: _stateHome,
+            configureServices: _ => Console.SetOut(new HintObservingWriter(Console.Out, CheckAtWrite)));
+
+        var (exitCode, stdout, stderr) = await Run(["-w", "feat"], ["hello", "/exit"]);
 
         Assert.True(exitCode == 0, stderr);
         Assert.Contains("hi there", stdout);
         Assert.DoesNotContain("worktree:", stdout);
         Assert.StartsWith($"worktree: created {path} on new branch feat\n", stderr);
         Assert.EndsWith($"worktree: removed {path} (no changes)\n", stderr);
-        Assert.False(Path.Exists(path));
-        SessionFiles.Single(SessionFolder(path));
+        string id = SessionFiles.IdOf(SessionFiles.Single(SessionFolder(path)));
+        string hint = $"Session {id}. Resume with: codeninja -w feat --resume {id}";
+        Assert.Equal(hint, Assert.Single(hints));
+        Assert.Contains(hint, stdout);
+
+        // The printed command can reenter the worktree and resume that session; EOF still emits the hint.
+        hints.Clear();
+        var resumed = await Run(["-w", "feat", "--resume", id], []);
+        Assert.True(resumed.ExitCode == 0, resumed.Stderr);
+        Assert.Contains($"Resumed session {id}", resumed.Stdout);
+        Assert.Equal(hint, Assert.Single(hints));
+        Assert.Contains(hint, resumed.Stdout);
+    }
+
+    private sealed class HintObservingWriter(TextWriter inner, Action<string> onHint) : TextWriter
+    {
+        public override Encoding Encoding => inner.Encoding;
+        public override void Write(char value) => inner.Write(value);
+        public override void Write(string? value) => inner.Write(value);
+
+        public override void WriteLine(string? value)
+        {
+            if (value is not null && value.Contains(". Resume with: ", StringComparison.Ordinal))
+                onHint(value);
+            inner.WriteLine(value);
+        }
     }
 
     // Inside Herdr, an interactive session in a worktree, new or resumed, reports the command that resumes it, with -w.

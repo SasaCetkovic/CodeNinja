@@ -159,4 +159,27 @@ public sealed class ConsoleTerminalLineEditorTests
         terminal.Write("> ");
         Assert.Equal(new PromptRead("fix it", Preempted: false), terminal.ReadPromptLine(() => false));
     }
+
+    [Fact]
+    public void SetHistory_ReplacesHistory_SkipsBlankAndConsecutiveDuplicates_AndRecallsMultiLineWithUpArrow()
+    {
+        var output = new StringWriter();
+        var exits = new List<int>();
+        using var terminal = Terminal(new Keys(
+            "before", Enter,
+            Up, Enter,
+            Up, Up, Enter,
+            // Read 2 appended "line 1\nline 2", so history is [first, line 1\nline 2, third, line 1\nline 2];
+            // 5 Ups stop at the oldest entry ("first"), confirming "before" was replaced.
+            Up, Up, Up, Up, Up, Enter), output, exits);
+
+        Assert.Equal(["before"], ReadLines(terminal, 1));
+
+        // Replaces prior history, drops blanks and consecutive duplicates, and preserves multi-line prompts.
+        terminal.SetHistory(["", "  ", "first", "first", "line 1\nline 2", "line 1\nline 2", "third"]);
+
+        Assert.Equal(["third", "line 1\nline 2", "first"], ReadLines(terminal, 3));
+        Assert.Contains("> line 1↵line 2", output.ToString());
+        Assert.Empty(exits);
+    }
 }

@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -44,6 +45,7 @@ public sealed class ToolInvoker
     private readonly DisplayReadBudget _displayReads;
     private readonly ILogger<ToolInvoker> _logger;
     private readonly RepeatedCallGuard _repeats = new();
+    private readonly ConcurrentDictionary<string, (long Order, string[] Inputs)> _resultSteers = new(StringComparer.Ordinal);
     private readonly string _sessionFolder;
     private readonly string _sessionId;
     private readonly ToolSettings _settings;
@@ -136,6 +138,38 @@ public sealed class ToolInvoker
     /// </summary>
     public Func<string?>? ResultSuffix { get; set; }
 
+    /// <summary>Root's suffix, with the original editor submissions kept apart from model-facing text.</summary>
+    internal Func<(string? Text, long Order, string[]? Steers)>? ResultSuffixWithSteers { get; set; }
+
+    /// <summary>Consumes local metadata for committed results, in delivery order rather than parallel call order.</summary>
+    internal string[] TakeResultSteers(IEnumerable<string> callIds)
+    {
+        if (_resultSteers.IsEmpty)
+        {
+            return [];
+        }
+
+        var batches = new List<(long Order, string[] Inputs)>();
+        foreach (var id in callIds)
+        {
+            if (_resultSteers.TryRemove(id, out var batch))
+            {
+                batches.Add(batch);
+            }
+        }
+
+        return batches.OrderBy(batch => batch.Order).SelectMany(batch => batch.Inputs).ToArray();
+    }
+
+    /// <summary>Discards suffixes that were not part of a committed round.</summary>
+    internal void ClearUncommittedResultSteers()
+    {
+        if (!_resultSteers.IsEmpty)
+        {
+            _resultSteers.Clear();
+        }
+    }
+
     /// <summary>
     ///     Raised with the plan's full path after a plan-mode <c>write</c> call inside <see cref="ModeGate.PlanScope" /> ran and its
     ///     result does not start with <c>error:</c>. Write calls are sequenced, so raises are serial.
@@ -189,7 +223,7 @@ public sealed class ToolInvoker
             result = $"error: {DisplayText.OneLine(ex.Message)}";
         }
 
-        result = AppendSuffix(result);
+        result = AppendSuffix(context, result);
         if (report != null)
         {
             Finish(context, report, result, finished, debug, started);
@@ -202,12 +236,12 @@ public sealed class ToolInvoker
     ///     The result with <see cref="ResultSuffix" />'s text on a line of its own after it; the result as it is when there
     ///     is no suffix, or asking for it fails.
     /// </summary>
-    private object? AppendSuffix(object? result)
+    private object? AppendSuffix(FunctionInvocationContext context, object? result)
     {
-        string? suffix;
+        (string? Text, long Order, string[]? Steers) suffix;
         try
         {
-            suffix = ResultSuffix?.Invoke();
+            suffix = ResultSuffixWithSteers?.Invoke() ?? (ResultSuffix?.Invoke(), 0, null);
         }
         catch
         {
@@ -215,14 +249,18 @@ public sealed class ToolInvoker
             return result;
         }
 
-        if (string.IsNullOrEmpty(suffix))
+        if (string.IsNullOrEmpty(suffix.Text))
         {
             return result;
         }
 
         var text = ResultToString(result);
+        if (suffix.Steers is { Length: > 0 } steers && context.CallContent?.CallId is { } callId)
+        {
+            _resultSteers[callId] = (suffix.Order, steers);
+        }
 
-        return text.Length == 0 ? suffix : text.EndsWith('\n') ? text + suffix : text + "\n" + suffix;
+        return text.Length == 0 ? suffix.Text : text.EndsWith('\n') ? text + suffix.Text : text + "\n" + suffix.Text;
     }
 
     /// <summary>

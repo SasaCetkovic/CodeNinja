@@ -14,6 +14,7 @@ Set E2E_KEEP_OUT=1 to keep the temporary output folders for inspection.
 Set E2E_SKIP_CODENINJA=1 to skip (rather than fail) these tests.
 """
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -91,6 +92,14 @@ class RealConsolePasteTests(TempDirTestCase):
         self.assertTrue(bytes(session.raw).endswith(PASTE_OFF),
                         f"the raw output must end with ESC[?2004l; {self.tail(session)}")
 
+    def assert_paste_switched_off_before_hint(self, session):
+        raw = bytes(session.raw)
+        last_on = raw.rfind(PASTE_ON)
+        last_off = raw.rfind(PASTE_OFF)
+        hint = raw.rfind(b". Resume with:")
+        self.assertTrue(0 <= last_on < last_off < hint,
+                        f"ESC[?2004l must follow ESC[?2004h and precede the resume hint; {self.tail(session)}")
+
     def test_paste_reaches_the_model_as_one_prompt(self):
         session, provider = self.start_repl([{"content": "Got both lines."}])
         session.write(b"\x1b[200~line one\rline two\x1b[201~")
@@ -116,7 +125,68 @@ class RealConsolePasteTests(TempDirTestCase):
 
         session.send("/exit")
         self.assertEqual(self.wait_exit(session), 0, self.tail(session))
-        self.assert_paste_switched_off_at_end(session)
+        self.assert_paste_switched_off_before_hint(session)
+        plain = scenario.strip_ansi(session.text)
+        self.assertRegex(plain, r"Session [0-9a-f-]{36}\. Resume with: codeninja --resume [0-9a-f-]{36}")
+
+    def test_resume_loads_last_output_and_up_arrow_history_and_outputs_session_id_on_exit(self):
+        require_codeninja()
+        work = self.make_dir("cn-e2e-resume-pty-")
+        provider = FakeProvider(work, [
+            {"content": "First reply."},
+            {"content": "Final answer from session 1."},
+            {"content": "Replayed first prompt."},
+        ])
+        self.addCleanup(provider.stop)
+        args = scenario.parse_args([
+            "smoke", "--out", os.path.join(work, "out"), "--mode", "ask",
+            "--settings", provider.settings(os.path.join(work, "settings.json")),
+            "--turn-timeout", str(TURN_TIMEOUT), "--settle", str(SETTLE)])
+        run = scenario.Scenario(args)
+        run.env.pop("TYPESAFE_API_KEY", None)
+        run.env["TERM"] = "xterm"
+        run.prepare()
+        self.addCleanup(run.close_sessions)
+
+        first = run.start_and_wait_banner(["--mode", "ask"])
+        first.send("first task")
+        first.expect(TURN_TIMEOUT, SETTLE)
+        first.send("second task")
+        first.expect(TURN_TIMEOUT, SETTLE)
+        first.send("/exit")
+        self.assertEqual(self.wait_exit(first), 0, self.tail(first))
+
+        first_text = scenario.strip_ansi(first.text)
+        match = re.search(r"Session ([0-9a-f-]{36})\. Resume with: codeninja --resume \1", first_text)
+        self.assertIsNotNone(match, f"expected session id on exit; {first_text[-300:]!r}")
+        sid = match.group(1)
+
+        resumed = run.start_and_wait_banner(["--resume", sid], expect_text=f"Resumed session {sid}")
+        resumed_text = scenario.strip_ansi(resumed.text)
+        markers = ("___/", "> second task", "Final answer from session 1.",
+                   "interactive session started", f"Resumed session {sid}", "ask> ")
+        positions = [resumed_text.find(marker) for marker in markers]
+        self.assertTrue(all(0 <= before < after for before, after in zip(positions, positions[1:])), resumed_text)
+
+        # Two Up-Arrow presses recall "first task" from the resumed session's prompt history.
+        resumed.write(b"\x1b[A")
+        self.read_for(resumed, KEY_GAP)
+        resumed.write(b"\x1b[A")
+        self.read_for(resumed, KEY_GAP)
+        resumed.send("")
+        resumed.expect(TURN_TIMEOUT, SETTLE)
+
+        bodies = provider.bodies()
+        self.assertEqual(len(bodies), 3, f"expected 3 requests, got {len(bodies)}")
+        last_user = [m for m in bodies[2]["messages"] if m.get("role") == "user"][-1]["content"]
+        if isinstance(last_user, list):
+            last_user = "".join(part.get("text", "") for part in last_user)
+        self.assertEqual(last_user, "first task")
+
+        resumed.send("/exit")
+        self.assertEqual(self.wait_exit(resumed), 0, self.tail(resumed))
+        self.assert_paste_switched_off_before_hint(resumed)
+        self.assertIn(f"Session {sid}. Resume with: codeninja --resume {sid}", scenario.strip_ansi(resumed.text))
 
     def test_editing_keys_reach_the_model_as_the_edited_line(self):
         session, provider = self.start_repl([{"content": "Got the line."}])

@@ -117,5 +117,56 @@ public sealed class ProgramInteractiveTests : IDisposable
         // The prompt went to the resumed session's file; no other session was started.
         Assert.Equal(path, SessionFiles.Single(SessionFolder));
         Assert.EndsWith("hi", SessionFiles.Transcript(path).Last(m => m.Role == ChatRole.User).Text);
+        Assert.Contains($"Session {id}. Resume with: codeninja --resume {id}", result.Stdout);
+    }
+
+    [Fact]
+    public async Task Resume_DisplaysPreviewBetweenLogoAndBanner_ThenDetails_RestoresHistory_AndOutputsSessionIdOnExit()
+    {
+        var firstClient = new ScriptedChatClient
+        {
+            OnGetStreamingResponse = (messages, _) =>
+            {
+                string prompt = messages.Last(m => m.Role == ChatRole.User).Text;
+                return TextStream(prompt.EndsWith("second prompt", StringComparison.Ordinal)
+                    ? "Line one of last answer.\nLine two of last answer."
+                    : "First answer.");
+            }
+        };
+        var first = await ProgramHarness.RunAsync([], ["first prompt", "second prompt", "/exit"], _ => firstClient, stateHome: _stateHome);
+        Assert.True(first.ExitCode == 0, first.Stderr);
+        string path = SessionFiles.Single(SessionFolder);
+        string id = SessionFiles.IdOf(path);
+        Assert.Contains($"Session {id}. Resume with: codeninja --resume {id}", first.Stdout);
+
+        var up = new ConsoleKeyInfo('\0', ConsoleKey.UpArrow, false, false, false);
+        var enter = new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false);
+        var keys = new Queue<ConsoleKeyInfo>(
+            new object[] { up, up, enter, "/exit", enter }.SelectMany(k => k switch
+            {
+                string text => text.Select(c => new ConsoleKeyInfo(c, 0, false, false, false)),
+                ConsoleKeyInfo key => [key],
+                _ => throw new ArgumentException("key")
+            }));
+
+        var secondClient = new ScriptedChatClient { OnGetStreamingResponse = (_, _) => TextStream("Replayed answer.") };
+        var resumed = await ProgramHarness.RunAsync(["--resume", id], clientFactory: _ => secondClient, stateHome: _stateHome,
+            readKey: () => keys.Count > 0 ? keys.Dequeue() : throw new InvalidOperationException("stdin closed"));
+
+        Assert.True(resumed.ExitCode == 0, resumed.Stderr);
+        int logoAt = resumed.Stdout.IndexOf("___/", StringComparison.Ordinal);
+        int promptPreviewAt = resumed.Stdout.IndexOf("> second prompt", StringComparison.Ordinal);
+        int lastOutputAt = resumed.Stdout.IndexOf("Line one of last answer.", StringComparison.Ordinal);
+        int bannerAt = resumed.Stdout.IndexOf("interactive session started", StringComparison.Ordinal);
+        int statusAt = resumed.Stdout.IndexOf($"Resumed session {id} (4 messages, profile 't', mode 'ask').", StringComparison.Ordinal);
+        int firstAskAt = resumed.Stdout.IndexOf("ask> ", StringComparison.Ordinal);
+        Assert.True(logoAt >= 0 && logoAt < promptPreviewAt && promptPreviewAt < lastOutputAt &&
+                    lastOutputAt < bannerAt && bannerAt < statusAt && statusAt < firstAskAt, resumed.Stdout);
+        Assert.Contains("Line two of last answer.", resumed.Stdout);
+
+        // Up, Up recalled the first prompt from the resumed session and sent it.
+        Assert.Single(secondClient.RequestsReceived);
+        Assert.Equal("first prompt", secondClient.RequestsReceived[0].Last(m => m.Role == ChatRole.User).Text);
+        Assert.Contains($"Session {id}. Resume with: codeninja --resume {id}", resumed.Stdout);
     }
 }

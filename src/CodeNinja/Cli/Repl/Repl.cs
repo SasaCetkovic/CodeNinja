@@ -687,107 +687,110 @@ public partial class Repl : IAsyncDisposable
     {
         using var logScope = _logger.BeginScope(_logContext);
         StartHerdr();
-        ShowLogo();
+        ShowInteractiveBanner();
 
-        // Handoffs written by unattended runs come first.
-        ShowUnreviewedHandoffs();
-        var banner = $"CodeNinja v{BuildInfo.Version} interactive session started ({DisplayText.Safe(CurrentProfile.Model ?? string.Empty)}). Type /help for commands, Ctrl+C or /exit to quit.";
-        _terminal.WriteLine(_terminal.UseColor ? TerminalStyle.GrayText(banner) : banner);
-        _terminal.WriteLine();
-
-        await EnsureSessionStartAsync("startup", cancellationToken);
-        await OpenStatusPaneAsync(cancellationToken);
-        await StartInteractiveChatAsync(cancellationToken);
-        DecideInteractiveClaude(interactiveRepl: true);
-        _midTurnEnabled = true;
-
-        // The next input when it is not typed: a skill command answered at the plan offer, run once the turn it answered has finished.
-        string? pending = null;
-        while (!cancellationToken.IsCancellationRequested)
+        try
         {
-            string? line;
+            await EnsureSessionStartAsync("startup", cancellationToken);
+            await OpenStatusPaneAsync(cancellationToken);
+            await StartInteractiveChatAsync(cancellationToken);
+            DecideInteractiveClaude(interactiveRepl: true);
+            _midTurnEnabled = true;
 
-            // A goal set by /goal (typed, or answered at the plan offer) runs its condition as the next prompt.
-            var directive = TakeGoalDirective();
-            if (directive != null)
+            // The next input when it is not typed: a skill command answered at the plan offer, run once the turn it answered has finished.
+            string? pending = null;
+            while (!cancellationToken.IsCancellationRequested)
             {
-                line = directive;
-            }
-            else if (pending != null)
-            {
-                line = pending;
-                pending = null;
-            }
-            else if (TakeFollowUp() is { } followUp)
-            {
-                var safe = DisplayText.Safe(followUp);
-                _terminal.WriteLine(_terminal.UseColor
-                    ? TerminalStyle.StyleSubmittedCommand(Prompt, safe)
-                    : $"{Prompt}{safe}");
-                line = followUp;
-                StartChatWindow();
-            }
-            else
-            {
-                // Wake runs come first: the prompt is drawn once none is running or startable, and one preempts its read.
-                await RunWakeRunsBeforePromptAsync(cancellationToken);
-                ShowMcpWarnings();
-                line = ReadPromptLine(out var preempted);
-                if (preempted)
+                string? line;
+
+                // A goal set by /goal (typed, or answered at the plan offer) runs its condition as the next prompt.
+                var directive = TakeGoalDirective();
+                if (directive is { } goal)
                 {
-                    continue;
+                    line = goal.Condition;
                 }
-
-                if (line != null)
+                else if (pending != null)
                 {
+                    line = pending;
+                    pending = null;
+                }
+                else if (TakeFollowUp() is { } followUp)
+                {
+                    var safe = DisplayText.Safe(followUp);
+                    _terminal.WriteLine(_terminal.UseColor
+                        ? TerminalStyle.StyleSubmittedCommand(Prompt, safe)
+                        : $"{Prompt}{safe}");
+                    line = followUp;
                     StartChatWindow();
                 }
-            }
-
-            // Null input indicates EOF / Ctrl+D
-            if (line == null)
-            {
-                _terminal.WriteLine();
-                break;
-            }
-
-            // A finished sub-agent's tmux pane stays open at the prompt, until the next line is submitted.
-            await CloseTmuxPanesAsync(_lifetime.Token);
-
-            InputOutcome outcome;
-            using (var activity = _terminal.BeginActivity())
-            {
-                BeginRootRun();
-                try
+                else
                 {
-                    outcome = await HandleInputAsync(line.Trim(), directive, cancellationToken);
+                    // Wake runs come first: the prompt is drawn once none is running or startable, and one preempts its read.
+                    await RunWakeRunsBeforePromptAsync(cancellationToken);
+                    ShowMcpWarnings();
+                    line = ReadPromptLine(out var preempted);
+                    if (preempted)
+                    {
+                        continue;
+                    }
+
+                    if (line != null)
+                    {
+                        StartChatWindow();
+                    }
                 }
-                finally
+
+                // Null input indicates EOF / Ctrl+D
+                if (line == null)
                 {
-                    EndRootRun();
+                    _terminal.WriteLine();
+                    break;
                 }
+
+                // A finished sub-agent's tmux pane stays open at the prompt, until the next line is submitted.
+                await CloseTmuxPanesAsync(_lifetime.Token);
+
+                InputOutcome outcome;
+                using (var activity = _terminal.BeginActivity())
+                {
+                    BeginRootRun();
+                    try
+                    {
+                        outcome = await HandleInputAsync(line, directive, cancellationToken);
+                    }
+                    finally
+                    {
+                        EndRootRun();
+                    }
+                }
+
+                if (outcome.EndsSession)
+                {
+                    break;
+                }
+
+                pending = outcome.PendingInput ?? pending;
             }
 
-            if (outcome.EndsSession)
-            {
-                break;
-            }
-
-            pending = outcome.PendingInput ?? pending;
+            // Warnings kept while the last prompt waited, when the session ends there.
+            ShowMcpWarnings();
         }
-
-        // Warnings kept while the last prompt waited, when the session ends there.
-        ShowMcpWarnings();
+        finally
+        {
+            ExitHint = FormatExitHint();
+        }
 
         return 0;
     }
 
     /// <summary>
-    ///     One line of input, trimmed: nothing for a blank line, a built-in command, or a prompt (typed, a skill command or
-    ///     the goal <paramref name="directive" />) whose turn runs with its post-turn path.
+    ///     One submitted line: nothing for blank input, a built-in command, or a prompt (typed, a skill command or
+    ///     the goal <paramref name="goal" />) whose turn runs with its post-turn path.
     /// </summary>
-    private async Task<InputOutcome> HandleInputAsync(string trimmed, string? directive, CancellationToken cancellationToken)
+    private async Task<InputOutcome> HandleInputAsync(string line, (string Condition, string Input)? goal, CancellationToken cancellationToken)
     {
+        var trimmed = line.Trim();
+        var directive = goal?.Condition;
         if (string.IsNullOrEmpty(trimmed))
         {
             return InputOutcome.Continue;
@@ -812,7 +815,7 @@ public partial class Repl : IAsyncDisposable
             prompt = skillPrompt;
         }
 
-        return await RunPromptAsync(prompt, skillName, directive, cancellationToken);
+        return await RunPromptAsync(prompt, skillName, directive, goal?.Input ?? line, cancellationToken);
     }
 
     /// <summary>Runs a built-in command, or reports an unknown one, and whether the session ends.</summary>
@@ -825,7 +828,7 @@ public partial class Repl : IAsyncDisposable
     ///     A prompt's turn: the UserPromptSubmit hook (a block ends it there), the activation of a skill command's skill, the
     ///     skill hint and the context blocks, then the turn through <see cref="TurnLoop" /> and its post-turn path.
     /// </summary>
-    private async Task<InputOutcome> RunPromptAsync(string prompt, string? skillName, string? directive, CancellationToken cancellationToken)
+    private async Task<InputOutcome> RunPromptAsync(string prompt, string? skillName, string? directive, string editorInput, CancellationToken cancellationToken)
     {
         // UserPromptSubmit hook
         var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken);
@@ -856,7 +859,8 @@ public partial class Repl : IAsyncDisposable
             ShowSkillCall(skillUnit);
         }
 
-        var result = await RunRootTurnAsync(prompt, contextBlocks, skillUnit, cancellationToken: cancellationToken);
+        var result = await RunRootTurnAsync(prompt, contextBlocks, skillUnit, cancellationToken: cancellationToken,
+            provenance: PromptProvenance.FromEditor(editorInput));
 
         return await FinishTurnAsync(result, cancellationToken);
     }
@@ -1317,7 +1321,8 @@ public partial class Repl : IAsyncDisposable
                     contextBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
                 }
 
-                var continued = await RunRootTurnAsync(continuationPrompt, contextBlocks, handOffAfterRound: _handOffAfterRound, cancellationToken: cancellationToken);
+                var continued = await RunRootTurnAsync(continuationPrompt, contextBlocks, handOffAfterRound: _handOffAfterRound,
+                    cancellationToken: cancellationToken, provenance: PromptProvenance.Synthetic("stop"));
 
                 if (continued.PlanPath != null)
                 {
@@ -1354,12 +1359,12 @@ public partial class Repl : IAsyncDisposable
             return new PlanHandoff(null, command);
         }
 
-        var prompt = ParsePlanAnswer(answer);
-
-        if (prompt == null)
+        if (ParsePlanAnswer(answer) is not { } accepted)
         {
             return PlanHandoff.Declined;
         }
+
+        var (prompt, provenance) = accepted;
 
         var relative = Path.GetRelativePath(Gate.ProjectRoot, planPath).Replace(Path.DirectorySeparatorChar, '/');
         if (ReadPlan(planPath, relative) is not { } content)
@@ -1381,7 +1386,7 @@ public partial class Repl : IAsyncDisposable
             _terminal.WriteError($"cannot record planAccepted in {_store.FilePath}: {ex.Message}");
         }
 
-        var result = await RunRootTurnAsync(prompt, contextBlocks, cancellationToken: cancellationToken);
+        var result = await RunRootTurnAsync(prompt, contextBlocks, cancellationToken: cancellationToken, provenance: provenance);
 
         return new PlanHandoff(result, null);
     }
@@ -1451,7 +1456,7 @@ public partial class Repl : IAsyncDisposable
     ///     The edit turn's prompt for an offer answer, or null for a decline: empty/<c>y</c>/<c>yes</c> →
     ///     <see cref="_DefaultPlanPrompt" />; <c>n</c>/<c>no</c> or EOF → null; any other text → that text, trimmed.
     /// </summary>
-    private static string? ParsePlanAnswer(string? answer)
+    private static (string Prompt, PromptProvenance Provenance)? ParsePlanAnswer(string? answer)
     {
         if (answer == null)
         {
@@ -1462,9 +1467,9 @@ public partial class Repl : IAsyncDisposable
 
         return trimmed.ToLowerInvariant() switch
         {
-            "" or "y" or "yes" => _DefaultPlanPrompt,
+            "" or "y" or "yes" => (_DefaultPlanPrompt, PromptProvenance.Synthetic("plan-approval")),
             "n" or "no" => null,
-            _ => trimmed
+            _ => (trimmed, PromptProvenance.FromEditor(answer))
         };
     }
 
@@ -1683,7 +1688,7 @@ public partial class Repl : IAsyncDisposable
         var toolInvoker = _toolInvokers.Create(_sessionFolder, session.SessionId, _toolSettings, Gate, hookRunner);
 
         toolInvoker.SetLoopLimit(profile.LoopLimit, profileName);
-        toolInvoker.ResultSuffix = RootToolResultSuffix;
+        toolInvoker.ResultSuffixWithSteers = RootToolResultSuffix;
         toolInvoker.CallStarted += _toolActivity.Started;
         toolInvoker.CallCompleted += _toolActivity.Completed;
         var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, RecordRootProviderCall);

@@ -69,6 +69,7 @@ public sealed class ReplSteeringTests : IDisposable
             {
                 // Enqueue a steer right before the Read tool completes so it lands on the tool-result boundary.
                 terminal.EmitMidTurn(MidTurnInputKind.Steer, "use </cn-context> JWT instead");
+                terminal.EmitMidTurn(MidTurnInputKind.Steer, "include an example");
 
                 return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, [
                     new FunctionCallContent("call_1", "Read", new Dictionary<string, object?> { ["file_path"] = targetFile })
@@ -93,6 +94,10 @@ public sealed class ReplSteeringTests : IDisposable
         Assert.Contains(@"use <\/cn-context> JWT instead", toolResult);
         Assert.Contains("</cn-context>", toolResult);
         Assert.Contains("steer queued: use </cn-context> JWT instead", terminal.Errors);
+
+        var transcript = SessionFiles.Transcript(SessionFiles.Single(Sessions));
+        Assert.Equal(["inspect sample.txt", "use </cn-context> JWT instead", "include an example"], Repl.ExtractPromptHistory(transcript));
+        Assert.Equal(new Repl.ResumedExchange("include an example", "Pivoted to JWT."), Repl.ExtractLastExchange(transcript));
     }
 
     [Fact]
@@ -107,6 +112,7 @@ public sealed class ReplSteeringTests : IDisposable
             if (call == 1)
             {
                 terminal.EmitMidTurn(MidTurnInputKind.Steer, "actually make it shorter");
+                terminal.EmitMidTurn(MidTurnInputKind.Steer, "use plain language");
 
                 return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "Long initial draft."));
             }
@@ -120,7 +126,11 @@ public sealed class ReplSteeringTests : IDisposable
         // Only one prompt was submitted at the REPL, yet two model calls ran because the unconsumed steer continued immediately.
         Assert.Equal(2, client.RequestsReceived.Count);
         var secondUser = client.RequestsReceived[1].Last(m => m.Role == ChatRole.User).Text;
-        Assert.Contains("actually make it shorter", secondUser);
+        Assert.Contains("actually make it shorter\n\nuse plain language", secondUser.ReplaceLineEndings("\n"));
+
+        var transcript = SessionFiles.Transcript(SessionFiles.Single(Sessions));
+        Assert.Equal(["draft an answer", "actually make it shorter", "use plain language"], Repl.ExtractPromptHistory(transcript));
+        Assert.Equal(new Repl.ResumedExchange("use plain language", "Short answer."), Repl.ExtractLastExchange(transcript));
     }
 
     [Fact]

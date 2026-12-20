@@ -195,20 +195,40 @@ internal sealed partial class CommandLineBuilder
         }
 
         var projectRoot = await _projectRoots.ResolveProjectRootAsync(null, cancellationToken);
-        if (arguments.WorktreeName == null)
+        try
         {
-            return await StartSessionAsync(session, arguments, projectRoot, null, cancellationToken);
-        }
+            if (arguments.WorktreeName == null)
+            {
+                return await StartSessionAsync(session, arguments, projectRoot, null, cancellationToken);
+            }
 
-        var entry = await WorktreeSession.EnterAsync(projectRoot, arguments.WorktreeName, _projectRoots, _streams.Error, cancellationToken);
-        if (!entry.Succeeded)
+            var entry = await WorktreeSession.EnterAsync(projectRoot, arguments.WorktreeName, _projectRoots, _streams.Error, cancellationToken);
+            if (!entry.Succeeded)
+            {
+                await _streams.Error.WriteLineAsync(DisplayText.Safe(entry.Error), cancellationToken);
+
+                return 2;
+            }
+
+            return await RunInWorktreeAsync(entry.Worktree, session, arguments, cancellationToken);
+        }
+        finally
         {
-            await _streams.Error.WriteLineAsync(DisplayText.Safe(entry.Error), cancellationToken);
-
-            return 2;
+            // The REPL is disposed and, if entered, the worktree has been left before advertising a resume command.
+            if (session.ExitHint is { } hint)
+            {
+                try
+                {
+                    var stdout = _streams.Out;
+                    stdout.WriteLine(hint);
+                    stdout.Flush();
+                }
+                catch (IOException)
+                {
+                    // A closed terminal or broken pipe must not change the exit path.
+                }
+            }
         }
-
-        return await RunInWorktreeAsync(entry.Worktree, session, arguments, cancellationToken);
     }
 
     /// <summary>Runs the session in the entered <paramref name="worktree" />, then leaves it.</summary>

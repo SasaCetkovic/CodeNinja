@@ -29,7 +29,7 @@ public partial class Repl
     private GoalState? _goal;
 
     // The condition /goal queued as the next prompt; RunAsync takes it at the top of its loop, never as a command.
-    private string? _goalDirective;
+    private (string Condition, string Input)? _goalDirective;
 
     // The goal achieved last since the start or the last resume or /clear, for /goal without an argument.
     private AchievedGoal? _lastAchievedGoal;
@@ -57,7 +57,7 @@ public partial class Repl
         {
             SetGoal(argument);
             _terminal.WriteLine($"Goal set: {DisplayText.Safe(argument)}");
-            _goalDirective = argument;
+            _goalDirective = (argument, input.Input);
         }
 
         return _continue;
@@ -157,7 +157,7 @@ public partial class Repl
     }
 
     /// <summary>The queued directive, once: the condition to run as the next prompt, or null.</summary>
-    private string? TakeGoalDirective()
+    private (string Condition, string Input)? TakeGoalDirective()
     {
         var directive = _goalDirective;
         _goalDirective = null;
@@ -247,7 +247,8 @@ public partial class Repl
                 break;
             }
 
-            result = await RunRootTurnAsync(GoalCheck.ContinuationPrompt(step.Text), GoalContinuationBlocks(), handOffAfterRound: _handOffAfterRound, cancellationToken: cancellationToken);
+            result = await RunRootTurnAsync(GoalCheck.ContinuationPrompt(step.Text), GoalContinuationBlocks(), handOffAfterRound: _handOffAfterRound,
+                cancellationToken: cancellationToken, provenance: PromptProvenance.Synthetic("goal-continuation"));
             result = await HandleStopHooksAsync(result, cancellationToken);
             if (result.PlanPath != null)
             {

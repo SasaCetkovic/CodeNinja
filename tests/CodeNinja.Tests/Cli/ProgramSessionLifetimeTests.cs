@@ -146,6 +146,7 @@ public sealed class ProgramSessionLifetimeTests : IDisposable
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.True(loadToken.IsCancellationRequested);
         Assert.Equal(string.Empty, result.Stderr);
+        Assert.DoesNotContain("Resume with:", result.Stdout);
         Assert.Empty(Directory.Exists(SessionFolder)
             ? Directory.GetFiles(SessionFolder, "*.jsonl").Where(path => !path.EndsWith(".log.jsonl", StringComparison.Ordinal))
             : []);
@@ -164,6 +165,8 @@ public sealed class ProgramSessionLifetimeTests : IDisposable
         Assert.DoesNotContain(nameof(SessionInterruptedException), result.Stderr);
         Assert.Contains("answer", result.Stdout);
         AssertSessionFileReleased();
+        string sessionId = SessionFiles.IdOf(SessionFiles.Single(SessionFolder));
+        Assert.Contains($"Session {sessionId}. Resume with: codeninja --resume {sessionId}", result.Stdout);
         await McpConnectionsTests.WaitForAsync(() => !_mcp.Running);
     }
 

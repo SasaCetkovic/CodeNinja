@@ -122,7 +122,12 @@ public partial class Repl
             var contextBlocks = PrepareTurnContextBlocks(promptHookResult, GoalDirectiveBlock(goalCondition), skillHint);
 
             var maxHandoffs = _settings.Context?.MaxHandoffs ?? ContextSettings.DefaultMaxHandoffs;
-            var run = new OneShotRun(jsonLines, onSessionSwitched, maxHandoffs) { Prompt = prompt, ContextBlocks = contextBlocks };
+            var run = new OneShotRun(jsonLines, onSessionSwitched, maxHandoffs)
+            {
+                Prompt = prompt,
+                ContextBlocks = contextBlocks,
+                Provenance = goalCondition == null ? null : PromptProvenance.FromEditor(trimmedPrompt)
+            };
             TurnResult? result;
 
             // Only a one-shot run's turns, Stop-hook continuations included, stop for a handoff, and only below the limit.
@@ -168,7 +173,8 @@ public partial class Repl
     {
         while (true)
         {
-            var result = await RootTurnLoop(_handOffAfterRound).RunTurnAsync(run.Prompt, _currentPrefix, cancellationToken, run.ContextBlocks);
+            var result = await RootTurnLoop(_handOffAfterRound).RunTurnAsync(run.Prompt, _currentPrefix, cancellationToken, run.ContextBlocks,
+                provenance: run.Provenance);
             result = await HandleStopHooksAsync(result, cancellationToken);
 
             var tooLong = !result.IsSuccess && !result.IsCanceled && ContextOverflow.IsContextTooLong(result.Error);
@@ -216,6 +222,7 @@ public partial class Repl
         // Like a Stop continuation: no UserPromptSubmit hook and no skill hint.
         run.Prompt = GoalCheck.ContinuationPrompt(goalStep.Text);
         run.ContextBlocks = GoalContinuationBlocks();
+        run.Provenance = PromptProvenance.Synthetic("goal-continuation");
 
         return true;
     }
@@ -273,6 +280,7 @@ public partial class Repl
         // No UserPromptSubmit hook and no skill hint: the blocks are the mode, the handoff and SessionStart's.
         run.Prompt = Handoff.ContinuePrompt;
         run.ContextBlocks = PrepareTurnContextBlocks();
+        run.Provenance = PromptProvenance.Synthetic("handoff-continuation");
 
         return true;
     }
@@ -384,6 +392,8 @@ public partial class Repl
         public required string Prompt { get; set; }
 
         public required List<string> ContextBlocks { get; set; }
+
+        public PromptProvenance? Provenance { get; set; }
 
         public GoalStep? LastGoalStep { get; set; }
     }
