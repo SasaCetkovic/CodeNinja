@@ -99,9 +99,11 @@ internal sealed class ReplFactory(
 
             var snapshot = options.RepoMap;
             Exception? repoMapFailure = null;
+            var sessionFolder = options.SessionFolder ?? SessionPaths.GetSessionFolder(projectRoot);
             if (snapshot is null && !options.DeferRepoMap && !options.BackgroundLoad)
             {
-                var mapFactory = options.RepoMapFactory ?? repoMapSource.BuildAsync;
+                var sensitiveFiles = SensitiveFiles.FromSettings(projectRoot, settings);
+                var mapFactory = options.RepoMapFactory ?? ((root, budget, token) => repoMapSource.BuildAsync(root, budget, sensitiveFiles, sessionFolder, token));
                 (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(
                     mapFactory,
                     projectRoot,
@@ -116,7 +118,7 @@ internal sealed class ReplFactory(
             // resume adopts the resumed session's, and a background load captures it before adoption.
             var baselineTree = options.DeferRepoMap || options.BackgroundLoad
                 ? null
-                : await Repl.CaptureBaselineAsync(projectRoot, options.SessionFolder ?? SessionPaths.GetSessionFolder(projectRoot), terminal, cancellationToken);
+                : await Repl.CaptureBaselineAsync(projectRoot, sessionFolder, terminal, cancellationToken);
 
             cancellationToken.ThrowIfCancellationRequested();
 

@@ -196,14 +196,22 @@ class CliBasicsTests(IsolatedCliTestCase):
 # ---------------------------------------------------------------------------------------------------------------
 class CodeParsingTests(IsolatedCliTestCase):
     def test_syntax_check_after_write_and_repo_map_in_the_system_prompt(self):
-        os.makedirs(os.path.join(self.project, "src"))
-        with open(os.path.join(self.project, "src", "app.py"), "w", encoding="utf-8") as f:
+        src_dir = os.path.join(self.project, "src")
+        os.makedirs(src_dir)
+        app_py = os.path.join(src_dir, "app.py")
+        model_cs = os.path.join(src_dir, "Model.cs")
+        with open(app_py, "w", encoding="utf-8") as f:
             f.write("def greet(name):\n    return 'hello ' + name\n")
+        with open(model_cs, "w", encoding="utf-8") as f:
+            f.write("namespace Demo;\npublic record Item(int Id);\npublic enum Kind { A, B }\n")
         git(self.project, "add", "-A")
         git(self.project, "commit", "-q", "-m", "init")
-        broken_py = os.path.join(self.project, "src", "broken.py")
-        broken_cs = os.path.join(self.project, "src", "Broken.cs")
+        broken_py = os.path.join(src_dir, "broken.py")
+        broken_cs = os.path.join(src_dir, "Broken.cs")
         provider = FakeProvider(self.root, [
+            {"tool_calls": [
+                {"id": "call_sym", "name": "Symbols", "arguments": {"file_path": src_dir}},
+            ]},
             {"tool_calls": [
                 {"id": "call_py", "name": "Write", "arguments": {"file_path": broken_py, "content": "def f(:\n    pass\n"}},
                 {"id": "call_cs", "name": "Write", "arguments": {"file_path": broken_cs, "content": "class X { void M( { } }\n"}},
@@ -213,19 +221,26 @@ class CodeParsingTests(IsolatedCliTestCase):
         self.addCleanup(provider.stop)
         provider.settings(os.path.join(self.root, "config", "codeninja", "settings.json"))
 
-        proc = self.run_cli("--mode", "edit", "-p", "Write the two files.")
+        proc = self.run_cli("--mode", "edit", "-p", "Inspect src and write the two files.")
 
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(proc.stdout.strip(), "done")
         bodies = provider.bodies()
-        self.assertEqual(len(bodies), 2)
+        self.assertEqual(len(bodies), 3)
 
         system = bodies[0]["messages"][0]
         self.assertEqual(system["role"], "system")
-        self.assertIn("Repository map (one-based line:column):", system["content"])
-        self.assertIn("src/app.py:1:5: function greet", system["content"].splitlines())
+        self.assertIn("Repository files:", system["content"])
+        self.assertIn("src/: Model.cs, app.py", system["content"].splitlines())
 
-        results = {m["tool_call_id"]: m["content"] for m in bodies[1]["messages"] if m["role"] == "tool"}
+        results = {m["tool_call_id"]: m["content"] for m in bodies[2]["messages"] if m["role"] == "tool"}
+        self.assertEqual(results["call_sym"].splitlines(), [
+            f"{model_cs}:",
+            "  2-2: record Item",
+            "  3-3: enum Kind",
+            f"{app_py}:",
+            "  1-2: function greet",
+        ])
         header = "Syntax check (one-based line/column; columns count UTF-16 code units):"
         self.assertEqual(results["call_py"].splitlines()[1:], [header, f"{broken_py}:1:7: MISSING ())"])
         self.assertEqual(results["call_cs"].splitlines()[1:], [header, f"{broken_cs}:1:17: ERROR (ERROR)"])

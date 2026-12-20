@@ -137,7 +137,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
     private string WriteSkill(string name, string description) =>
         WriteFile(Path.Combine(Skills, name, "SKILL.md"), $"---\nname: {name}\ndescription: {description}\n---\nbody");
 
-    /// <summary>A real map of one Python file whose only symbol is <paramref name="symbol"/>.</summary>
+    /// <summary>A real repository map containing one Python file named <paramref name="symbol"/>.py.</summary>
     private async Task<RepoMapSnapshot> MapWith(string symbol)
     {
         string source = WriteFile(symbol + ".py", $"def {symbol}(): pass\n");
@@ -300,7 +300,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         var (header, baseline) = HeaderAndBaseline(Assert.Single(SessionFiles.All(Sessions), path => path != syncSession));
 
         Assert.Equal(Assert.Single(syncHandler.Bodies), Assert.Single(handler.Bodies));
-        Assert.Contains("shared_symbol", Prefix(handler.Bodies[0]));
+        Assert.Contains("source.py", Prefix(handler.Bodies[0]));
         Assert.Contains("a discovered skill", Prefix(handler.Bodies[0]));
         Assert.Equal(syncHeader, header);
         Assert.Equal(syncBaseline, baseline);

@@ -58,6 +58,7 @@
     <EmbeddedResource Include="Config/DefaultProfiles.json" LogicalName="CodeNinja.Config.DefaultProfiles.json" />
     <EmbeddedResource Include="Config/DefaultProviders.json" LogicalName="CodeNinja.Config.DefaultProviders.json" />
     <EmbeddedResource Include="CodeIntel/Queries/**/tags.scm" LogicalName="$([System.String]::Copy('CodeNinja.%(Identity)').Replace('/', '.').Replace('\', '.'))" />
+    <EmbeddedResource Include="CodeIntel/Queries/**/supplement.scm" LogicalName="$([System.String]::Copy('CodeNinja.%(Identity)').Replace('/', '.').Replace('\', '.'))" />
     <None Update="CodeIntel/Queries/**/LICENSE;CodeIntel/Queries/**/provenance.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="CodeIntel/NativeLicenses/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

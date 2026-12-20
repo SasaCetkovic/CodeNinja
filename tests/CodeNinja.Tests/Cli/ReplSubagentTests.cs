@@ -45,7 +45,7 @@ public sealed class ReplSubagentTests : IDisposable
         JsonLinesOutput? jsonLines = null, Func<string, string?>? resolveExecutable = null)
     {
         Directory.CreateDirectory(Project);
-        File.WriteAllText(Path.Combine(Project, "map.py"), "def FrozenMap(): pass\n");
+        File.WriteAllText(Path.Combine(Project, "FrozenMap.py"), "def FrozenMap(): pass\n");
         settings ??= Settings();
         var handlers = new Queue<Handler>(new[] { parent }.Concat(children));
         ITerminal terminal = terminalOverride ?? new OneShotTerminal(_stdout, _stderr) { ReasoningVisible = true };

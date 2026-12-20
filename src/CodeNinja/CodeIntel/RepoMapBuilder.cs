@@ -1,34 +1,50 @@
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Text;
 
 namespace CodeNinja.CodeIntel;
 
 /// <summary>
-///     Builds a definition/reference graph from supplied files using the shared registry and captures.
-///     Discovery belongs to the caller. Each reference transfers weight from its innermost declaration
-///     (or a file node for top-level references) to definitions of that name, down-weighted for ubiquitous names and test paths.
-///     Each node's outgoing weight is normalized by its resolved reference count, so mass removed by down-weighting
-///     returns to teleportation instead of being re-concentrated on the remaining edges.
-///     PageRank uses damping 0.85, personalized teleportation and dangling redistribution de-prioritizing test files.
-///     The rendered map is sized in estimated tokens (<see cref="TokenEstimator" />), not bytes.
+///     Builds a compact, directory-grouped repository file tree from supplied files without parsing file contents.
+///     Discovery belongs to the caller. Directories are rendered in ordinal path order within <c>tokenBudget</c>
+///     estimated tokens (<see cref="TokenEstimator" />): non-test, shallower directories take priority over test and
+///     fixture directories for both full and partial expansions before test directories expand, and any collapse or
+///     omission is marked explicitly in the output.
 /// </summary>
 public sealed class RepoMapBuilder
 {
-    private static readonly HashSet<string> _testDirectoryNames =
-        [with(StringComparer.OrdinalIgnoreCase), "test", "tests", "__tests__", "spec", "specs"];
+    internal const string Heading = "Repository files:\n";
 
-    private readonly CodeParser _parser = new();
-    private readonly LanguageRegistry _registry = LanguageRegistry.Default;
+    // Fixed UTF-8 bytes of `", … (+"` (2 + 3 + 3) + `" more)\n"` (7) = 15 bytes; add DecimalDigits(remainder).
+    private const int _PartialSuffixFixedBytes = 15;
+
+    private static readonly HashSet<string> _secondaryDirectoryNames =
+        [with(StringComparer.OrdinalIgnoreCase), "test", "tests", "__tests__", "spec", "specs", "fixture", "fixtures", "testdata", "e2e"];
 
     /// <summary>
-    ///     Renders the ranked map within <paramref name="tokenBudget" /> estimated tokens (<see cref="TokenEstimator" />):
-    ///     the heading plus every included line never exceeds it. Lines go in rank order; a line that does not fit is
-    ///     skipped, and later, shorter lines may still fit. The blank line that joins the map to the system message is not
-    ///     part of its size. A budget of 0 or less reads no file; it, and a map where no line fits, give
-    ///     <see cref="RepoMapSnapshot.Empty" />.
+    ///     Renders the directory-grouped file tree within <paramref name="tokenBudget" /> estimated tokens
+    ///     (<see cref="TokenEstimator" />): the heading, every included directory line and any omission footer never
+    ///     exceed it. The blank line that joins the map to the system message is not part of its size. A budget of 0 or
+    ///     less, an empty file list, or a budget too small for any directory returns <see cref="RepoMapSnapshot.Empty" />.
     /// </summary>
-    public async Task<RepoMapSnapshot> BuildAsync(string projectRoot, IEnumerable<string> files, int tokenBudget, CancellationToken cancellationToken = default)
+    public Task<RepoMapSnapshot> BuildAsync(
+        string projectRoot,
+        IEnumerable<string> files,
+        int tokenBudget,
+        CancellationToken cancellationToken = default,
+        SensitiveFiles? sensitiveFiles = null,
+        IEnumerable<string>? excludedDirectories = null)
+    {
+        return Task.FromResult(Build(projectRoot, files, tokenBudget, cancellationToken, sensitiveFiles, excludedDirectories));
+    }
+
+    /// <summary>Synchronous implementation of <see cref="BuildAsync" /> (no file contents are read).</summary>
+    public RepoMapSnapshot Build(
+        string projectRoot,
+        IEnumerable<string> files,
+        int tokenBudget,
+        CancellationToken cancellationToken = default,
+        SensitiveFiles? sensitiveFiles = null,
+        IEnumerable<string>? excludedDirectories = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(files);
@@ -39,135 +55,387 @@ public sealed class RepoMapBuilder
             return RepoMapSnapshot.Empty;
         }
 
-        var root = Path.GetFullPath(projectRoot);
-        var parsed = await ParseAsync(root, files, cancellationToken);
-        var graph = new DefinitionGraph(root, parsed);
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
+        var excluded = NormalizeExcludedDirectories(root, excludedDirectories);
+        var groups = GroupDirectories(root, files, sensitiveFiles ?? new SensitiveFiles(root), excluded, cancellationToken);
 
-        if (graph.Definitions.Length == 0)
+        if (groups.Count == 0)
         {
             return RepoMapSnapshot.Empty;
         }
 
-        var teleportation = graph.Teleportation();
-        graph.AddReferences(cancellationToken);
-        var ranks = new PageRank(graph.Edges, graph.ResolvedReferences, teleportation).Run(cancellationToken);
-
-        return Render(graph.RankedEntries(ranks), tokenBudget, cancellationToken);
+        return Render(groups, tokenBudget, cancellationToken);
     }
 
-    /// <summary>
-    ///     Reads and parses the files of a registered language, in ordinal path order; unreadable files are left out.
-    /// </summary>
-    private async Task<List<ParsedFile>> ParseAsync(string root, IEnumerable<string> files, CancellationToken cancellationToken)
+    private static string[] NormalizeExcludedDirectories(string root, IEnumerable<string>? excludedDirectories)
     {
-        var candidates = files.Select(path => Path.GetFullPath(path, root)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
-            .Select(path => (Path: path, Language: _registry.FindByPath(path)))
-            .Where(candidate => candidate.Language is not null)
-            .ToArray();
-
-        // Files are read and parsed in parallel; the parser rents its native state per call, and the results keep
-        // the sorted file order, so the map does not depend on scheduling.
-        var results = new ParseResult?[candidates.Length];
-        await Parallel.ForEachAsync(Enumerable.Range(0, candidates.Length), cancellationToken, async (index, token) =>
+        if (excludedDirectories is null)
         {
-            var (path, language) = candidates[index];
-            results[index] = await ReadAndParseAsync(path, language!, token);
-        });
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var parsed = new List<ParsedFile>(candidates.Length);
-        for (var i = 0; i < candidates.Length; i++)
-        {
-            if (results[i] is { } result)
-            {
-                parsed.Add(new ParsedFile(candidates[i].Path, result));
-            }
+            return [];
         }
 
-        return parsed;
-    }
-
-    /// <summary>
-    ///     One file's parse result; null when the file cannot be read.
-    /// </summary>
-    private async Task<ParseResult?> ReadAndParseAsync(string path, LanguageDefinition language, CancellationToken cancellationToken)
-    {
-        string source;
-        try
+        var list = new List<string>();
+        var seen = new HashSet<string>(ProjectPaths.Comparer);
+        foreach (var directory in excludedDirectories)
         {
-            source = await File.ReadAllTextAsync(path, cancellationToken);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Unreadable or vanished files are skipped; parser and native faults still fail the build.
-            return null;
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-        return _parser.Parse(language, source);
-    }
-
-    /// <summary>
-    ///     The map of the ranked <paramref name="entries" /> within <paramref name="tokenBudget" />: lines go in rank order,
-    ///     and a line that does not fit is skipped.
-    /// </summary>
-    private static RepoMapSnapshot Render(IEnumerable<RepoMapEntry> entries, int tokenBudget, CancellationToken cancellationToken)
-    {
-        const string heading = "Repository map (one-based line:column):\n";
-        var text = new StringBuilder(heading);
-        long bytes = Encoding.UTF8.GetByteCount(heading);
-        var included = new List<RepoMapEntry>();
-        foreach (var entry in entries)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var definition = entry.Definition;
-            var line = string.Create(
-                CultureInfo.InvariantCulture,
-                $"{Escape(entry.RelativePath)}:{definition.NameLine}:{definition.NameRange.Start.Column + 1}: {Escape(definition.Kind)} {Escape(definition.Name)}\n");
-
-            var lineBytes = Encoding.UTF8.GetByteCount(line);
-
-            if (TokenEstimator.FromUtf8ByteCount(bytes + lineBytes) > tokenBudget)
+            if (string.IsNullOrWhiteSpace(directory))
             {
                 continue;
             }
 
-            text.Append(line);
-            bytes += lineBytes;
-            included.Add(entry);
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory, root));
+
+            // Only exclude directories strictly inside the project root; never wipe out the root itself.
+            if (ProjectPaths.TryRelative(root, full) is { Length: > 0 } && seen.Add(full))
+            {
+                list.Add(full);
+            }
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-
-        return included.Count == 0 ? RepoMapSnapshot.Empty : new RepoMapSnapshot(text.ToString(), included);
+        return list.ToArray();
     }
 
-    private static bool IsTestPath(string relativePath)
+    private static bool IsExcluded(string fullPath, string[] excludedDirectories)
     {
-        if (string.IsNullOrWhiteSpace(relativePath))
+        foreach (var directory in excludedDirectories)
         {
-            return false;
-        }
-
-        var normalized = relativePath.Replace('\\', '/');
-        var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
-
-        if (segments.Length == 0)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < segments.Length - 1; i++)
-        {
-            if (_testDirectoryNames.Contains(segments[i]))
+            if (ProjectPaths.TryRelative(directory, fullPath) is not null)
             {
                 return true;
             }
         }
 
-        var fileName = segments[^1];
+        return false;
+    }
 
+    private static List<DirectoryGroup> GroupDirectories(
+        string root,
+        IEnumerable<string> files,
+        SensitiveFiles sensitiveFiles,
+        string[] excludedDirectories,
+        CancellationToken cancellationToken)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var byDir = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        foreach (var path in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                continue;
+            }
+
+            var full = Path.GetFullPath(path, root);
+            if (sensitiveFiles.IsSensitive(full) || IsExcluded(full, excludedDirectories))
+            {
+                continue;
+            }
+
+            // Normalize only the platform's directory separator so literal Unix backslashes stay part of the name.
+            var relative = Path.GetRelativePath(root, full);
+            if (Path.DirectorySeparatorChar != '/')
+            {
+                relative = relative.Replace(Path.DirectorySeparatorChar, '/');
+            }
+
+            if (relative.Length == 0 || relative == "." || !seen.Add(relative))
+            {
+                continue;
+            }
+
+            var slash = relative.LastIndexOf('/');
+            var dir = slash < 0 ? string.Empty : relative[..slash];
+            var fileName = slash < 0 ? relative : relative[(slash + 1)..];
+
+            if (fileName.Length == 0)
+            {
+                continue;
+            }
+
+            if (!byDir.TryGetValue(dir, out var list))
+            {
+                byDir[dir] = list = [];
+            }
+
+            list.Add(fileName);
+        }
+
+        var groups = new List<DirectoryGroup>(byDir.Count);
+        foreach (var (dir, fileList) in byDir)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            fileList.Sort(StringComparer.Ordinal);
+            groups.Add(new DirectoryGroup(dir, fileList.ToArray(), cancellationToken));
+        }
+
+        return groups;
+    }
+
+    private static RepoMapSnapshot Render(List<DirectoryGroup> groups, int tokenBudget, CancellationToken cancellationToken)
+    {
+        var headingBytes = Encoding.UTF8.GetByteCount(Heading);
+        var totalFiles = groups.Sum(g => g.Files.Length);
+        var totalDirs = groups.Count;
+
+        // Step 1: select directories at their cheapest representation (expanded when no longer than the count summary,
+        // else collapsed). Prefer non-test, shallower directories if even minimum lines exceed the budget.
+        var allMinBytes = headingBytes + groups.Sum(g => g.MinBytes);
+        List<DirectoryGroup> selected;
+        long usedBytes;
+        int omittedDirs;
+        int omittedFiles;
+
+        if (Fits(allMinBytes, tokenBudget))
+        {
+            selected = new List<DirectoryGroup>(groups);
+            usedBytes = allMinBytes;
+            omittedDirs = 0;
+            omittedFiles = 0;
+        }
+        else
+        {
+            selected = [];
+            var selectedBytes = (long)headingBytes;
+            omittedDirs = totalDirs;
+            omittedFiles = totalFiles;
+
+            foreach (var group in groups
+                         .OrderBy(g => g.IsSecondary ? 1 : 0)
+                         .ThenBy(g => g.Depth)
+                         .ThenBy(g => g.RelativePath, StringComparer.Ordinal))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var nextOmittedDirs = omittedDirs - 1;
+                var nextOmittedFiles = omittedFiles - group.Files.Length;
+                var nextFooterBytes = Encoding.UTF8.GetByteCount(FooterLine(nextOmittedDirs, nextOmittedFiles));
+
+                if (!Fits(selectedBytes + group.MinBytes + nextFooterBytes, tokenBudget))
+                {
+                    continue;
+                }
+
+                selected.Add(group);
+                selectedBytes += group.MinBytes;
+                omittedDirs = nextOmittedDirs;
+                omittedFiles = nextOmittedFiles;
+            }
+
+            if (selected.Count == 0)
+            {
+                return RepoMapSnapshot.Empty;
+            }
+
+            usedBytes = selectedBytes + Encoding.UTF8.GetByteCount(FooterLine(omittedDirs, omittedFiles));
+        }
+
+        // Initialize each selected directory at its cheapest state.
+        var states = selected.ToDictionary(g => g, g => g.InitialState());
+
+        // Step 2: expand by tier so production directories get both full AND partial expansion opportunities before
+        // test/fixture directories spend remaining budget.
+        var primary = selected
+            .Where(g => !g.IsSecondary)
+            .OrderBy(g => g.Depth)
+            .ThenBy(g => g.Files.Length)
+            .ThenBy(g => g.RelativePath, StringComparer.Ordinal)
+            .ToArray();
+        var secondary = selected
+            .Where(g => g.IsSecondary)
+            .OrderBy(g => g.Depth)
+            .ThenBy(g => g.Files.Length)
+            .ThenBy(g => g.RelativePath, StringComparer.Ordinal)
+            .ToArray();
+
+        usedBytes = ExpandTier(primary, states, usedBytes, tokenBudget, cancellationToken);
+        _ = ExpandTier(secondary, states, usedBytes, tokenBudget, cancellationToken);
+
+        // Step 3: render in deterministic ordinal directory order (root first, then subdirectories alphabetically).
+        var ordered = selected.OrderBy(g => g.RelativePath, StringComparer.Ordinal).ToArray();
+        var text = new StringBuilder(Heading);
+        var renderedDirs = new List<RepoMapDirectory>(ordered.Length);
+
+        foreach (var group in ordered)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var state = states[group];
+            text.Append(state.Line);
+            IEnumerable<string> listed = state.ListedCount == 0
+                ? []
+                : state.ListedCount == group.Files.Length
+                    ? group.Files
+                    : group.Files.Take(state.ListedCount);
+            renderedDirs.Add(new RepoMapDirectory(group.RelativePath, group.Files.Length, listed, state.IsCollapsed));
+        }
+
+        if (omittedDirs > 0)
+        {
+            text.Append(FooterLine(omittedDirs, omittedFiles));
+        }
+
+        return new RepoMapSnapshot(text.ToString(), renderedDirs, totalFiles, totalDirs, omittedDirs, omittedFiles);
+    }
+
+    private static long ExpandTier(
+        DirectoryGroup[] tierGroups,
+        Dictionary<DirectoryGroup, RenderState> states,
+        long usedBytes,
+        int tokenBudget,
+        CancellationToken cancellationToken)
+    {
+        // Pass 1: full expansions within this tier.
+        foreach (var group in tierGroups)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var state = states[group];
+
+            if (!state.IsCollapsed)
+            {
+                continue;
+            }
+
+            var delta = group.ExpandedBytes - state.Bytes;
+
+            if (Fits(usedBytes + delta, tokenBudget))
+            {
+                states[group] = new RenderState(group.BuildExpandedLine(), group.ExpandedBytes, group.Files.Length, IsCollapsed: false);
+                usedBytes += delta;
+            }
+        }
+
+        // Pass 2: partial expansions (`dir/: a.cs, b.cs, … (+N more)`) for directories in this tier still collapsed.
+        foreach (var group in tierGroups)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var state = states[group];
+
+            if (!state.IsCollapsed || group.Files.Length <= 1)
+            {
+                continue;
+            }
+
+            var baseBytes = usedBytes - state.Bytes;
+            if (TryBuildPartial(group, baseBytes, tokenBudget, cancellationToken, out var partial))
+            {
+                states[group] = partial;
+                usedBytes = baseBytes + partial.Bytes;
+            }
+        }
+
+        return usedBytes;
+    }
+
+    private static bool TryBuildPartial(
+        DirectoryGroup group,
+        long baseBytes,
+        int tokenBudget,
+        CancellationToken cancellationToken,
+        out RenderState partial)
+    {
+        // Count UTF-8 bytes incrementally in O(N) without allocating intermediate strings; render the winner once.
+        long prefixBytes = group.DisplayPrefixBytes;
+        var bestCount = 0;
+        long bestBytes = 0;
+
+        for (var count = 1; count < group.Files.Length; count++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (count > 1)
+            {
+                prefixBytes += 2; // ", "
+            }
+
+            prefixBytes += group.EscapedFileBytes[count - 1];
+            var remainder = group.Files.Length - count;
+            var candidateBytes = prefixBytes + PartialSuffixBytes(remainder);
+
+            if (!Fits(baseBytes + candidateBytes, tokenBudget))
+            {
+                break;
+            }
+
+            bestCount = count;
+            bestBytes = candidateBytes;
+        }
+
+        if (bestCount == 0)
+        {
+            partial = default;
+            return false;
+        }
+
+        var builder = new StringBuilder((int)Math.Min(bestBytes, int.MaxValue));
+        builder.Append(group.DisplayPrefix);
+        for (var i = 0; i < bestCount; i++)
+        {
+            if (i > 0)
+            {
+                builder.Append(", ");
+            }
+
+            builder.Append(group.EscapedFiles[i]);
+        }
+
+        builder.Append(CultureInfo.InvariantCulture, $", … (+{group.Files.Length - bestCount} more)\n");
+        partial = new RenderState(builder.ToString(), bestBytes, bestCount, IsCollapsed: true);
+        return true;
+    }
+
+    internal static int PartialSuffixBytes(int remainder)
+    {
+        return _PartialSuffixFixedBytes + DecimalDigits(remainder);
+    }
+
+    private static int DecimalDigits(int value)
+    {
+        if (value < 10) return 1;
+        if (value < 100) return 2;
+        if (value < 1_000) return 3;
+        if (value < 10_000) return 4;
+        if (value < 100_000) return 5;
+        if (value < 1_000_000) return 6;
+        if (value < 10_000_000) return 7;
+        if (value < 100_000_000) return 8;
+        if (value < 1_000_000_000) return 9;
+        return 10;
+    }
+
+    private static bool Fits(long utf8Bytes, int tokenBudget)
+    {
+        return TokenEstimator.FromUtf8ByteCount(utf8Bytes) <= tokenBudget;
+    }
+
+    private static string FooterLine(int omittedDirs, int omittedFiles)
+    {
+        if (omittedDirs <= 0)
+        {
+            return string.Empty;
+        }
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"… (+{omittedDirs} {(omittedDirs == 1 ? "more directory" : "more directories")}, {omittedFiles} {(omittedFiles == 1 ? "file" : "files")})\n");
+    }
+
+    private static bool IsSecondaryDirectory(string relativeDir, string[] files)
+    {
+        if (!string.IsNullOrEmpty(relativeDir))
+        {
+            foreach (var segment in relativeDir.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (_secondaryDirectoryNames.Contains(segment))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return files.Length > 0 && files.All(IsTestFileName);
+    }
+
+    private static bool IsTestFileName(string fileName)
+    {
         // C# suffixes are case-sensitive so names like Latest.cs or Contests.cs stay production files.
         return fileName.EndsWith("Tests.cs", StringComparison.Ordinal)
                || fileName.EndsWith("Test.cs", StringComparison.Ordinal)
@@ -186,40 +454,6 @@ public sealed class RepoMapBuilder
                || fileName.EndsWith(".spec.jsx", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>
-    ///     The innermost declaration of <paramref name="local" /> (definitions in index order) that encloses
-    ///     <paramref name="name" />: the shortest one, the lowest index among equals; null when none does.
-    /// </summary>
-    private static int? Owner(List<IndexedDefinition> local, SourceRange name)
-    {
-        int? owner = null;
-        var shortest = int.MaxValue;
-        foreach (var (definition, index) in local)
-        {
-            // Declaration starts only grow from here on, so no later definition can enclose the name.
-            if (definition.DeclarationRange.Start.Offset > name.Start.Offset)
-            {
-                break;
-            }
-
-            if (definition.DeclarationRange.End.Offset < name.End.Offset)
-            {
-                continue;
-            }
-
-            var span = definition.DeclarationRange.End.Offset - definition.DeclarationRange.Start.Offset;
-            if (span >= shortest)
-            {
-                continue;
-            }
-
-            shortest = span;
-            owner = index;
-        }
-
-        return owner;
-    }
-
     private static string Escape(string text)
     {
         return text.Replace("\\", "\\\\", StringComparison.Ordinal)
@@ -227,337 +461,81 @@ public sealed class RepoMapBuilder
             .Replace("\t", "\\t", StringComparison.Ordinal);
     }
 
-    /// <summary>A definition of one file, with its index in that file's definitions.</summary>
-    private readonly record struct IndexedDefinition(SymbolDefinition Definition, int Index);
+    private readonly record struct RenderState(string Line, long Bytes, int ListedCount, bool IsCollapsed);
 
-    /// <summary>A definition with the index of its file.</summary>
-    private readonly record struct LocatedDefinition(SymbolDefinition Definition, int File);
-
-    /// <summary>A parsed file, by full path.</summary>
-    private sealed record ParsedFile(string Path, ParseResult Result);
-
-    /// <summary>
-    ///     The parsed files' definitions in map order and the reference edges between them. Nodes
-    ///     <c>0 .. Definitions.Length - 1</c> are the definitions; after them, each file has a node for its top-level
-    ///     references.
-    /// </summary>
-    private sealed class DefinitionGraph
+    private sealed class DirectoryGroup
     {
-        private readonly List<IndexedDefinition>?[] _byFile;
-        private readonly Dictionary<string, int[]> _byName;
-        private readonly bool[] _definitionIsTest;
-        private readonly bool[] _fileIsTest;
-        private readonly int[] _fileOf;
-        private readonly List<ParsedFile> _files;
-        private readonly Dictionary<string, HashSet<int>> _filesByName = new(StringComparer.Ordinal);
-        private readonly string[] _relativePaths;
-
-        public DefinitionGraph(string root, List<ParsedFile> files)
+        public DirectoryGroup(string relativePath, string[] files, CancellationToken cancellationToken)
         {
-            _files = files;
+            RelativePath = relativePath;
+            Files = files;
+            EscapedFiles = new string[files.Length];
+            EscapedFileBytes = new int[files.Length];
+            DisplayPrefix = relativePath.Length == 0 ? "./: " : Escape(relativePath) + "/: ";
+            DisplayPrefixBytes = Encoding.UTF8.GetByteCount(DisplayPrefix);
+            Depth = relativePath.Length == 0 ? 0 : relativePath.Count(c => c == '/') + 1;
+            IsSecondary = IsSecondaryDirectory(relativePath, files);
 
-            // Each file's relative path, once.
-            _relativePaths = new string[files.Count];
-            _fileIsTest = new bool[files.Count];
-            for (var i = 0; i < files.Count; i++)
-            {
-                _relativePaths[i] = Path.GetRelativePath(root, files[i].Path);
-                _fileIsTest[i] = IsTestPath(_relativePaths[i]);
-            }
-
-            var located = Locate();
-            Definitions = new SymbolDefinition[located.Length];
-            _fileOf = new int[located.Length];
-            _byFile = new List<IndexedDefinition>?[files.Count];
-            var byNameList = new Dictionary<string, List<int>>(StringComparer.Ordinal);
-            for (var i = 0; i < located.Length; i++)
-            {
-                Index(located[i], i, byNameList);
-            }
-
-            _byName = byNameList.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray(), StringComparer.Ordinal);
-
-            _definitionIsTest = new bool[Definitions.Length];
-            for (var i = 0; i < Definitions.Length; i++)
-            {
-                _definitionIsTest[i] = _fileIsTest[_fileOf[i]];
-            }
-
-            // Outgoing edges per node, created on a node's first edge.
-            Edges = new Dictionary<int, double>?[NodeCount];
-            ResolvedReferences = new double[NodeCount];
-        }
-
-        /// <summary>The definitions in map order.</summary>
-        public SymbolDefinition[] Definitions { get; }
-
-        /// <summary>Each node's outgoing edge weights by target node; null until the node's first edge.</summary>
-        public Dictionary<int, double>?[] Edges { get; }
-
-        /// <summary>Each node's number of references that name a definition.</summary>
-        public double[] ResolvedReferences { get; }
-
-        private int NodeCount => Definitions.Length + _files.Count;
-
-        /// <summary>
-        ///     The personalized teleportation vector, summing to 1: a test definition or file gets a tenth of the weight.
-        /// </summary>
-        public double[] Teleportation()
-        {
-            var v = new double[NodeCount];
-            for (var i = 0; i < Definitions.Length; i++)
-            {
-                v[i] = _definitionIsTest[i] ? 0.1 : 1.0;
-            }
-
-            for (var i = 0; i < _files.Count; i++)
-            {
-                v[Definitions.Length + i] = _fileIsTest[i] ? 0.1 : 1.0;
-            }
-
-            var sumV = v.Sum();
-            for (var i = 0; i < v.Length; i++)
-            {
-                v[i] /= sumV;
-            }
-
-            return v;
-        }
-
-        /// <summary>
-        ///     Adds an edge for each reference, file by file, from its innermost enclosing declaration (or its file's node) to
-        ///     every definition of its name.
-        /// </summary>
-        public void AddReferences(CancellationToken cancellationToken)
-        {
-            for (var fileIndex = 0; fileIndex < _files.Count; fileIndex++)
+            long expandedBytes = DisplayPrefixBytes + 1; // trailing '\n'
+            for (var i = 0; i < files.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                AddFileReferences(fileIndex, cancellationToken);
+                var escaped = Escape(files[i]);
+                var bytes = Encoding.UTF8.GetByteCount(escaped);
+                EscapedFiles[i] = escaped;
+                EscapedFileBytes[i] = bytes;
+                if (i > 0)
+                {
+                    expandedBytes += 2; // ", "
+                }
+
+                expandedBytes += bytes;
             }
+
+            ExpandedBytes = expandedBytes;
+            CollapsedLine = string.Create(CultureInfo.InvariantCulture, $"{DisplayPrefix}({files.Length} {(files.Length == 1 ? "file" : "files")})\n");
+            CollapsedBytes = Encoding.UTF8.GetByteCount(CollapsedLine);
+            MinStartsExpanded = ExpandedBytes <= CollapsedBytes;
+            MinBytes = MinStartsExpanded ? ExpandedBytes : CollapsedBytes;
         }
 
-        /// <summary>
-        ///     The definitions with their ranks, highest first.
-        /// </summary>
-        public IEnumerable<RepoMapEntry> RankedEntries(double[] ranks)
+        public string RelativePath { get; }
+        public string[] Files { get; }
+        public string[] EscapedFiles { get; }
+        public int[] EscapedFileBytes { get; }
+        public string DisplayPrefix { get; }
+        public int DisplayPrefixBytes { get; }
+        public int Depth { get; }
+        public bool IsSecondary { get; }
+        public long ExpandedBytes { get; }
+        public string CollapsedLine { get; }
+        public long CollapsedBytes { get; }
+        public bool MinStartsExpanded { get; }
+        public long MinBytes { get; }
+
+        public string BuildExpandedLine()
         {
-            var slashPaths = _relativePaths.Select(path => path.Replace(Path.DirectorySeparatorChar, '/')).ToArray();
+            var builder = new StringBuilder((int)Math.Min(ExpandedBytes, int.MaxValue));
+            builder.Append(DisplayPrefix);
+            for (var i = 0; i < EscapedFiles.Length; i++)
+            {
+                if (i > 0)
+                {
+                    builder.Append(", ");
+                }
 
-            return Definitions.Select((definition, index) => new RepoMapEntry(definition, slashPaths[_fileOf[index]], ranks[index]))
+                builder.Append(EscapedFiles[i]);
+            }
 
-                // Equal ranks have a stable path/location/name order even in symmetric cycles.
-                .OrderByDescending(e => Math.Round(e.Rank, 12))
-                .ThenBy(e => IsTestPath(e.RelativePath) ? 1 : 0)
-                .ThenBy(e => e.RelativePath, StringComparer.Ordinal)
-                .ThenBy(e => e.Definition.NameRange.Start.Offset)
-                .ThenBy(e => e.Definition.Kind, StringComparer.Ordinal)
-                .ThenBy(e => e.Definition.Name, StringComparer.Ordinal);
+            builder.Append('\n');
+            return builder.ToString();
         }
 
-        /// <summary>
-        ///     Every file's definitions with their file's index, in map order: relative path, then declaration and name
-        ///     start, kind and name.
-        /// </summary>
-        private LocatedDefinition[] Locate()
+        public RenderState InitialState()
         {
-            return _files
-                .SelectMany((file, fileIndex) => SymbolIndex.ProjectDefinitions(file.Path, file.Result.Captures)
-                    .Select(definition => new LocatedDefinition(definition, fileIndex)))
-                .OrderBy(d => _relativePaths[d.File], StringComparer.Ordinal)
-                .ThenBy(d => d.Definition.DeclarationRange.Start.Offset).ThenBy(d => d.Definition.NameRange.Start.Offset)
-                .ThenBy(d => d.Definition.Kind, StringComparer.Ordinal).ThenBy(d => d.Definition.Name, StringComparer.Ordinal).ToArray();
-        }
-
-        /// <summary>
-        ///     Records the definition at <paramref name="index" /> under its file and its name.
-        /// </summary>
-        private void Index(LocatedDefinition located, int index, Dictionary<string, List<int>> byName)
-        {
-            var (definition, file) = located;
-            Definitions[index] = definition;
-            _fileOf[index] = file;
-            (_byFile[file] ??= []).Add(new IndexedDefinition(definition, index));
-            if (!byName.TryGetValue(definition.Name, out var indexes))
-            {
-                byName[definition.Name] = indexes = [];
-            }
-
-            indexes.Add(index);
-            if (!_filesByName.TryGetValue(definition.Name, out var nameFiles))
-            {
-                _filesByName[definition.Name] = nameFiles = [];
-            }
-
-            nameFiles.Add(file);
-        }
-
-        private void AddFileReferences(int fileIndex, CancellationToken cancellationToken)
-        {
-            var file = _files[fileIndex];
-            var sourceMultiplier = _fileIsTest[fileIndex] ? 0.1 : 1.0;
-
-            // In definition order, which within a file is declaration-start order.
-            var local = _byFile[fileIndex] ?? [];
-            var declarationNames = local.Select(d => (d.Definition.Name, d.Definition.NameRange)).ToHashSet();
-            foreach (var reference in file.Result.Captures
-                         .Where(c => c.CaptureName.StartsWith("reference.", StringComparison.Ordinal))
-
-                         // Some queries also capture declaration names as references. Recursive calls
-                         // have a different name range and must retain their genuine self-edge.
-                         .Where(c => !declarationNames.Contains((c.Name, c.NameRange)))
-                         .DistinctBy(c => (c.Name, c.NameRange)))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (!_byName.TryGetValue(reference.Name, out var targets))
-                {
-                    continue;
-                }
-
-                var distinctFileCount = _filesByName[reference.Name].Count;
-                var source = Owner(local, reference.NameRange) ?? Definitions.Length + fileIndex;
-                ResolvedReferences[source] += 1.0;
-                var outgoing = Edges[source] ??= [];
-                foreach (var target in targets)
-                {
-                    var targetMultiplier = _definitionIsTest[target] ? 0.1 : 1.0;
-                    var weight = 1.0 / (targets.Length * distinctFileCount) * sourceMultiplier * targetMultiplier;
-                    CollectionsMarshal.GetValueRefOrAddDefault(outgoing, target, out _) += weight;
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    ///     PageRank over the reference edges, with damping 0.85 and personalized teleportation, at most 100 iterations.
-    ///     Each node's outgoing weight is divided by its resolved reference count.
-    /// </summary>
-    private sealed class PageRank
-    {
-        private const double _Damping = 0.85;
-
-        private readonly double[] _resolvedReferences;
-        private readonly int[][] _targets;
-        private readonly double[] _teleportation;
-        private readonly double[] _totals;
-        private readonly double[][] _weights;
-
-        public PageRank(Dictionary<int, double>?[] edges, double[] resolvedReferences, double[] teleportation)
-        {
-            _resolvedReferences = resolvedReferences;
-            _teleportation = teleportation;
-
-            // Each node's edges in target order, summed in that order, as the sorted per-node maps they replace did.
-            var count = edges.Length;
-            _targets = new int[count][];
-            _weights = new double[count][];
-            _totals = new double[count];
-            for (var source = 0; source < count; source++)
-            {
-                if (edges[source] is not { } outgoing)
-                {
-                    _targets[source] = [];
-                    _weights[source] = [];
-
-                    continue;
-                }
-
-                _targets[source] = outgoing.Keys.ToArray();
-                _weights[source] = outgoing.Values.ToArray();
-                Array.Sort(_targets[source], _weights[source]);
-                var total = 0.0;
-                foreach (var weight in _weights[source])
-                {
-                    total += weight;
-                }
-
-                _totals[source] = total;
-            }
-        }
-
-        public double[] Run(CancellationToken cancellationToken)
-        {
-            var ranks = (double[])_teleportation.Clone();
-            for (var iteration = 0; iteration < 100; iteration++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var next = Iterate(ranks, cancellationToken);
-
-                var difference = 0.0;
-                for (var i = 0; i < next.Length; i++)
-                {
-                    difference += Math.Abs(next[i] - ranks[i]);
-                }
-
-                ranks = next;
-
-                if (difference < 1e-12)
-                {
-                    break;
-                }
-            }
-
-            return ranks;
-        }
-
-        /// <summary>One iteration from <paramref name="ranks" />.</summary>
-        private double[] Iterate(double[] ranks, CancellationToken cancellationToken)
-        {
-            var count = ranks.Length;
-            var teleportDangling = 1 - _Damping + _Damping * TeleportedMass(ranks);
-            var next = new double[count];
-            for (var i = 0; i < count; i++)
-            {
-                next[i] = teleportDangling * _teleportation[i];
-            }
-
-            for (var source = 0; source < count; source++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (_totals[source] == 0)
-                {
-                    continue;
-                }
-
-                var sourceTargets = _targets[source];
-                var sourceWeights = _weights[source];
-                for (var e = 0; e < sourceTargets.Length; e++)
-                {
-                    next[sourceTargets[e]] += _Damping * ranks[source] * sourceWeights[e] / _resolvedReferences[source];
-                }
-            }
-
-            return next;
-        }
-
-        /// <summary>
-        ///     The rank that teleports instead of following an edge: all of a dangling node's, and the part of a node's that
-        ///     its down-weighted edges do not carry.
-        /// </summary>
-        private double TeleportedMass(double[] ranks)
-        {
-            var dangling = 0.0;
-            var leaked = 0.0;
-            for (var i = 0; i < ranks.Length; i++)
-            {
-                if (_totals[i] == 0)
-                {
-                    dangling += ranks[i];
-                }
-            }
-
-            // Down-weighted edges carry less than a full reference; the remainder teleports like dangling mass.
-            for (var i = 0; i < ranks.Length; i++)
-            {
-                if (_totals[i] > 0)
-                {
-                    leaked += ranks[i] * Math.Max(0, 1 - _totals[i] / _resolvedReferences[i]);
-                }
-            }
-
-            return dangling + leaked;
+            return MinStartsExpanded
+                ? new RenderState(BuildExpandedLine(), ExpandedBytes, Files.Length, IsCollapsed: false)
+                : new RenderState(CollapsedLine, CollapsedBytes, 0, IsCollapsed: true);
         }
     }
 }

@@ -19,6 +19,12 @@ license and `provenance.json` with exact source URLs, full grammar commits,
 SHA-256 hashes and byte lengths for each upstream component.
 TypeScript's embedded `tags.scm` is the pinned JavaScript tags query, a newline,
 then the pinned TypeScript tags query. TSX uses this same composed query.
+CodeNinja keeps upstream `tags.scm` files verbatim and adds small CodeNinja-authored
+`supplement.scm` queries where upstream tags omit common type declarations:
+`c-sharp/supplement.scm` captures C# `record`, `struct`, `enum` and `delegate`
+declarations, and `typescript/supplement.scm` (shared by TS and TSX) captures
+TypeScript `type` aliases and `enum` declarations. `LanguageDefinition.LoadTagsQuery`
+appends the supplement after a newline when present.
 The native binding handles built-in predicates. Unknown directives, including
 `strip!`, `select-adjacent!` and arbitrary extensions, remain metadata and do not
 reject matches. Their text transformations are not applied.
@@ -71,10 +77,13 @@ for each RID, and `codeninja.any.0.1.0.nupkg`) and derives the pointer and sibli
 metadata (`.nuspec` and `DotnetToolSettings.xml`). The verifier statically inspects the pointer, all six advertised
 RID packages (`linux-x64`, `linux-arm64`, `osx-x64`, `osx-arm64`, `win-x64`, `win-arm64`) and the `any` fallback for
 the core and seven native grammar libraries (`libtree-sitter*.so`, `libtree-sitter*.dylib`, and `tree-sitter*.dll`
-on Windows), managed assemblies, six embedded queries, and license/provenance notices. On the four verified Linux and
-macOS platforms, the verifier also resolves exact manifest resource names and parses all supported samples from
+on Windows), managed assemblies, and license/provenance notices, and statically reads the PE/CLR metadata of
+`CodeNinja.dll` inside every advertised RID package and `any` (without loading or executing foreign native binaries)
+to verify all six upstream embedded `tags.scm` queries and both `supplement.scm` queries byte-for-byte. On the four
+verified Linux and macOS platforms, the verifier also executes all supported grammars and supplement queries from
 isolated extractions of both the host RID package and the `any` fallback using their packaged dependency and runtime
-configuration. A negative check rejects missing native runtime metadata even when the native files remain present.
+configuration. Negative checks reject removed native runtime metadata (while native files remain present) and a
+missing embedded supplement query in a non-host RID assembly.
 Each RID package carries only its own native libraries; `any` retains the dependency's multi-RID layout.
 
 The binding also distributes additional grammars. Their pinned notices, plus

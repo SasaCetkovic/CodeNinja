@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace CodeNinja.Search;
 
 /// <summary>
@@ -8,10 +10,18 @@ namespace CodeNinja.Search;
 /// </summary>
 public static class RepositoryFiles
 {
-    /// <summary>Pinned ignore-respecting flags, then <c>--files --null</c>, optional <c>--follow</c>, and the root.</summary>
-    private static List<string> BuildArguments(string discoveryRoot, bool follow = false)
+    // Cap synthetic scope-pruning globs well below OS command-line limits; fall back to post-filtering if exceeded.
+    private const int _MaxScopeGlobChars = 16_000;
+
+    /// <summary>
+    ///     Pinned ignore-respecting flags, <c>--files --null</c>, optional <c>--follow</c>, negative complement globs
+    ///     pruning every sibling along <paramref name="discoveryRoot" /> → <paramref name="target" /> without overriding
+    ///     ancestor ignore files, and <paramref name="discoveryRoot" />.
+    /// </summary>
+    internal static List<string> BuildArguments(string discoveryRoot, string target, bool follow = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(discoveryRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(target);
         var argv = RipgrepRunner.BuildBaseArguments(true);
         argv.AddRange(["--files", "--null"]);
         if (follow)
@@ -19,9 +29,112 @@ public static class RepositoryFiles
             argv.Add("--follow");
         }
 
+        if (ProjectPaths.TryRelative(discoveryRoot, target) is { Length: > 0 } relative &&
+            TryBuildScopeGlobs(relative) is { } scopeGlobs)
+        {
+            var flag = ProjectPaths.IgnoreCase ? "--iglob" : "--glob";
+            foreach (var glob in scopeGlobs)
+            {
+                argv.Add(flag);
+                argv.Add(glob);
+            }
+
+            argv.Add("--glob");
+            argv.Add("!.git/");
+        }
+
         argv.AddRange(["--", discoveryRoot]);
 
         return argv;
+    }
+
+    /// <summary>
+    ///     Builds negative-only globs that exclude every entry outside the single path <paramref name="relative" />
+    ///     (slash-separated segments relative to the discovery root). Using only negative globs prunes unrelated trees
+    ///     before ripgrep opens them while preserving full ancestor <c>.gitignore</c>/<c>.ignore</c>/<c>.rgignore</c>
+    ///     precedence (positive globs would whitelist ignored files). Returns null when a segment holds control
+    ///     characters or the globs would exceed <see cref="_MaxScopeGlobChars" />.
+    /// </summary>
+    private static List<string>? TryBuildScopeGlobs(string relative)
+    {
+        var segments = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var globs = new List<string>();
+        var totalChars = 0;
+        var prefix = new StringBuilder();
+        var literal = new StringBuilder();
+
+        foreach (var segment in segments)
+        {
+            literal.Clear();
+            foreach (var rune in segment.EnumerateRunes())
+            {
+                if (rune.Value is '\0' or '\n' or '\r')
+                {
+                    return null;
+                }
+
+                // Exclude entries at this level that diverge from the target segment at this character.
+                var diverge = $"!/{prefix}{literal}[!{EscapeCharClass(rune)}]*";
+                totalChars += diverge.Length + 8;
+                if (totalChars > _MaxScopeGlobChars)
+                {
+                    return null;
+                }
+
+                globs.Add(diverge);
+
+                // Exclude an exact shorter sibling (e.g. `s` when targeting `src`).
+                if (literal.Length > 0)
+                {
+                    var shorter = $"!/{prefix}{literal}";
+                    totalChars += shorter.Length + 8;
+                    if (totalChars > _MaxScopeGlobChars)
+                    {
+                        return null;
+                    }
+
+                    globs.Add(shorter);
+                }
+
+                AppendGlobLiteral(literal, rune);
+            }
+
+            // Exclude longer siblings sharing the full segment prefix (e.g. `src2` when targeting `src`).
+            var longer = $"!/{prefix}{literal}?*";
+            totalChars += longer.Length + 8;
+            if (totalChars > _MaxScopeGlobChars)
+            {
+                return null;
+            }
+
+            globs.Add(longer);
+            prefix.Append(literal);
+            prefix.Append('/');
+        }
+
+        return globs;
+    }
+
+    private static void AppendGlobLiteral(StringBuilder builder, Rune rune)
+    {
+        if (rune.IsAscii && (char)rune.Value is '*' or '?' or '[' or ']' or '{' or '}' or '\\' or '!' or ',')
+        {
+            builder.Append('\\');
+            builder.Append((char)rune.Value);
+            return;
+        }
+
+        builder.Append(rune.ToString());
+    }
+
+    private static string EscapeCharClass(Rune rune)
+    {
+        if (rune.IsAscii && (char)rune.Value is '\\' or ']' or '-' or '^' or '!')
+        {
+            return "\\" + (char)rune.Value;
+        }
+
+        return rune.ToString();
     }
 
     /// <summary>
@@ -43,7 +156,7 @@ public static class RepositoryFiles
         var discoveryRoot = string.IsNullOrWhiteSpace(scope) ? root : FindDiscoveryRoot(root, target, fileScope);
 
         // Ordinary discovery never follows links. Explicit link scopes need their lexical alias paths listed.
-        var argv = BuildArguments(discoveryRoot, HasLinkAncestor(target, discoveryRoot, includeRoot: false));
+        var argv = BuildArguments(discoveryRoot, target, HasLinkAncestor(target, discoveryRoot, includeRoot: false));
         var listing = await RipgrepRunner.RunAsync(argv, root, cancellationToken);
         if (listing.ExitCode >= 2)
         {

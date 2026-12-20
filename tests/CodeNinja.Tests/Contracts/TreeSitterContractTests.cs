@@ -28,4 +28,22 @@ public class TreeSitterContractTests
         Assert.True(result.Captures.All(c => source[c.NameRange.Start.Offset..c.NameRange.End.Offset] == c.Name),
             diagnostic + " Name ranges do not identify the symbol text.");
     }
+
+    [Theory]
+    [InlineData(".cs", "public record Item(int Id); public struct Box {} public enum Mode { A } public delegate void Cb();", "definition.record", "Item")]
+    [InlineData(".cs", "public readonly record struct Point(int X, int Y);", "definition.record", "Point")]
+    [InlineData(".cs", "public struct Box {}", "definition.struct", "Box")]
+    [InlineData(".cs", "public enum Mode { A }", "definition.enum", "Mode")]
+    [InlineData(".cs", "public delegate void Cb();", "definition.delegate", "Cb")]
+    [InlineData(".ts", "export type Id = string; export enum Kind { A }", "definition.type", "Id")]
+    [InlineData(".ts", "export enum Kind { A }", "definition.enum", "Kind")]
+    [InlineData(".tsx", "export type Props = { x: number }; export enum Theme { Dark }", "definition.type", "Props")]
+    public void R5_SupplementQueries_CaptureAdditionalTypeDefinitions(string extension, string source,
+        string definitionCapture, string definitionName)
+    {
+        var language = LanguageRegistry.Default.FindByPath("sample" + extension)!;
+        var result = new CodeParser().Parse(language, source);
+        Assert.False(result.HasSyntaxErrors);
+        Assert.Contains(result.Captures, c => c.Name == definitionName && c.CaptureName == definitionCapture);
+    }
 }

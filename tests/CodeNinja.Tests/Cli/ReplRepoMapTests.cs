@@ -158,7 +158,8 @@ public sealed class ReplRepoMapTests : IDisposable
 
         Assert.Equal([2048], builds.Budgets);
         var map = Assert.Single(builds.Built).Text;
-        Assert.Contains("function Target\n", map);
+        Assert.Contains("Repository files:\n", map);
+        Assert.Contains("source.py", map);
         var prefix = Prefix(Assert.Single(handler.Bodies));
         Assert.Contains("Project instruction", prefix);
         Assert.EndsWith("\n\n" + map, prefix);
@@ -168,7 +169,8 @@ public sealed class ReplRepoMapTests : IDisposable
     public async Task WritesTurnsAndProfileSwitchReuseOneMapAndChildrenInjectTheExactSnapshot()
     {
         var path = Write("source.py", "def Original(): pass\n");
-        var write = Call("write", "Write", new { file_path = path, content = "def Changed(): pass\n" });
+        var added = Path.Combine(_project, "added.py");
+        var write = Call("write", "Write", new { file_path = added, content = "def Changed(): pass\n" });
         var agent = Call("agent", "Agent", new { description = "inspect the source", prompt = "child task" });
         var builds = new MapBuilds();
         // The write's turn, then a turn that starts a child (the child's request, then the parent's), then one after the
@@ -179,9 +181,10 @@ public sealed class ReplRepoMapTests : IDisposable
             Assert.Equal(0, await repl.RunAsync());
         }
 
-        Assert.Equal("def Changed(): pass\n", File.ReadAllText(path));
+        Assert.Equal("def Changed(): pass\n", File.ReadAllText(added));
         var snapshot = Assert.Single(builds.Built);
-        Assert.Contains("function Original", snapshot.Text);
+        Assert.Contains("source.py", snapshot.Text);
+        Assert.DoesNotContain("added.py", snapshot.Text);
         Assert.Equal(6, handler.Bodies.Count);
         Assert.All(handler.Bodies, body => Assert.EndsWith(snapshot.Text, Prefix(body)));
         var child = Assert.Single(handler.Bodies, body => LastUserText(body).Contains("child task", StringComparison.Ordinal));
@@ -201,7 +204,20 @@ public sealed class ReplRepoMapTests : IDisposable
         string id = SessionFiles.IdOf(path);
         string original = Assert.Single(first.Built).Text;
 
+        // Editing file content alone keeps the file-tree map unchanged (quiet resume, cache preserved).
         Write("source.py", "def Fresh(): pass\n");
+        var quietEdit = new StringWriter();
+        var quietBuilds = new MapBuilds();
+        await using (var sameTree = await CreateAsync(new Handler(), errors: quietEdit, defer: true, factory: quietBuilds.BuildAsync))
+        {
+            Assert.True(await sameTree.ResumeAsync(id, null));
+            Assert.Equal(original, Assert.Single(quietBuilds.Built).Text);
+        }
+        Assert.DoesNotContain("prefix changed", quietEdit.ToString());
+        Assert.Empty(SessionFiles.Events(path, "prefix"));
+
+        // Adding a file changes the file-tree map and persists its updated hash on resume.
+        Write("added.py", "def Added(): pass\n");
         var builds = new MapBuilds();
         var errors = new StringWriter();
         var handler = new Handler();
@@ -212,7 +228,7 @@ public sealed class ReplRepoMapTests : IDisposable
             Assert.True(await resumed.ResumeAsync(id, null));
             fresh = Assert.Single(builds.Built).Text;
             Assert.NotEqual(original, fresh);
-            Assert.Contains("function Fresh", fresh);
+            Assert.Contains("added.py", fresh);
             await resumed.RunOneShotAsync("next");
             Assert.EndsWith(fresh, Prefix(Assert.Single(handler.Bodies)));
         }
@@ -293,5 +309,88 @@ public sealed class ReplRepoMapTests : IDisposable
         Assert.Empty(handler.Bodies);
         Assert.DoesNotContain("Unhandled exception", result.Stderr);
         Assert.DoesNotContain("OperationCanceledException", result.Stderr);
+    }
+
+    [Fact]
+    public async Task DirectorySymbolsAndRepoMapNeverSendSensitiveSlashPatternPathsOrDefinitionsToProvider()
+    {
+        Write("src/Public.cs", "public class PublicApi { public void VisibleMethod() {} }\n");
+        Write("private/Secret.cs", "public class SecretVault { public void TopSecretMethod() {} }\n");
+
+        var settings = Settings() with
+        {
+            Search = new SearchSettings(SensitiveFiles: ["private/*.cs"])
+        };
+        var handler = new Handler(
+            Call("sym", "Symbols", new { file_path = _project }),
+            Text());
+
+        await using (var repl = await CreateAsync(handler, settings: settings))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("outline the repository"));
+        }
+
+        Assert.Equal(2, handler.Bodies.Count);
+        foreach (var body in handler.Bodies)
+        {
+            Assert.DoesNotContain("Secret.cs", body);
+            Assert.DoesNotContain("SecretVault", body);
+            Assert.DoesNotContain("TopSecretMethod", body);
+        }
+
+        var prefix = Prefix(handler.Bodies[0]);
+        Assert.Contains("src/: Public.cs", prefix);
+        var toolResult = Assert.Single(Messages(handler.Bodies[1]), m => m.GetProperty("role").GetString() == "tool")
+            .GetProperty("content").GetString()!;
+        Assert.Contains("class PublicApi", toolResult);
+        Assert.Contains("method VisibleMethod", toolResult);
+    }
+
+    [Fact]
+    public async Task XdgStateHomeInsideProject_ExcludesSessionFilesOnResume_AndKeepsProjectJsonlFiles()
+    {
+        Write("src/app.py", "def run(): pass\n");
+        Write("data/events.jsonl", "{\"event\":\"ok\"}\n");
+        var stateHome = Path.Combine(_project, ".state");
+        var sessionFolder = SessionPaths.GetSessionFolder(_project, stateHome);
+        var originalRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+        try
+        {
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _project);
+
+            var firstHandler = new Handler();
+            var first = await ProgramHarness.RunAsync(
+                ["--prompt", "first"],
+                clientFactory: profile => new ChatCompletionsClient(new HttpClient(firstHandler), profile),
+                stateHome: stateHome);
+            Assert.True(first.ExitCode == 0, first.Stderr);
+
+            var firstPrefix = Prefix(Assert.Single(firstHandler.Bodies));
+            Assert.Contains("data/: events.jsonl", firstPrefix);
+            Assert.Contains("src/: app.py", firstPrefix);
+            Assert.DoesNotContain(".state", firstPrefix);
+
+            string sessionPath = SessionFiles.Single(sessionFolder);
+            string sessionId = SessionFiles.IdOf(sessionPath);
+            // Sanity check: the session and log JSONL files genuinely live inside the unignored project folder.
+            Assert.StartsWith(_project + Path.DirectorySeparatorChar, sessionPath, ProjectPaths.Comparison);
+            Assert.True(File.Exists(Path.Combine(sessionFolder, sessionId + ".log.jsonl")));
+
+            var secondHandler = new Handler();
+            var resumed = await ProgramHarness.RunAsync(
+                ["--resume", sessionId, "--prompt", "second"],
+                clientFactory: profile => new ChatCompletionsClient(new HttpClient(secondHandler), profile),
+                stateHome: stateHome);
+            Assert.True(resumed.ExitCode == 0, resumed.Stderr);
+            Assert.DoesNotContain("prefix changed", resumed.Stderr);
+            Assert.Empty(SessionFiles.Events(sessionPath, "prefix"));
+
+            var resumedPrefix = Prefix(Assert.Single(secondHandler.Bodies));
+            Assert.Equal(firstPrefix, resumedPrefix);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalRoot);
+        }
     }
 }

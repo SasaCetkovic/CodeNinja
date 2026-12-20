@@ -249,7 +249,8 @@ public partial class Repl : IAsyncDisposable
                 additionalDirectories: initialDirs) { Mode = options.InitialMode };
 
             Mode = options.InitialMode;
-            _repoMapFactory = options.RepoMapFactory ?? services.RepoMapSource.BuildAsync;
+            var sensitiveFiles = SensitiveFiles.FromSettings(_projectRoot, _settings);
+            _repoMapFactory = options.RepoMapFactory ?? ((root, budget, token) => services.RepoMapSource.BuildAsync(root, budget, sensitiveFiles, _sessionFolder, token));
 
             // A failed map build never stops the session; its diagnostic is logged once the session is bound.
             // CreateAsync built the map unless this start defers it, which constructs with the empty placeholder.

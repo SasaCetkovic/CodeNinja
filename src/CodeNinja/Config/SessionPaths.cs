@@ -15,11 +15,23 @@ namespace CodeNinja.Config;
 /// </summary>
 public static class SessionPaths
 {
+    /// <summary>Root directory holding all CodeNinja session folders under the state home.</summary>
+    public static string GetSessionsRoot(string? xdgStateHome = null, string? home = null)
+    {
+        return Path.Combine(StateHome(xdgStateHome, home), "codeninja", "sessions");
+    }
+
+    /// <summary>Root directory holding all CodeNinja-managed worktrees under the state home.</summary>
+    public static string GetWorktreesRoot(string? xdgStateHome = null, string? home = null)
+    {
+        return Path.Combine(StateHome(xdgStateHome, home), "codeninja", "worktrees");
+    }
+
     public static string GetSessionFolder(string projectRoot, string? xdgStateHome = null, string? home = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
 
-        return Path.Combine(StateHome(xdgStateHome, home), "codeninja", "sessions", FolderKey(projectRoot));
+        return Path.Combine(GetSessionsRoot(xdgStateHome, home), FolderKey(projectRoot));
     }
 
     /// <summary>
@@ -32,7 +44,7 @@ public static class SessionPaths
         ArgumentException.ThrowIfNullOrWhiteSpace(commonDir);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
 
-        return Path.Combine(StateHome(xdgStateHome, home), "codeninja", "worktrees", FolderKey(commonDir), name);
+        return Path.Combine(GetWorktreesRoot(xdgStateHome, home), FolderKey(commonDir), name);
     }
 
     /// <summary>

@@ -263,9 +263,10 @@ How it was measured:
   (`Language.SupertypeSymbols`, `Language.GetSubtypeSymbols`, `QueryMatch..ctor`, `QueryPattern.ParsePredicateSteps`,
   and `RangeCollection.get_Item`), and every `T` passed to it (`ushort`, `TSQueryCapture`, `TSQueryPredicateStep`,
   `TSRange`) is a 100% blittable `SequentialLayout` struct requiring no runtime marshalling stub. `CodeParser.Parse`
-  already exercises `QueryMatch` and `QueryPattern` on every repo-map build, and `CodeParsingTests` in
-  `tests/e2e/harness/test_cli.py` verifies the repo map and Python/C# syntax diagnostics in both the tool and the
-  native binary on every `tests/run-all.sh --aot` run.
+  exercises `QueryMatch` and `QueryPattern` through `Symbols` and `Search`, and `CodeParsingTests` in
+  `tests/e2e/harness/test_cli.py` verifies the repository file tree, `Symbols` directory outlining (including C#
+  records/enums), and Python/C# syntax diagnostics in both the tool and the native binary on every
+  `tests/run-all.sh --aot` run.
 - **When it applies:** if a future TreeSitter.DotNet version introduces a non-blittable marshalled type.
 
 ### Debug symbols

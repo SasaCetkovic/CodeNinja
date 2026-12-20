@@ -158,4 +158,103 @@ public sealed class SymbolsToolTests : IDisposable
         Assert.StartsWith("No definitions", results["stale"]);
         Assert.Equal(newSource, await File.ReadAllTextAsync(path));
     }
+
+    [Fact]
+    public async Task DirectoryOutlineGroupsDefinitionsByFileAndHonorsIgnoreRules()
+    {
+        Write(".gitignore", "mod/ignored.cs\n");
+        var first = Write("mod/A.cs", "namespace Demo;\npublic record Item(int Id);\npublic enum Kind { One, Two }\n");
+        var second = Write("mod/sub/B.cs", "public struct Box {\n    public void Open() {\n    }\n}\n");
+        Write("mod/ignored.cs", "public class Ignored {}\n");
+        Write("mod/notes.md", "# ignored non-source file\n");
+
+        // Directory path with and without trailing separator gives the same grouped outline.
+        var outline = await Invoke(Args("file_path", P("mod") + Path.DirectorySeparatorChar));
+        Assert.Equal(
+            $"{first}:\n" +
+            "  2-2: record Item\n" +
+            "  3-3: enum Kind\n" +
+            $"{second}:\n" +
+            "  1-4: struct Box\n" +
+            "  2-3: method Open",
+            outline);
+        Assert.Equal(outline, await Invoke(Args("file_path", P("mod"))));
+
+        // Unsupported/empty directory returns a clean No definitions message; missing path returns error.
+        var emptyDir = Directory.CreateDirectory(P("empty")).FullName;
+        Write("empty/readme.txt", "plain text");
+        Assert.Equal($"No definitions found in {emptyDir}", await Invoke(Args("file_path", emptyDir)));
+        Assert.Equal($"error: file not found: {P("does-not-exist")}", await Invoke(Args("file_path", P("does-not-exist"))));
+    }
+
+    [Fact]
+    public async Task SupplementQueriesIndexCSharpRecordsStructsEnumsDelegatesAndTypeScriptTypesEnums()
+    {
+        var cs = Write("Types.cs",
+            "namespace Demo;\n" +
+            "public record Person(string Name);\n" +
+            "public readonly record struct Point(int X, int Y);\n" +
+            "public struct SpanBox { }\n" +
+            "public enum State { Ready, Done }\n" +
+            "public delegate void Callback(int code);\n");
+        var ts = Write("types.ts",
+            "export type UserId = string;\n" +
+            "export enum Role { Admin, User }\n");
+        var tsx = Write("view.tsx",
+            "export type Props = { title: string };\n" +
+            "export enum Theme { Light, Dark }\n");
+
+        Assert.Equal(
+            $"{cs}:2-2: record Person\n" +
+            $"{cs}:3-3: record Point\n" +
+            $"{cs}:4-4: struct SpanBox\n" +
+            $"{cs}:5-5: enum State\n" +
+            $"{cs}:6-6: delegate Callback",
+            await Invoke(Args("file_path", cs)));
+        Assert.Equal($"{cs}:2: record Person", await Invoke(Args("name", "Person")));
+        Assert.Equal($"{cs}:3: record Point", await Invoke(Args("name", "Point")));
+        Assert.Equal($"{cs}:4: struct SpanBox", await Invoke(Args("name", "SpanBox")));
+        Assert.Equal($"{cs}:5: enum State", await Invoke(Args("name", "State")));
+        Assert.Equal($"{cs}:6: delegate Callback", await Invoke(Args("name", "Callback")));
+
+        Assert.Equal($"{ts}:1-1: type UserId\n{ts}:2-2: enum Role", await Invoke(Args("file_path", ts)));
+        Assert.Equal($"{ts}:1: type UserId", await Invoke(Args("name", "UserId")));
+        Assert.Equal($"{ts}:2: enum Role", await Invoke(Args("name", "Role")));
+
+        Assert.Equal($"{tsx}:1-1: type Props\n{tsx}:2-2: enum Theme", await Invoke(Args("file_path", tsx)));
+    }
+
+    [Fact]
+    public async Task DirectoryOutlineHonorsConfiguredSensitiveSlashPatternWhileExplicitFileStillWorks()
+    {
+        var pub = Write("src/Public.cs", "public class PublicApi { public void Ping() {} }\n");
+        var secret = Write("private/Secret.cs", "public class SecretVault { public void ReadMasterKey() {} }\n");
+        var nestedSecret = Write("config/keys/Hidden.cs", "public record HiddenToken(string Value);\n");
+
+        var settings = new Settings(Search: new SearchSettings(SensitiveFiles: ["private/*.cs", "/config/keys/*.cs"]));
+        var tools = BuiltInTools.Create(_root, settings);
+        var symbols = tools.OfType<AIFunction>().Single(t => t.Name == "Symbols");
+
+        async Task<string> RunSymbols(Dictionary<string, object?> args) =>
+            Assert.IsType<string>(await Invoker().InvokeAsync(Context(symbols, args), CancellationToken.None));
+
+        // Directory outline of root omits both sensitive files before indexing.
+        var rootOutline = await RunSymbols(Args("file_path", _root));
+        Assert.Contains(pub, rootOutline);
+        Assert.Contains("class PublicApi", rootOutline);
+        Assert.DoesNotContain("Secret.cs", rootOutline);
+        Assert.DoesNotContain("SecretVault", rootOutline);
+        Assert.DoesNotContain("ReadMasterKey", rootOutline);
+        Assert.DoesNotContain("Hidden.cs", rootOutline);
+        Assert.DoesNotContain("HiddenToken", rootOutline);
+
+        // Directory outline of the sensitive folder itself yields no definitions.
+        Assert.Equal($"No definitions found in {P("private")}", await RunSymbols(Args("file_path", P("private"))));
+
+        // Explicit single-file Symbols preserves existing behavior (like Read).
+        var singleOutline = await RunSymbols(Args("file_path", secret));
+        Assert.Contains($"{secret}:1-1: class SecretVault", singleOutline);
+        Assert.Contains($"{secret}:1-1: method ReadMasterKey", singleOutline);
+        Assert.Contains("record HiddenToken", await RunSymbols(Args("file_path", nestedSecret)));
+    }
 }

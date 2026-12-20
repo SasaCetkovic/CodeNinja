@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CodeNinja.Exceptions;
 using CodeNinja.Search;
 
 namespace CodeNinja.Tests.Search;
@@ -90,5 +91,158 @@ public sealed class RepositoryFilesTests : IDisposable
         Assert.Equal(
             [P("alias/a.txt"), P("alias/sub/b.txt"), P("alias/sub/deep/c.txt"), P("alias/sub/deep/d.txt"), P("alias/z.txt")],
             files);
+    }
+
+    [Fact]
+    public async Task NarrowDirectoryScope_DoesNotWalkUnrelatedTrees_AndRespectsAncestorIgnores()
+    {
+        Write(".gitignore", "*.tmp\nignored_dir/\nblocked/*\n!blocked/allowed.py\nignored_file.py\n");
+        Write(".ignore", "*.ign\nign_by_dotignore/\n");
+        Write(".rgignore", "*.rgign\nign_by_rgignore/\n");
+
+        var keep = Write("src/mod/keep.py");
+        Write("src/mod/skip.tmp");
+        Write("src/mod/skip.ign");
+        Write("src/mod/skip.rgign");
+        Write("ignored_dir/a.py");
+        Write("ignored_dir/sub/b.py");
+        Write("ign_by_dotignore/a.py");
+        Write("ign_by_rgignore/a.py");
+        var blockedAllowed = Write("blocked/allowed.py");
+        Write("blocked/no.py");
+        Write("ignored_file.py");
+        Write("s/other.py");
+        Write("src2/other.py");
+        Write("src/locked_sibling/secret.py");
+        Write("unrelated_locked/secret.py");
+
+        // Special glob metacharacters and non-ASCII characters in scoped directory names.
+        var special = Write("目录/a[1]{x,y}-!^/ok.py");
+        Write("目录/a[1]{x,y}-!^/skip.tmp");
+        Write("目录/a[2]/other.py");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            string[] lockedDirs = [P("s"), P("src2"), P("src/locked_sibling"), P("unrelated_locked")];
+            var modes = lockedDirs.ToDictionary(d => d, File.GetUnixFileMode);
+            try
+            {
+                foreach (var dir in lockedDirs)
+                {
+                    File.SetUnixFileMode(dir, UnixFileMode.None);
+                }
+
+                // Direct proof against ripgrep: scoped arguments never open any locked sibling or unrelated tree
+                // (exit 0 and empty stderr), whereas an unscoped root walk hits permission errors.
+                var scopedArgv = RepositoryFiles.BuildArguments(_root, P("src/mod"));
+                var scopedRun = await RipgrepRunner.RunAsync(scopedArgv, _root, CancellationToken.None);
+                Assert.Equal(0, scopedRun.ExitCode);
+                Assert.Equal(string.Empty, scopedRun.StandardError);
+
+                var unscopedArgv = RepositoryFiles.BuildArguments(_root, _root);
+                var unscopedRun = await RipgrepRunner.RunAsync(unscopedArgv, _root, CancellationToken.None);
+                Assert.Equal(2, unscopedRun.ExitCode);
+                Assert.Contains("Permission denied", unscopedRun.StandardError);
+
+                Assert.Equal([keep], await RepositoryFiles.DiscoverAsync(_root, P("src/mod"), CancellationToken.None));
+                Assert.Empty(await RepositoryFiles.DiscoverAsync(_root, P("ignored_dir"), CancellationToken.None));
+                Assert.Empty(await RepositoryFiles.DiscoverAsync(_root, P("ignored_dir/sub"), CancellationToken.None));
+                Assert.Empty(await RepositoryFiles.DiscoverAsync(_root, P("ign_by_dotignore"), CancellationToken.None));
+                Assert.Empty(await RepositoryFiles.DiscoverAsync(_root, P("ign_by_rgignore"), CancellationToken.None));
+                Assert.Equal([blockedAllowed], await RepositoryFiles.DiscoverAsync(_root, P("blocked"), CancellationToken.None));
+                Assert.Equal([blockedAllowed], await RepositoryFiles.DiscoverAsync(_root, blockedAllowed, CancellationToken.None));
+                Assert.Empty(await RepositoryFiles.DiscoverAsync(_root, P("blocked/no.py"), CancellationToken.None));
+                Assert.Empty(await RepositoryFiles.DiscoverAsync(_root, P("ignored_file.py"), CancellationToken.None));
+                Assert.Equal([special], await RepositoryFiles.DiscoverAsync(_root, P("目录/a[1]{x,y}-!^"), CancellationToken.None));
+            }
+            finally
+            {
+                foreach (var (dir, mode) in modes)
+                {
+                    File.SetUnixFileMode(dir, mode);
+                }
+            }
+        }
+        else
+        {
+            Assert.Equal([keep], await RepositoryFiles.DiscoverAsync(_root, P("src/mod"), CancellationToken.None));
+            Assert.Empty(await RepositoryFiles.DiscoverAsync(_root, P("ignored_dir"), CancellationToken.None));
+            Assert.Equal([blockedAllowed], await RepositoryFiles.DiscoverAsync(_root, P("blocked"), CancellationToken.None));
+            Assert.Empty(await RepositoryFiles.DiscoverAsync(_root, P("ignored_file.py"), CancellationToken.None));
+        }
+    }
+
+    [Fact]
+    public async Task ScopedDiscovery_PreservesNestedRepos_OutOfRootScopes_AndScopeTraversalErrors()
+    {
+        Write(".gitignore", "ignored_nested/\n*.rootignored\n");
+
+        // Nested git repository (unignored): its own .gitignore applies and resets parent .gitignore.
+        var nested = Directory.CreateDirectory(P("nested")).FullName;
+        using (var git = Process.Start(new ProcessStartInfo("git") { WorkingDirectory = nested, ArgumentList = { "init", "-q" } })!)
+        {
+            git.WaitForExit();
+            Assert.Equal(0, git.ExitCode);
+        }
+        Write("nested/.gitignore", "*.nested\n");
+        var nestedOk = Write("nested/sub/ok.py");
+        var nestedRootExt = Write("nested/sub/kept.rootignored");
+        Write("nested/sub/skip.nested");
+        Write("nested/other/elsewhere.py");
+
+        // Nested git repository ignored by parent .gitignore: stays excluded.
+        var ignoredNested = Directory.CreateDirectory(P("ignored_nested")).FullName;
+        using (var git = Process.Start(new ProcessStartInfo("git") { WorkingDirectory = ignoredNested, ArgumentList = { "init", "-q" } })!)
+        {
+            git.WaitForExit();
+            Assert.Equal(0, git.ExitCode);
+        }
+        Write("ignored_nested/sub/hidden.py");
+
+        Assert.Equal([nestedRootExt, nestedOk], await RepositoryFiles.DiscoverAsync(_root, P("nested/sub"), CancellationToken.None));
+        Assert.Empty(await RepositoryFiles.DiscoverAsync(_root, P("ignored_nested/sub"), CancellationToken.None));
+
+        // Supported out-of-root scope with its own enclosing repository and ignore file.
+        var externalRoot = Directory.CreateTempSubdirectory("cn-repo-ext-").FullName;
+        try
+        {
+            using (var git = Process.Start(new ProcessStartInfo("git") { WorkingDirectory = externalRoot, ArgumentList = { "init", "-q" } })!)
+            {
+                git.WaitForExit();
+                Assert.Equal(0, git.ExitCode);
+            }
+            File.WriteAllText(Path.Combine(externalRoot, ".gitignore"), "*.skip\n");
+            Directory.CreateDirectory(Path.Combine(externalRoot, "pkg"));
+            var extKeep = Path.Combine(externalRoot, "pkg", "keep.cs");
+            File.WriteAllText(extKeep, "class K {}\n");
+            File.WriteAllText(Path.Combine(externalRoot, "pkg", "drop.skip"), "x\n");
+            Directory.CreateDirectory(Path.Combine(externalRoot, "other"));
+            File.WriteAllText(Path.Combine(externalRoot, "other", "other.cs"), "class O {}\n");
+
+            Assert.Equal([extKeep], await RepositoryFiles.DiscoverAsync(_root, Path.Combine(externalRoot, "pkg"), CancellationToken.None));
+        }
+        finally
+        {
+            Directory.Delete(externalRoot, recursive: true);
+        }
+
+        // Unreadable target scope itself throws SearchException; unreadable child inside scope keeps healthy siblings.
+        if (!OperatingSystem.IsWindows())
+        {
+            var okInside = Write("scoped/ok.py");
+            Write("scoped/locked_child/bad.py");
+            var lockedChild = P("scoped/locked_child");
+            var mode = File.GetUnixFileMode(lockedChild);
+            try
+            {
+                File.SetUnixFileMode(lockedChild, UnixFileMode.None);
+                Assert.Equal([okInside], await RepositoryFiles.DiscoverAsync(_root, P("scoped"), CancellationToken.None));
+                await Assert.ThrowsAsync<SearchException>(() => RepositoryFiles.DiscoverAsync(_root, lockedChild, CancellationToken.None));
+            }
+            finally
+            {
+                File.SetUnixFileMode(lockedChild, mode);
+            }
+        }
     }
 }

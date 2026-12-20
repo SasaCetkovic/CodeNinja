@@ -82,6 +82,8 @@ public sealed class ToolActivityRendererTests : IDisposable
         foreach (var (tool, key, value, expected) in new[]
         {
             ("Symbols", "name", "FrozenMap", "Symbols FrozenMap"),
+            ("Symbols", "file_path", Path.Combine(Project, "src", "Mcp"), "Symbols src/Mcp"),
+            ("Symbols", "file_path", Project, "Symbols ."),
             ("Grep", "pattern", "foo.*bar", "Grep foo.*bar"),
             ("Glob", "pattern", "**/*.cs", "Glob **/*.cs"),
             ("Search", "query", "Frozen", "Search Frozen"),

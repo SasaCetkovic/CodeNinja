@@ -18,31 +18,39 @@ platform_rids = ("linux-x64", "linux-arm64", "osx-x64", "osx-arm64", "win-x64", 
 all_tool_rids = (*platform_rids, "any")
 grammars = ("tree-sitter", "tree-sitter-c-sharp", "tree-sitter-go", "tree-sitter-python", "tree-sitter-rust", "tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-javascript")
 families = ("c-sharp", "go", "python", "rust", "typescript", "javascript")
+supplement_families = ("c-sharp", "typescript")
 
 probe_source = r'''
 using System.Text.Json;
 using CodeNinja.CodeIntel;
 
-var expectedQueries = new Dictionary<string, string>(StringComparer.Ordinal);
+var expectedResources = new Dictionary<string, string>(StringComparer.Ordinal);
+var expectedComposed = new Dictionary<string, string>(StringComparer.Ordinal);
 using (var doc = JsonDocument.Parse(File.ReadAllText(args[0])))
 {
-    foreach (var prop in doc.RootElement.EnumerateObject())
+    foreach (var prop in doc.RootElement.GetProperty("resources").EnumerateObject())
     {
-        expectedQueries[prop.Name] = prop.Value.GetString()!;
+        expectedResources[prop.Name] = prop.Value.GetString()!;
+    }
+    foreach (var prop in doc.RootElement.GetProperty("composed").EnumerateObject())
+    {
+        expectedComposed[prop.Name] = prop.Value.GetString()!;
     }
 }
 var assembly = typeof(CodeParser).Assembly;
 var resourceNames = assembly.GetManifestResourceNames();
-foreach (var (resourceName, expectedText) in expectedQueries)
+foreach (var (resourceName, expectedText) in expectedResources)
 {
     Require(resourceNames.Contains(resourceName), $"Missing resource {resourceName}");
+    using var stream = assembly.GetManifestResourceStream(resourceName) ?? throw new InvalidOperationException($"Missing stream {resourceName}");
+    using var reader = new StreamReader(stream);
+    Require(reader.ReadToEnd() == expectedText, $"Changed resource {resourceName}");
 }
 foreach (var language in LanguageRegistry.Default.Definitions)
 {
     var family = language.GrammarName == "tsx" ? "typescript" : language.GrammarName;
-    var resourceName = $"CodeNinja.CodeIntel.Queries.{family}.tags.scm";
-    Require(expectedQueries.TryGetValue(resourceName, out var expectedText), $"Unexpected query family {resourceName}");
-    Require(language.LoadTagsQuery() == expectedText, $"Changed query {resourceName}");
+    Require(expectedComposed.TryGetValue(family, out var expectedText), $"Unexpected query family {family}");
+    Require(language.LoadTagsQuery() == expectedText, $"Changed query {family}");
 }
 var samples = new (string Extension, string Source, string DefinitionKind, string DefinitionName, string ReferenceKind, string ReferenceName)[]
 {
@@ -63,11 +71,109 @@ foreach (var sample in samples)
     Require(result.Captures.Any(c => c.Name == sample.DefinitionName && c.CaptureName == sample.DefinitionKind), $"Missing definition for {language.Name}");
     Require(result.Captures.Any(c => c.Name == sample.ReferenceName && c.CaptureName == sample.ReferenceKind), $"Missing reference for {language.Name}");
 }
+var supplementSamples = new (string Extension, string Source, string DefinitionKind, string DefinitionName)[]
+{
+    (".cs", "public record Item(int Id); public struct Box {} public enum Mode { A } public delegate void Cb();", "definition.record", "Item"),
+    (".ts", "export type Id = string; export enum Kind { A }", "definition.type", "Id"),
+    (".tsx", "export type Props = { x: number }; export enum Theme { Dark }", "definition.enum", "Theme")
+};
+foreach (var sample in supplementSamples)
+{
+    var language = LanguageRegistry.Default.FindByPath("sample" + sample.Extension)!;
+    var result = new CodeParser().Parse(language, sample.Source);
+    Require(!result.HasSyntaxErrors, $"Syntax errors for {language.Name} supplement");
+    Require(result.Captures.Any(c => c.Name == sample.DefinitionName && c.CaptureName == sample.DefinitionKind), $"Missing supplement definition for {language.Name}");
+}
 Console.WriteLine("Isolated packaged R5 probe passed: exact query resources and all supported grammars.");
 static void Require(bool condition, string detail)
 {
     if (!condition) throw new InvalidOperationException($"R5: {detail}. Fallback: build natives from the binding repository or fork it.");
 }
+'''
+
+static_inspector_source = r'''
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Text;
+using System.Text.Json;
+
+var expected = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+using (var doc = JsonDocument.Parse(File.ReadAllText(args[0])))
+{
+    foreach (var prop in doc.RootElement.GetProperty("resources").EnumerateObject())
+    {
+        expected[prop.Name] = Encoding.UTF8.GetBytes(prop.Value.GetString()!);
+    }
+}
+
+for (var i = 1; i < args.Length; i++)
+{
+    var sep = args[i].IndexOf('=');
+    var label = args[i][..sep];
+    var dllPath = args[i][(sep + 1)..];
+    var found = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+    using (var stream = File.OpenRead(dllPath))
+    using (var pe = new PEReader(stream))
+    {
+        if (!pe.HasMetadata || pe.PEHeaders.CorHeader is null)
+        {
+            throw new InvalidOperationException($"R5: {label} CodeNinja.dll has no CLR metadata.");
+        }
+
+        var mr = pe.GetMetadataReader();
+        var resDir = pe.PEHeaders.CorHeader.ResourcesDirectory;
+        if (resDir.Size <= 0)
+        {
+            throw new InvalidOperationException($"R5: {label} CodeNinja.dll has no managed resources directory.");
+        }
+
+        var section = pe.GetSectionData(resDir.RelativeVirtualAddress);
+        foreach (var handle in mr.ManifestResources)
+        {
+            var res = mr.GetManifestResource(handle);
+            if (!res.Implementation.IsNil)
+            {
+                continue;
+            }
+
+            var name = mr.GetString(res.Name);
+            if (!expected.ContainsKey(name))
+            {
+                continue;
+            }
+
+            var offset = checked((int)res.Offset);
+            if (offset < 0 || offset + 4 > resDir.Size)
+            {
+                throw new InvalidOperationException($"R5: Invalid resource offset for {name} in {label} assembly.");
+            }
+
+            var reader = section.GetReader(offset, resDir.Size - offset);
+            var length = reader.ReadInt32();
+            if (length < 0 || offset + 4 + length > resDir.Size)
+            {
+                throw new InvalidOperationException($"R5: Invalid resource length for {name} in {label} assembly.");
+            }
+
+            found[name] = reader.ReadBytes(length);
+        }
+    }
+
+    foreach (var (name, expectedBytes) in expected)
+    {
+        if (!found.TryGetValue(name, out var actualBytes))
+        {
+            throw new InvalidOperationException($"R5: Missing embedded resource {name} in {label} assembly.");
+        }
+
+        if (!actualBytes.AsSpan().SequenceEqual(expectedBytes))
+        {
+            throw new InvalidOperationException($"R5: Changed embedded resource {name} in {label} assembly.");
+        }
+    }
+}
+
+Console.WriteLine($"Static packaged assembly inspection passed: exact embedded query resources (including supplements) in all {args.Length - 1} assemblies.");
 '''
 
 
@@ -92,7 +198,8 @@ def check_notice(package, prefix, relative):
 
 
 def check_notices_and_queries(package, prefix):
-    expected_queries = {}
+    expected_resources = {}
+    expected_composed = {}
     for family in families:
         directory = root / "src/CodeNinja/CodeIntel/Queries" / family
         require((directory / "tags.scm").is_file(), f"Missing source query family {family}")
@@ -111,14 +218,23 @@ def check_notices_and_queries(package, prefix):
                 require(query[offset:offset + 1] == b"\n", f"Missing query composition separator {family}")
                 offset += 1
         require(offset == len(query), f"Extra bytes in pinned query {family}")
-        expected_queries[f"CodeNinja.CodeIntel.Queries.{family}.tags.scm"] = query.decode("utf-8")
+        query_text = query.decode("utf-8")
+        expected_resources[f"CodeNinja.CodeIntel.Queries.{family}.tags.scm"] = query_text
+        if family in supplement_families:
+            supplement_path = directory / "supplement.scm"
+            require(supplement_path.is_file(), f"Missing supplement query for {family}")
+            supplement_text = supplement_path.read_text(encoding="utf-8")
+            expected_resources[f"CodeNinja.CodeIntel.Queries.{family}.supplement.scm"] = supplement_text
+            expected_composed[family] = query_text + "\n" + supplement_text
+        else:
+            expected_composed[family] = query_text
     ledger = "CodeIntel/NativeLicenses/provenance.json"
     check_notice(package, prefix, ledger)
     notices = json.loads((root / "src/CodeNinja" / ledger).read_bytes())
     require(bool(notices), "Empty pinned native notice ledger")
     for notice in notices:
         check_notice(package, prefix, "CodeIntel/NativeLicenses/" + notice["licenseFile"])
-    return expected_queries
+    return {"resources": expected_resources, "composed": expected_composed}
 
 
 def localname(tag):
@@ -256,6 +372,63 @@ def run_probe(package, prefix, expected_queries):
         print(probe.stdout.strip())
 
 
+def run_static_assembly_inspection(package_specs, expected_queries):
+    """Statically inspect every advertised packaged CodeNinja.dll via PEReader without loading or executing natives."""
+    with tempfile.TemporaryDirectory(prefix="codeninja-r5-static-") as scratch:
+        scratch = pathlib.Path(scratch)
+        project = scratch / "inspector"
+        project.mkdir()
+        (project / "Inspector.csproj").write_text('''<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+</Project>''')
+        (project / "Program.cs").write_text(static_inspector_source)
+        build = subprocess.run(["dotnet", "build", str(project / "Inspector.csproj"), "-o", str(scratch / "build"),
+                                f"-p:BaseIntermediateOutputPath={scratch / 'obj'}/", "--nologo", "--verbosity", "quiet"],
+                               cwd=scratch, capture_output=True, text=True)
+        require(build.returncode == 0, "Static assembly inspector compilation failed: " + build.stdout + build.stderr)
+        queries = scratch / "expected-queries.json"
+        queries.write_text(json.dumps(expected_queries))
+        dll_args = []
+        for label, pkg_path, prefix in package_specs:
+            target_dir = scratch / "dlls" / label
+            target_dir.mkdir(parents=True, exist_ok=True)
+            dll_path = target_dir / "CodeNinja.dll"
+            with zipfile.ZipFile(pkg_path) as pkg:
+                dll_path.write_bytes(pkg.read(prefix + "CodeNinja.dll"))
+            dll_args.append(f"{label}={dll_path}")
+        inspect = subprocess.run(["dotnet", "exec", str(scratch / "build/Inspector.dll"), str(queries), *dll_args],
+                                 cwd=scratch, capture_output=True, text=True)
+        require(inspect.returncode == 0, "Static packaged assembly resource inspection failed: " + inspect.stdout + inspect.stderr)
+        return inspect.stdout.strip()
+
+
+def reject_missing_non_host_supplement(non_host_rid, rid_package_path, expected_queries):
+    prefix = f"tools/net11.0/{non_host_rid}/"
+    target_name = b"CodeNinja.CodeIntel.Queries.c-sharp.supplement.scm"
+    tampered_name = b"CodeNinja.CodeIntel.Queries.c-sharp.supplemenX.scm"
+    assert len(target_name) == len(tampered_name)
+    with tempfile.TemporaryDirectory(prefix="codeninja-r5-neg-supplement-") as scratch:
+        broken = pathlib.Path(scratch) / f"missing-supplement-{non_host_rid}.nupkg"
+        replaced = 0
+        with zipfile.ZipFile(rid_package_path) as original, zipfile.ZipFile(broken, "w", compression=zipfile.ZIP_DEFLATED) as changed:
+            for item in original.infolist():
+                data = original.read(item.filename)
+                if item.filename == prefix + "CodeNinja.dll":
+                    replaced = data.count(target_name)
+                    require(replaced == 1, f"Expected exactly 1 occurrence of {target_name.decode()} in {non_host_rid} CodeNinja.dll, found {replaced}")
+                    data = data.replace(target_name, tampered_name, 1)
+                changed.writestr(item, data)
+        require(replaced == 1, f"Did not find {prefix}CodeNinja.dll in {rid_package_path.name}")
+        try:
+            run_static_assembly_inspection([(non_host_rid, broken, prefix)], expected_queries)
+        except RuntimeError as error:
+            require("Missing embedded resource CodeNinja.CodeIntel.Queries.c-sharp.supplement.scm" in str(error),
+                    f"Unexpected negative non-host supplement failure: {error}")
+        else:
+            require(False, f"Static inspector accepted non-host {non_host_rid} package missing embedded supplement")
+        print(f"Negative R5 assembly probe passed: missing embedded supplement in non-host {non_host_rid} package rejected.")
+
+
 def reject_missing_runtime_targets(any_package_path, advertised_platform_rids=platform_rids):
     prefix = "tools/net11.0/any/"
     with tempfile.TemporaryDirectory(prefix="codeninja-r5-negative-") as scratch:
@@ -297,20 +470,27 @@ def verify_packages(pointer_path, test_missing_runtime_targets=False, run_probes
     pointer_id, version, listed = inspect_pointer(pointer_path)
     advertised_platform_rids = tuple(rid for rid in listed if rid != "any")
     expected_queries = None
+    assembly_specs = []
+    rid_paths = {}
     for rid in advertised_platform_rids:
         rid_path = sibling_package(pointer_path, listed[rid], version)
+        rid_paths[rid] = rid_path
         with zipfile.ZipFile(rid_path) as rid_pkg:
             verify_sibling_metadata(rid_pkg, rid_path, listed[rid], version)
             expected_queries = inspect_rid_package(rid_pkg, rid, advertised_platform_rids)
+        assembly_specs.append((rid, rid_path, f"tools/net11.0/{rid}/"))
     any_path = sibling_package(pointer_path, listed["any"], version)
     with zipfile.ZipFile(any_path) as any_pkg:
         verify_sibling_metadata(any_pkg, any_path, listed["any"], version)
         expected_queries = inspect_any_package(any_pkg, advertised_platform_rids)
+    assembly_specs.append(("any", any_path, "tools/net11.0/any/"))
 
+    print(run_static_assembly_inspection(assembly_specs, expected_queries))
+
+    current_rid = host_rid()
     if run_probes:
-        current_rid = host_rid()
         if current_rid in verified_probe_rids and current_rid in listed:
-            host_path = sibling_package(pointer_path, listed[current_rid], version)
+            host_path = rid_paths[current_rid]
             with zipfile.ZipFile(host_path) as host_pkg:
                 run_probe(host_pkg, f"tools/net11.0/{current_rid}/", expected_queries)
         with zipfile.ZipFile(any_path) as any_pkg:
@@ -318,10 +498,13 @@ def verify_packages(pointer_path, test_missing_runtime_targets=False, run_probes
 
     if test_missing_runtime_targets:
         reject_missing_runtime_targets(any_path, advertised_platform_rids)
+        non_host_rid = next((rid for rid in advertised_platform_rids if rid != current_rid), None)
+        require(non_host_rid is not None, "No non-host RID available for negative supplement check")
+        reject_missing_non_host_supplement(non_host_rid, rid_paths[non_host_rid], expected_queries)
     probe_note = " and packaged execution" if run_probes else ""
     print(f"R5 packages verified ({pointer_id} {version}): pointer + {len(advertised_platform_rids)} RID packages "
-          f"({', '.join(advertised_platform_rids)}) + any fallback, eight native libraries each, exact embedded queries, "
-          f"pinned license notices{probe_note}.")
+          f"({', '.join(advertised_platform_rids)}) + any fallback, eight native libraries each, exact embedded queries "
+          f"statically verified in all {len(assembly_specs)} assemblies, pinned license notices{probe_note}.")
 
 
 if __name__ == "__main__":

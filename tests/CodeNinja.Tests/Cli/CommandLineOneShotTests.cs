@@ -177,7 +177,7 @@ public sealed class CommandLineOneShotTests : IDisposable
             Assert.DoesNotContain("Unhandled exception", stderr);
             Assert.DoesNotContain("repository map", stderr);
             Assert.NotNull(systemPrompt);
-            Assert.Contains("Healthy", systemPrompt);
+            Assert.Contains("healthy.py", systemPrompt);
         }
         finally
         {

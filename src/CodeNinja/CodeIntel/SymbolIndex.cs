@@ -49,7 +49,7 @@ public sealed class SymbolIndex
 
     /// <summary>
     ///     Projects one file's tag captures to definitions: one per (name, node range), preferring
-    ///     <c>definition.method</c>, in source order. Shared with <see cref="RepoMapBuilder" />.
+    ///     <c>definition.method</c>, in source order.
     /// </summary>
     public static IReadOnlyList<SymbolDefinition> ProjectDefinitions(string filePath, IEnumerable<TagCapture> captures)
     {

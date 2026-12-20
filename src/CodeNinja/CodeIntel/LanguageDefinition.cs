@@ -2,7 +2,7 @@ using System.Reflection;
 
 namespace CodeNinja.CodeIntel;
 
-/// <summary>A language registration is data, including the assembly containing its embedded query.</summary>
+/// <summary>A language registration is data, including the assembly containing its embedded query and optional supplement.</summary>
 public sealed class LanguageDefinition
 {
     private readonly Lazy<string> _tagsQuery;
@@ -12,7 +12,8 @@ public sealed class LanguageDefinition
         string grammarName,
         IEnumerable<string> extensions,
         string queryResourceName,
-        Assembly? queryAssembly = null)
+        Assembly? queryAssembly = null,
+        string? supplementQueryResourceName = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(grammarName);
@@ -36,6 +37,7 @@ public sealed class LanguageDefinition
         }
 
         QueryResourceName = queryResourceName;
+        SupplementQueryResourceName = supplementQueryResourceName;
         QueryAssembly = queryAssembly ?? typeof(LanguageDefinition).Assembly;
 
         // Read once; a failed read is not cached, so every call reports it again.
@@ -46,9 +48,13 @@ public sealed class LanguageDefinition
     public string GrammarName { get; }
     public IReadOnlyList<string> Extensions { get; }
     private string QueryResourceName { get; }
+    private string? SupplementQueryResourceName { get; }
     public Assembly QueryAssembly { get; }
 
-    /// <summary>The embedded tags query text, read from the assembly on first use.</summary>
+    /// <summary>
+    ///     The embedded tags query text, read from the assembly on first use, with the optional CodeNinja supplement
+    ///     appended after a newline when configured.
+    /// </summary>
     public string LoadTagsQuery()
     {
         return _tagsQuery.Value;
@@ -56,17 +62,31 @@ public sealed class LanguageDefinition
 
     private string ReadTagsQuery()
     {
-        using var stream = QueryAssembly.GetManifestResourceStream(QueryResourceName)
-                           ?? throw new InvalidOperationException($"Embedded tags query '{QueryResourceName}' for '{Name}' was not found in '{QueryAssembly.GetName().Name}'.");
+        var query = ReadResource(QueryResourceName, "tags query");
 
-        using var reader = new StreamReader(stream);
-        var query = reader.ReadToEnd();
-
-        if (string.IsNullOrWhiteSpace(query))
+        if (string.IsNullOrWhiteSpace(SupplementQueryResourceName))
         {
-            throw new InvalidOperationException($"Embedded tags query '{QueryResourceName}' for '{Name}' is empty.");
+            return query;
         }
 
-        return query;
+        var supplement = ReadResource(SupplementQueryResourceName, "supplement tags query");
+
+        return query + "\n" + supplement;
+    }
+
+    private string ReadResource(string resourceName, string label)
+    {
+        using var stream = QueryAssembly.GetManifestResourceStream(resourceName)
+                           ?? throw new InvalidOperationException($"Embedded {label} '{resourceName}' for '{Name}' was not found in '{QueryAssembly.GetName().Name}'.");
+
+        using var reader = new StreamReader(stream);
+        var text = reader.ReadToEnd();
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            throw new InvalidOperationException($"Embedded {label} '{resourceName}' for '{Name}' is empty.");
+        }
+
+        return text;
     }
 }

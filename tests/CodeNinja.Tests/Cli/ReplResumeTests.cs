@@ -331,6 +331,7 @@ public sealed class ReplResumeTests : IDisposable
     [Fact]
     public async Task Resume_PrefixDrift_AppendsPrefixEvent_ReportsChangedParts_AndLogsCache()
     {
+        File.WriteAllText(Path.Combine(_projectRoot, "AGENTS.md"), "Initial instructions.");
         var (id, path) = await PersistToolSessionAsync();
         File.WriteAllText(Path.Combine(_projectRoot, "AGENTS.md"), "Always answer in haiku.");
 

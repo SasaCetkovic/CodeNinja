@@ -26,12 +26,15 @@ public sealed class LanguageRegistry
     public IReadOnlyList<LanguageDefinition> Definitions { get; }
 
     public static LanguageRegistry Default { get; } = new([
-        new LanguageDefinition("C#", "c-sharp", [".cs"], "CodeNinja.CodeIntel.Queries.c-sharp.tags.scm"),
+        new LanguageDefinition("C#", "c-sharp", [".cs"], "CodeNinja.CodeIntel.Queries.c-sharp.tags.scm",
+            supplementQueryResourceName: "CodeNinja.CodeIntel.Queries.c-sharp.supplement.scm"),
         new LanguageDefinition("Go", "go", [".go"], "CodeNinja.CodeIntel.Queries.go.tags.scm"),
         new LanguageDefinition("Python", "python", [".py"], "CodeNinja.CodeIntel.Queries.python.tags.scm"),
         new LanguageDefinition("Rust", "rust", [".rs"], "CodeNinja.CodeIntel.Queries.rust.tags.scm"),
-        new LanguageDefinition("TypeScript", "typescript", [".ts"], "CodeNinja.CodeIntel.Queries.typescript.tags.scm"),
-        new LanguageDefinition("TypeScript TSX", "tsx", [".tsx"], "CodeNinja.CodeIntel.Queries.typescript.tags.scm"),
+        new LanguageDefinition("TypeScript", "typescript", [".ts"], "CodeNinja.CodeIntel.Queries.typescript.tags.scm",
+            supplementQueryResourceName: "CodeNinja.CodeIntel.Queries.typescript.supplement.scm"),
+        new LanguageDefinition("TypeScript TSX", "tsx", [".tsx"], "CodeNinja.CodeIntel.Queries.typescript.tags.scm",
+            supplementQueryResourceName: "CodeNinja.CodeIntel.Queries.typescript.supplement.scm"),
         new LanguageDefinition("JavaScript", "javascript", [".js", ".jsx", ".mjs", ".cjs"], "CodeNinja.CodeIntel.Queries.javascript.tags.scm")
     ]);
 

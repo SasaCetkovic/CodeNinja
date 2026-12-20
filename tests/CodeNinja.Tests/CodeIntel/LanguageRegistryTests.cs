@@ -160,14 +160,20 @@ public class LanguageRegistryTests
         }
         var js = File.ReadAllBytes(Path.Combine(queries, "javascript/tags.scm"));
         var ts = File.ReadAllBytes(Path.Combine(queries, "typescript/tags.scm"));
+        var tsSupplement = File.ReadAllBytes(Path.Combine(queries, "typescript/supplement.scm"));
+        var cs = File.ReadAllBytes(Path.Combine(queries, "c-sharp/tags.scm"));
+        var csSupplement = File.ReadAllBytes(Path.Combine(queries, "c-sharp/supplement.scm"));
         using var tsProvenance = JsonDocument.Parse(File.ReadAllText(Path.Combine(queries, "typescript/provenance.json")));
         var jsComponent = tsProvenance.RootElement.GetProperty("sources")[0];
         Assert.Equal(js.Length, jsComponent.GetProperty("byteLength").GetInt32());
         Assert.Equal(expected["javascript"], jsComponent.GetProperty("grammarCommit").GetString());
         Assert.Equal(js, ts[..js.Length]);
         Assert.Equal((byte)'\n', ts[js.Length]);
-        Assert.Equal(ts, Encoding.UTF8.GetBytes(LanguageRegistry.Default.FindByPath("sample.ts")!.LoadTagsQuery()));
-        Assert.Equal(ts, Encoding.UTF8.GetBytes(LanguageRegistry.Default.FindByPath("sample.tsx")!.LoadTagsQuery()));
+        byte[] expectedTs = [.. ts, (byte)'\n', .. tsSupplement];
+        byte[] expectedCs = [.. cs, (byte)'\n', .. csSupplement];
+        Assert.Equal(expectedTs, Encoding.UTF8.GetBytes(LanguageRegistry.Default.FindByPath("sample.ts")!.LoadTagsQuery()));
+        Assert.Equal(expectedTs, Encoding.UTF8.GetBytes(LanguageRegistry.Default.FindByPath("sample.tsx")!.LoadTagsQuery()));
+        Assert.Equal(expectedCs, Encoding.UTF8.GetBytes(LanguageRegistry.Default.FindByPath("sample.cs")!.LoadTagsQuery()));
     }
 
     private static LanguageDefinition Fixture(string name, string grammar, string resource, string extension = ".fixture") =>

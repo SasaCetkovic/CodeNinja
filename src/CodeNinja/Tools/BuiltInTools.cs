@@ -32,7 +32,7 @@ public static class BuiltInTools
 
         var respectIgnore = settings.Search?.RespectIgnore ?? false;
 
-        // One denylist (defaults plus search.sensitiveFiles) for Grep, Glob and Search.
+        // One denylist (defaults plus search.sensitiveFiles) for Grep, Glob, Search and Symbols directory outlines.
         var sensitiveFiles = SensitiveFiles.FromSettings(projectRoot, settings);
 
         // One index so Search and Symbols share the stamp-keyed definition cache.
@@ -45,7 +45,7 @@ public static class BuiltInTools
             new GrepTool(projectRoot, respectIgnore, sensitiveFiles).Create(),
             new GlobTool(projectRoot, respectIgnore, sensitiveFiles).Create(),
             CreateSearch(projectRoot, settings, searchRanker, symbolIndex, sensitiveFiles),
-            new SymbolsTool(projectRoot, symbolIndex).Create(),
+            new SymbolsTool(projectRoot, symbolIndex, sensitiveFiles).Create(),
             new LspTool(lspManager ?? new LspManager(projectRoot, settings.Lsp)).Create(),
             WriteTool.Create(),
             EditingTool(editFormat),

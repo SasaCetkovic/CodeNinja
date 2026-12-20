@@ -360,8 +360,10 @@ public sealed class ReplHerdrTests : IDisposable
         await using (var repl = await CreateAsync(new Handler(), terminal, herdr))
         {
             var running = Task.Run(() => repl.RunAsync());
+            await Until(() => LastState(herdr) == "idle");
             input.Give("hello");
-            await Until(() => herdr.Reports.Length >= 2 && FakeHerdr.Value(herdr.Reports[^1], "--state") == "idle");
+            await Until(() => SessionFiles.All(Sessions).Count == 1 && LastState(herdr) == "idle" &&
+                              LogLines(Path.Combine(Sessions, RootId() + ".log.jsonl"), "herdr").Length == 1);
             input.Give(null);
             Assert.Equal(0, await running.WaitAsync(Wait));
         }

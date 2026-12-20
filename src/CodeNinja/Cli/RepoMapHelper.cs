@@ -15,7 +15,12 @@ public static class RepoMapHelper
     ///     CLI composition keeps the ignore-respecting walker outside CodeIntel and Session. Unrelated traversal
     ///     errors and unreadable files are skipped; a hard failure (e.g. a missing root) throws.
     /// </summary>
-    public static async Task<RepoMapSnapshot> BuildAsync(string projectRoot, int tokenBudget, CancellationToken cancellationToken = default)
+    public static async Task<RepoMapSnapshot> BuildAsync(
+        string projectRoot,
+        int tokenBudget,
+        CancellationToken cancellationToken = default,
+        SensitiveFiles? sensitiveFiles = null,
+        string? sessionFolder = null)
     {
         ArgumentNullException.ThrowIfNull(projectRoot);
         cancellationToken.ThrowIfCancellationRequested();
@@ -29,7 +34,16 @@ public static class RepoMapHelper
         var files = await RepositoryFiles.DiscoverAsync(root, null, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return await new RepoMapBuilder().BuildAsync(root, files, tokenBudget, cancellationToken);
+        // Exclude CodeNinja-owned session/worktree state if XDG_STATE_HOME or sessionFolder lives inside the project,
+        // without touching ordinary project .jsonl files elsewhere in the repository.
+        string[] excluded =
+        [
+            SessionPaths.GetSessionsRoot(),
+            SessionPaths.GetWorktreesRoot(),
+            sessionFolder ?? SessionPaths.GetSessionFolder(root)
+        ];
+
+        return await new RepoMapBuilder().BuildAsync(root, files, tokenBudget, cancellationToken, sensitiveFiles, excluded);
     }
 
     /// <summary>
@@ -46,7 +60,7 @@ public static class RepoMapHelper
         ArgumentNullException.ThrowIfNull(projectRoot);
         ArgumentNullException.ThrowIfNull(writeError);
         cancellationToken.ThrowIfCancellationRequested();
-        factory ??= BuildAsync;
+        factory ??= static (root, budget, token) => BuildAsync(root, budget, token);
         try
         {
             var snapshot = await factory(projectRoot, tokenBudget, cancellationToken);
