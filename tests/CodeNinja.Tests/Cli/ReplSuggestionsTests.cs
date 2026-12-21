@@ -131,4 +131,34 @@ public sealed class ReplSuggestionsTests : IDisposable
         await source.FileListing.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(["kept.txt"], Items(At(source, "@kept")));
     }
+
+    [Fact]
+    public async Task DefaultFileDiscovery_SuggestsGitignoredFiles_WhileExcludingGitAndSensitiveFiles()
+    {
+        TestGit.Run(Project, "init", "-q");
+        File.WriteAllText(Path.Combine(Project, ".gitignore"), "ignored/\n*.log\nAGENTS.md\n");
+        File.WriteAllText(Path.Combine(Project, "README.md"), "readme\n");
+        File.WriteAllText(Path.Combine(Project, "AGENTS.md"), "local instructions\n");
+        File.WriteAllText(Path.Combine(Project, "debug.log"), "log\n");
+        File.WriteAllText(Path.Combine(Project, ".env"), "SECRET=1\n");
+        Directory.CreateDirectory(Path.Combine(Project, "ignored"));
+        File.WriteAllText(Path.Combine(Project, "ignored", "notes.md"), "notes\n");
+        Directory.CreateDirectory(Path.Combine(Project, ".codeninja"));
+        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.local.json"), "{}\n");
+
+        var source = new ReplSuggestions(Project, new Settings(), () => SkillCatalog.Empty, _ => true, Sessions, () => null,
+            new SensitiveFiles(Project));
+        source.BeginPrompt();
+        await source.FileListing.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(["AGENTS.md"], Items(At(source, "@AGENTS")));
+        Assert.Equal(["ignored/notes.md"], Items(At(source, "@notes")));
+        Assert.Equal(["debug.log"], Items(At(source, "@debug")));
+        Assert.Equal([".codeninja/settings.local.json"], Items(At(source, "@settings.local")));
+        Assert.Equal(["README.md"], Items(At(source, "@README")));
+
+        Assert.Null(At(source, "@.env"));
+        Assert.Null(At(source, "@.git/"));
+        Assert.DoesNotContain(Items(At(source, "@")), item => item.StartsWith(".git/", StringComparison.Ordinal));
+    }
 }

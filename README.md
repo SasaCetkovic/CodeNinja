@@ -200,8 +200,9 @@ scrolls to keep the highlight visible:
 - a word starting with `@` lists project files whose path contains the text after `@` (ignoring case; a text with `/`
   also matches path segments that start with its pieces, so `@src/Repl` finds `src/CodeNinja/Cli/Repl.cs`), with
   matches at the start of a path segment first, then shorter paths, up to 200 of them; a leading `./` is ignored.
-  Files are listed once per prompt, in the background from the moment the prompt appears, with the repository's ignore
-  files respected, and [sensitive files](#sensitive-files) are left out. Typing never waits for the listing: an `@`
+  Files are listed once per prompt, in the background from the moment the prompt appears, including hidden files and
+  files excluded by ignore files such as `.gitignore`, while `.git` directories and
+  [sensitive files](#sensitive-files) are left out. Typing never waits for the listing: an `@`
   typed before it is ready shows no files, and a later key shows them once it is. When listing fails or takes over
   2 seconds (it is then stopped), no file is suggested until the next prompt.
 

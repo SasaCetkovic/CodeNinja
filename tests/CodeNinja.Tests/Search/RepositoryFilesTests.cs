@@ -53,6 +53,28 @@ public sealed class RepositoryFilesTests : IDisposable
     }
 
     [Fact]
+    public async Task RespectIgnoreFalse_IncludesIgnoredAndHiddenFiles_AndStillExcludesGit()
+    {
+        Write(".gitignore", "ignored/\n*.log\n");
+        Write(".ignore", "dotignored.txt\n");
+        var kept = Write("a.py");
+        var hidden = Write(".hidden/file.txt");
+        var ignoredDirFile = Write("ignored/keep.py");
+        var ignoredLog = Write("debug.log");
+        var dotIgnored = Write("dotignored.txt");
+
+        var files = await RepositoryFiles.DiscoverAsync(_root, null, CancellationToken.None, respectIgnore: false);
+
+        Assert.Equal(
+            new[] { hidden, P(".gitignore"), P(".ignore"), kept, ignoredLog, dotIgnored, ignoredDirFile }.Order(StringComparer.Ordinal),
+            files);
+        Assert.DoesNotContain(files, file => file.Contains(Path.DirectorySeparatorChar + ".git" + Path.DirectorySeparatorChar));
+
+        // Explicit scope into an ignored directory also returns its files when respectIgnore is false.
+        Assert.Equal([ignoredDirFile], await RepositoryFiles.DiscoverAsync(_root, P("ignored"), CancellationToken.None, respectIgnore: false));
+    }
+
+    [Fact]
     public async Task UnreadableDirectoryKeepsHealthyRecords()
     {
         if (OperatingSystem.IsWindows()) return;

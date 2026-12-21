@@ -3,10 +3,12 @@ using System.Text;
 namespace CodeNinja.Search;
 
 /// <summary>
-///     The single ignore-respecting repository file discovery policy, shared by search, symbol lookup and
-///     the repository map. Traversal errors outside the requested scope keep healthy records; an error on the scope
-///     itself (or an ancestor up to the discovery root) is a <see cref="SearchException" />. Process-launch failures
-///     and cancellation propagate from <see cref="RipgrepRunner" />.
+///     The single repository file discovery policy, shared by search, symbol lookup, the repository map, LSP
+///     file watching and REPL file suggestions. Ignore files are respected by default (<c>respectIgnore: true</c>);
+///     <c>respectIgnore: false</c> includes files excluded by ignore files such as <c>.gitignore</c>, while <c>.git</c>
+///     directories remain excluded. Traversal errors outside the requested scope keep healthy records; an error on the
+///     scope itself (or an ancestor up to the discovery root) is a <see cref="SearchException" />. Process-launch
+///     failures and cancellation propagate from <see cref="RipgrepRunner" />.
 /// </summary>
 public static class RepositoryFiles
 {
@@ -14,15 +16,15 @@ public static class RepositoryFiles
     private const int _MaxScopeGlobChars = 16_000;
 
     /// <summary>
-    ///     Pinned ignore-respecting flags, <c>--files --null</c>, optional <c>--follow</c>, negative complement globs
-    ///     pruning every sibling along <paramref name="discoveryRoot" /> → <paramref name="target" /> without overriding
-    ///     ancestor ignore files, and <paramref name="discoveryRoot" />.
+    ///     Pinned base flags for <paramref name="respectIgnore" />, <c>--files --null</c>, optional <c>--follow</c>,
+    ///     negative complement globs pruning every sibling along <paramref name="discoveryRoot" /> →
+    ///     <paramref name="target" /> without overriding ancestor ignore files, and <paramref name="discoveryRoot" />.
     /// </summary>
-    internal static List<string> BuildArguments(string discoveryRoot, string target, bool follow = false)
+    internal static List<string> BuildArguments(string discoveryRoot, string target, bool follow = false, bool respectIgnore = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(discoveryRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(target);
-        var argv = RipgrepRunner.BuildBaseArguments(true);
+        var argv = RipgrepRunner.BuildBaseArguments(respectIgnore);
         argv.AddRange(["--files", "--null"]);
         if (follow)
         {
@@ -139,9 +141,14 @@ public static class RepositoryFiles
 
     /// <summary>
     ///     Lists eligible files under <paramref name="scope" /> (the whole project root when null; relative scopes
-    ///     resolve against it) as absolute, deduplicated, ordinal-sorted paths.
+    ///     resolve against it) as absolute, deduplicated, ordinal-sorted paths. When <paramref name="respectIgnore" /> is
+    ///     false, repository ignore files such as <c>.gitignore</c> are not applied (<c>.git</c> directories stay excluded).
     /// </summary>
-    public static async Task<List<string>> DiscoverAsync(string projectRoot, string? scope, CancellationToken cancellationToken)
+    public static async Task<List<string>> DiscoverAsync(
+        string projectRoot,
+        string? scope,
+        CancellationToken cancellationToken,
+        bool respectIgnore = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         cancellationToken.ThrowIfCancellationRequested();
@@ -153,10 +160,18 @@ public static class RepositoryFiles
 
         // Whole-repository listings start at the project root, as before; climbing to an enclosing repository
         // (e.g. a dotfiles repo in the home directory) is only needed when an explicit scope may itself be ignored.
-        var discoveryRoot = string.IsNullOrWhiteSpace(scope) ? root : FindDiscoveryRoot(root, target, fileScope);
+        var discoveryRoot = string.IsNullOrWhiteSpace(scope)
+            ? root
+            : respectIgnore
+                ? FindDiscoveryRoot(root, target, fileScope)
+                : IsWithin(target, root)
+                    ? root
+                    : fileScope
+                        ? Path.GetDirectoryName(target) ?? target
+                        : target;
 
         // Ordinary discovery never follows links. Explicit link scopes need their lexical alias paths listed.
-        var argv = BuildArguments(discoveryRoot, target, HasLinkAncestor(target, discoveryRoot, includeRoot: false));
+        var argv = BuildArguments(discoveryRoot, target, HasLinkAncestor(target, discoveryRoot, includeRoot: false), respectIgnore);
         var listing = await RipgrepRunner.RunAsync(argv, root, cancellationToken);
         if (listing.ExitCode >= 2)
         {

@@ -76,7 +76,8 @@ public sealed class ReplSuggestions : ISuggestionSource
     /// <param name="sensitiveFiles">The denylist file suggestions leave out.</param>
     /// <param name="discoverFiles">
     ///     Lists the project's files as absolute paths; <see cref="RepositoryFiles.DiscoverAsync" />
-    ///     over the whole project when null.
+    ///     over the whole project with <c>respectIgnore: false</c> (including gitignored files, excluding <c>.git</c>)
+    ///     when null.
     /// </param>
     /// <param name="effectiveSettings">
     ///     The merged settings whose values the <c>/config</c> keys show; <paramref name="settings" />
@@ -106,7 +107,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         _sessionFolder = sessionFolder ?? throw new ArgumentNullException(nameof(sessionFolder));
         _currentSessionId = currentSessionId ?? throw new ArgumentNullException(nameof(currentSessionId));
         _sensitiveFiles = sensitiveFiles ?? throw new ArgumentNullException(nameof(sensitiveFiles));
-        _discoverFiles = discoverFiles ?? (ct => RepositoryFiles.DiscoverAsync(_projectRoot, null, ct));
+        _discoverFiles = discoverFiles ?? (ct => RepositoryFiles.DiscoverAsync(_projectRoot, null, ct, respectIgnore: false));
         _effectiveSettings = effectiveSettings ?? (() => _settings);
         _lifetime = lifetime;
     }
