@@ -24,8 +24,9 @@ namespace CodeNinja.Cli;
 /// </summary>
 public partial class ConsoleTerminal : ITerminal, IDisposable
 {
-    private const string _PasteModeOn = "\u001b[?2004h";
-    private const string _PasteModeOff = "\u001b[?2004l";
+    // Request distinct Shift+Enter reports (xterm modifyOtherKeys level 1) only while reading, alongside bracketed paste.
+    private const string _PasteModeOn = "\u001b[?2004h\u001b[>4;1m";
+    private const string _PasteModeOff = "\u001b[>4;0m\u001b[?2004l";
     private const string _ClearScreen = "\u001b[H\u001b[2J";
     private const int _MaxCurrentLine = 1024;
     private readonly TurnCancellation _cancellation;
@@ -689,7 +690,8 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
             Rotate,
             editorHook,
             UseColor ? TerminalStyle.StylePrompt : null,
-            UseColor ? TerminalStyle.StyleSubmittedCommand : null);
+            UseColor ? TerminalStyle.StyleSubmittedCommand : null,
+            _isRealConsole ? EditorHeight : null);
 
         // Only a prompt read starts with the draft a preempted one kept.
         var (draft, cursor) = preempt is null ? (string.Empty, 0) : (_draft, _draftCursor);
@@ -764,6 +766,20 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
         }
         catch
         {
+        }
+    }
+
+    private static int EditorHeight()
+    {
+        try
+        {
+            var height = Console.WindowHeight;
+
+            return height > 0 ? height : 24;
+        }
+        catch (Exception ex) when (ex is IOException or PlatformNotSupportedException or InvalidOperationException)
+        {
+            return 24;
         }
     }
 

@@ -140,8 +140,7 @@ public sealed class ReplEditCommandTests : IDisposable
         Assert.DoesNotContain("  line one", UserMessage(0));
         Assert.Equal("draft", FoundText());
         Assert.Single(OpenedFiles());
-        // The submitted text is shown on the row, as a typed line is.
-        Assert.Contains("\rask> line one↵line two\u001b[K", result.Stdout);
+        Assert.Contains("ask> line one\r\n     line two\r\n", result.Stdout);
     }
 
     /// <summary>

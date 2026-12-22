@@ -152,7 +152,8 @@ public partial class ConsoleTerminal
 
                 return PromptFor(currentKind);
             },
-            stylePrompt: UseColor ? TerminalStyle.StylePrompt : null);
+            stylePrompt: UseColor ? TerminalStyle.StylePrompt : null,
+            height: _isRealConsole ? EditorHeight : null);
 
         LineEditorResult result;
         try

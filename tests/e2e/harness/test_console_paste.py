@@ -188,6 +188,24 @@ class RealConsolePasteTests(TempDirTestCase):
         self.assert_paste_switched_off_before_hint(resumed)
         self.assertIn(f"Session {sid}. Resume with: codeninja --resume {sid}", scenario.strip_ansi(resumed.text))
 
+    def test_shift_enter_and_ctrl_j_insert_line_breaks_without_submitting(self):
+        session, provider = self.start_repl([{"content": "Got all four lines."}])
+        for key in [b"one", b"\x1b[13;2u", b"two", b"\x1b[27;2;13~", b"three", b"\x0a", b"four"]:
+            session.write(key)
+            self.read_for(session, KEY_GAP)
+        self.assertNotIn(PASTE_OFF, session.raw, self.tail(session))
+        self.assertRegex(scenario.strip_ansi(session.text), r"one\r*\n     two\r*\n     three\r*\n     four")
+        session.send("")
+        session.expect(TURN_TIMEOUT, SETTLE)
+        bodies = provider.bodies()
+        self.assertEqual(len(bodies), 1, self.tail(session))
+        content = [m["content"] for m in bodies[0]["messages"] if m.get("role") == "user"][-1]
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content)
+        self.assertTrue(content.endswith("one\ntwo\nthree\nfour"), content[-200:])
+        session.send("/exit")
+        self.assertEqual(self.wait_exit(session), 0, self.tail(session))
+
     def test_editing_keys_reach_the_model_as_the_edited_line(self):
         session, provider = self.start_repl([{"content": "Got the line."}])
         # Each key with the line it leaves, the cursor shown as |.

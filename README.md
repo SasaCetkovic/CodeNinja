@@ -90,9 +90,9 @@ plan offer) with a small line editor; otherwise, for example with piped input, i
 as before. The
 prompt shows the [mode](#modes) the next turn runs in: `ask> `, `plan> ` or `edit> `. When a
 [session chat](#session-chat) mention wakes an agent while the editor waits at the prompt, the read ends and the
-prompt row is cleared; once the wake runs are over, the prompt comes back with what you had typed and the cursor where
-it was. The
-input stays on one row and scrolls sideways when it is wider than the terminal. Widths count terminal columns: a
+input is cleared; once the wake runs are over, the prompt comes back with what you had typed and the cursor where
+it was. Each line of a prompt appears on its own row, aligned with the first line. Long lines scroll sideways as you
+edit them. If the prompt is taller than the terminal, the editor scrolls to keep the cursor visible. Widths count terminal columns: a
 wide character (CJK, most emoji) takes two and a combining mark none.
 
 While work is running on an interactive terminal and no output is streaming (waiting for a model response, a tool call,
@@ -121,7 +121,8 @@ text.
 | Ctrl+K, Ctrl+U | Delete from the cursor to the end of the input, or from its start to the cursor. |
 | Ctrl+W | Delete the word before the cursor, a word being everything up to the previous whitespace (`git commit -m` loses `-m`). |
 | Alt+Backspace / Alt+D, Alt+Delete, Ctrl+Delete | Delete the word before / after the cursor, a word being a run of letters and digits (`src/foo_bar` loses `bar`). |
-| Enter | Submit the line. |
+| Enter | Submit the whole prompt. |
+| Shift+Enter or Ctrl+J | Insert a line break at the cursor. Use Ctrl+J if your terminal sends Shift+Enter as plain Enter. |
 | ↑, ↓ | Recall an earlier input, newer input; with the suggestion list open they move its highlight. |
 | Shift+Tab | Rotate the mode ask -> plan -> edit -> ask; the prompt is redrawn and the typed text, cursor and suggestion list stay. Works at the REPL prompt only, not at the plan or handoff offer. |
 | Ctrl+G | Write the prompt in `$EDITOR` or `$VISUAL` (see [`editor.variable`](#settings)), starting from the text typed so far; the saved text is submitted. |
@@ -153,8 +154,8 @@ keyboard shortcuts), so they reach the terminal only with those shortcuts turned
 
 Press ↑ to recall inputs submitted in this session (newest first), regardless of what is currently typed; any in-progress
 typing is preserved as a draft that ↓ returns to. Recalled inputs can be edited and submitted like typed text, but moving
-to another entry drops those edits while retaining the draft. Pasted blocks return with their line breaks (displayed
-as `↵`). Recalled commands do not open a suggestion list until edited, allowing repeated ↑ presses to walk the history.
+to another entry drops those edits while retaining the draft. Multiline prompts return with their line breaks intact.
+Recalled commands do not open a suggestion list until edited, allowing repeated ↑ presses to walk the history.
 Every non-blank input is kept, including answers to plan and handoff offers, deduplicating consecutive identical inputs.
 History starts empty on a fresh run. On `--resume` or `/resume`, the editor restores committed prompts and delivered
 steers from the session file, including multi-line prompts and skill or `/goal` commands. It skips harness-generated
@@ -168,8 +169,8 @@ Pressing Ctrl+C clears the input line, and the next ↑ starts again from the ne
 
 When you paste multiple lines, the editor keeps them together as a single prompt. While reading input, it enables terminal
 bracketed paste to distinguish pasted text from typing: pasted text, including line breaks, is inserted at the cursor and
-held until you press Enter to send the full prompt. Line breaks appear as `↵` and tabs appear as spaces on the input row;
-suggestion lists do not open while the input contains a line break. Bracketed paste is disabled whenever the editor
+held until you press Enter to send the full prompt. Tabs display as spaces. Suggestion lists do not open while the
+input contains a line break. Bracketed paste is disabled whenever the editor
 stops reading: upon submission, on Ctrl+D or Ctrl+C, and when CodeNinja exits. If a paste never terminates, press Ctrl+C
 to cancel it and clear the line. Terminals without bracketed paste ignore the switch and process each pasted line
 separately; use Ctrl+G to write multi-line prompts in those environments.

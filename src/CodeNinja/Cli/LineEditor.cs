@@ -34,13 +34,13 @@ public readonly record struct LineEditorResult(LineEditorOutcome Outcome, string
 }
 
 /// <summary>
-///     A one-row line editor for an interactive terminal, with a live suggestion list under the input. It reads keys from
+///     A multiline editor for an interactive terminal, with a live suggestion list under the input. It reads keys from
 ///     a key source and writes ANSI output through a writer, so it runs without a console.
 /// </summary>
 /// <remarks>
 ///     Printable characters insert at the cursor (not with Alt), one UTF-16 code unit per key; Backspace, Delete, ←/→,
 ///     Home/End and Ctrl+A/Ctrl+E edit, Backspace (also Ctrl+H, which sends <c>\b</c>), Delete, ← and → stepping over a whole
-///     grapheme cluster of the line (a letter with its marks, an emoji sequence); Enter submits;
+///     grapheme cluster of the line (a letter with its marks, an emoji sequence); Shift+Enter or Ctrl+J inserts a newline; Enter submits;
 ///     Ctrl+D on an empty line ends input and on a typed one deletes at the cursor; Ctrl+C clears a typed line and, on an
 ///     empty one, interrupts. The readline keys edit over the same clusters, the line being the whole input: Ctrl+T swaps
 ///     the cluster before the cursor with the one at it and moves past both (at the end, the two before it), Ctrl+K and
@@ -50,7 +50,7 @@ public readonly record struct LineEditorResult(LineEditorOutcome Outcome, string
 ///     Alt+Backspace deletes the word before, and Alt+D, Alt+Delete and Ctrl+Delete the word after. An Alt key also
 ///     arrives as Esc and then its key (<c>b</c>, <c>f</c>, <c>d</c>, either case, DEL, <c>\b</c>, ←, → or Delete), read
 ///     ahead only while keys are available; any other key, or none ready, leaves the Esc an Esc and the key read next. Input wider than
-///     the terminal scrolls horizontally on its one row, and the width is read again at every redraw. The row, the cursor
+///     the terminal scrolls horizontally on the active row, and tall drafts scroll vertically. The row, the cursor
 ///     position and the suggestion rows are measured in terminal columns (<see cref="DisplayWidth" />: a wide character
 ///     such as a CJK ideograph or an emoji takes two, a combining mark none), and the visible input starts at a grapheme
 ///     cluster boundary. An edit that joins the characters around the cursor can leave it inside a cluster: typing (a
@@ -82,8 +82,8 @@ public readonly record struct LineEditorResult(LineEditorOutcome Outcome, string
 ///         <c>ESC [200~</c> (only while keys are available) and, inside a paste, <c>ESC [201~</c> (waiting for each key); keys
 ///         that do not complete a marker are replayed as typed. Inside a paste, <c>\r</c>, <c>\n</c> and <c>\r\n</c> each become one <c>\n</c>, a tab is kept,
 ///         every other control character is dropped, and the block is inserted at the cursor, with one redraw, when the end
-///         marker arrives; Ctrl+C ends the paste and clears the line. The row shows a line break as <c>↵</c> and a tab as a
-///         space. It shows a <c>_</c>, one per UTF-16 unit, for every other control character (one in an accepted suggestion,
+///         marker arrives; Ctrl+C ends the paste and clears the line. Each line starts on its own row, aligned with the
+///         first line. A tab displays as a space. The editor shows a <c>_</c> per UTF-16 unit for other controls (in a suggestion,
 ///         for example), for U+2028 and U+2029, and for every Format character outside its joining context. A bidi control
 ///         such as U+202E is always a <c>_</c>, and so, whatever surrounds them, are these characters that can draw blank:
 ///         a lone surrogate, a private-use or unassigned code point and a Hangul filler letter. A ZWJ or ZWNJ shows only
@@ -132,6 +132,7 @@ public sealed partial class LineEditor
     private readonly Func<string?>? _rotate;
     private readonly ISuggestionSource? _suggestions;
     private readonly Func<int> _width;
+    private readonly Func<int>? _height;
     private readonly Func<string, string>? _stylePrompt;
     private readonly Func<string, string, string>? _styleSubmitted;
     private readonly Action<string> _write;
@@ -150,6 +151,9 @@ public sealed partial class LineEditor
 
     private string _prompt = string.Empty;
     private int _scroll;
+    private int _firstLine;
+    // Physical offset from the top of the last redraw, even when the next edit removes line breaks.
+    private int _cursorRow;
     private bool _escapeCancels;
     private bool _tabRotates;
     private bool _clearOnSubmit;
@@ -184,6 +188,7 @@ public sealed partial class LineEditor
     ///     Optional ANSI styler applied to a non-blank submitted line (<c>(prompt, displayedText)</c>) on Enter or Ctrl+G so
     ///     the user's command stands out in scrollback; must reset attributes before returning.
     /// </param>
+    /// <param name="height">Available rows for a multiline draft; defaults to 24.</param>
     public LineEditor(
         Func<ConsoleKeyInfo> readKey,
         Action<string> write,
@@ -194,8 +199,10 @@ public sealed partial class LineEditor
         Func<string?>? rotate = null,
         Func<string, string?>? editor = null,
         Func<string, string>? stylePrompt = null,
-        Func<string, string, string>? styleSubmitted = null)
+        Func<string, string, string>? styleSubmitted = null,
+        Func<int>? height = null)
     {
+        _height = height;
         _readKey = readKey ?? throw new ArgumentNullException(nameof(readKey));
         _write = write ?? throw new ArgumentNullException(nameof(write));
         _width = width ?? throw new ArgumentNullException(nameof(width));
@@ -258,7 +265,7 @@ public sealed partial class LineEditor
         {
             if (preempt is not null && WaitForKeyOrPreemption(preempt))
             {
-                _write("\r" + _ClearScreenEnd);
+                ClearInput();
 
                 return new LineEditorResult(LineEditorOutcome.Preempted, Text) { Cursor = Cursor };
             }
@@ -316,6 +323,8 @@ public sealed partial class LineEditor
         Text = text;
         Cursor = Math.Clamp(cursor, 0, text.Length);
         _scroll = 0;
+        _firstLine = 0;
+        _cursorRow = 0;
         List = null;
         _listToken = null;
         _dismissedToken = null;
@@ -366,6 +375,12 @@ public sealed partial class LineEditor
             return RotatePrompt();
         }
 
+        // CSI-u and xterm modifyOtherKeys encode Shift+Enter as a sequence instead of a modified key.
+        if (escape && (ReadMarker("[13;2u", wait: false) || ReadMarker("[27;2;13~", wait: false)))
+        {
+            return InsertTyped('\n');
+        }
+
         if (escape && ReadAltKey() is { } alt)
         {
             return HandleEditingKey(alt, escape: false);
@@ -380,7 +395,9 @@ public sealed partial class LineEditor
         return key switch
         {
             _ when IsControlKey(key, '\a', ConsoleKey.G) => OpenEditor(),
-            { Key: ConsoleKey.Enter } or { KeyChar: '\r' or '\n' } => Enter(),
+            { Key: ConsoleKey.Enter } or { KeyChar: '\r' or '\n' } when (key.Modifiers & ConsoleModifiers.Shift) != 0 => InsertTyped('\n'),
+            _ when IsControlKey(key, '\n', ConsoleKey.J) => InsertTyped('\n'),
+            { Key: ConsoleKey.Enter } or { KeyChar: '\r' } => Enter(),
             _ when IsControlKey(key, '\u0003', ConsoleKey.C) => Interrupt(),
             _ when IsControlKey(key, '\u0004', ConsoleKey.D) => EndInput(),
             { Key: ConsoleKey.Tab } or { KeyChar: '\t' } => AcceptHighlighted(),
@@ -477,7 +494,7 @@ public sealed partial class LineEditor
         }
 
         // The row is cleared so the editor starts on a clean line; the message for an unsaved result lands there.
-        _write("\r" + _ClearScreenEnd);
+        ClearInput();
         var saved = _editor(Text);
         if (saved is null)
         {
@@ -505,7 +522,7 @@ public sealed partial class LineEditor
 
         if (_clearOnSubmit)
         {
-            _write("\r" + _ClearScreenEnd);
+            ClearInput();
         }
         else
         {
@@ -522,7 +539,7 @@ public sealed partial class LineEditor
         {
             if (_escapeCancels)
             {
-                _write("\r" + _ClearScreenEnd);
+                ClearInput();
 
                 return KeyEffect.Canceled;
             }
@@ -547,7 +564,7 @@ public sealed partial class LineEditor
 
         if (_escapeCancels)
         {
-            _write("\r" + _ClearScreenEnd);
+            ClearInput();
 
             return KeyEffect.Canceled;
         }
@@ -577,7 +594,7 @@ public sealed partial class LineEditor
         {
             if (_escapeCancels)
             {
-                _write("\r" + _ClearScreenEnd);
+                ClearInput();
 
                 return KeyEffect.Canceled;
             }
@@ -966,14 +983,22 @@ public sealed partial class LineEditor
         }
     }
 
-    /// <summary>
-    ///     Finishes a submitted line: when <see cref="_styleSubmitted" /> is set and the line is non-blank, re-renders the
-    ///     full command in its scrollback highlight bar (resetting attributes before clearing any suggestion rows below);
-    ///     otherwise falls back to <see cref="Finish" />.
-    /// </summary>
+    private string InputOrigin => _cursorRow == 0 ? "\r" : $"\u001b[{_cursorRow}A\r";
+
+    private void ClearInput()
+    {
+        _write(InputOrigin + _ClearScreenEnd);
+        _cursorRow = 0;
+    }
+
+    // Keep the original text and cursor indices intact, including CRLF in history or external editor input.
+    private string[] InputLines() => Text.Replace("\r\n", "\n").Split('\n');
+
+    /// <summary>Write the whole submitted block, even if the cursor was above its last row or the draft scrolled.</summary>
     private void FinishSubmitted()
     {
-        if (_styleSubmitted is null || string.IsNullOrWhiteSpace(Text))
+        var style = string.IsNullOrWhiteSpace(Text) ? null : _styleSubmitted;
+        if (style is null && !Text.Contains('\n'))
         {
             Finish("\r\n");
 
@@ -981,8 +1006,26 @@ public sealed partial class LineEditor
         }
 
         List = null;
-        // Clear any suggestion rows below with the default background first, then draw the full-width shaded command bar.
-        _write("\r" + _ClearScreenEnd + _styleSubmitted(_prompt, Displayed(Text)) + "\r\n");
+        var output = new StringBuilder(InputOrigin).Append(_ClearScreenEnd);
+        var indent = new string(' ', DisplayWidth.Of(_prompt));
+        var lines = InputLines();
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var prefix = i == 0 ? _prompt : indent;
+            var text = Displayed(lines[i]);
+            if (style is not null)
+            {
+                output.Append(style(prefix, text));
+            }
+            else
+            {
+                output.Append(i == 0 && _stylePrompt is not null ? _stylePrompt(prefix) : prefix).Append(text);
+            }
+
+            output.Append("\r\n");
+        }
+
+        _write(output.ToString());
     }
 
     /// <summary>
@@ -1003,16 +1046,46 @@ public sealed partial class LineEditor
         var promptColumns = DisplayWidth.Of(prompt);
         var columns = Math.Max(1, width - 1 - promptColumns);
 
-        var text = Displayed(Text);
-        Scroll(text, columns);
-        var rest = text.AsSpan(_scroll);
-        var shown = DisplayWidth.PrefixLength(rest, columns);
-        var visible = rest[..shown].ToString();
+        var lines = InputLines();
+        var before = Text.AsSpan(0, Cursor);
+        var active = before.Count('\n');
+        var cursor = Math.Min(before.Length - before.LastIndexOf('\n') - 1, lines[active].Length);
+        var height = lines.Length == 1 ? 1 : Math.Max(1, _height?.Invoke() ?? 24);
+        var count = Math.Min(height, lines.Length);
+        var output = new StringBuilder(InputOrigin);
+        if (active != _firstLine + _cursorRow)
+        {
+            _scroll = 0;
+        }
 
-        var output = new StringBuilder();
-        var styledPrompt = _stylePrompt is null ? prompt : _stylePrompt(prompt);
-        output.Append('\r').Append(styledPrompt).Append(visible).Append(_ClearLineEnd);
-        var rows = 0;
+        // A tall paste must not scroll the top of the redraw out of the terminal's addressable area.
+        _firstLine = Math.Clamp(_firstLine, Math.Max(0, active - count + 1), Math.Min(active, lines.Length - count));
+        _cursorRow = active - _firstLine;
+        var indent = count > 1 ? new string(' ', promptColumns) : string.Empty;
+        var column = promptColumns;
+        for (var row = 0; row < count; row++)
+        {
+            if (row == 0)
+            {
+                output.Append(_stylePrompt?.Invoke(prompt) ?? prompt);
+            }
+            else
+            {
+                output.Append("\r\n").Append(indent);
+            }
+
+            var text = Displayed(lines[_firstLine + row]);
+            var start = row == _cursorRow ? Scroll(text, columns, cursor) : 0;
+            var rest = text.AsSpan(start);
+            var visible = rest[..DisplayWidth.PrefixLength(rest, columns)];
+            output.Append(visible).Append(_ClearLineEnd);
+            if (row == _cursorRow)
+            {
+                column += DisplayWidth.Of(visible[..Math.Min(cursor - start, visible.Length)]);
+            }
+        }
+
+        var rows = count - 1 - _cursorRow;
         if (List is { } list)
         {
             var items = list.Items.Skip(Top).Take(MaxRows).ToArray();
@@ -1032,8 +1105,6 @@ public sealed partial class LineEditor
 
         output.Append('\r');
 
-        // The input shown before the cursor; the cursor is past the shown part only when not even its own cluster fits.
-        var column = promptColumns + DisplayWidth.Of(rest[..Math.Clamp(Cursor - _scroll, 0, shown)]);
         if (column > 0)
         {
             output.Append("\u001b[").Append(column).Append('C');
@@ -1043,7 +1114,7 @@ public sealed partial class LineEditor
     }
 
     /// <summary>
-    ///     The line as the row shows it: a line break as <c>↵</c>, a tab as a space, and as one <c>_</c> per UTF-16 unit
+    ///     The text of one row: tabs and line breaks in suggestions become spaces, and as one <c>_</c> per UTF-16 unit
     ///     every other Control character (an ESC from an accepted suggestion, for example), U+2028, U+2029, every Format
     ///     character outside its joining context and every <see cref="Blank" /> character (<see cref="Hidden" />; a bidi
     ///     control, for example), so the terminal gets none of them. A whole emoji tag sequence
@@ -1051,11 +1122,11 @@ public sealed partial class LineEditor
     ///     it (a character that is not a mark nor Format) with only shown marks and shown joiners between; an
     ///     <see cref="InvisibleMark" /> shows only directly after a shown base or visible mark, and only one per base. Every
     ///     other mark is a <c>_</c> too. The result has the line's length, so indices into the line are indices into this.
-    ///     A line break is not a base. <paramref name="lineBreak" /> is what a <c>\n</c> shows as.
+    ///     A line break is not a base.
     /// </summary>
-    private static string Displayed(string text, char lineBreak = '↵')
+    private static string Displayed(string text)
     {
-        return new DisplayedLine(text, lineBreak).Build();
+        return new DisplayedLine(text).Build();
     }
 
     /// <summary>
@@ -1167,7 +1238,7 @@ public sealed partial class LineEditor
     ///     <paramref name="columns" /> columns of it. It always lands on a grapheme cluster boundary of
     ///     <paramref name="text" />, the displayed line, and never leaves columns empty that text before it could fill.
     /// </summary>
-    private void Scroll(string text, int columns)
+    private int Scroll(string text, int columns, int cursorIndex)
     {
         // The start of every cluster, then the end of the text.
         var bounds = new List<int>();
@@ -1203,14 +1274,14 @@ public sealed partial class LineEditor
 
         start = Math.Min(start, fits);
 
-        var cursor = ClusterOf(Cursor);
+        var cursor = ClusterOf(cursorIndex);
         if (cursor < start)
         {
             start = cursor;
         }
 
         // Forward, a cluster at a time, until the text up to the cursor fits; a cluster holding the cursor counts whole.
-        var end = Cursor > bounds[cursor] ? bounds[cursor + 1] : Cursor;
+        var end = cursorIndex > bounds[cursor] ? bounds[cursor + 1] : cursorIndex;
         var before = DisplayWidth.Of(text.AsSpan(bounds[start], end - bounds[start]));
         while (before > columns && start < cursor)
         {
@@ -1219,6 +1290,8 @@ public sealed partial class LineEditor
         }
 
         _scroll = bounds[start];
+
+        return _scroll;
     }
 
     /// <summary>
@@ -1231,7 +1304,7 @@ public sealed partial class LineEditor
     /// </summary>
     private static string SuggestionText(string text)
     {
-        return DisplayText.Safe(Displayed(text.ReplaceLineEndings("\n"), ' '));
+        return DisplayText.Safe(Displayed(text.ReplaceLineEndings("\n")));
     }
 
     /// <summary>
@@ -1285,7 +1358,7 @@ public sealed partial class LineEditor
     ///     Builds <see cref="Displayed" />'s text one character, or one whole emoji tag sequence, at a time, remembering
     ///     what the row showed before it.
     /// </summary>
-    private sealed class DisplayedLine(string text, char lineBreak)
+    private sealed class DisplayedLine(string text)
     {
         private readonly StringBuilder _builder = new(text.Length);
 
@@ -1316,11 +1389,7 @@ public sealed partial class LineEditor
             var invisible = mark && InvisibleMark(ScalarAt(text, index));
             var shown = c is not ('\n' or '\t') && (sequence > 0 || Shows(index, mark, invisible));
 
-            if (c == '\n')
-            {
-                _builder.Append(lineBreak);
-            }
-            else if (c == '\t')
+            if (c is '\n' or '\t')
             {
                 _builder.Append(' ');
             }

@@ -12,8 +12,8 @@ public sealed class ConsoleTerminalLineEditorTests
     private static readonly ConsoleKeyInfo Esc = new('\u001b', ConsoleKey.Escape, false, false, false);
     private static readonly ConsoleKeyInfo Up = new('\0', ConsoleKey.UpArrow, false, false, false);
 
-    private const string PasteOn = "\u001b[?2004h";
-    private const string PasteOff = "\u001b[?2004l";
+    private const string PasteOn = "\u001b[?2004h\u001b[>4;1m";
+    private const string PasteOff = "\u001b[>4;0m\u001b[?2004l";
 
     private static readonly object[] Pasted = [Esc, "[200~a\rb", Esc, "[201~"];
 
@@ -75,7 +75,7 @@ public sealed class ConsoleTerminalLineEditorTests
         Assert.Equal(["first", "second", "second", "", "  ", "first", "a\nb"], ReadLines(terminal, 7));
         int pasted = output.ToString().Length;
         Assert.Equal(["a\nb", "second"], ReadLines(terminal, 2));
-        Assert.Contains("> a↵b", output.ToString()[pasted..]);
+        Assert.Contains("> a\u001b[K\r\n  b", output.ToString()[pasted..]);
         Assert.Empty(exits);
     }
 
@@ -179,7 +179,7 @@ public sealed class ConsoleTerminalLineEditorTests
         terminal.SetHistory(["", "  ", "first", "first", "line 1\nline 2", "line 1\nline 2", "third"]);
 
         Assert.Equal(["third", "line 1\nline 2", "first"], ReadLines(terminal, 3));
-        Assert.Contains("> line 1↵line 2", output.ToString());
+        Assert.Contains("> line 1\u001b[K\r\n  line 2", output.ToString());
         Assert.Empty(exits);
     }
 }

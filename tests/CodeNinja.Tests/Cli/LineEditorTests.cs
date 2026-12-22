@@ -28,6 +28,7 @@ public sealed class LineEditorTests : IDisposable
     private static readonly ConsoleKeyInfo CtrlD = new('\u0004', ConsoleKey.D, false, false, true);
     private static readonly ConsoleKeyInfo CtrlG = new('\a', ConsoleKey.G, false, false, true);
     private static readonly ConsoleKeyInfo ShiftTab = new('\t', ConsoleKey.Tab, true, false, false);
+    private static readonly ConsoleKeyInfo ShiftEnter = new('\r', ConsoleKey.Enter, true, false, false);
     private static readonly ConsoleKeyInfo CtrlT = new('\u0014', ConsoleKey.T, false, false, true);
     private static readonly ConsoleKeyInfo CtrlK = new('\v', ConsoleKey.K, false, false, true);
     private static readonly ConsoleKeyInfo CtrlU = new('\u0015', ConsoleKey.U, false, false, true);
@@ -568,11 +569,63 @@ public sealed class LineEditorTests : IDisposable
         Assert.Equal(2 + 1, CursorColumn(Keys(null, "e\u0301x", Left).Pause()));
     }
 
+    [Fact]
+    public void ShiftEnterInsertsANewlineAtTheCursorInsteadOfAcceptingOrSubmitting()
+    {
+        Assert.Equal("/pro\nnext", Keys(Suggestions(), "/pro", ShiftEnter, "next", Enter).Read().Line);
+        Assert.Equal("a\n\nb", Keys(null, "ab", Left, ShiftEnter, ShiftEnter, Enter).Read().Line);
+        Assert.Equal("ab", Keys(null, "a", ShiftEnter, Backspace, "b", Enter).Read().Line);
+        Assert.Equal("a\nb", Keys(null, "a", new ConsoleKeyInfo('\n', ConsoleKey.J, false, false, true), "b", Enter).Read().Line);
+        Assert.Equal("a\nb", PasteKeys(null, "a", Esc, "[13;2u", "b", Enter).Read().Line);
+        Assert.Equal("a\nb", PasteKeys(null, "a", Esc, "[27;2;13~", "b", Enter).Read().Line);
+        Assert.Equal("a[13;2b", PasteKeys(null, "a", Esc, "[13;2", "b", Enter).Read().Line);
+    }
+
+    [Fact]
+    public void MultilineRedrawTracksTheActiveRowAndClearsRemovedRows()
+    {
+        var output = Keys(null, "a界", ShiftEnter, ShiftEnter, "b", Left, Left, Left).Pause();
+        Assert.EndsWith("\u001b[1A\r> a界\u001b[K\r\n  \u001b[K\r\n  b\u001b[K\u001b[J\u001b[2A\r\u001b[5C", output);
+        Assert.EndsWith("\u001b[1A\r> a\u001b[K\u001b[J\r\u001b[3C", Keys(null, "a", ShiftEnter, Backspace).Pause());
+        Assert.EndsWith("\r> a\u001b[K\r\n  b c\u001b[K\u001b[J\r\u001b[5C", PasteKeys(null, Paste("a\rb\tc")).Pause());
+    }
+
+    [Fact]
+    public void PreemptingAMultilineDraftClearsFromTheTopAndRestoresTheCursor()
+    {
+        var keys = new Queue<ConsoleKeyInfo>([Left]);
+        var output = new List<string>();
+        var editor = new LineEditor(keys.Dequeue, output.Add, () => 80, keyAvailable: () => keys.Count > 0,
+            styleSubmitted: (prefix, text) => $"[{prefix}{text}]");
+        var draft = editor.ReadLine("> ", "a\nbc", 4, preempt: () => true);
+        Assert.Equal(LineEditorOutcome.Preempted, draft.Outcome);
+        Assert.Equal(3, draft.Cursor);
+        Assert.Equal("\u001b[1A\r\u001b[J", output[^1]);
+
+        keys.Enqueue(new ConsoleKeyInfo('!', 0, false, false, false));
+        keys.Enqueue(Enter);
+        Assert.Equal("a\nb!c", editor.ReadLine("> ", draft.Line!, draft.Cursor).Line);
+        Assert.Equal("\u001b[1A\r\u001b[J[> a]\r\n[  b!c]\r\n", output[^1]);
+    }
+
+    [Fact]
+    public void TallDraftScrollsWithCursorAndSubmitsAllRowsFromTheFirstRow()
+    {
+        var keys = new Queue<ConsoleKeyInfo>([Home, Enter]);
+        var output = new List<string>();
+        var editor = new LineEditor(keys.Dequeue, output.Add, () => 80, height: () => 2);
+        const string text = "first\r\nsecond\nlast";
+        Assert.Equal(text, editor.ReadLine("> ", text, text.Length).Line);
+        Assert.Equal("\r> second\u001b[K\r\n  last\u001b[K\u001b[J\r\u001b[6C", output[0]);
+        Assert.Equal("\u001b[1A\r> first\u001b[K\r\n  second\u001b[K\u001b[J\u001b[1A\r\u001b[2C", output[1]);
+        Assert.Equal("\r\u001b[J> first\r\n  second\r\n  last\r\n", output[2]);
+    }
+
     [Theory]
-    [InlineData("a\rb\tc", "a↵b c")] // a line break and a tab
+    [InlineData("a\tb", "a b")]
     [InlineData("a\u202Eb\u2066c", "a_b_c")] // bidi controls
     [InlineData("a\u2028b\u2029c", "a_b_c")] // line and paragraph separators
-    public void TheRowShowsPlaceholdersForLineBreaksTabsAndBidiControlsAndTheRawTextIsSubmitted(string pasted, string row)
+    public void TheRowShowsPlaceholdersForTabsAndUnsafeCharactersAndTheRawTextIsSubmitted(string pasted, string row)
     {
         var run = PasteKeys(null, Paste(pasted), Enter);
         Assert.Equal(pasted.Replace('\r', '\n'), run.Read().Line);
