@@ -78,6 +78,7 @@ public partial class Repl
             if (_interactiveStarted)
             {
                 ShowResumedStatus(status);
+                ShowEffortFallback();
                 ShowResumedOutput(lastExchange, leadingBlankLine: true);
             }
             else
@@ -503,6 +504,13 @@ public partial class Repl
         catch (Exception ex)
         {
             _terminal.WriteError($"Cannot use profile '{DisplayText.Safe(chosenName)}': {ex.Message}");
+            return null;
+        }
+
+        // --resume validates before the REPL starts, even without a prompt. A live /resume falls back like /profile.
+        if (!_interactiveStarted && _settings.Effort is { } level && profile.MatchEffort(level) is null)
+        {
+            _terminal.WriteError(profile.UnsupportedEffort(level));
             return null;
         }
 

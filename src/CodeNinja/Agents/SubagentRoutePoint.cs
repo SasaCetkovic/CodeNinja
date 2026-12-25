@@ -114,7 +114,7 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
                 resolved.Type,
                 resolved.Provider ?? "",
                 resolved.Model,
-                resolved.Effort,
+                resolved.EffortOptions is { Count: > 0 } options ? string.Join('|', options) : null,
                 resolved.Cost,
                 resolved.Description,
                 resolved.IsHarness));

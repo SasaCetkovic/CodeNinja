@@ -61,7 +61,7 @@ public partial class Repl
         }
 
         return RunRunnerChildAsync(
-            new RunnerChild(profile.Provider!, call.Type, profile.Model, profile.Effort, name, $"profile '{DisplayText.Safe(name)}'", resolution),
+            new RunnerChild(profile.Provider!, call.Type, profile.Model, profile.EffectiveEffort, name, $"profile '{DisplayText.Safe(name)}'", resolution),
             arguments,
             call,
             cancellationToken);

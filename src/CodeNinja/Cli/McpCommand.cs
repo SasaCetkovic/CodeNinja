@@ -224,8 +224,8 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         public static TargetOptions Create()
         {
             return new TargetOptions(
-                new Option<bool>("--project") { Description = "Change the project's .codeninja/settings.json" },
-                new Option<bool>("--local") { Description = "Change the project's .codeninja/settings.local.json" });
+                new Option<bool>("--project") { Description = "Change .codeninja/settings.jsonc if present, otherwise .codeninja/settings.json" },
+                new Option<bool>("--local") { Description = "Change .codeninja/settings.local.jsonc if present, otherwise .codeninja/settings.local.json" });
         }
     }
 

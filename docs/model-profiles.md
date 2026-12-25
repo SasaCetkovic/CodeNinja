@@ -12,16 +12,17 @@ set per profile, and the endpoint, key and protocol come from the provider defin
 prints and which is never written into the user settings file.
 
 The shipped profiles are data: `src/CodeNinja/Config/DefaultProfiles.json`, embedded in CodeNinja, holds them as one
-`profiles` array. The first run that loads settings writes that array into a new user settings file, and
-`codeninja profiles defaults` prints it. From then on the user file's profiles are the ones CodeNinja uses: an existing
-file is never changed, so a later release's tuning reaches it only when you copy it from `profiles defaults`. Each
-profile stands alone: editing `GLM-5.3` changes that profile only, and `fireworks/glm-5.3` keeps its own tuning.
+`profiles` array. `codeninja profiles defaults` prints that array. If neither `settings.jsonc` nor `settings.json`
+exists in the [user settings directory](../README.md#settings), loading settings writes the array into a new
+`settings.json`. Loading never changes an existing file, so a later release's tuning reaches it only when you copy
+it from `profiles defaults`. Each profile stands alone: editing `GLM-5.3` changes that profile only, and
+`fireworks/glm-5.3` keeps its own tuning.
 
 The array ends with four `sub` harness profiles, after the thirteen `main` ones: `claude`, `agy`, `codex` and
 `opencode`, each on the provider of its name (README, [Harness profiles](../README.md#harness-profiles)). They set no
-`model`, `effort` or `cost`, so each CLI runs with its own default model and effort, and carry only a `description`
-of the CLI (for example `Claude Code (claude -p) with its own tools, models and sign-in; read-only unless the session
-is in edit mode.`). A sub-agent reaches one with the `Agent` call's `model` (`model: "codex"`), the `subagent.route`
+`model`, `effort` or `cost`, so each CLI uses its own default model and, unless a level is selected, its own default
+effort. Each carries a `description` of the CLI (for example `Claude Code (claude -p) with its own tools, models and
+sign-in; read-only unless the session is in edit mode.`). A sub-agent reaches one with the `Agent` call's `model` (`model: "codex"`), the `subagent.route`
 pick, or an agent type's `model`; they replace the built-in `claude` and `agy` agent types of earlier versions. A start
 with no profile chosen never uses them, since they are `sub`. Nothing about them is tuned or measured here.
 
@@ -54,20 +55,27 @@ a warning (default `60`), and `context.handoffPercent`, the fill above which a o
 
 ## Profiles
 
+A profile's `effort` lists the available reasoning levels separated by `|`, default first. The top-level `effort`
+setting, `--effort <level>` or `/effort <level>` selects one level; only that level goes to the provider. A single
+value still works and offers only that level. Omitting the field offers `low|medium|high|xhigh|max` but leaves the
+provider's default alone unless a level is selected. An `opencode` harness profile without a model offers no levels.
+See [Reasoning effort](../README.md#reasoning-effort) for selection and reset rules.
+
 Model-level tuning, the same in both profiles of a model:
 
 | Model | Sampling | `effort` | Prompt variant | `editFormat` |
 |---|---|---|---|---|
-| GLM-5.3 | temperature 1.0 | `high` | `glm` | `searchReplace` (`Edit`) |
-| DeepSeek-V4.1-Flash | temperature 1.0 | `high` | `deepseek` | `searchReplace` (`Edit`) |
-| Kimi K3 | temperature 1.0, top_p 0.95 | `high` | `kimi` | `searchReplace` (`Edit`) |
-| Qwen3.8 | temperature 1.0, top_p 0.95, top_k 20 | `high` | `qwen` | `searchReplace` (`Edit`) |
-| Claude Opus 5.5, Claude Fable 5.1, Claude Sonnet 5.5, Claude Haiku 5.5 (one profile each) | none | `high` | `claude` | `searchReplace` (`Edit`) |
+| GLM-5.3 | temperature 1.0 | `high\|low\|medium\|xhigh` | `glm` | `searchReplace` (`Edit`) |
+| DeepSeek-V4.1-Flash | temperature 1.0 | `high\|low\|xhigh\|max` | `deepseek` | `searchReplace` (`Edit`) |
+| Kimi K3 | temperature 1.0, top_p 0.95 | `high\|low\|medium\|xhigh` | `kimi` | `searchReplace` (`Edit`) |
+| Qwen3.8 | temperature 1.0, top_p 0.95, top_k 20 | `high\|low\|medium\|xhigh` | `qwen` | `searchReplace` (`Edit`) |
+| Claude Opus 5.5, Claude Fable 5.1, Claude Sonnet 5.5, Claude Haiku 5.5 (one profile each) | none | `high\|low\|medium\|xhigh\|max` | `claude` | `searchReplace` (`Edit`) |
 
-Every model also sets `loopLimit: 3`, like the ChatGPT profile: the fourth identical tool call in a row within a turn
-is not run (README, [Model profiles](../README.md#model-profiles)). Every shipped profile is `type: "main"`; only
-`chatgpt/gpt-6.1-sol` sets a `cost` (`subscription`), and none sets a `description`, since no cost class or capability
-claim was measured for the others.
+Every shipped `main` profile sets `loopLimit: 3`: the fourth identical tool call in a row within a turn is not run
+(README, [Model profiles](../README.md#model-profiles)). This is independent of `tools.maxIterations`, which leaves
+the total number of tool-call rounds unlimited by default. Among the `main` profiles, only `chatgpt/gpt-6.1-sol` sets
+a `cost` (`subscription`), and none sets a `description`, since no cost class or capability claim was measured for
+the others.
 
 A settings profile without a `promptVariant`, or with a blank one, uses the `default` variant
 (`src/CodeNinja/Prompts/default.md`), written for a model that has no prompt of its own. It has the shared rules plus
@@ -109,7 +117,7 @@ As written in `DefaultProfiles.json`, the first one reads:
   "type": "main",
   "provider": "zhipu",
   "model": "glm-5.3",
-  "effort": "high",
+  "effort": "high|low|medium|xhigh",
   "sampling": { "temperature": 1 },
   "promptVariant": "glm",
   "editFormat": "searchReplace",
@@ -155,11 +163,10 @@ only on Fireworks, Together and Moonshot's `api.moonshot.ai` (see [Provider find
 unverified on the Zhipu (`GLM-5.3`, the default), DeepSeek (`DeepSeek-V4.1-Flash`) and DashScope (`Qwen3.8`) vendor
 endpoints, because no keys for them exist, and on `api.moonshot.cn`, the shipped `Kimi K3` endpoint, which was not
 probed. With no keys for the Zhipu, DeepSeek and DashScope endpoints, everything else their profiles send is
-unverified there too: `preserve_thinking` (every vendor profile), `reasoning_effort: "high"` (sent by every vendor
-profile, not only DeepSeek's) and Qwen3.8's `top_k`. A provider that rejects one of them fails every request that
-carries it, and `stream_options` and `reasoning_effort` are on every request of the profile. The flag covers only
-`stream_options`. The README's [Model profiles](../README.md#model-profiles) section shows the settings for the
-workaround.
+unverified there too: `preserve_thinking` (every vendor profile), `reasoning_effort` (`high` by default on every
+shipped vendor profile) and Qwen3.8's `top_k`. A provider that rejects one of them fails every request that carries
+it. The flag covers only `stream_options`. To omit `reasoning_effort`, leave `effort` off the profile and select no
+level. The README's [Model profiles](../README.md#model-profiles) section shows the settings for the workaround.
 
 ## The ChatGPT subscription profile
 
@@ -186,7 +193,7 @@ exchanges and recorded streams; the client has run live only with an API key on 
 | endpoint | the provider's, `https://chatgpt.com/backend-api/codex` (requests go to `<endpoint>/responses`) |
 | protocol | the provider's, `responses` |
 | `sampling` | none: no `temperature` and no `top_p` is sent |
-| `effort` | `high` |
+| `effort` | `high\|low\|medium\|xhigh` (selected level sent as `reasoning.effort`) |
 | `promptVariant` | `openai` |
 | `editFormat` | `searchReplace` (`Edit`) |
 | `extras` | none |
@@ -196,7 +203,7 @@ exchanges and recorded streams; the client has run live only with an API key on 
 `loopLimit` is an optional profile field, a positive integer (anything else is a settings error), printed by
 `codeninja profiles` as `Loop Limit: <n>`. Once the model has made the same tool call `loopLimit` times in a row, each
 further identical call is not run and its result tells the model to change approach (README,
-[Model profiles](../README.md#model-profiles)). Every shipped profile sets it to `3`.
+[Model profiles](../README.md#model-profiles)). Every shipped `main` profile sets it to `3`.
 
 `codeninja profiles` prints `Needs: codeninja login chatgpt` for the profile, after its `Endpoint` line. The
 listing reads no credentials, so the line is there whether or not you are signed in. Using the profile without a
@@ -212,8 +219,8 @@ that file, `gpt-6.1-sol`:
 - has `priority: 1`, the lowest number in the catalog, which makes it Codex's default model;
 - is available in every ChatGPT plan the catalog lists (`available_in_plans`);
 - has `context_window: 272000`, which is the profile's `contextWindow`;
-- has a `default_reasoning_level`, which this document recorded as `"low"`; the profile's `effort` is `high`, set by a
-  later change, not from the catalog and not measured.
+- has a `default_reasoning_level`, which this document recorded as `"low"`; the profile defaults to `high`, a later
+  choice, not from the catalog and not measured.
 
 Codex sends no `temperature` or `top_p`, so the profile has no `sampling`. The endpoint is the one the Codex CLI uses
 with a ChatGPT sign-in.
@@ -234,7 +241,7 @@ All aspects are unverified, including:
 - Request shape: Codex drives `gpt-6.1-sol` using its "Responses Lite" format (`use_responses_lite: true`, tools and instructions sent as `input` items, header `x-openai-internal-codex-responses-lite: true`, and `parallel_tool_calls: false`). CodeNinja does not send that shape; it uses the standard Responses layout described in the README (`instructions` and `tools` as top-level fields, `parallel_tool_calls: true`, and no custom header). Whether the subscription endpoint accepts this standard shape for `gpt-6.1-sol` is unknown and will be verified in the operator run.
 - Catalog configuration: In the same commit, the Codex entry specifies `default_reasoning_summary: "none"` (CodeNinja sends `reasoning.summary: "auto"`), `default_verbosity: "low"` (CodeNinja sends no verbosity), `prefer_websockets: true` (CodeNinja streams over HTTP), and `minimal_client_version: "0.153.0"` (CodeNinja sends `originator: codex_cli_rs` and `User-Agent: codeninja/<version>`). Whether any of these causes request rejection or modified behavior is unknown.
 - Containerized sign-in: The device-code sign-in flow (`codeninja login chatgpt --device`) has not been executed against the live issuer, in the container or elsewhere.
-- Profile values: no sampling and `contextWindow: 272000` were taken from the Codex catalog, and `loopLimit: 3` from the design requirements; `effort: "high"` was set by a later change, not from the catalog. None was measured in a CodeNinja run. The context window reflects the catalog value rather than a reported endpoint limit.
+- Profile values: no sampling and `contextWindow: 272000` were taken from the Codex catalog, and `loopLimit: 3` from the design requirements; the `high` default for `effort` came from a later change, not from the catalog. None was measured in a CodeNinja run. The context window reflects the catalog value rather than a reported endpoint limit.
 - Tool usage, encrypted reasoning replay, token tracking, and resume: Tested only against recorded streams for this model.
 
 ### The live run (prepared)
@@ -328,7 +335,7 @@ profile before it is usable: no other shipped profile's key is set and there is 
 | key | the provider's, `${ANTHROPIC_API_KEY}` (sent as `x-api-key`) |
 | protocol | the provider's, `anthropic` |
 | `sampling` | none: no `temperature`, `top_p` or `top_k` is sent |
-| `effort` | `high` (sent as `output_config.effort`) |
+| `effort` | `high\|low\|medium\|xhigh\|max` (selected level sent as `output_config.effort`) |
 | `promptVariant` | `claude` |
 | `editFormat` | `searchReplace` (`Edit`) |
 | `extras` | none |
@@ -393,7 +400,7 @@ Planning probes (2026-10-02, raw Chat Completions, one tool round trip per model
 - Fireworks streams `usage.prompt_tokens_details.cached_tokens` when the request sets `stream_options.include_usage`.
 - Together returned HTTP 400 for DeepSeek `reasoning_effort: "medium"` ("must be low, high, xhigh, max, or an
   integer") and for Qwen3.8 `reasoning_effort: "high"`. The DeepSeek model's chat template accepts only
-  low/high/xhigh/max, so DeepSeek's effort is now `high` in both of its profiles. No Together profiles ship.
+  low/high/xhigh/max, so both DeepSeek profiles omit `medium` and default to `high`. No Together profiles ship.
 - Moonshot (Kimi's vendor API, probed at `https://api.moonshot.ai/v1/chat/completions` with model `kimi-k3`) returns
   HTTP 400 "invalid top_p: only 0.95 is allowed for this model" for top_p 1.0. With top_p 0.95 it streams fine: it
   accepts `stream_options.include_usage` and `preserve_thinking`, and a tool round trip that replays
@@ -550,7 +557,7 @@ profile.
 ## Tuning decisions
 
 - Sampling: Vendor recommendations for every model, with one adjustment: Kimi K3's top_p moved from 1.0 to 0.95 because Moonshot allows only 0.95 for `kimi-k3`. The Fireworks harness runs above used 1.0. Otherwise the runs showed no degenerate output, retries, or language drift. Fireworks accepted `top_k` for Qwen3.8. These observations rest on one or two runs per model.
-- Reasoning effort: `high` for all four models. DeepSeek moved from `medium` to `high` because the model template accepts only low/high/xhigh/max (Together rejects `medium`). Effort is a profile field: `subagent.route` picks a profile, never an effort, so no router offers DeepSeek a `medium` it rejects; a second effort for a model is a second profile.
+- Reasoning effort: `high` by default for all four models. Both DeepSeek profiles exclude `medium` because the model template accepts only low/high/xhigh/max (Together rejects `medium`). The `Agent` tool and `subagent.route` list each profile's available levels, but the router picks only a profile. For a DeepSeek child, an explicit `medium` from the call or agent type fails; a session preference of `medium` falls back to `high`.
 - Prompt variants: Rewritten as concise, strict rules (15 lines each initially). They instruct models to act through tools rather than guessing, call only listed tools with exact argument names, prefer `Search`/`Grep`/`Glob`/`Symbols` over `Bash` to find code, read before calling `Edit`, keep `old_string` exact and unique, emit a call whenever announced, and avoid retrying failed or blocked calls unchanged. They also enforce responding and writing comments in the user's language (English by default). Specific per-model directives:
   - GLM: Keep reasoning and responses in English unless the user writes in another language; never drift into Chinese unprompted.
   - DeepSeek: Remain brief between tool calls.

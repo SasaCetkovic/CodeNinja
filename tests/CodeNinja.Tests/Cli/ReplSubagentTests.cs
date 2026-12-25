@@ -187,6 +187,26 @@ public sealed class ReplSubagentTests : IDisposable
     }
 
     [Fact]
+    public async Task ChildIterationLimitWarnsOnStderrBeforeItsPlainTextAnswer()
+    {
+        var parent = new Handler(Agent(), Text("root answer"));
+        string? beforeAnswer = null;
+        var child = new Handler(Call("Glob", new { pattern = "*" }), Text("child answer"))
+        {
+            OnRequest = (number, _) => { if (number == 2) beforeAnswer = _stderr.ToString(); }
+        };
+        var settings = Settings() with { Tools = new(MaxIterations: 1) };
+        await using var repl = await CreateAsync(parent, [child], settings: settings);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        const string warning = "Agent 1: warning: Tool round limit reached (tools.maxIterations = 1)";
+        Assert.Contains(warning, beforeAnswer);
+        Assert.Single(_stderr.ToString().Split('\n'), line => line.Contains(warning));
+        Assert.Equal("child answer", Result(parent.Requests[^1]));
+        Assert.Equal("root answer" + Environment.NewLine, _stdout.ToString());
+    }
+
+    [Fact]
     public async Task IterationExhaustionReturnsErrorInsteadOfIntermediateText()
     {
         var executor = new Executor();

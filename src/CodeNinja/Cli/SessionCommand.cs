@@ -373,6 +373,12 @@ internal sealed class SessionCommand(
             return false;
         }
 
+        if (start.Request.Settings.Effort is { } level && profile.MatchEffort(level) is null)
+        {
+            streams.Error.WriteLine(profile.UnsupportedEffort(level));
+            return false;
+        }
+
         // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
         start.Prompts.Resolve(profile.PromptVariant);
         if (!TryGetSignIn(profile, profileName, out var signIn))

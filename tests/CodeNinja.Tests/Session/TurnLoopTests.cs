@@ -217,6 +217,48 @@ public class TurnLoopTests
         Contents = callIds.Select(id => (AIContent)new FunctionResultContent(id, $"result {id}")).ToList()
     };
 
+    [Theory]
+    [InlineData(null, 42)]
+    [InlineData(2, 2)]
+    public async Task ToolRounds_ContinuePastFortyByDefault_AndWarnOnceAtAnExplicitLimit(int? limit, int rounds)
+    {
+        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
+        var tool = new CodeNinja.Tools.ToolFunction("Read", "d", """{"type":"object","properties":{}}""", ToolAccess.Read,
+            (_, _) => Task.FromResult("file body"));
+        var settings = new ToolSettings(MaxIterations: limit);
+        var invoker = new CodeNinja.Tools.ToolInvoker("/tmp/cn-unused", "s", settings, new CodeNinja.Tools.DisplayReadBudget(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<CodeNinja.Tools.ToolInvoker>.Instance);
+        var errors = new StringWriter();
+        using var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: errors);
+        var model = new CodeNinja.Tests.Contracts.ScriptedChatClient();
+        var request = 0;
+        model.OnGetStreamingResponse = (_, options) =>
+        {
+            request++;
+            if (request <= rounds)
+            {
+                Assert.NotEmpty(options!.Tools!);
+                Assert.Empty(errors.ToString());
+                return new[] { Calls($"a{request}", $"b{request}") }.ToAsyncEnumerable();
+            }
+
+            if (limit.HasValue)
+            {
+                Assert.True(options?.Tools is not { Count: > 0 } || options.ToolMode == ChatToolMode.None);
+                Assert.StartsWith("warning: Tool round limit reached (tools.maxIterations = 2)", errors.ToString());
+            }
+
+            return new[] { new ChatResponseUpdate(ChatRole.Assistant, "done") }.ToAsyncEnumerable();
+        };
+        using var client = FunctionInvocation.Wrap(model, settings, invoker);
+        var result = await new TurnLoop(session, client, terminal, [tool]).RunTurnAsync("Q", _dummyPrefix);
+
+        Assert.True(result.IsSuccess, result.Error?.ToString());
+        Assert.Equal(rounds * 2, result.ToolCalls);
+        Assert.Equal("done", result.AssistantMessage!.Text);
+        Assert.Equal(limit.HasValue ? 1 : 0, errors.ToString().Split('\n').Count(line => line.Contains("tools.maxIterations")));
+    }
+
     [Fact]
     public async Task RunTurnAsync_TwoRoundToolLoopThroughFicc_CommitsRoundBeforeNextRequest()
     {

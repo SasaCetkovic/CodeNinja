@@ -47,6 +47,13 @@ public partial class Repl
             static (repl, input, _) => repl.ProfileCommand(input),
             Arguments: SlashArguments.Profiles),
         new(
+            "/effort",
+            "Show or change reasoning effort",
+            ["  /effort [level]       Show or change reasoning effort (default resets it)"],
+            RunsBeforeLoad: false,
+            static (repl, input, _) => RunSync(() => repl.EffortCommand(input.Argument)),
+            Arguments: SlashArguments.EffortLevels),
+        new(
             "/ask",
             "Switch to ask mode from the next prompt",
             ["  /ask                  Switch to ask mode from the next prompt (read-only)"],

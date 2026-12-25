@@ -268,8 +268,16 @@ public class TurnLoop
         {
             turn.LastCommitted = CommitRound(turn.Round);
             turn.ToolCalls += turn.Round.Calls.Count;
+            turn.ToolRounds++;
             turn.Round = new Round();
             turn.HandOff = _handOffAfterRound?.Invoke() == true;
+
+            // FICC sends one final request without tools after the last permitted round. Count batches, not calls.
+            if (!turn.HandOff && !cancellationToken.IsCancellationRequested &&
+                _chatClient is FunctionInvokingChatClient client && turn.ToolRounds == client.MaximumIterationsPerRequest)
+            {
+                _terminal.ToolRoundLimitReached(turn.ToolRounds);
+            }
         }
 
         // A Ctrl+C during a tool arrives as `error: canceled` results; stop before the next round.
@@ -613,6 +621,8 @@ public class TurnLoop
         public Round Round { get; set; } = new();
 
         public int ToolCalls { get; set; }
+
+        public int ToolRounds { get; set; }
 
         /// <summary>The last plan written during this turn wins.</summary>
         public string? PlanPath => Volatile.Read(ref _planPath);

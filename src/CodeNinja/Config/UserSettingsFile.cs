@@ -10,8 +10,8 @@ namespace CodeNinja.Config;
 ///     The file is create-only: an existing file, valid or not, is never read or changed, and the write is atomic (a
 ///     temporary file in the target folder, published only while the target is still absent). It holds the shipped
 ///     profiles (<see cref="DefaultProfiles" />) as <c>profiles</c>, and every default except <c>defaultProfile</c>,
-///     <c>providers</c> (the shipped definitions stay the defaults layer), <c>mcp.servers</c>, <c>lsp.servers</c>, the hook
-///     event lists, <c>agents.runners</c>,
+///     <c>effort</c>, <c>tools.maxIterations</c> (unlimited), <c>providers</c> (the shipped definitions stay the defaults
+///     layer), <c>mcp.servers</c>, <c>lsp.servers</c>, the hook event lists, <c>agents.runners</c>,
 ///     <c>agents.routing.deniedProviders</c> and <c>tools.shell</c> (whose default depends on the OS), with the
 ///     constant-backed values (<c>tools.bash.*</c>, <c>tools.powershell.*</c>, <c>tools.read.maxFullChars</c>, <c>tools.maxRepairs</c>,
 ///     <c>context.warnPercent</c>, <c>handoff.testCommands</c>, <c>mcp.connectTimeout</c>, <c>lsp.timeout</c>,

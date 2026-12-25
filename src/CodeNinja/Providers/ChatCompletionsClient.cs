@@ -39,6 +39,8 @@ public class ChatCompletionsClient : ProtocolChatClient
         Metadata = new ChatClientMetadata(Provider, endpointUri, ModelId);
     }
 
+    private protected override string EffortField => "reasoning_effort";
+
     private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin)
     {
         var request = BuildRequestPayload(chatMessages, options, effectiveModelId, isStreaming: true);
@@ -137,11 +139,7 @@ public class ChatCompletionsClient : ProtocolChatClient
             request.Stop = options.StopSequences;
         }
 
-        // Reasoning effort
-        if (!string.IsNullOrWhiteSpace(_profile.Effort))
-        {
-            request.ReasoningEffort = _profile.Effort;
-        }
+        request.ReasoningEffort = SelectedEffort;
     }
 
     /// <summary>Extras into the request body (header extras and client flags stay out).</summary>

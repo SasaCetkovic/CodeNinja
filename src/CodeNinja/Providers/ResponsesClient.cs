@@ -136,6 +136,8 @@ public sealed class ResponsesClient : ProtocolChatClient
         return request;
     }
 
+    private protected override string EffortField => "reasoning";
+
     private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin)
     {
         var (instructions, input) = BuildInput(chatMessages, origin);
@@ -168,9 +170,7 @@ public sealed class ResponsesClient : ProtocolChatClient
 
     private ResponsesReasoning BuildReasoning()
     {
-        var effort = !string.IsNullOrWhiteSpace(_profile.Effort) ? _profile.Effort : null;
-
-        return new ResponsesReasoning(effort, "auto");
+        return new ResponsesReasoning(SelectedEffort, "auto");
     }
 
     /// <summary>The temperature, <c>top_p</c> and <c>max_output_tokens</c>.</summary>

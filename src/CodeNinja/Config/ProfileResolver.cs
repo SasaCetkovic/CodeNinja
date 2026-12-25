@@ -102,6 +102,7 @@ public static partial class ProfileResolver
 
         return filled with
         {
+            EffectiveEffort = filled.MatchEffort(settings.Effort),
             Endpoint = ExpandEnv(filled.Endpoint, name),
             ApiKey = ExpandEnv(filled.ApiKey, name),
             Extras = resolvedExtras

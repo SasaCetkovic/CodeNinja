@@ -122,6 +122,8 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         return request;
     }
 
+    private protected override string EffortField => "output_config";
+
     private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin)
     {
         var (system, messages) = BuildMessages(chatMessages, origin);
@@ -138,7 +140,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
 
             // Summarized thinking, so the reasoning stays visible; the models default to omitting it.
             Thinking = new AnthropicThinking("adaptive", "summarized"),
-            OutputConfig = !string.IsNullOrWhiteSpace(_profile.Effort) ? new AnthropicOutputConfig(_profile.Effort) : null
+            OutputConfig = SelectedEffort is { } effort ? new AnthropicOutputConfig(effort) : null
         };
 
         AddTools(body, options);

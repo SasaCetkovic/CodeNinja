@@ -112,7 +112,7 @@ public sealed class DecisionChildRouterTests
             {
                 ["parent"] = "type main; provider test; model big-model; effort high; cost unknown.",
                 ["cheap"] = "type sub; provider test; model small-model; effort low; cost economy. Fast for quick mechanical edits.",
-                ["plain"] = "type main; provider test; model plain-model; effort default; cost unknown."
+                ["plain"] = "type main; provider test; model plain-model; effort low|medium|high|xhigh|max; cost unknown."
             },
             choice.Options);
         Assert.EndsWith($" Pick the profile best suited to `task` under the policy `{effective}`: {sentence}. Cost classes are " +

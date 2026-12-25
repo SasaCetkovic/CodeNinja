@@ -39,6 +39,7 @@ public abstract class ProtocolChatClient : IChatClient
     {
         HttpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         Profile = profile ?? throw new ArgumentNullException(nameof(profile));
+        SelectedEffort = profile.EffectiveEffort;
         Provider = ProtocolClientSupport.ResolveProvider(profile, provider);
         _originProvider = ProtocolClientSupport.ResolveOriginProvider(profile, Provider);
         ModelId = profile.Model ?? "default";
@@ -68,6 +69,18 @@ public abstract class ProtocolChatClient : IChatClient
     private protected HttpClient HttpClient { get; }
 
     private protected Profile Profile { get; }
+
+    /// <summary>Read once per request body. A live selection keeps the transport and prompt-cache identity.</summary>
+    internal string? SelectedEffort
+    {
+        get => Volatile.Read(ref field);
+        set => Volatile.Write(ref field, value);
+    }
+
+    /// <summary>The top-level request field an extra can replace, including any nested effort.</summary>
+    private protected abstract string EffortField { get; }
+
+    internal string? EffortOverrideExtra => ProtocolClientSupport.BodyExtras(Profile).Any(extra => extra.Key == EffortField) ? EffortField : null;
 
     /// <summary>The origin provider part, which a <c>custom</c> provider extends with its endpoint's hash.</summary>
     private protected string OriginProvider => _originProvider;

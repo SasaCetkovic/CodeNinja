@@ -8,8 +8,8 @@ namespace CodeNinja.Config;
 ///     ignore case. <c>Type</c> is <see cref="MainType" /> (any session) or <see cref="SubType" /> (sub-agents only).
 ///     <c>Provider</c> names a harness CLI (<see cref="HarnessProviders" />) or a provider definition under
 ///     <c>providers.&lt;name&gt;</c> (<see cref="ProviderDefinition" />), which must exist once the layers are merged.
-///     <c>Model</c> is the wire model id (a harness's own model, <c>provider/model</c> for opencode); <c>Effort</c> is sent as
-///     the provider's reasoning effort. <c>Cost</c> is one of <see cref="CostClasses" />, and <c>Cost</c> and
+///     <c>Model</c> is the wire model id (a harness's own model, <c>provider/model</c> for opencode); <c>Effort</c> lists the available
+///     reasoning levels separated by <c>|</c>. Only <c>EffectiveEffort</c> is sent. <c>Cost</c> is one of <see cref="CostClasses" />, and <c>Cost</c> and
 ///     <c>Description</c> are decision data for <c>subagent.route</c>, never sent to a provider; null means unknown.
 ///     <c>Endpoint</c>, <c>ApiKey</c>, <c>Protocol</c> and <c>Auth</c> are no profile keys: they are runtime values that
 ///     <see cref="ProfileResolver" /> fills from the provider definition (a value already set, as in code, is kept), and
@@ -93,6 +93,39 @@ public record Profile(
     ///     branch in <c>Repl.CreateDefaultClient</c>.
     /// </summary>
     public static readonly IReadOnlyList<string> Protocols = [ChatCompletionsProtocol, ResponsesProtocol, AnthropicProtocol];
+
+    /// <summary>The available levels when a profile does not specify its own.</summary>
+    public static readonly IReadOnlyList<string> DefaultEffortOptions = ["low", "medium", "high", "xhigh", "max"];
+
+    /// <summary>Profile-specific spellings, in declaration order. An opencode variant requires a model.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> EffortOptions => Provider == HarnessProviders.Opencode && Model is null
+        ? []
+        : Effort?.Split('|', StringSplitOptions.TrimEntries) ?? DefaultEffortOptions;
+
+    /// <summary>
+    ///     The single value for the wire or CLI. Without a selection, keep the first explicitly listed level (including
+    ///     existing single-value profiles), or leave the provider's default alone when the list was omitted.
+    /// </summary>
+    [JsonIgnore]
+    public string? EffectiveEffort
+    {
+        get => field ?? (string.IsNullOrWhiteSpace(Effort) ? null : EffortOptions.FirstOrDefault());
+        internal init;
+    }
+
+    /// <summary>Match a preference case-insensitively but send the spelling declared by the profile.</summary>
+    public string? MatchEffort(string? preference)
+    {
+        var level = preference?.Trim();
+        return level is null ? null : EffortOptions.FirstOrDefault(option => string.Equals(option, level, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public string UnsupportedEffort(string level)
+    {
+        var options = EffortOptions.Count == 0 ? "none (a model is required)" : string.Join(", ", EffortOptions);
+        return DisplayText.Safe($"Unsupported effort '{level}' for profile '{Name}'. Available efforts: {options}.");
+    }
 
     /// <summary>Whether the profile only runs sub-agents (<c>type: "sub"</c>).</summary>
     [JsonIgnore]

@@ -57,9 +57,9 @@ Field notes:
   blocked it, or a `PostToolUse` hook blocked its result. `stoppedRepeated` means the model already made this exact call
   (same tool, same arguments) the profile's `loopLimit` times in a row, so it was not run; its `toolCall` comes just
   before its `toolResult`, and the run's exit code follows the usual rules. `notExecuted` means the call was never
-  handed to a tool: the tool-call round limit (`tools.maxIterations`) was reached, or the turn was canceled or failed
-  before the call ran while other calls of the same response had already run. A call the model makes while a handoff
-  asks it for its notes is never run either. Its `result` is `error: not executed`, as the transcript records it, and
+  handed to a tool: a configured tool-call round limit (`tools.maxIterations`, unlimited by default) was reached,
+  or the turn was canceled or failed before the call ran while other calls of the same response had already run.
+  A call the model makes while a handoff asks it for its notes is never run either. Its `result` is `error: not executed`, as the transcript records it, and
   its `toolCall` comes just before it. At the round limit the last request is sent without tools, so a call in its
   response is unknown to it: after the repair attempts it is recorded, and streamed, as an `InvalidToolCall` call whose
   `input` names the tool the model asked for (`{"name": "Read", "raw": …}`). A turn canceled or failed before any

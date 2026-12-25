@@ -107,8 +107,11 @@ public sealed class ReplConfigTests : IDisposable
     [Fact]
     public async Task SettingAStartupKey_SavesIt_ForTheNextStart()
     {
-        await Run("/config tools.maxIterations 60\n/settings hooks.askDefault deny --local\n/exit\n");
+        await Run("/config tools.maxIterations\n/config tools.maxIterations 60\n/config tools.maxIterations\n" +
+                  "/settings hooks.askDefault deny --local\n/exit\n");
 
+        Assert.Contains("tools.maxIterations = unlimited (default)", StdoutLines);
+        Assert.Contains("tools.maxIterations = 60 (user)", StdoutLines);
         Assert.Contains(StdoutLines, line => line.Contains(UserPath) && line.Contains("next start"));
         Assert.Contains(StdoutLines, line => line.Contains(LocalPath) && line.Contains("next start"));
         Assert.Equal(60, SettingsLoader.LoadAndValidateSettingsFile(UserPath).Tools!.MaxIterations);

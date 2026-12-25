@@ -618,7 +618,8 @@ public partial class Repl : IAsyncDisposable
             () => Session?.SessionId,
             _sensitiveFiles,
             effectiveSettings: ConfigSuggestionSettings,
-            lifetime: _lifetime.Token);
+            lifetime: _lifetime.Token,
+            currentProfile: () => CurrentProfile);
 
         console.Rotate = RotatePrompt;
         console.Editor = EditText;

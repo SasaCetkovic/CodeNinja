@@ -28,9 +28,10 @@ public class UserSettingsFileTests : IDisposable
         Assert.True(written);
         Assert.True(File.Exists(SettingsPath));
         Assert.False(SettingsLoader.LoadAndValidateSettingsFile(SettingsPath).Jev!.Enabled);
-        // The editor variable is spelled out: "editor": { "variable": "EDITOR" }.
         using (var doc = JsonDocument.Parse(File.ReadAllText(SettingsPath)))
         {
+            Assert.False(doc.RootElement.GetProperty("tools").TryGetProperty("maxIterations", out _));
+            // The editor variable is spelled out: "editor": { "variable": "EDITOR" }.
             var editor = doc.RootElement.GetProperty("editor");
             Assert.Equal(["variable"], editor.EnumerateObject().Select(p => p.Name));
             Assert.Equal("EDITOR", editor.GetProperty("variable").GetString());
@@ -130,6 +131,8 @@ public class UserSettingsFileTests : IDisposable
         var bare = SinkLoggers.UnloggedSettings.Load(project, xdgConfigHomeOverride: emptyConfigHome, userHomeOverride: _root);
 
         Assert.Null(bare.Profiles);
+        Assert.Null(bare.Tools!.MaxIterations);
+        Assert.Equal(int.MaxValue, seeded.Tools!.EffectiveMaxIterations);
         var expected = bare with
         {
             Profiles = [.. DefaultProfiles.Load()],

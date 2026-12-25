@@ -49,6 +49,7 @@ public sealed class ReplSuggestions : ISuggestionSource
     private readonly Func<string?> _currentSessionId;
     private readonly Func<CancellationToken, Task<List<string>>> _discoverFiles;
     private readonly Func<Settings> _effectiveSettings;
+    private readonly Func<Profile>? _currentProfile;
     private readonly Func<Profile, bool> _hasSignIn;
     private readonly CancellationToken _lifetime;
 
@@ -87,6 +88,7 @@ public sealed class ReplSuggestions : ISuggestionSource
     ///     The session's lifetime: every file listing is canceled when it is. A token that cannot be canceled
     ///     (the default) leaves only the per-prompt timeout.
     /// </param>
+    /// <param name="currentProfile">The live profile whose effort levels are offered after <c>/effort</c>.</param>
     public ReplSuggestions(
         string projectRoot,
         Settings settings,
@@ -97,8 +99,10 @@ public sealed class ReplSuggestions : ISuggestionSource
         SensitiveFiles sensitiveFiles,
         Func<CancellationToken, Task<List<string>>>? discoverFiles = null,
         Func<Settings>? effectiveSettings = null,
-        CancellationToken lifetime = default)
+        CancellationToken lifetime = default,
+        Func<Profile>? currentProfile = null)
     {
+        _currentProfile = currentProfile;
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _projectRoot = Path.GetFullPath(projectRoot);
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
@@ -280,6 +284,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         return Repl.FindSlashCommand(command)?.Arguments switch
         {
             SlashArguments.Profiles => () => _profiles ??= ProfileItems(),
+            SlashArguments.EffortLevels => EffortItems,
             SlashArguments.ReasoningValues => () => _reasoningValues,
             SlashArguments.Sessions => () => _sessions ??= SessionItems(),
             SlashArguments.SettingKeys => () => _settingKeys ??= SettingItems(),
@@ -287,6 +292,14 @@ public sealed class ReplSuggestions : ISuggestionSource
             SlashArguments.AddDirSubcommands => () => _addDirSubcommands,
             _ => null
         };
+    }
+
+    private IReadOnlyList<Suggestion> EffortItems()
+    {
+        var profile = _currentProfile?.Invoke();
+        var levels = profile?.EffortOptions ?? Profile.DefaultEffortOptions;
+        return [.. levels.Select(level => new Suggestion(level, level == profile?.EffectiveEffort ? "current" : "reasoning effort")),
+            new("default", "reset to the profile default")];
     }
 
     /// <summary>Every <c>main</c> profile in settings order: its model id, or what it needs to be usable.</summary>

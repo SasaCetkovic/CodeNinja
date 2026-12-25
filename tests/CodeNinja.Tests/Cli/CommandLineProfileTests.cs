@@ -119,8 +119,11 @@ public sealed class CommandLineProfileTests : IDisposable
             "      API Key: ${DEEPSEEK_API_KEY}",
             "      Protocol: chat-completions"
         ], ProfileBlock(result.Stdout, "  - fast:"));
-        Assert.Equal(["  - cx:", "      Type: sub", "      Provider: codex"], ProfileBlock(result.Stdout, "  - cx:"));
+        Assert.Equal(["  - cx:", "      Type: sub", "      Provider: codex", "      Effort: low|medium|high|xhigh|max"],
+            ProfileBlock(result.Stdout, "  - cx:"));
+        Assert.DoesNotContain(ProfileBlock(result.Stdout, "  - opencode:"), line => line.Contains("Effort:", StringComparison.Ordinal));
         string[] chatGpt = ProfileBlock(result.Stdout, "  - chatgpt/gpt-6.1-sol:");
+        Assert.Contains("      Effort: high|low|medium|xhigh", chatGpt);
         Assert.Contains("      Cost: subscription", chatGpt);
         Assert.Contains("      Endpoint: https://chatgpt.com/backend-api/codex", chatGpt);
         Assert.Contains("      Needs: codeninja login chatgpt", chatGpt);
@@ -128,8 +131,8 @@ public sealed class CommandLineProfileTests : IDisposable
         // A user-defined provider with auth "chatgpt" signs in too, on the Responses protocol its blank one means.
         Assert.Equal(
         [
-            "  - proxied:", "      Type: main", "      Provider: sub-proxy", "      Model: gpt", "      Endpoint: https://proxy.example/codex",
-            "      Needs: codeninja login chatgpt", "      Protocol: responses"
+            "  - proxied:", "      Type: main", "      Provider: sub-proxy", "      Model: gpt", "      Effort: low|medium|high|xhigh|max",
+            "      Endpoint: https://proxy.example/codex", "      Needs: codeninja login chatgpt", "      Protocol: responses"
         ], ProfileBlock(result.Stdout, "  - proxied:"));
     }
 

@@ -69,6 +69,34 @@ public sealed class SettingsEditorTests : IDisposable
         Assert.Equal("a && b > c", settings.Hooks!.Stop![0].Hooks![0].Command);
     }
 
+    [Theory]
+    [InlineData(null, int.MaxValue, "unlimited")]
+    [InlineData(0, int.MaxValue, "unlimited")]
+    [InlineData(-1, int.MaxValue, "unlimited")]
+    [InlineData(40, 40, "40")]
+    public void MaxIterations_OnlyAPositiveNumberLimitsToolRounds(int? configured, int expected, string displayed)
+    {
+        var tools = new ToolSettings(MaxIterations: configured);
+        Assert.Equal(expected, tools.EffectiveMaxIterations);
+        var row = SettingsEditor.Values(new Settings(Tools: tools)).Single(row => row.Key.Name == "tools.maxIterations");
+        Assert.Equal(displayed, row.Value);
+    }
+
+    [Fact]
+    public void MaxIterations_ZeroInheritsTheLowerLimitOrUnlimitedDefault()
+    {
+        const string key = "tools.maxIterations";
+        Editor.Set(SettingsLayer.Project, key, "0");
+        var row = Row(key);
+        Assert.Equal(("unlimited", SettingsLayer.Default), (row.Value, row.Source));
+
+        var change = Editor.Set(SettingsLayer.User, key, "40");
+        Assert.Null(change.OverriddenBy);
+        Assert.Equal(40, change.Effective!.Tools!.EffectiveMaxIterations);
+        row = Row(key);
+        Assert.Equal(("40", SettingsLayer.User), (row.Value, row.Source));
+    }
+
     [Fact]
     public void LspTimeout_IsOffered_DefaultsTo60_AndASetValueLoads()
     {
@@ -163,6 +191,59 @@ public sealed class SettingsEditorTests : IDisposable
         Assert.Equal(before, File.ReadAllText(UserPath));
         Editor.Set(SettingsLayer.User, "defaultProfile", "M");
         Assert.Equal("M", SettingsLoader.LoadAndValidateSettingsFile(UserPath).DefaultProfile);
+    }
+
+    [Fact]
+    public void Effort_ChecksTheDefaultProfileAtTheTargetLayerAndLeavesFailuresUnwritten()
+    {
+        const string user = """
+            { "defaultProfile": "M", "profiles": [
+              { "name": "m", "type": "main", "provider": "zhipu", "model": "x", "effort": "high" },
+              { "name": "other", "type": "main", "provider": "zhipu", "model": "y" }
+            ] }
+            """;
+        Write(UserPath, user);
+        Write(ProjectPath, """
+            { "profiles": [ { "name": "m", "type": "main", "provider": "zhipu", "model": "z", "effort": "low|Custom" } ] }
+            """);
+
+        var ex = Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.User, "effort", "low"));
+        Assert.Contains("Unsupported effort 'low' for profile 'm'", ex.Message);
+        Assert.Equal(user, File.ReadAllText(UserPath));
+        Assert.Empty(Leftovers(UserPath));
+
+        Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.Project, "effort", "high"));
+        Editor.Set(SettingsLayer.Project, "effort", "custom");
+        Assert.Equal("custom", SettingsLoader.LoadAndValidateSettingsFile(ProjectPath).Effort);
+    }
+
+    [Fact]
+    public void Effort_WithoutADefaultRequiresSupportFromAnyKnownMainProfile()
+    {
+        Write(UserPath, """
+            { "profiles": [
+              { "name": "m", "type": "main", "provider": "zhipu", "model": "x" },
+              { "name": "other", "type": "main", "provider": "zhipu", "model": "y", "effort": "Custom" },
+              { "name": "s", "type": "sub", "provider": "codex", "effort": "child-only" }
+            ] }
+            """);
+
+        var ex = Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.Project, "effort", "child-only"));
+        Assert.Contains("main profile", ex.Message);
+        Assert.False(File.Exists(ProjectPath));
+        Editor.Set(SettingsLayer.Project, "effort", "CUSTOM");
+        Assert.Equal("CUSTOM", Editor.Effective().Effort);
+    }
+
+    [Fact]
+    public void Effort_WithoutProfilesAllowsACustomLevelButNeverDefault()
+    {
+        var ex = Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.User, "effort", "default"));
+        Assert.Contains("/config effort --unset", ex.Message);
+        Assert.False(File.Exists(UserPath));
+
+        Editor.Set(SettingsLayer.User, "effort", "Custom");
+        Assert.Equal("Custom", Editor.Effective().Effort);
     }
 
     [Fact]

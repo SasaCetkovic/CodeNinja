@@ -69,6 +69,26 @@ public sealed class ReplSuggestionsTests : IDisposable
     }
 
     [Fact]
+    public void EffortSuggestions_FollowTheLiveProfile_MarkTheCurrentLevel_AndOfferReset()
+    {
+        var profile = new Profile("first", Effort: "high | Custom");
+        var source = new ReplSuggestions(Project, new Settings(), () => SkillCatalog.Empty, _ => true, Sessions, () => null,
+            new SensitiveFiles(Project), _ => Task.FromResult(new List<string>()), currentProfile: () => profile);
+        source.BeginPrompt();
+
+        Assert.Equal(["/effort"], Items(At(source, "/eff")));
+        Assert.Equal(["high", "Custom", "default"], Items(At(source, "/effort ")));
+        Assert.Equal("current", Assert.Single(At(source, "/effort H")!.Items).Description);
+        Assert.Equal(["Custom"], Items(At(source, "/effort cu")));
+
+        profile = ProfileResolver.ResolveProfile(new Settings(Effort: "max"), new Profile("second", Model: "m"));
+        source.BeginPrompt();
+        var levels = At(source, "/effort ");
+        Assert.Equal(["low", "medium", "high", "xhigh", "max", "default"], Items(levels));
+        Assert.Equal("max", Assert.Single(levels!.Items, item => item.Description == "current").Item);
+    }
+
+    [Fact]
     public async Task FilesMatchBySubstringOrderedBySegmentStartThenLengthThenOrdinal()
     {
         string[] relative =

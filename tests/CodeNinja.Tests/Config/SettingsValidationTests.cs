@@ -160,6 +160,62 @@ public class SettingsValidationTests
         Assert.Contains(reason, ex.Reason);
     }
 
+    [Theory]
+    [InlineData("""{ "effort": " " }""")]
+    [InlineData("""{ "effort": "low|high" }""")]
+    [InlineData("""{ "effort": ["low"] }""")]
+    public void TopLevelEffort_RequiresASingleNonblankString(string json)
+    {
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadFile(json));
+        Assert.Equal("effort", ex.Key);
+    }
+
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("|low")]
+    [InlineData("high|")]
+    [InlineData("high|  |low")]
+    [InlineData("high | low | HIGH")]
+    public void ProfileEfforts_RequireDistinctNonblankOptions(string value)
+    {
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadFile($$"""
+            { "profiles": [ { "name": "x", "type": "main", "provider": "zhipu", "model": "m", "effort": "{{value}}" } ] }
+            """));
+        Assert.Equal("profiles[0].effort", ex.Key);
+    }
+
+    [Fact]
+    public void Effort_DefaultIsReservedForTheResetCommand()
+    {
+        var preference = Assert.Throws<SettingsValidationException>(() => LoadFile("""{ "effort": " DeFaUlT " }"""));
+        Assert.Equal("effort", preference.Key);
+        Assert.Contains("/config effort --unset", preference.Reason);
+
+        var option = Assert.Throws<SettingsValidationException>(() => LoadFile("""
+            { "profiles": [ { "name": "x", "type": "main", "provider": "zhipu", "model": "m", "effort": "high| DEFAULT |low" } ] }
+            """));
+        Assert.Equal("profiles[0].effort", option.Key);
+        Assert.Contains("/effort default", option.Reason);
+    }
+
+    [Fact]
+    public void EffortPreference_MergesIndependentlyOfTheProfile_AndUsesItsSpelling()
+    {
+        var lower = LoadFile("""
+            { "effort": "low", "profiles": [
+                { "name": "x", "type": "main", "provider": "zhipu", "model": "m", "effort": " high | Low | Custom " }
+            ] }
+            """);
+        var inherited = SettingsLoader.MergeSettings(lower, new Settings(DefaultProfile: "x"));
+        var overridden = SettingsLoader.MergeSettings(inherited, LoadFile("""{ "effort": " CUSTOM " }"""));
+
+        var profile = Assert.Single(overridden.Profiles!);
+        Assert.Equal(["high", "Low", "Custom"], profile.EffortOptions);
+        Assert.Equal("high", profile.EffectiveEffort);
+        Assert.Equal("Low", ProfileResolver.ResolveProfile(inherited, profile).EffectiveEffort);
+        Assert.Equal("Custom", ProfileResolver.ResolveProfile(overridden, profile).EffectiveEffort);
+    }
+
     /// <summary>The I/O matrix's old-object-form row: the message says profiles are an array of named objects and points to the README.</summary>
     [Fact]
     public void TheOldObjectForm_FailsAtProfiles_PointingToTheReadme()

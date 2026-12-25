@@ -58,9 +58,9 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         // 2. Discover CodeNinja layers
         var userConfigPath = ResolveUserConfigPath(xdgConfigHomeOverride, userHomeOverride);
         var userSettings = LoadIfExists(userConfigPath);
-        var projectConfigPath = Path.Combine(projectRoot, ".codeninja", "settings.json");
+        var projectConfigPath = ResolveProjectConfigPath(projectRoot);
         var projectSettings = LoadIfExists(projectConfigPath);
-        var localConfigPath = Path.Combine(projectRoot, ".codeninja", "settings.local.json");
+        var localConfigPath = ResolveProjectConfigPath(projectRoot, local: true);
         var localSettings = LoadIfExists(localConfigPath);
 
         // Project layers may only lower Jev's enablement, never raise it or supply its key, and never set the operator log.
@@ -570,14 +570,26 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     {
         var xdgConfigHome = XdgConfigHome(xdgConfigHomeOverride, userHomeOverride);
 
-        if (!string.IsNullOrWhiteSpace(xdgConfigHome) && Path.IsPathFullyQualified(xdgConfigHome))
+        if (string.IsNullOrWhiteSpace(xdgConfigHome) || !Path.IsPathFullyQualified(xdgConfigHome))
         {
-            return Path.Combine(xdgConfigHome, "codeninja", "settings.json");
+            var home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            xdgConfigHome = Path.Combine(home, ".config");
         }
 
-        var home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return SettingsPath(Path.Combine(xdgConfigHome, "codeninja"));
+    }
 
-        return Path.Combine(home, ".config", "codeninja", "settings.json");
+    internal static string ResolveProjectConfigPath(string projectRoot, bool local = false)
+    {
+        return SettingsPath(Path.Combine(projectRoot, ".codeninja"), local);
+    }
+
+    // One file per layer. Prefer an explicit JSONC file over a previously seeded JSON file; create JSON by default.
+    private static string SettingsPath(string directory, bool local = false)
+    {
+        var name = local ? "settings.local" : "settings";
+        var jsonc = Path.Combine(directory, name + ".jsonc");
+        return File.Exists(jsonc) ? jsonc : Path.Combine(directory, name + ".json");
     }
 
     /// <summary>
@@ -635,7 +647,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         JsonDocument document;
         try
         {
-            document = JsonDocument.Parse(utf8);
+            document = JsonDocument.Parse(utf8, SettingsJsonContext.DocumentOptions);
         }
         catch (JsonException ex)
         {
@@ -1168,7 +1180,22 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             }
         },
         { "model", _stringValue },
-        { "effort", _stringValue },
+        {
+            "effort", (f, k, v) =>
+            {
+                CheckValueKind(f, k, v, JsonValueKind.String);
+                var levels = ReadString(f, k, v)!.Split('|', StringSplitOptions.TrimEntries);
+                if (levels.Contains("default", StringComparer.OrdinalIgnoreCase))
+                {
+                    throw new SettingsValidationException(f, k, "'default' is reserved for /effort default; remove that option or omit the profile's effort key");
+                }
+
+                if (levels.Any(string.IsNullOrEmpty) || levels.Distinct(StringComparer.OrdinalIgnoreCase).Count() != levels.Length)
+                {
+                    throw new SettingsValidationException(f, k, $"Expected distinct non-blank effort options separated by '|' for key '{k}'");
+                }
+            }
+        },
         { "cost", OneOf(Profile.CostClasses) },
         { "description", _stringValue },
         { "endpoint", NoLongerAProfileKey("endpoint") },
@@ -1267,6 +1294,22 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     private static readonly FrozenDictionary<string, Rule> _rootRules = Rules(new()
     {
         { "defaultprofile", _stringValue },
+        {
+            "effort", (f, k, v) =>
+            {
+                CheckValueKind(f, k, v, JsonValueKind.String);
+                var level = ReadString(f, k, v);
+                if (string.IsNullOrWhiteSpace(level) || level.Contains('|'))
+                {
+                    throw new SettingsValidationException(f, k, $"Expected a single non-blank effort level for key '{k}'");
+                }
+
+                if (string.Equals(level.Trim(), "default", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new SettingsValidationException(f, k, "'default' is reserved for /effort default; omit the effort key or use /config effort --unset");
+                }
+            }
+        },
         { "profiles", ValidateProfilesArray },
         { "providers", ValidateProvidersMap },
         { "tools", Section("tools", _toolsRules) },
@@ -1867,7 +1910,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 h.MaxWakeRuns ?? l.MaxWakeRuns)),
 
             // Herdr: enabled is a scalar, so a higher layer's replaces the lower one
-            MergeObjects(lower.Herdr, higher.Herdr, (l, h) => new HerdrSettings(h.Enabled ?? l.Enabled))
+            MergeObjects(lower.Herdr, higher.Herdr, (l, h) => new HerdrSettings(h.Enabled ?? l.Enabled)),
+            higher.Effort ?? lower.Effort
         );
     }
 

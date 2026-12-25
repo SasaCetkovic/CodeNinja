@@ -3,8 +3,7 @@ using System.Text.Json;
 namespace CodeNinja.Agents;
 
 /// <summary>
-///     The router's advisory opinion: the profile it picked, or null for no opinion. The picked profile carries its own
-///     effort; the router never picks an effort.
+///     The router's advisory opinion: the profile it picked, or null for no opinion. The router never picks an effort.
 /// </summary>
 public sealed record ChildRouteOpinion(string? Model = null);
 
@@ -45,8 +44,9 @@ public sealed record ChildProfileResolution(string ProfileName, Profile Profile,
 
 /// <summary>
 ///     Resolves a child's profile and effort without changing configured or current profiles. The profile is the call's
-///     <c>model</c>, else the type's, else the route's pick, else the parent's profile; the effort is the call's, else the
-///     type's, else the chosen profile's. A profile whose provider <c>agents.routing.deniedProviders</c> denies is refused
+///     <c>model</c>, else the type's, else the route's pick, else the parent's profile. The call's effort overrides the
+///     type's; the chosen profile must offer the requested level. With neither, the session preference applies if available,
+///     otherwise the profile's default. A profile whose provider <c>agents.routing.deniedProviders</c> denies is refused
 ///     on every path with <see cref="ProfileNotPermittedException" />, and never replaced by another one.
 /// </summary>
 public static class ChildProfileResolver
@@ -58,11 +58,15 @@ public static class ChildProfileResolver
         Type,
         Route,
         Parent,
+        Session,
         Profile
     }
 
+    /// <exception cref="ArgumentException">The call supplies a blank effort.</exception>
     /// <exception cref="KeyNotFoundException">The call, type or route names no configured profile.</exception>
-    /// <exception cref="ProfileNotPermittedException">The chosen profile's provider is denied.</exception>
+    /// <exception cref="ProfileNotPermittedException">
+    ///     The chosen profile's provider is denied or the profile does not offer the effort requested by the call or type.
+    /// </exception>
     /// <exception cref="UnsetEnvironmentVariableException">The chosen profile references an unset variable.</exception>
     public static ChildProfileResolution Resolve(
         Settings settings,
@@ -112,8 +116,13 @@ public static class ChildProfileResolver
             profile = ProfileResolver.ResolveProfile(settings, configured);
         }
 
-        var effort = callEffort ?? type?.Effort ?? profile.Effort;
-        var effortSource = EffortSource(callEffort, type);
+        var effort = profile.MatchEffort(settings.Effort);
+        var effortSource = effort is null ? Source.Profile : Source.Session;
+        if ((callEffort ?? type?.Effort) is { } requested)
+        {
+            effort = profile.MatchEffort(requested) ?? throw new ProfileNotPermittedException(profile.UnsupportedEffort(requested));
+            effortSource = callEffort is not null ? Source.Call : Source.Type;
+        }
 
         // Child selection owns these wire fields, even when the profile's effort is null.
         // Other extras retain their existing provider behavior; the original dictionary stays untouched.
@@ -123,7 +132,7 @@ public static class ChildProfileResolver
 
         return new ChildProfileResolution(
             profileName,
-            profile with { Effort = effort, Extras = extras },
+            profile with { EffectiveEffort = effort, Extras = extras },
             Name(profileSource),
             Name(effortSource));
     }
@@ -150,20 +159,11 @@ public static class ChildProfileResolver
         return route.Model is not null ? Source.Route : Source.Parent;
     }
 
-    private static Source EffortSource(string? callEffort, AgentTypeDefinition? type)
-    {
-        if (callEffort is not null)
-        {
-            return Source.Call;
-        }
-
-        return type?.Effort is not null ? Source.Type : Source.Profile;
-    }
-
     private static string Name(Source source)
     {
         return source switch
         {
+            Source.Session => "session",
             Source.Call => "call",
             Source.Type => "type",
             Source.Route => "route",

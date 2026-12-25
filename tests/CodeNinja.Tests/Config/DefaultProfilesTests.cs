@@ -106,6 +106,22 @@ public class DefaultProfilesTests
     }
 
     [Fact]
+    public void EachShippedMainProfile_DeclaresItsOwnOrderedEffortOptions()
+    {
+        foreach (var profile in DefaultProfiles.Load().Where(p => !p.IsSub))
+        {
+            var expected = profile.PromptVariant switch
+            {
+                "deepseek" => "high|low|xhigh|max",
+                "claude" => "high|low|medium|xhigh|max",
+                _ => "high|low|medium|xhigh"
+            };
+            Assert.Equal(expected, profile.Effort);
+            Assert.Equal(expected.Split('|'), profile.EffortOptions);
+        }
+    }
+
+    [Fact]
     public void EachShippedProfile_ResolvesToTheBuiltInRequestFields()
     {
         var shipped = DefaultProfiles.Load();
@@ -121,7 +137,7 @@ public class DefaultProfilesTests
                 ProtocolClientSupport.ProtocolOf(profile),
                 ProtocolClientSupport.UsesChatGptSignIn(profile),
                 Json(profile.Sampling),
-                profile.Effort!,
+                profile.EffectiveEffort!,
                 profile.PromptVariant!,
                 Json(profile.Extras),
                 profile.ContextWindow!.Value);

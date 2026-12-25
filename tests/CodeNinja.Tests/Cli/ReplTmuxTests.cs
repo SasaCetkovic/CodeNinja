@@ -511,13 +511,17 @@ public sealed class ReplTmuxTests : IDisposable
                 Assert.Equal(0, await repl.RunOneShotAsync("go"));
             }
 
+            Assert.Contains("Agent 1: warning: Tool round limit reached (tools.maxIterations = 1)", stderr.ToString());
             streams.Add(stdout.ToString().Replace(ParentId(Run(folder)), "<id>"));
         }
 
         Assert.Equal(streams[0], streams[1]);
+        Assert.DoesNotContain("tools.maxIterations", streams[0]);
         Assert.Contains("\"outcome\":\"notExecuted\"", streams[0]);
         Assert.Contains("\"agentId\":\"<id>.1\"", streams[0]);
-        Assert.Contains("CHILD FIRST", Screen(on!.Snapshots["%1"]));
+        var pane = Screen(on!.Snapshots["%1"]);
+        Assert.Contains("CHILD FIRST", pane);
+        Assert.Single(pane, line => line.Contains("warning: Tool round limit reached (tools.maxIterations = 1)"));
         Assert.Empty(PaneFiles(Run("on")));
     }
 

@@ -46,4 +46,6 @@ public record Settings(
     [property: JsonPropertyName("chat")]
     ChatSettings? Chat = null,
     [property: JsonPropertyName("herdr")]
-    HerdrSettings? Herdr = null);
+    HerdrSettings? Herdr = null,
+    [property: JsonPropertyName("effort")]
+    string? Effort = null);

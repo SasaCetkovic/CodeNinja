@@ -45,6 +45,17 @@ public interface ITurnTerminal
     {
     }
 
+    /// <summary>Warns once after the last permitted tool round, before requesting a final answer without tools.</summary>
+    void ToolRoundLimitReached(int limit)
+    {
+        WriteError(ToolRoundLimitWarning(limit));
+    }
+
+    internal static string ToolRoundLimitWarning(int limit)
+    {
+        return $"warning: Tool round limit reached (tools.maxIterations = {limit}). The final response for this turn will run without tools.";
+    }
+
     /// <summary>
     ///     Writes the line <c>↻ retrying: &lt;reason&gt;</c> to standard output after a rejected attempt.
     /// </summary>

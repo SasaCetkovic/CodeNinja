@@ -1,3 +1,4 @@
+using CodeNinja.Providers;
 using CodeNinja.Session;
 using Microsoft.Extensions.AI;
 
@@ -22,21 +23,12 @@ public partial class Repl
             return;
         }
 
-        var previousProvider = _provider;
-        var newProvider = next.Client.Provider;
-        CurrentProfile = next.Profile;
         CurrentProfileName = canonicalName;
-        Session.CurrentProfile = next.Profile;
         ToolInvoker.SetLoopLimit(next.Profile.LoopLimit, canonicalName);
         _prefixParts = next.Parts;
         _currentPrefix = next.Prefix;
         _recordedPrefix = recordedPrefix;
-        Client = next.Client.Pipeline;
-        _provider = newProvider;
-        if (!ReferenceEquals(previousProvider, newProvider))
-        {
-            previousProvider.Dispose();
-        }
+        ReplaceClient(next.Profile, next.Client);
 
         // A switch can drop the fill below context.warnPercent without a turn (through the new window or, for an
         // estimated fill, the new prompt), so evaluate the committed profile's fill as the meter does and re-arm then. A
@@ -46,6 +38,78 @@ public partial class Repl
         RefreshStatusView();
 
         _terminal.WriteLine($"Switched to profile '{DisplayText.Safe(canonicalName)}' for the next turn.");
+        ShowEffortFallback();
+    }
+
+    private void ShowEffortFallback()
+    {
+        if (_settings.Effort is { } preferred && CurrentProfile.MatchEffort(preferred) is null)
+        {
+            _terminal.WriteLine(DisplayText.Safe($"Effort '{preferred}' is unavailable here; using {CurrentProfile.EffectiveEffort ?? "the provider default"}."));
+        }
+    }
+
+    /// <summary>Both switches keep the session, history, tool invoker and call ids.</summary>
+    private void ReplaceClient(Profile profile, ClientPipeline client)
+    {
+        var previousProvider = _provider;
+        CurrentProfile = profile;
+        Session.CurrentProfile = profile;
+        Client = client.Pipeline;
+        _provider = client.Provider;
+        DisposeIfNotCurrent(previousProvider);
+    }
+
+    /// <summary>Change effort in place on protocol clients. An invocation-local preference needs no profile or prefix event.</summary>
+    private void EffortCommand(string argument)
+    {
+        if (argument.Length == 0)
+        {
+            _terminal.WriteLine(DisplayText.Safe($"Current effort: {CurrentProfile.EffectiveEffort ?? "provider default"}"));
+            _terminal.WriteLine(DisplayText.Safe($"Available efforts: {string.Join(", ", CurrentProfile.EffortOptions)}. Use /effort default to reset."));
+            return;
+        }
+
+        var reset = argument.Equals("default", StringComparison.OrdinalIgnoreCase);
+        var level = reset ? null : CurrentProfile.MatchEffort(argument);
+        if (!reset && level is null)
+        {
+            _terminal.WriteError(CurrentProfile.UnsupportedEffort(argument));
+            return;
+        }
+
+        var profile = CurrentProfile with { EffectiveEffort = level };
+        if (_provider is ProtocolChatClient protocol)
+        {
+            protocol.SelectedEffort = profile.EffectiveEffort;
+            CurrentProfile = profile;
+            Session.CurrentProfile = profile;
+        }
+        else if (profile.EffectiveEffort != CurrentProfile.EffectiveEffort)
+        {
+            ClientPipeline client;
+            try
+            {
+                client = CreateClient(profile, SessionCallIds, ToolInvoker, RecordRootProviderCall);
+            }
+            catch (Exception ex)
+            {
+                _terminal.WriteError($"Cannot change effort: {DisplayText.Safe(ex.Message)}");
+                return;
+            }
+
+            ReplaceClient(profile, client);
+        }
+
+        _settings = _settings with { Effort = level };
+        var selected = profile.EffectiveEffort ?? "provider default";
+        if (_provider is ProtocolChatClient { EffortOverrideExtra: { } key })
+        {
+            _terminal.WriteError(DisplayText.Safe($"warning: extras.{key} overrides the selected effort ({selected}) for this profile."));
+            return;
+        }
+
+        _terminal.WriteLine(DisplayText.Safe($"Reasoning effort: {selected} for the next turn."));
     }
 
     /// <summary>

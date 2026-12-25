@@ -258,11 +258,7 @@ internal sealed partial class CommandLineBuilder
         using var logContext = new SessionLogContext();
         using var logScope = _logger.BeginScope(logContext);
         var profileName = arguments.ProfileName;
-        Settings? cliOverrides = null;
-        if (!string.IsNullOrEmpty(profileName))
-        {
-            cliOverrides = new Settings(profileName);
-        }
+        var cliOverrides = new Settings(string.IsNullOrEmpty(profileName) ? null : profileName, Effort: arguments.Effort);
 
         UserSettingsFile.Seed(_streams.Error);
         var settings = LoadSettings(sessionRoot, cliOverrides);
@@ -456,9 +452,9 @@ internal sealed partial class CommandLineBuilder
             WriteLabelled(stdout, $"      Model: {model}");
         }
 
-        if (profile.Effort is { } effort)
+        if (profile.EffortOptions is { Count: > 0 } options)
         {
-            WriteLabelled(stdout, $"      Effort: {effort}");
+            WriteLabelled(stdout, $"      Effort: {string.Join('|', options)}");
         }
 
         if (profile.Cost is { } cost)
@@ -666,6 +662,7 @@ internal sealed partial class CommandLineBuilder
     /// <summary>The root command's session arguments, read and checked before a worktree is entered.</summary>
     private sealed record SessionArguments(
         string? ProfileName,
+        string? Effort,
         bool Resume,
         string? ResumeId,
         string? Prompt,
@@ -680,6 +677,11 @@ internal sealed partial class CommandLineBuilder
         public Option<string?> ProfileOption { get; } = new("--profile")
         {
             Description = "Model profile to use"
+        };
+
+        public Option<string?> EffortOption { get; } = new("--effort")
+        {
+            Description = "Reasoning effort level for this invocation (see profiles list)"
         };
 
         public Option<bool> ListProfilesOption { get; } = new("--list-profiles")
@@ -723,6 +725,7 @@ internal sealed partial class CommandLineBuilder
         public void AddTo(RootCommand rootCommand)
         {
             rootCommand.Add(ProfileOption);
+            rootCommand.Add(EffortOption);
             rootCommand.Add(ListProfilesOption);
             rootCommand.Add(ResumeOption);
             rootCommand.Add(PromptOption);
@@ -751,8 +754,16 @@ internal sealed partial class CommandLineBuilder
                 return false;
             }
 
+            var effort = parseResult.GetValue(EffortOption);
+            if (effort is not null && (string.IsNullOrWhiteSpace(effort) || effort.Contains('|')))
+            {
+                error = "--effort requires one nonblank reasoning level.";
+                return false;
+            }
+
             arguments = new SessionArguments(
                 parseResult.GetValue(ProfileOption),
+                effort,
                 resume,
                 resumeId,
                 prompt,

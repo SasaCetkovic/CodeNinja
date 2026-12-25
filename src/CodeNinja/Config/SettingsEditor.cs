@@ -45,9 +45,9 @@ public sealed record SettingsChange(
 
 /// <summary>
 ///     Reads and changes the keys of <see cref="Catalog" /> in the CodeNinja settings files (<c>/config</c>): the user file
-///     (<see cref="SettingsLoader.ResolveUserConfigPath" />), <c>&lt;root&gt;/.codeninja/settings.json</c> and
-///     <c>settings.local.json</c>. A change keeps every other key of the target file, matches existing names ignoring case
-///     as the loader does, and writes camelCase JSON with a 2-space indent and a trailing newline. The new content must pass
+///     (<see cref="SettingsLoader.ResolveUserConfigPath" />) and the project and local files. Each layer prefers
+///     <c>.jsonc</c> over <c>.json</c>. A change keeps every other key and matches names ignoring case as the loader does.
+///     Commented files are patched in place; otherwise the editor writes indented JSON with a trailing newline. The new content must pass
 ///     <see cref="SettingsLoader.LoadAndValidateSettingsFile" /> before a temporary file in the target folder is renamed over
 ///     the target, so a failure leaves the file as it was. A target that already fails validation is never written.
 ///     <c>profiles</c>, <c>providers</c>, <c>mcp.servers</c>, the hook event lists and <c>jev.apiKey</c> are not in the catalog, and
@@ -93,8 +93,8 @@ public sealed partial class SettingsEditor
         return layer switch
         {
             SettingsLayer.User => SettingsLoader.ResolveUserConfigPath(_xdgConfigHomeOverride, _userHomeOverride),
-            SettingsLayer.Project => Path.Combine(_projectRoot, ".codeninja", "settings.json"),
-            SettingsLayer.Local => Path.Combine(_projectRoot, ".codeninja", "settings.local.json"),
+            SettingsLayer.Project => SettingsLoader.ResolveProjectConfigPath(_projectRoot),
+            SettingsLayer.Local => SettingsLoader.ResolveProjectConfigPath(_projectRoot, local: true),
             _ => throw new ArgumentOutOfRangeException(nameof(layer), layer, "The defaults have no file.")
         };
     }
@@ -171,8 +171,13 @@ public sealed partial class SettingsEditor
             throw new SettingsEditException($"cannot set {key.Name} in '{DisplayText.Safe(path)}': only user settings can {UserOnlyAction(key)}");
         }
 
-        var text = Edit("set", key.Name, path, root => SetValue(root, key, value));
-        Action<Settings>? check = key.Name == "defaultProfile" ? written => CheckKnownProfile(target, key, written) : null;
+        var text = Edit("set", key.Name, path, key.Path, root => SetValue(root, key, value));
+        Action<Settings>? check = key.Name switch
+        {
+            "defaultProfile" => written => CheckKnownProfile(target, key, written),
+            "effort" => written => CheckEffort(target, written.Effort!),
+            _ => null
+        };
         Write("set", key.Name, path, text, check);
 
         return Changed(target, key, path, value is null ? "null" : Text(value));
@@ -196,7 +201,7 @@ public sealed partial class SettingsEditor
             throw NotSet(key, path);
         }
 
-        var text = Edit("unset", key.Name, path, root =>
+        var text = Edit("unset", key.Name, path, key.Path, root =>
         {
             if (!RemoveValue(root, key.Path))
             {
@@ -251,7 +256,7 @@ public sealed partial class SettingsEditor
     ///     The new text of the target: its current content, checked with the loader first, with <paramref name="change" />
     ///     applied. A missing file starts empty. <paramref name="subject" />, display-safe, names what is changed in messages.
     /// </summary>
-    private static string Edit(string verb, string subject, string path, Action<JsonObject> change)
+    private static string Edit(string verb, string subject, string path, string[] keyPath, Action<JsonObject> change)
     {
         string? current = null;
         if (File.Exists(path))
@@ -273,10 +278,12 @@ public sealed partial class SettingsEditor
 
         try
         {
-            var root = current is null ? new JsonObject() : JsonNode.Parse(current)!.AsObject();
+            var root = current is null ? new JsonObject() : JsonNode.Parse(current, documentOptions: SettingsJsonContext.DocumentOptions)!.AsObject();
             change(root);
 
-            return root.ToJsonString(_writeOptions) + "\n";
+            return current is not null && EditCommentedSettings(current, root, keyPath) is { } edited
+                ? edited
+                : root.ToJsonString(_writeOptions) + "\n";
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or JsonException)
         {
@@ -460,7 +467,7 @@ public sealed partial class SettingsEditor
     private void CheckKnownProfile(SettingsLayer target, SettingsKey key, Settings written)
     {
         var name = written.DefaultProfile!;
-        var profiles = Merge(ReadLayers().Where(layer => layer.Kind <= target)).Profiles ?? [];
+        var profiles = Merge(ReadLayers(target)).Profiles ?? [];
         var profile = profiles.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
 
         if (profile is null)
@@ -476,6 +483,26 @@ public sealed partial class SettingsEditor
         }
     }
 
+    /// <summary>Check only profiles known at this layer. A higher layer may supply the default or all the profiles.</summary>
+    private void CheckEffort(SettingsLayer target, string level)
+    {
+        var known = Merge(ReadLayers(target));
+        if (known.DefaultProfile is { } name)
+        {
+            if (ProfileResolver.Find(known, name) is { IsSub: false } profile && profile.MatchEffort(level) is null)
+            {
+                throw new SettingsEditException($"cannot set effort: {profile.UnsupportedEffort(level)}");
+            }
+
+            return;
+        }
+
+        if (known.Profiles is { Count: > 0 } profiles && !profiles.Any(p => !p.IsSub && p.MatchEffort(level) is not null))
+        {
+            throw new SettingsEditException($"cannot set effort: no known main profile supports '{DisplayText.Safe(level)}'");
+        }
+    }
+
     /// <summary>
     ///     The change as saved, with the highest layer above the target that still overrides the key and the settings now in
     ///     effect. Both are left out when a file cannot be read: the change itself is saved by then.
@@ -488,7 +515,7 @@ public sealed partial class SettingsEditor
             var overriddenBy = key.Joined
                 ? null
                 : layers
-                    .Where(layer => layer.Kind > target && RawValue(layer, key) is { } raw && !IsIgnored(layer.Kind, key, raw))
+                    .Where(layer => layer.Kind > target && SetsValue(layer, key))
                     .Select(layer => layer.Path)
                     .LastOrDefault();
 
@@ -500,12 +527,17 @@ public sealed partial class SettingsEditor
         }
     }
 
-    /// <summary>The user, project and local files that exist, validated, lowest first.</summary>
-    private List<Layer> ReadLayers()
+    /// <summary>The files that exist up to and including <paramref name="through" />, validated, lowest first.</summary>
+    private List<Layer> ReadLayers(SettingsLayer through = SettingsLayer.Local)
     {
         var layers = new List<Layer>();
         foreach (var kind in new[] { SettingsLayer.User, SettingsLayer.Project, SettingsLayer.Local })
         {
+            if (kind > through)
+            {
+                break;
+            }
+
             var path = PathOf(kind);
 
             if (!File.Exists(path))
@@ -563,14 +595,23 @@ public sealed partial class SettingsEditor
 
     private static string EffectiveText(JsonElement merged, SettingsKey key)
     {
-        return Navigate(merged, key.Path) is { ValueKind: not JsonValueKind.Null } value ? Text(value) : key.Default;
+        return Navigate(merged, key.Path) is { ValueKind: not JsonValueKind.Null } value &&
+               (key.Name != "tools.maxIterations" || value.GetInt32() > 0)
+            ? Text(value)
+            : key.Default;
     }
 
     /// <summary>The highest layer that sets the key in a way the loader keeps; the defaults when none does.</summary>
     private static SettingsLayer Source(IEnumerable<Layer> layers, SettingsKey key)
     {
-        return layers.LastOrDefault(layer => RawValue(layer, key) is { } raw && !IsIgnored(layer.Kind, key, raw))?.Kind
-               ?? SettingsLayer.Default;
+        return layers.LastOrDefault(layer => SetsValue(layer, key))?.Kind ?? SettingsLayer.Default;
+    }
+
+    private static bool SetsValue(Layer layer, SettingsKey key)
+    {
+        // Zero inherits the lower layer's limit. Keep the raw zero visible in the per-file list.
+        return RawValue(layer, key) is { } raw && !IsIgnored(layer.Kind, key, raw) &&
+               (key.Name != "tools.maxIterations" || raw.GetInt32() != 0);
     }
 
     private static JsonElement? RawValue(Layer layer, SettingsKey key)
@@ -650,8 +691,9 @@ public sealed partial class SettingsEditor
         var keys = new List<SettingsKey>
         {
             new("defaultProfile", Live: false, _None),
+            new("effort", Live: false, _None),
             new("tools.maxResultChars", Live: false, Json(ToolSettings.DefaultMaxResultChars)),
-            new("tools.maxIterations", Live: false, Json(ToolSettings.DefaultMaxIterations)),
+            new("tools.maxIterations", Live: false, "unlimited"),
             new("tools.timeoutSeconds", Live: false, Json(ToolSettings.DefaultTimeoutSeconds)),
             new("tools.maxRepairs", Live: false, Json(ToolSettings.DefaultMaxRepairs)),
             new("tools.shell", Live: false, Json(Shells.PlatformDefault())),

@@ -39,7 +39,7 @@ public partial class Repl
     {
         return new ToolFunction(
             "Agent",
-            "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; effort is a nonempty provider-specific reasoning effort; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" + catalog.Text +
+            "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; effort is one level from that profile's | separated options; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" + catalog.Text +
             ProfileCatalogText(),
             """
             {"type":"object","properties":{
@@ -407,7 +407,7 @@ public partial class Repl
         LiveChild? live = null;
         try
         {
-            _logger.AgentResolved(profileName, profile.Effort, plan.Resolution.ProfileSource, plan.Resolution.EffortSource);
+            _logger.AgentResolved(profileName, profile.EffectiveEffort, plan.Resolution.ProfileSource, plan.Resolution.EffortSource);
             run = BuildChildRun(plan, childScope, ChatAgentId(childScope.Child.SessionId), chat.Room);
             var joined = run;
             live = JoinChat(
@@ -540,7 +540,8 @@ public partial class Repl
     private async Task<TurnResult> RunChildLoopAsync(ChildRun run, string prompt, List<string> blocks, CancellationToken cancellationToken)
     {
         var plan = run.Plan;
-        var loop = new TurnLoop(run.Scope.Child, run.Client.Pipeline, ChildTerminal(run.Scope), run.Tools, run.Invoker, chatBlock: () => run.Room.TakeDeliveryBlock(run.AgentId));
+        var terminal = new ChildTerminal(this, run.Scope.Child.SessionId, run.Scope.Pane?.View);
+        var loop = new TurnLoop(run.Scope.Child, run.Client.Pipeline, terminal, run.Tools, run.Invoker, chatBlock: () => run.Room.TakeDeliveryBlock(run.AgentId));
         var prefix = plan.Call.Fork ? plan.Parent.Prefix : PromptAssembler.BuildStablePrefix(plan.Parts);
 
         var result = await loop.RunTurnAsync(prompt, prefix, cancellationToken, blocks);
@@ -593,21 +594,6 @@ public partial class Repl
         }
 
         return blocks;
-    }
-
-    /// <summary>
-    ///     A child's terminal: silent on the main terminal, and the child's tmux pane, when it has one, shows what it writes;
-    ///     in a jsonl run the child's calls that never ran are events too, tagged like its other calls.
-    /// </summary>
-    private SilentChildTerminal ChildTerminal(ChildScope scope)
-    {
-        var jsonLines = JsonLines;
-        var childId = scope.Child.SessionId;
-        var view = scope.Pane?.View;
-
-        return jsonLines == null && view == null
-            ? SilentChildTerminal.Instance
-            : new SilentChildTerminal(jsonLines == null ? null : call => jsonLines.CallNotExecuted(call, childId), view);
     }
 
     /// <summary>
@@ -858,23 +844,25 @@ public partial class Repl
         ChatRoom Room);
 
     /// <summary>
-    ///     A child's terminal, which writes nothing to the main terminal: the child's text, reasoning, retries and errors go
-    ///     to <paramref name="view" /> (its tmux pane) when there is one. It never registers the turn's cancellation, which
-    ///     reaches the child through the parent's token.
+    ///     The child's output goes to its tmux pane, when present. Only the tool round warning also goes to the main
+    ///     terminal. Cancellation reaches the child through the parent's token.
     /// </summary>
-    /// <param name="callNotExecuted">Receives each call the child's loop commits as not executed; null drops it.</param>
-    /// <param name="view">The child's tmux pane view; null shows nothing.</param>
-    private sealed class SilentChildTerminal(Action<FunctionCallContent>? callNotExecuted = null, ITurnTerminal? view = null) : ITurnTerminal, IDisposable
+    private sealed class ChildTerminal(Repl repl, string childId, ITurnTerminal? view) : ITurnTerminal, IDisposable
     {
-        internal static readonly SilentChildTerminal Instance = new();
-
         public void Dispose()
         {
         }
 
         public void CallNotExecuted(FunctionCallContent call)
         {
-            callNotExecuted?.Invoke(call);
+            repl.JsonLines?.CallNotExecuted(call, childId);
+        }
+
+        public void ToolRoundLimitReached(int limit)
+        {
+            var warning = ITurnTerminal.ToolRoundLimitWarning(limit);
+            repl.ChildStatus(childId, warning);
+            view?.WriteError(warning);
         }
 
         public void Write(string text)

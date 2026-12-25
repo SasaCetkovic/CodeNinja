@@ -184,7 +184,8 @@ public sealed class ReplHarnessChildTests : IDisposable
     {
         WriteAgentType("reader", "model: cx\nmode: edit\n", "Be brief.");
         var parent = new Handler(Agent(new { description = "d", prompt = "Read note.txt", subagent_type = "reader", effort = "low" }));
-        await using (var repl = await CreateAsync(parent, Settings(), FakeCli("codex", "tools"), mode: AgentMode.Edit))
+        var settings = Settings(new Profile("cx", Type: "sub", Provider: "codex", Model: "m", Effort: "high|low"));
+        await using (var repl = await CreateAsync(parent, settings, FakeCli("codex", "tools"), mode: AgentMode.Edit))
         {
             Assert.Equal(0, await repl.RunOneShotAsync("go"));
         }
@@ -202,6 +203,7 @@ public sealed class ReplHarnessChildTests : IDisposable
     [InlineData("writeScope", "error: the codex runner does not support writeScope")]
     [InlineData("not-installed", "error: codex is not installed or not on PATH")]
     [InlineData("denied", "error: profile 'cx' uses provider 'codex', which agents.routing.deniedProviders denies")]
+    [InlineData("effort", "error: Unsupported effort 'low' for profile 'cx'. Available efforts: high.")]
     [InlineData("tools", "error: the codex runner does not support a tools allow-list")]
     public async Task AnExplicitHarnessProfile_TheCallCannotRunOn_IsAnErrorResult(string failure, string expected)
     {
@@ -215,6 +217,7 @@ public sealed class ReplHarnessChildTests : IDisposable
             "fork" => new { description = "d", prompt = "p", model = "cx", context = "fork" },
             "writeScope" => new { description = "d", prompt = "p", model = "cx", writeScope = new[] { "src/**" } },
             "tools" => new { description = "d", prompt = "p", model = "cx", subagent_type = "reader" },
+            "effort" => new { description = "d", prompt = "p", model = "cx", effort = "low" },
             _ => new { description = "d", prompt = "p", model = "cx" }
         };
         var parent = new Handler(Agent(arguments));
@@ -490,10 +493,10 @@ public sealed class ReplHarnessChildTests : IDisposable
         string cut = description.Trim()[..197].TrimEnd() + "…";
         Assert.EndsWith(
             "\nAvailable profiles for model\n" +
-            "- \"parent\": type main; provider test; model parent-model; effort default; cost unknown.\n" +
+            "- \"parent\": type main; provider test; model parent-model; effort low|medium|high|xhigh|max; cost unknown.\n" +
             "- \"cheap\": type sub; provider test; model cheap-model; effort low; cost economy. Fast for quick edits.\n" +
-            "- \"sol\": type main; provider chatgpt; model gpt; effort default; cost unknown.\n" +
-            $"- \"cx\": type sub; provider codex; model harness default; effort default; cost unknown. {cut}\n" +
+            "- \"sol\": type main; provider chatgpt; model gpt; effort low|medium|high|xhigh|max; cost unknown.\n" +
+            $"- \"cx\": type sub; provider codex; model harness default; effort low|medium|high|xhigh|max; cost unknown. {cut}\n" +
             "A harness profile (provider claude, agy, codex or opencode) runs in its own CLI, so it cannot serve a fork or a " +
             "writeScope in edit mode, and only a claude one serves a type that sets tools.", text);
         Assert.Contains("Available agent types\n- \"explorer\":", text);

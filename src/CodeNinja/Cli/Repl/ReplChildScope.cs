@@ -68,7 +68,7 @@ public partial class Repl
 
     /// <summary>
     ///     Runs one run of a started child (its first run, or a CodeNinja child's wake run): <paramref name="body" /> between
-    ///     its status lines, the only ones it writes to stderr: the <see cref="ChildRunLabel.Started" /> line and the jsonl
+    ///     its status lines on stderr: the <see cref="ChildRunLabel.Started" /> line and the jsonl
     ///     <c>subagentStart</c> event (labelled <see cref="ChildRunLabel.JsonLabel" />, with the spawning call's id, or with
     ///     no call and the waking message's id) first, then the finish line with <see cref="ChildScope.Outcome" /> and the
     ///     run's tool call count, and <c>subagentFinish</c>, then <paramref name="finish" />, whatever happens. A cancellation of the run makes the

@@ -8,42 +8,73 @@ namespace CodeNinja.Tests.Agents;
 
 /// <summary>
 /// Sub-agent profile and effort precedence: the profile is the call's, then the agent type's, then the route's, then the
-/// parent's; the effort is the call's, then the type's, then the chosen profile's. A denied provider is refused on every
-/// path.
+/// parent's; the effort is the call's, then the type's, then a supported session preference, then the chosen profile's
+/// default. A denied provider is refused on every path.
 /// </summary>
 public sealed class ChildProfileResolverTests
 {
-    // Profile source indexes: 0 call, 1 type, 2 route, 3 parent. Effort source indexes: 0 call, 1 type, 2 the profile.
-    public static IEnumerable<object[]> PrecedenceCases() =>
-        [[0, 0], [1, 1], [2, 2], [3, 2], [2, 0], [3, 1], [0, 2]];
-
     [Theory]
-    [MemberData(nameof(PrecedenceCases))]
-    public void ProfileAndEffortResolveByPrecedenceAndDoNotMutateProfiles(int profileSource, int effortSource)
+    [InlineData("call", "call", "Custom")]
+    [InlineData("type", "type", "low")]
+    [InlineData("route", "profile", "selected-default")]
+    [InlineData("parent", "profile", "runtime-default")]
+    [InlineData("route", "call", "Custom")]
+    [InlineData("parent", "type", "low")]
+    [InlineData("call", "profile", "selected-default")]
+    [InlineData("route", "session", "Max")]
+    [InlineData("parent", "session", "max")]
+    public void ProfileAndEffortResolveByPrecedenceAndDoNotMutateProfiles(string profileSource, string effortSource, string expected)
     {
-        string[] sources = ["call", "type", "route", "parent"];
-        var configured = new Profile("Selected", Provider: "zhipu", Model: "selected", Effort: "selected-default", ApiKey: "k");
-        var parent = new Profile("current", Provider: "zhipu", Model: "parent", Effort: "runtime-default");
-        var settings = new Settings(Profiles: [configured]);
-        var type = new AgentTypeDefinition("test", "test", "test", Model: profileSource == 1 ? "SELECTED" : null,
-            Effort: effortSource == 1 ? "type-effort" : null);
-        var route = new ChildRouteOpinion(profileSource <= 2 ? "sElEcTeD" : null);
+        var configured = new Profile("Selected", Provider: "zhipu", Model: "selected", Effort: "selected-default|Custom|low|Max", ApiKey: "k");
+        var parent = new Profile("current", Provider: "zhipu", Model: "parent", Effort: "runtime-default|low|max");
+        var settings = new Settings(Profiles: [configured], Effort: effortSource == "profile" ? null : "MAX");
+        var type = new AgentTypeDefinition("test", "test", "test", Model: profileSource == "type" ? "SELECTED" : null,
+            Effort: effortSource is "call" or "type" ? "LOW" : null);
+        var route = new ChildRouteOpinion(profileSource == "parent" ? null : "sElEcTeD");
 
         var resolved = ChildProfileResolver.Resolve(settings, "current", parent,
-            profileSource == 0 ? "selected" : null, effortSource == 0 ? "provider-specific-effort" : null, type, route);
+            profileSource == "call" ? "selected" : null, effortSource == "call" ? "custom" : null, type, route);
 
-        Assert.Equal(profileSource == 3 ? "current" : "Selected", resolved.ProfileName);
-        Assert.Equal(sources[profileSource], resolved.ProfileSource);
-        Assert.Equal(effortSource switch { 0 => "call", 1 => "type", _ => "profile" }, resolved.EffortSource);
-        Assert.Equal(effortSource switch
-        {
-            0 => "provider-specific-effort",
-            1 => "type-effort",
-            _ => profileSource == 3 ? "runtime-default" : "selected-default"
-        }, resolved.Profile.Effort);
-        Assert.Equal("selected-default", configured.Effort);
-        Assert.Equal("runtime-default", parent.Effort);
-        Assert.NotSame(profileSource == 3 ? parent : configured, resolved.Profile);
+        var original = profileSource == "parent" ? parent : configured;
+        Assert.Equal(original.Name, resolved.ProfileName);
+        Assert.Equal(profileSource, resolved.ProfileSource);
+        Assert.Equal(effortSource, resolved.EffortSource);
+        Assert.Equal(expected, resolved.Profile.EffectiveEffort);
+        Assert.Equal(original.Effort, resolved.Profile.Effort);
+        Assert.Equal("selected-default", configured.EffectiveEffort);
+        Assert.Equal("runtime-default", parent.EffectiveEffort);
+        Assert.NotSame(original, resolved.Profile);
+    }
+
+    [Theory]
+    [InlineData("call")]
+    [InlineData("type")]
+    public void UnsupportedExplicitEffort_IsRefusedAgainstTheChildProfile_NotReplacedByTheSessionLevel(string source)
+    {
+        var settings = new Settings(Profiles: [new("child", Type: "sub", Provider: "zhipu", Model: "m", Effort: "low|high")], Effort: "high");
+        var type = new AgentTypeDefinition("t", "t", "t", Model: "child", Effort: source == "type" ? "max" : "low");
+
+        var ex = Assert.Throws<ProfileNotPermittedException>(() => ChildProfileResolver.Resolve(settings, "parent",
+            new Profile("parent", Effort: "high|max"), null, source == "call" ? "max" : null, type, new ChildRouteOpinion()));
+
+        Assert.Contains("Unsupported effort 'max' for profile 'child'", ex.Message);
+        Assert.Contains("low, high", ex.Message);
+    }
+
+    [Fact]
+    public void ModelLessOpencode_IgnoresSessionEffort_AndRejectsAnExplicitVariant()
+    {
+        var settings = new Settings(Profiles: [new("oc", Type: "sub", Provider: "opencode")], Effort: "high");
+        var parent = new Profile("parent");
+
+        var child = ChildProfileResolver.Resolve(settings, "parent", parent, "oc", null, null, new ChildRouteOpinion());
+
+        Assert.Empty(child.Profile.EffortOptions);
+        Assert.Null(child.Profile.EffectiveEffort);
+        Assert.Equal("profile", child.EffortSource);
+        var ex = Assert.Throws<ProfileNotPermittedException>(() =>
+            ChildProfileResolver.Resolve(settings, "parent", parent, "oc", "high", null, new ChildRouteOpinion()));
+        Assert.Contains("model is required", ex.Message);
     }
 
     [Fact]

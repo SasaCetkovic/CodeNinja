@@ -67,7 +67,7 @@ public sealed partial class SettingsEditor
         ArgumentNullException.ThrowIfNull(definition);
         var subject = DisplayText.Safe(name);
         var path = TargetPath("add", subject, target);
-        var text = Edit("add", subject, path, root =>
+        var text = Edit("add", subject, path, ["mcp", "servers", name], root =>
         {
             var servers = ChildObject(ChildObject(root, "mcp", subject), "servers", subject);
 
@@ -103,9 +103,10 @@ public sealed partial class SettingsEditor
             throw NotDefined(target, name, path);
         }
 
-        var text = Edit("remove", subject, path, root =>
+        string[] keyPath = ["mcp", "servers", name];
+        var text = Edit("remove", subject, path, keyPath, root =>
         {
-            if (!RemoveValue(root, ["mcp", "servers", name]))
+            if (!RemoveValue(root, keyPath))
             {
                 throw NotDefined(target, name, path);
             }

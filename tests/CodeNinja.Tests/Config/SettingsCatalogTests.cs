@@ -3,13 +3,14 @@ using CodeNinja.Config;
 
 namespace CodeNinja.Tests.Config;
 
-/// <summary>The configurable keys' defaults, which the catalog writes through generated metadata, are JSON.</summary>
+/// <summary>The catalog displays JSON defaults except for keys without a value or limit.</summary>
 public sealed class SettingsCatalogTests
 {
     [Fact]
-    public void EveryCatalogDefault_ParsesAsJson_UnlessTheKeyHasNone()
+    public void EveryCatalogDefault_ParsesAsJson_UnlessTheKeyHasNoValueOrLimit()
     {
-        var defaults = SettingsEditor.Catalog.Where(key => key.Default != "(none)").ToList();
+        Assert.Equal("unlimited", SettingsEditor.Require("tools.maxIterations").Default);
+        var defaults = SettingsEditor.Catalog.Where(key => key.Default != "(none)" && key.Name != "tools.maxIterations").ToList();
 
         Assert.NotEmpty(defaults);
         Assert.All(defaults, key =>

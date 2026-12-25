@@ -29,8 +29,8 @@ public record ToolSettings(
     /// <summary><c>tools.maxResultChars</c> when unset.</summary>
     public const int DefaultMaxResultChars = 10000;
 
-    /// <summary><c>tools.maxIterations</c> when unset.</summary>
-    public const int DefaultMaxIterations = 40;
+    /// <summary>Effectively unlimited: the invocation client requires a positive integer even when no limit is set.</summary>
+    public const int DefaultMaxIterations = int.MaxValue;
 
     /// <summary><c>tools.timeoutSeconds</c> when unset.</summary>
     public const int DefaultTimeoutSeconds = 120;

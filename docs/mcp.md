@@ -2,7 +2,7 @@
 
 CodeNinja connects to configured MCP servers when a REPL starts and exposes their discovered tools to the model. Both local stdio processes and remote Streamable HTTP endpoints are supported. A new interactive session connects them in the background: its prompt appears at once, and the first turn waits for them (see [Startup](#startup)).
 
-Configure user servers in `$XDG_CONFIG_HOME/codeninja/settings.json` (default `~/.config/codeninja/settings.json`), or in the project's `.codeninja/settings.json` and `.codeninja/settings.local.json`:
+Configure servers in a [CodeNinja settings file](../README.md#settings): `settings.json` in `$XDG_CONFIG_HOME/codeninja` (default `~/.config/codeninja`) or the project's `.codeninja/`, or `settings.local.json` in `.codeninja/`. In each layer a `.jsonc` file takes the place of its `.json` sibling. Both extensions allow `//` and `/* ... */` comments, but not trailing commas:
 
 ```json
 {
@@ -42,7 +42,7 @@ Native project `.mcp.json` files use `mcpServers`:
 }
 ```
 
-Ordinary settings layers merge from user to project to project local to CLI. Servers replace as complete definitions by name; fields from a replaced definition are not retained. Project `.mcp.json` is applied after every settings layer, so for a matching name it wins over user, project, project local (`.codeninja/settings.local.json`) and CLI definitions; names match case-insensitively, and other layered servers remain. A case-only override takes the higher layer's definition but keeps the spelling from the lowest layer that defines the name, and model-facing aliases, MCP startup warnings and `mcp` diagnostics records use that spelling: `GitHub` in `.mcp.json` replacing user `github` yields `mcp__github__*`. Set the timeout in ordinary settings; omitting it in a higher layer retains the lower-layer value.
+Ordinary settings layers merge from user to project to project local to CLI. Servers replace as complete definitions by name; fields from a replaced definition are not retained. Project `.mcp.json` is applied after every settings layer, so for a matching name it wins over user, project, project local and CLI definitions; names match case-insensitively, and other layered servers remain. A case-only override takes the higher layer's definition but keeps the spelling from the lowest layer that defines the name, and model-facing aliases, MCP startup warnings and `mcp` diagnostics records use that spelling: `GitHub` in `.mcp.json` replacing user `github` yields `mcp__github__*`. Set the timeout in ordinary settings; omitting it in a higher layer retains the lower-layer value.
 
 `type` is `stdio` or `http`. When omitted, a definition with `url` uses HTTP; otherwise it uses stdio. Stdio requires `command` and runs in the project root, so relative arguments such as `server.py` resolve there. HTTP requires an absolute `http` or `https` URL. `${VAR}` references expand from the CodeNinja process environment in command, arguments, environment values, URL and header values. A missing variable skips that server and reports the server and variable names. Transport errors and untrusted server stderr payloads are omitted from diagnostics to avoid exposing secrets. Stderr output from a stdio server is recorded only as a `server-stderr` diagnostics record naming the server, at most once per server per session log; interactive `/resume` into another session, and the fresh session that `/clear` or `/handoff` starts, allow one more record in that session's log.
 
@@ -73,7 +73,7 @@ A one-shot run (`-p`) and a command-line `--resume` connect every server before 
 | `mcp add <name> [--env <NAME>=<value>]... -- <command> [<arg>...]` | Adds `{"type":"stdio","command":…}`, with `args` when there are arguments and `env` when `--env` is given. Every word after `--` belongs to the command, including words that start with `-` or `@`. |
 | `mcp remove <name>` | Removes the server, its name matched ignoring case, then `servers` and `mcp` when they are left empty. |
 
-`add` and `remove` change the user file (`$XDG_CONFIG_HOME/codeninja/settings.json`, default `~/.config/codeninja/settings.json`) unless `--project` (`.codeninja/settings.json`) or `--local` (`.codeninja/settings.local.json`) is given before `--`; both together is a usage error.
+`add` and `remove` change the user file unless `--project` or `--local` selects a [project layer](../README.md#settings) before `--`; both together is a usage error. They edit the layer's `.jsonc` file if present, otherwise its `.json` file.
 
 `add` checks its arguments before anything is read or written:
 
@@ -90,7 +90,7 @@ A one-shot run (`-p`) and a command-line `--resume` connect every server before 
 
 `add` refuses a name the target file already defines in any letter case: `cannot add btt: already defined in <path>; remove it first`. An existing definition is never edited in place, so to change one, remove it and add it again; `access`, `tools` and `readOnlyHint` are left to the files, and `mcp.connectTimeout` to `/config`. `remove` of a name the target does not define prints `cannot remove btt: not defined in <path>`, followed by `; defined in <path>` for each other file that does (the user, project and local settings files, then `.mcp.json`, also when it skips its server of that name).
 
-The file is written as `/config` writes it: the target is validated first and an invalid one is never written; every other key is kept, and `mcp`, `servers` and server names match ignoring case; the new content, with a 2-space indent and a trailing newline, must pass validation in a temporary file that then replaces the target, keeping its file mode. A missing file and its folder are created. On any failure the file is unchanged, and one line says why. `.mcp.json` and `.claude` files are never written.
+As with `/config`, an invalid target is never written. Every other key is kept, and `mcp`, `servers` and server names match ignoring case. Edits preserve comments and formatting on unaffected content in commented files. Files without comments get a 2-space indent and a trailing newline. The new content must pass validation in a temporary file that then replaces the target, keeping its file mode. A missing file is created as `.json`, along with its folder. On any failure the file is unchanged, and one line says why. `.mcp.json` and `.claude` files are never written.
 
 On success, stdout gets `Added MCP server <name> to <path>. Applies from the next start.` or `Removed MCP server <name> from <path>. Applies from the next start.` When another file decides the name at the next start, stderr gets a note. `note: <path> also defines <name>, and its definition applies.` names a `.mcp.json` that defines the name validly, else after `add` the highest settings file above the target that defines it, and after `remove` the highest other settings file that still does. `note: <path> skips its own <name> for an unknown key, so no <name> is configured.` names a `.mcp.json` whose server of that name is skipped, which leaves the name unconfigured whatever the settings files say.
 

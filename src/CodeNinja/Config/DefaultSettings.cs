@@ -12,7 +12,7 @@ public static class DefaultSettings
     {
         return new Settings(
             Providers: DefaultProviders.Load(),
-            Tools: new ToolSettings(ToolSettings.DefaultMaxResultChars, ToolSettings.DefaultMaxIterations, ToolSettings.DefaultTimeoutSeconds),
+            Tools: new ToolSettings(MaxResultChars: ToolSettings.DefaultMaxResultChars, TimeoutSeconds: ToolSettings.DefaultTimeoutSeconds),
             Hooks: new HookSettings(),
             Jev: new JevSettings(),
             Search: new SearchSettings(),
