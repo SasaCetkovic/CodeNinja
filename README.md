@@ -451,4 +451,4 @@ tests/run-all.sh
 
 This builds with warnings as errors, runs the .NET tests, installs the local package under `e2e-out/tools/` and runs the harness self-tests. Use `--no-tool` to skip packaging, `--aot` to test a native build or `--docker` to build the end-to-end image.
 
-Contributor guides: [End-to-end tests](tests/e2e/README.md) · [Model evaluation](docs/success-signal.md) · [Tree-sitter grammars](docs/tree-sitter-grammars.md) · [Publishing a release](docs/release.md)
+Contributor guides: [Architecture](docs/architecture.md) · [End-to-end tests](tests/e2e/README.md) · [Model evaluation](docs/success-signal.md) · [Tree-sitter grammars](docs/tree-sitter-grammars.md) · [Publishing a release](docs/release.md)
