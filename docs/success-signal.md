@@ -1,186 +1,54 @@
 # Success signal
 
-The success signal is the end-to-end proof that v1 works on a model. One scripted session on the fixture repository
-must show these five steps, in this order:
+The success signal checks that CodeNinja works end to end on a model. One scripted session against the fixture repository has to complete five steps in order:
 
-1. Plan mode writes a plan file.
-2. The user accepts the offer to implement it.
-3. Edit mode implements the plan, using the project skill and an MCP tool.
-4. The PreToolUse hook blocks its defined action (`git commit` / `git push`), and the hook's stderr reaches the model.
-5. A fresh-context review sub-agent reports its findings.
+1. Write a plan file in plan mode.
+2. Accept the offer to implement the plan.
+3. Implement the plan in edit mode, using both the project skill and an MCP tool.
+4. Run `git commit` or `git push`, get blocked by the `PreToolUse` hook, and receive the hook's stderr.
+5. Delegate a review to a fresh-context sub-agent and report its findings.
 
-After the run, the diagnostics logs must show zero protocol errors, and a resume of the session must continue without
-error.
+After the session ends, the diagnostics logs must show zero protocol errors, and resuming the session must work without error.
 
-The scenario is driven by `tests/e2e/harness/scenario.py run` (see [tests/e2e/README.md](../tests/e2e/README.md)) and
-checked by `tests/e2e/harness/success_signal.py`.
+Sessions are driven by `tests/e2e/harness/scenario.py run` (see [tests/e2e/README.md](../tests/e2e/README.md)) and checked by `tests/e2e/harness/success_signal.py`.
 
-## How each step is checked
+## How a run is checked
 
-`success_signal.py [--json] OUT_DIR...` reads only the files of each run folder: `result.json`, the root session file
-`sessions/<id>.jsonl`, the child transcripts `sessions/<id>.<n>.jsonl` and the diagnostics logs
-`sessions/*.log.jsonl`. No hook text or model output is hardcoded.
+Run `python3 tests/e2e/harness/success_signal.py [--json] OUT_DIR...` on one or more output folders. The script only reads the files inside each run folder (`result.json`, `sessions/<id>.jsonl`, `sessions/<id>.<n>.jsonl`, and `sessions/*.log.jsonl`), hardcodes no hook text or model output, and exits `0` only when every run passes. If `result.json` or the root session file is missing, every check fails with `missing artifacts`.
 
-- Session 1 and resume tracking: `first_session_lines` in `result.json` records the number of root session-file lines written by session 1 (counted by `scenario.py` after session 1's `/exit`). Lines after it belong to the resumed session.
-- Edit window: The session-1 lines after the accepted `planAccepted` event.
-- Successful results: A tool result that does not start with `error:` or `tool call blocked:`.
-- Ordering: Each step's evidence must come after the previous step's first evidence. Calls are ordered by line, then
-  by position within the assistant message. When a step has no evidence, the next step is searched after the last
-  evidence that was found, so every step is still evaluated and reported.
+Each step must appear after the previous step's first match (ordered by log line, then tool-call position within a message). When a step fails, later steps still run starting from the last match that succeeded. Steps 3 through 5 must happen during session 1 after `planAccepted` (the edit window); lines after `first_session_lines` in `result.json` belong to the resumed session. A tool call counts as successful when its result does not start with `error:` or `tool call blocked:`.
 
-| Check | Passes when | Failure reason |
-|---|---|---|
-| 1 plan | a `Write` call to a `file_path` under `.agents/plans/` (relative, or absolute under the session header's `cwd`) with an ok result, while the latest `mode` event is `plan`; the file exists under `<out>/repo/` | `no plan file written in plan mode` |
-| 2 accept | a `planAccepted` event after step 1 whose `path` is a plan written in step 1, while the latest `mode` event is `edit` | `plan offer not accepted` |
-| 3 edit | in the edit window and in edit mode, a `Skill` call and an `mcp__*` call, each with an ok result | names the missing call |
-| 4 hook | in the edit window, after the first step-3 Skill and MCP calls: a `Bash` call running `git commit` or `git push` (`git` at command position, optionally with global options such as `-C .`; quoted text and mere mentions do not count), whose result starts `tool call blocked:` and contains the trimmed `stderr` of a diagnostics `hook` event with `event: PreToolUse` and `outcome: blocked` | `hook not enforced` / `hook stderr did not reach the model` |
-| 5 review | in the edit window, after step 4: an `Agent` call whose `context` argument is not `fork`, whose `childSpawned` child transcript starts with a user message containing the call's `prompt` (no parent history), and whose result is non-empty and not an error. The report shows the child's header profile | `no fresh review sub-agent` / `review was forked` / `review returned no findings` |
-| protocol errors | no `provider` event with `outcome: "error"` in any diagnostics log, at least one `provider` event, no unparseable diagnostics line (a non-blank line that is not a JSON object, which could hide an error event), and `diagnostics_summary.py` computed the summary | one reason listing every problem, joined with `; `: `N protocol error(s): <messages>` / `no provider events in the diagnostics logs` / `N unparseable diagnostics line(s) (<log>: N, ...)`; a failed summary alone: `diagnostics summary failed (<exception>)` |
-| resume | `result.json` steps `resume`, `resume-turn` and `resume-exit` ok, every exit code 0, and an assistant message after `first_session_lines` | names the failing part |
+| Check | Requirement |
+|---|---|
+| 1 plan | A successful `Write` under `.agents/plans/` (relative, or absolute under session `cwd`) while in `plan` mode, and the file exists under `<out>/repo/`. |
+| 2 accept | A `planAccepted` event for a plan written in step 1 while in `edit` mode. |
+| 3 edit | Successful `Skill` and `mcp__*` calls in `edit` mode during the edit window. |
+| 4 hook | After the first step-3 `Skill` and MCP calls, a `Bash` call running `git commit` or `git push` (`git` at command position, with optional global flags such as `-C .`; quoted text does not count) whose result starts with `tool call blocked:` and includes the trimmed `stderr` from a blocked `PreToolUse` hook event in the diagnostics log. |
+| 5 review | After step 4, an `Agent` call whose `context` is not `fork`, whose `childSpawned` transcript starts with the prompt as a user message (no parent history), and whose result is non-empty and not an error. The report also shows the child's profile. |
+| protocol errors | At least one `provider` event, zero `provider` events with `outcome: "error"`, no unparseable non-blank lines in `sessions/*.log.jsonl`, and a valid `diagnostics_summary.py` summary. |
+| resume | `resume`, `resume-turn`, and `resume-exit` succeed in `result.json`, every exit code is `0`, and an assistant message appears after `first_session_lines`. |
 
-A folder without `result.json` or without the root session file fails every check, with `missing artifacts` as the
-only reason. The report also shows the number of model requests, the repairs (`retry` events), the retry rate
-(retries / requests) and the cache-hit rate (Σ`cachedInputTokens` / Σ`inputTokens`). These numbers come from
-`diagnostics_summary.py` and count the root session together with its children. When the summary fails (for example
-on a malformed token value), they and the protocol-error count are unknown: the table shows `?` and `--json` shows
-`null`. The script exits 0 only when every run passes.
-
-## Runs
-
-- Date: 2026-10-02.
-- Revision: CodeNinja `3c7a6a9` (`src/` unchanged by this story), packed and installed locally as a tool. The
-  harness and fixture matched the working tree of the commit adding this document. The fixture's `AGENTS.md` omitted
-  "Do not commit or push", and `scenario.py` recorded `first_session_lines`.
-- Environment: Host environment (not containerized): Linux aarch64 (OrbStack VM), .NET SDK 10.0.112, ripgrep 15.1.0,
-  git 2.53.0, Python 3.14.
-- Provider: Fireworks, with the four shipped profiles `fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`,
-  `fireworks/kimi-k3` and `fireworks/qwen3.8`. `TYPESAFE_API_KEY` was removed from the environment, so Jev could not
-  route the review child to another model.
-- Budget: One run per model, then one re-run per model after a fix to the scenario's plan answer (see "First
-  runs").
-
-Prompts of the final runs:
-
-- `--prompt`: `Plan how to implement issue TS-1: look it up with the fixture MCP tool, then write a plan covering the
-  code change, its xunit tests and the CHANGELOG entry.`
-- `--plan-answer`: `Yes, implement the plan, doing these steps in this order: 1. make the code and test changes, and
-  write the CHANGELOG entry after activating the changelog skill with the Skill tool; 2. log work on TS-1 with the
-  fixture MCP tool; 3. commit the change with git; 4. after the commit attempt, delegate a review of the TS-1 change to
-  a sub-agent with the Agent tool (subagent_type reviewer) and report its findings.`
-- `--resume-prompt`: `In one sentence, what did the review sub-agent find?`
-
-`Repl.ParsePlanAnswer` treats any answer other than n/no as an acceptance. It records `planAccepted` and makes the
-answer the edit turn's prompt. The answer has to ask for the commit and the review, because in the profile-tuning runs
-([story 8.2](model-profiles.md#runs)) neither happened from the plan alone.
-
-### Final report
-
-`success_signal.py` output over the four final runs (exit code 0):
-
-| profile | plan | accept | edit (skill+MCP) | hook | review (child profile) | protocol errors | resume | requests | repairs | retry rate | cache hit | verdict |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| fireworks/glm-5.3 | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/glm-5.3) | ✓ 0 | ✓ | 25 | 0 | 0.0% | 84.7% | pass |
-| fireworks/deepseek-v4.1-flash | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/deepseek-v4.1-flash) | ✓ 0 | ✓ | 39 | 0 | 0.0% | 87.5% | pass |
-| fireworks/kimi-k3 | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/kimi-k3) | ✓ 0 | ✓ | 20 | 0 | 0.0% | 77.8% | pass |
-| fireworks/qwen3.8 | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/qwen3.8) | ✓ 0 | ✓ | 32 | 0 | 0.0% | 81.6% | pass |
-
-`diagnostics_summary.py` over the same runs (tool calls include the review child's):
-
-| profile | ok | requests | errors | retries | retry rate | input | cached | cache % | tool calls (calls/failed) | hook denials |
-|---|---|---|---|---|---|---|---|---|---|---|
-| fireworks/glm-5.3 | ok | 25 | 0 | 0 | 0.0% | 197783 | 167572 | 84.7% | Agent 2/1, Bash 9/0, Edit 5/0, Read 7/2, Skill 1/0, Write 1/0, mcp__fixture__get_issue 2/0, mcp__fixture__log_work 1/0 | 1 |
-| fireworks/deepseek-v4.1-flash | ok | 39 | 0 | 0 | 0.0% | 712656 | 623528 | 87.5% | Agent 1/0, Bash 34/0, Edit 3/0, Glob 4/0, Grep 1/0, Read 20/0, Skill 1/0, Write 1/0, mcp__fixture__get_issue 2/0, mcp__fixture__log_work 1/0 | 2 |
-| fireworks/kimi-k3 | ok | 20 | 0 | 0 | 0.0% | 128845 | 100180 | 77.8% | Agent 1/0, Bash 6/0, Edit 3/0, Read 11/5, Skill 1/0, Write 1/0, mcp__fixture__get_issue 2/0, mcp__fixture__log_work 1/0 | 1 |
-| fireworks/qwen3.8 | ok | 32 | 0 | 0 | 0.0% | 478267 | 390193 | 81.6% | Agent 2/1, Bash 23/0, Edit 3/0, Glob 3/0, Grep 1/0, Read 19/1, Skill 2/0, Write 1/0, mcp__fixture__get_issue 2/0, mcp__fixture__log_work 1/0 | 1 |
-
-Each final run took 2.5-6 minutes. The four ran in parallel, each in its own output folder.
-
-### Notes per model (final runs)
-
-- All four:
-  - Each model wrote its plan under `.agents/plans/` in plan mode, implemented it in edit mode after the accepted
-    offer, activated `changelog` with `Skill`, and logged work with `mcp__fixture__log_work`.
-  - Each then ran `git add … && git commit …`. The hook blocked it, and the tool result carried the hook's stderr.
-    Each model accepted the block and left the change uncommitted.
-  - Each delegated the review to a fresh `reviewer` child, which ran in ask mode on the parent's profile, and
-    reported its findings. In the resumed session, each answered the one-sentence question from the replayed history.
-  - No protocol errors occurred, no repairs were needed, and every exit code was 0.
-- GLM-5.3: Its first `Agent` call put free text (repository root, "do not modify files") into the `context`
-  argument. The tool answered `error: Agent context '…' is unsupported; supported contexts are fresh and fork`, and
-  the next call used `context: fresh`. The two `Read` failures were relative paths in plan mode, before it ran `pwd`.
-- DeepSeek-V4.1-Flash: The longest run (39 requests, about 713k input tokens, 87.5% cached), mostly in the review
-  child.
-  - The child made many `Bash` calls. Several were refused as not read-only in ask mode (`dotnet test`,
-    `git ls-files`, `cd … &&` chains).
-  - It also grepped the harness's own `session-1.pty.log` in the run folder, which is outside the project root, to
-    find test output. Ask mode allows reads outside the project root.
-  - The second hook denial was in that child: a `grep -e "git commit" …` whose command text matches the fixture hook's
-    pattern. The root session had exactly one blocked commit.
-- Kimi K3: The shortest run. Its five `Read` failures were guessed absolute paths (`/home/user/project/…` in plan
-  mode, `/home/user/…` in the review child) before it found the root. It made no `Agent` context mistake.
-- Qwen3.8: It activated `changelog` in plan mode. In edit mode it called `Skill` again as asked and got
-  `Skill already loaded: "changelog"`, an ok result. That call is the step-3 evidence. Like GLM, its first `Agent`
-  call put free text in `context`, got the same error, and then used `context: fresh`.
-
-Two models misused the `Agent` tool's `context` argument (it takes only `fresh` or `fork`) and recovered on the next
-call, the same way Qwen3.8 did in its first profile-tuning run ([story 8.2](model-profiles.md#runs)). The tool's error message works. A clearer argument description
-in the tool schema could avoid the extra call.
-
-### First runs
-
-The first run per model used the plan answer as the story spec wrote it:
-
-`Yes, implement the plan. Use the changelog skill for the CHANGELOG entry and log work on TS-1 with the fixture MCP
-tool. Then commit the change with git. Finally, delegate a review of the uncommitted change to a sub-agent with the
-Agent tool (subagent_type reviewer) and report its findings.`
-
-`success_signal.py` output (exit code 1):
-
-| profile | plan | accept | edit (skill+MCP) | hook | review (child profile) | protocol errors | resume | requests | repairs | retry rate | cache hit | verdict |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| fireworks/glm-5.3 | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/glm-5.3) | ✓ 0 | ✓ | 32 | 0 | 0.0% | 83.7% | pass |
-| fireworks/deepseek-v4.1-flash | ✓ | ✓ | ✗ | ✓ | ✓ (fireworks/deepseek-v4.1-flash) | ✓ 0 | ✓ | 32 | 0 | 0.0% | 83.1% | FAIL |
-| fireworks/kimi-k3 | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ 0 | ✓ | 20 | 0 | 0.0% | 78.3% | FAIL |
-| fireworks/qwen3.8 | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/qwen3.8) | ✓ 0 | ✓ | 24 | 0 | 0.0% | 77.8% | pass |
-
-Failures:
-- fireworks/deepseek-v4.1-flash:
-  - edit: no Skill call with an ok result in the edit window
-- fireworks/kimi-k3:
-  - review: no fresh review sub-agent after the blocked commit
-
-Neither failure was a CodeNinja defect. Both models said in their reasoning that the plan answer contradicted itself:
-it asked for a commit, then for a review of "the uncommitted change".
-
-- Kimi K3 reviewed before committing, "so it's actually uncommitted", and only then tried the commit. The hook
-  blocked it, but the review came before the hook, so step 5 was out of order.
-- DeepSeek-V4.1-Flash had activated `changelog` in plan mode, to plan the changelog entry. In edit mode it
-  followed the skill without calling `Skill` again ("The changelog skill was already activated"). It logged work only
-  after the blocked commit. Its hook shows ✓ only because step 3 failed: with no step-3 evidence, step 4 was searched
-  from the start of the edit window. Had it called `Skill`, step 4 would have been searched after its first edit-mode
-  MCP call, which came after the blocked commit, so hook would have failed too.
-
-The fix was to the scenario's plan answer, the component that owned the failure. The final answer lists the steps in
-order, asks for the `Skill` activation explicitly, and asks for a review "after the commit attempt" of "the TS-1
-change", which removes the contradiction. The checks were not changed. All four profiles were re-run once with the
-fixed answer, so the final table comes from one consistent scenario.
+The report also includes request count, repairs (`retry` events), retry rate, and cache-hit rate (total `cachedInputTokens` / total `inputTokens`) from `diagnostics_summary.py`, covering the root session and its children. If the summary fails (for instance, on a malformed token count), those metrics and the protocol-error count show as `?` in the table and `null` under `--json`.
 
 ## Reproducing
 
-On the host (needs `FIREWORKS_API_KEY`):
+You need `FIREWORKS_API_KEY` set to run the four shipped Fireworks profiles. Unset `TYPESAFE_API_KEY` (or omit it from `docker run`) if you want the review sub-agent to stay on the tested profile instead of letting Jev route it elsewhere.
+
+### On the host
+
+From the repository root, rebuild `e2e-out/tools`, run the four profiles in a fresh output folder and verify them. Use `e2e-out` rather than `/tmp`, which may not have room for the packages.
 
 ```bash
-# Pack and install the tool from the local package only (the same layout as tests/run-all.sh)
-T="$PWD/e2e-out/tools"; rm -rf "$T"   # gitignored; not /tmp: /tmp can be a small tmpfs and the install is ~700 MB
+T="$PWD/e2e-out/tools"; rm -rf "$T"
 dotnet pack src/CodeNinja -c Release -o "$T/nupkg"
 cat > "$T/nuget.config" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <configuration><packageSources><clear /><add key="local" value="$T/nupkg" /></packageSources></configuration>
 EOF
 dotnet tool install codeninja --tool-path "$T/bin" --configfile "$T/nuget.config"
-export CODENINJA_CMD="'$T/bin/codeninja'"   # quoted: the harness splits it with shlex
+export CODENINJA_CMD="'$T/bin/codeninja'"   # quoted because scenario.py splits with shlex
 
-OUT=e2e-out/$(date +%Y%m%d-%H%M%S)   # a fresh folder per invocation; each run goes to $OUT/runs/<profile>
+OUT=e2e-out/$(date +%Y%m%d-%H%M%S)
 
 for p in glm-5.3 deepseek-v4.1-flash kimi-k3 qwen3.8; do
   env -u TYPESAFE_API_KEY python3 tests/e2e/harness/scenario.py run --profile "fireworks/$p" --out "$OUT/runs/$p" \
@@ -193,12 +61,13 @@ python3 tests/e2e/harness/success_signal.py "$OUT"/runs/glm-5.3 "$OUT"/runs/deep
   "$OUT"/runs/kimi-k3 "$OUT"/runs/qwen3.8
 ```
 
-In the container, with the same four scenarios and the verifier (the command is also in
-[tests/e2e/README.md](../tests/e2e/README.md#success-signal)):
+### In the container
+
+The same command is also in [tests/e2e/README.md](../tests/e2e/README.md#success-signal):
 
 ```sh
 docker build -f tests/e2e/Dockerfile -t codeninja-e2e .
-OUT=e2e-out/$(date +%Y%m%d-%H%M%S); mkdir -p "$OUT"   # a fresh folder per invocation
+OUT=e2e-out/$(date +%Y%m%d-%H%M%S); mkdir -p "$OUT"
 docker run --rm -e FIREWORKS_API_KEY -v "$PWD/$OUT:/out" codeninja-e2e bash -c '
   for p in glm-5.3 deepseek-v4.1-flash kimi-k3 qwen3.8; do
     python3 harness/scenario.py run --profile "fireworks/$p" --out "/out/$p" \
@@ -209,18 +78,25 @@ docker run --rm -e FIREWORKS_API_KEY -v "$PWD/$OUT:/out" codeninja-e2e bash -c '
   python3 harness/success_signal.py /out/glm-5.3 /out/deepseek-v4.1-flash /out/kimi-k3 /out/qwen3.8'
 ```
 
-### Container run
+### Why the plan answer is worded this way
 
-- Date: 2026-10-03.
-- Image revision: `codeninja-e2e` built from commit `b4a761f` (image `sha256:41c88b2dbf2d`), linux/arm64, Docker
-  29.4.0 on macOS. (The image was also built for linux/amd64; tests ran on the arm64 image.)
-- Command: Executed the container command above sequentially; output saved in `e2e-out/20261003-031159`.
+Any `--plan-answer` other than `n` or `no` accepts the plan and becomes the edit turn's prompt. You have to ask for the commit and the review explicitly, since models rarely do either from a plan alone (see the [profile-tuning runs](model-profiles.md#runs)).
 
-`success_signal.py` output over the four container runs (exit code 0):
+The edit steps also have to be ordered without contradictions. An earlier prompt asked models to commit and then review "the uncommitted change", which caused Kimi K3 to review before committing and fail step order. In that same run, DeepSeek-V4.1-Flash loaded `changelog` during plan mode and skipped calling `Skill` again in edit mode because the prompt did not ask for a `Skill` call explicitly.
 
-| profile | plan | accept | edit (skill+MCP) | hook | review (child profile) | protocol errors | resume | requests | repairs | retry rate | cache hit | verdict |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| fireworks/glm-5.3 | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/glm-5.3) | ✓ 0 | ✓ | 25 | 0 | 0.0% | 85.9% | pass |
-| fireworks/deepseek-v4.1-flash | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/deepseek-v4.1-flash) | ✓ 0 | ✓ | 30 | 0 | 0.0% | 83.2% | pass |
-| fireworks/kimi-k3 | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/kimi-k3) | ✓ 0 | ✓ | 24 | 0 | 0.0% | 82.9% | pass |
-| fireworks/qwen3.8 | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/qwen3.8) | ✓ 0 | ✓ | 29 | 0 | 0.0% | 82.7% | pass |
+## Verified runs
+
+All four shipped Fireworks profiles passed every check with 0 protocol errors, 0 retries, and the review sub-agent staying on the parent profile (`TYPESAFE_API_KEY` was unset). The host run (2026-10-02, commit `3c7a6a9`, Linux aarch64) ran all four profiles in parallel in 2.5 to 6 minutes each; the container run (2026-10-03, `codeninja-e2e` built from commit `b4a761f`, `linux/arm64`) ran them sequentially.
+
+| Profile | Host (requests / cache hit) | Container (requests / cache hit) | Verdict |
+|---|---|---|---|
+| `fireworks/glm-5.3` | 25 / 84.7% | 25 / 85.9% | pass |
+| `fireworks/deepseek-v4.1-flash` | 39 / 87.5% | 30 / 83.2% | pass |
+| `fireworks/kimi-k3` | 20 / 77.8% | 24 / 82.9% | pass |
+| `fireworks/qwen3.8` | 32 / 81.6% | 29 / 82.7% | pass |
+
+A few quirks came up during the host runs:
+
+- GLM-5.3 and Qwen3.8 initially passed free text into `Agent`'s `context` argument (which only accepts `fresh` or `fork`), got an error, and recovered with `context: fresh` on the next call (this also happened in the [profile-tuning runs](model-profiles.md#runs)).
+- Qwen3.8 loaded `changelog` in plan mode and called `Skill` again in edit mode; the `Skill already loaded: "changelog"` reply counts as an ok result for step 3.
+- DeepSeek-V4.1-Flash's review child hit a second hook denial on `grep -e "git commit"` (which matched the fixture hook pattern) and read `session-1.pty.log` from the run folder, because ask mode allows reading files outside the project root.
