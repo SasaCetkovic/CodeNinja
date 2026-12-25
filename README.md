@@ -27,9 +27,9 @@ codeninja --version
 
 Use `--source`, not `--add-source`, to install only from the local folder. To reinstall the same version, run `dotnet tool uninstall -g codeninja` first. Only releases explicitly published to NuGet.org also support `dotnet tool install -g codeninja --version 1.0.0` without a local source.
 
-### Native AOT build (experimental)
+### Native AOT build
 
-The `native-aot` branch can also produce a standalone binary. Only `linux-arm64` has been verified. See the [Native AOT build guide](docs/native-aot.md).
+[Build a standalone binary](docs/native-aot.md) that runs without a separate .NET runtime.
 
 ## Usage
 

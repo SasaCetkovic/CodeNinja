@@ -1,12 +1,6 @@
-# Native AOT build (experimental)
+# Native AOT build
 
-CodeNinja normally ships as a framework-dependent, RID-specific .NET tool (`dotnet pack`, see
-[release.md](release.md)). On the `native-aot` branch (not merged into `master`), you can also publish it as a
-self-contained Native AOT binary that needs no .NET runtime. Both the tool and the native binary run with
-reflection-based `System.Text.Json` disabled.
-
-Only `linux-arm64` has been built and verified. Notes about macOS and Windows below come from .NET documentation and
-SDK targets and have not been tested.
+Native AOT compiles CodeNinja into a standalone binary that runs without a separate .NET runtime.
 
 ## Building
 
