@@ -1,8 +1,6 @@
 name: Tree-sitter R5 contract
 
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -25,8 +23,10 @@ jobs:
             rid: osx-arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: '11.0.x'
       - name: Verify native grammar and tags contract
@@ -34,6 +34,8 @@ jobs:
       - name: Verify registry and binding confinement
         run: dotnet test CodeNinja.slnx -c Release --no-build --filter 'FullyQualifiedName~LanguageRegistryTests|FullyQualifiedName~NamespaceDependencyTests'
       - name: Pack tool with all target native assets
-        run: dotnet pack src/CodeNinja/CodeNinja.csproj -c Release --no-restore -o '${{ runner.temp }}/codeninja-r5-package'
+        run: dotnet pack src/CodeNinja/CodeNinja.csproj -c Release --no-restore -o "$RUNNER_TEMP/codeninja-r5-package"
       - name: Probe isolated packaged grammars, resources and dependency metadata
-        run: python3 docs/verify-tree-sitter-package.py '${{ runner.temp }}/codeninja-r5-package/codeninja.0.1.0.nupkg' --test-missing-runtime-targets
+        run: |
+          version=$(dotnet msbuild src/CodeNinja/CodeNinja.csproj -getProperty:PackageVersion)
+          python3 docs/verify-tree-sitter-package.py "$RUNNER_TEMP/codeninja-r5-package/codeninja.$version.nupkg" --test-missing-runtime-targets

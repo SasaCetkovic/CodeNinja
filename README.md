@@ -16,15 +16,16 @@ On native Windows, install Git for Windows. Hooks need Bash even when the agent 
 
 ## Installation
 
-CodeNinja isn't on NuGet yet. From the root of a clone, build the package and install it as a global .NET tool:
+Download `codeninja.1.0.0.zip` from [GitHub Releases](https://github.com/SasaCetkovic/CodeNinja/releases) and extract the packages into `./nupkg`. To build them from source instead, run `dotnet pack src/CodeNinja -c Release -o ./nupkg` from the root of a clone.
+
+Install the global .NET tool from that folder:
 
 ```bash
-dotnet pack src/CodeNinja -c Release -o ./nupkg
 dotnet tool install -g codeninja --source ./nupkg
 codeninja --version
 ```
 
-Use `--source`, not `--add-source`, to install only from the local folder. The `codeninja` package name is still unclaimed on nuget.org. To update, run `dotnet tool uninstall -g codeninja` first, then repeat the steps above. Local builds share version `0.1.0`.
+Use `--source`, not `--add-source`, to install only from the local folder. To reinstall the same version, run `dotnet tool uninstall -g codeninja` first. Only releases explicitly published to NuGet.org also support `dotnet tool install -g codeninja --version 1.0.0` without a local source.
 
 ### Native AOT build (experimental)
 
@@ -434,7 +435,9 @@ Jev is an optional TypeSafe service that can rank search results and choose a mo
 
 ## Logging
 
-Sessions live under `~/.local/state/codeninja/sessions/` or `$XDG_STATE_HOME/codeninja/sessions/`, grouped by project. Each session has a transcript (`<id>.jsonl`) and an always-on diagnostics log (`<id>.log.jsonl`). Check the latter for startup, provider, skill and agent warnings.
+Sessions live under `~/.local/state/codeninja/sessions/` or `$XDG_STATE_HOME/codeninja/sessions/`, grouped by project. Each session has a transcript (`<id>.jsonl`).
+
+The **session diagnostics log** is always on. Check `<id>.log.jsonl` for startup, provider, skill and agent warnings. Filter by `kind`: `settings-warning`, `baseline-warning`, `startupLoadFailed`, `startup-note`, `repoMapFailed`, `skill-warning`, `agent-warning`, `agent-resolution`, `agent-runner`, `agent-route`, `provider`, `cache`, `retry`, `loop`, `hook`, `mcp`, `jev`, `tmux`, `chat`, `herdr` and `question`, each described where its feature is implemented in [DiagnosticEvents.cs](src/CodeNinja/Config/DiagnosticEvents.cs).
 
 For one log across runs, set `logging.file` to an absolute path or a path starting with `~/` in user settings. `logging.logLevel.default` defaults to `Information`. Treat logs, transcripts and saved tool output as private: they can contain prompts, code and secrets. CodeNinja doesn't delete saved tool output automatically.
 

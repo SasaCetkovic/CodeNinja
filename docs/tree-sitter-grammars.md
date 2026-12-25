@@ -36,14 +36,15 @@ dotnet test CodeNinja.slnx
 P="$PWD/e2e-out/r5-package"; rm -rf "$P"
 dotnet pack src/CodeNinja/CodeNinja.csproj -c Release -o "$P"
 V="$PWD/e2e-out/r5-tmp"; rm -rf "$V"; mkdir -p "$V"
-TMPDIR="$V" python3 docs/verify-tree-sitter-package.py "$P/codeninja.0.1.0.nupkg" --test-missing-runtime-targets
+version=$(dotnet msbuild src/CodeNinja/CodeNinja.csproj -getProperty:PackageVersion)
+TMPDIR="$V" python3 docs/verify-tree-sitter-package.py "$P/codeninja.$version.nupkg" --test-missing-runtime-targets
 ```
 
 Keep `P` and `TMPDIR` under gitignored `e2e-out/`, not `/tmp` (often a small tmpfs: packed output exceeds 50 MB and the verifier unpacks ~620 MB). `TMPDIR` must already exist, or Python falls back to `/tmp`.
 
 Packing produces the `codeninja` pointer, six single-RID packages (`linux-x64`, `linux-arm64`, `osx-x64`, `osx-arm64`, `win-x64`, `win-arm64`, each with only its own natives), and the multi-RID `any` fallback. The verifier statically checks natives, assemblies, embedded queries, and notices across all packages, then executes every grammar from isolated extractions of the host RID package and `any`.
 
-Local runs only test your host OS/arch. `.github/workflows/tree-sitter-contract.yml` runs on `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15-intel`, and `macos-15` ([GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)). Windows packages are checked statically, and CodeNinja starts on native Windows, but Windows native execution isn't verified yet.
+Local runs only test your host OS/arch. Manually run **Actions → Tree-sitter R5 contract → Run workflow** to check `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15-intel`, and `macos-15` ([GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)). Windows packages are checked statically, and CodeNinja starts on native Windows, but Windows native execution isn't verified yet.
 
 ## Rebuilding native libraries
 

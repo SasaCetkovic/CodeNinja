@@ -123,7 +123,7 @@ if [[ $no_tool -eq 1 ]]; then
   export E2E_SKIP_CODENINJA=1
 else
   begin tool "pack and install codeninja into e2e-out/tools"
-  # Emptied first so the install is always the current source (the package version is fixed at 0.1.0)
+  # Empty first so rebuilding the same version always installs the current source.
   rm -rf -- "$TOOLS"
   dotnet pack src/CodeNinja -c Release -o "$TOOLS/nupkg"
   cat > "$TOOLS/nuget.config" <<EOF

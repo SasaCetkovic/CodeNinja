@@ -1,0 +1,107 @@
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_nuget:
+        description: Also publish the .NET tool to NuGet.org
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency: publish
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          dotnet-version: '11.0.x'
+      - name: Check release version
+        id: package
+        env:
+          DOTNET_NOLOGO: '1'
+        run: |
+          version=$(dotnet msbuild src/CodeNinja/CodeNinja.csproj -getProperty:PackageVersion)
+          tag="refs/tags/v$version"
+          if git show-ref --verify --quiet "$tag" && [[ $(git rev-parse "$tag^{commit}") != "$GITHUB_SHA" ]]; then
+            echo "::error::v$version already tags a different commit. Bump Version before publishing."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install ripgrep 15 for tests
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-x86_64-unknown-linux-musl.tar.gz -o rg.tar.gz
+          echo '1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599  rg.tar.gz' | sha256sum -c -
+          tar -xzf rg.tar.gz
+          echo "$RUNNER_TEMP/ripgrep-15.1.0-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+      - name: Test, pack and install the tool
+        run: |
+          # A rustup shim on PATH enables the live LSP test even without the component.
+          if command -v rust-analyzer && ! rust-analyzer --version; then
+            rustup component add rust-analyzer
+          fi
+          tests/run-all.sh
+      - name: Verify the packaged tool
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: python3 docs/verify-tree-sitter-package.py "e2e-out/tools/nupkg/codeninja.$VERSION.nupkg" --test-missing-runtime-targets
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages
+          path: e2e-out/tools/nupkg/*.nupkg
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: packages
+          path: nupkg
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          zip -0j "codeninja.$VERSION.zip" nupkg/*.nupkg
+          gh release create "v$VERSION" "codeninja.$VERSION.zip" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "CodeNinja v$VERSION" --generate-notes
+
+  nuget:
+    if: inputs.publish_nuget
+    needs: [build, release]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          dotnet-version: '11.0.x'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: packages
+          path: nupkg
+      - name: Publish .NET tool to NuGet.org
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          : "${NUGET_API_KEY:?Set the NUGET_API_KEY Actions secret}"
+          # Push every RID package successfully before publishing the pointer.
+          for package in nupkg/codeninja.*."$VERSION".nupkg "nupkg/codeninja.$VERSION.nupkg"; do
+            dotnet nuget push "$package" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+          done
