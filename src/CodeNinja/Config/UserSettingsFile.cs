@@ -2,34 +2,9 @@ using System.Text.Json;
 
 namespace CodeNinja.Config;
 
-/// <summary>
-///     Writes the user settings file (<see cref="SettingsLoader.ResolveUserConfigPath" />) with the shipped profiles and the
-///     built-in defaults when it is missing, so a new user has a file that holds the profiles and shows which settings exist
-///     and what they default to. It runs before every <see cref="SettingsLoader.Load" /> of a CLI run that loads settings,
-///     and never inside <c>Load</c> itself.
-///     The file is create-only: an existing file, valid or not, is never read or changed, and the write is atomic (a
-///     temporary file in the target folder, published only while the target is still absent). It holds the shipped
-///     profiles (<see cref="DefaultProfiles" />) as <c>profiles</c>, and every default except <c>defaultProfile</c>,
-///     <c>effort</c>, <c>tools.maxIterations</c> (unlimited), <c>providers</c> (the shipped definitions stay the defaults
-///     layer), <c>mcp.servers</c>, <c>lsp.servers</c>, the hook event lists, <c>agents.runners</c>,
-///     <c>agents.routing.deniedProviders</c> and <c>tools.shell</c> (whose default depends on the OS), with the
-///     constant-backed values (<c>tools.bash.*</c>, <c>tools.powershell.*</c>, <c>tools.read.maxFullChars</c>, <c>tools.maxRepairs</c>,
-///     <c>context.warnPercent</c>, <c>handoff.testCommands</c>, <c>mcp.connectTimeout</c>, <c>lsp.timeout</c>,
-///     <c>editor.variable</c>, <c>tmux.enabled</c>, <c>tmux.statusPane</c>, <c>chat.*</c>, <c>herdr.enabled</c>,
-///     <c>agents.routing.policy</c>, <c>agents.claude.*</c>, <c>agents.questions.*</c>)
-///     spelled out, so loading it over the defaults adds the profiles and changes nothing else. The profiles are the user's
-///     from then on: a later release's shipped tuning reaches an existing file only through
-///     <c>codeninja profiles defaults</c>.
-/// </summary>
+// Once seeded, profiles belong to the user. Upgrades must never replace them with new defaults.
 public static class UserSettingsFile
 {
-    /// <summary>
-    ///     Writes the default user settings file when none exists. It never throws for a file-system failure: a folder or
-    ///     file that cannot be written prints one <c>warning: cannot write user settings file '&lt;path&gt;': &lt;reason&gt;</c> line to
-    ///     <paramref name="stderr" /> and the run continues on the built-in defaults. A path that is not fully qualified
-    ///     (no home or XDG folder to resolve against) is skipped silently. A file that appears meanwhile is left as is.
-    /// </summary>
-    /// <returns>Whether this call created the file.</returns>
     public static bool Seed(TextWriter stderr, string? xdgConfigHomeOverride = null, string? userHomeOverride = null)
     {
         ArgumentNullException.ThrowIfNull(stderr);
@@ -54,12 +29,7 @@ public static class UserSettingsFile
         }
     }
 
-    /// <summary>
-    ///     The text of the default user settings file: camelCase JSON, 2-space indent, trailing newline. It is the
-    ///     built-in default tree (<see cref="DefaultSettings.Get" />) with the shipped profiles and the constant-backed
-    ///     defaults made explicit, and passes <see cref="SettingsLoader.LoadAndValidateSettingsFile" />. Secrets appear only
-    ///     as <c>${ENV}</c> references, as the shipped profiles' providers hold them.
-    /// </summary>
+    // Spell out defaults so new users can see what to edit. Never expand secret references here.
     internal static string DefaultContent()
     {
         var defaults = DefaultSettings.Get();
@@ -68,7 +38,7 @@ public static class UserSettingsFile
             DefaultProfile = null,
             Profiles = [.. DefaultProfiles.Load()],
 
-            // providers stays unwritten, as lsp.servers does: the shipped definitions are the defaults layer.
+            // Leave provider and LSP definitions unset so future releases can update the defaults.
             Providers = null,
             Tools = (defaults.Tools ?? new ToolSettings()) with
             {
@@ -86,7 +56,6 @@ public static class UserSettingsFile
             Jev = (defaults.Jev ?? new JevSettings()) with { Enabled = false },
             Mcp = new McpSettings(ConnectTimeout: McpSettings.DefaultConnectTimeout),
 
-            // lsp.servers stays unwritten, as mcp.servers does: the built-in server table is the default.
             Lsp = new LspSettings(Timeout: LspSettings.DefaultTimeout),
             Context = new ContextSettings(
                 ContextSettings.DefaultWarnPercent,
@@ -110,11 +79,7 @@ public static class UserSettingsFile
         return JsonSerializer.Serialize(settings, SettingsJsonContext.Write.Settings) + "\n";
     }
 
-    /// <summary>
-    ///     Writes <paramref name="bytes" /> to a temporary file beside <paramref name="target" /> and publishes it without
-    ///     ever overwriting. The temporary file never stays.
-    /// </summary>
-    /// <returns>False when a file appeared at the target meanwhile, which is kept.</returns>
+    // Another process may have created the file since Seed checked for it.
     private static bool CreateNew(string target, byte[] bytes)
     {
         var temp = AtomicFile.TempPathBeside(target);

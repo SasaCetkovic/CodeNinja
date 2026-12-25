@@ -4,55 +4,23 @@ using System.Text;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The hunks of a unified diff between two texts of one file, for display: <c>@@ -a,b +c,d @@</c> headers (a
-///     count of 1 is left out, and an empty side starts at the line before it, so a new file is <c>@@ -0,0 +1,N @@</c>),
-///     <see cref="_ContextLines" /> lines of context, merged hunks when at most twice that many unchanged lines separate two
-///     changes, <c>-</c>/<c>+</c>/space prefixes and <c>\ No newline at end of file</c> after a last line without one. There
-///     are no <c>---</c>/<c>+++</c> file headers.
-/// </summary>
-/// <remarks>
-///     Lines are compared with their line break, so a changed line ending or a newline added at the end of the file is a
-///     change. Shown lines leave out their <c>\n</c> or <c>\r\n</c> break, and every other Control, Format, line separator or
-///     paragraph separator character in them, except tab, becomes <c>_</c>; lines are never cut. After the common leading
-///     and trailing lines are set aside, a line-level Myers diff finds a shortest edit script for the rest; when that needs
-///     more than <see cref="_MaxEditDistance" /> deleted and added lines, every remaining old line is shown deleted and every
-///     new one added instead. Within a change, deleted lines come before added ones.
-///     <para>
-///         The diff is for display, so its cost is bounded: when the two texts together have more than
-///         <see cref="_MaxInputLines" /> lines or more than <see cref="_MaxInputChars" /> characters, there are no hunks. That check
-///         comes before the texts are split, so an input over the budget costs no line arrays, edit script or hunks.
-///     </para>
-/// </remarks>
 public static class UnifiedDiff
 {
     private const int _ContextLines = 3;
 
-    /// <summary>The largest edit distance the Myers search looks for before it falls back to replacing the middle.</summary>
+    // Myers stores a trace quadratic in edit distance. For display, a coarse replacement is cheaper past this limit.
     private const int _MaxEditDistance = 2000;
 
-    /// <summary>
-    ///     The most lines of both texts together that are diffed, counted as they are split: one per <c>\n</c>, plus a last
-    ///     line without one.
-    /// </summary>
     private const int _MaxInputLines = 40_000;
 
-    /// <summary>The most characters of both texts together that are diffed.</summary>
     private const int _MaxInputChars = 2_097_152;
 
     private const string _NoNewlineMarker = "\\ No newline at end of file";
 
-    // Tab and printable ASCII, which a shown line keeps as they are.
     private static readonly SearchValues<char> _plain = SearchValues.Create(
         "\t !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~");
 
-    /// <summary>
-    ///     The hunk lines turning <paramref name="before" /> into <paramref name="after" />; empty when the texts are equal,
-    ///     both have no lines, or together have more than <see cref="_MaxInputLines" /> lines or more than
-    ///     <see cref="_MaxInputChars" /> characters.
-    /// </summary>
-    /// <param name="before">The old text; null for a new file, which diffs like an empty one.</param>
-    /// <param name="after">The new text.</param>
+    /// <summary>For display only. An empty diff can also mean the input was too large.</summary>
     public static IReadOnlyList<string> Lines(string? before, string after)
     {
         ArgumentNullException.ThrowIfNull(after);
@@ -72,17 +40,13 @@ public static class UnifiedDiff
         return new HunkWriter(ops, oldLines, newLines).Write();
     }
 
-    /// <summary>
-    ///     The number of lines <see cref="SplitLines" /> gives, without splitting.
-    /// </summary>
+    // Check the budget before allocating line ranges for oversized input.
     private static int LineCount(string text)
     {
         return text.AsSpan().Count('\n') + (text.Length > 0 && text[^1] != '\n' ? 1 : 0);
     }
 
-    /// <summary>
-    ///     Splits text into the ranges of its lines, each with its <c>\n</c>; only the last line can lack one.
-    /// </summary>
+    // Keep line endings in the comparison so changing CRLF to LF or adding a final newline counts as an edit.
     private static List<Range> SplitLines(string text)
     {
         var lines = new List<Range>();
@@ -106,8 +70,7 @@ public static class UnifiedDiff
 
     private static List<Op> Script(TextLines before, TextLines after)
     {
-        // Equal lines share one id, so the search compares integers. Lines are looked up as spans: only a line not
-        // seen before becomes a string, as its key.
+        // Shared IDs let Myers compare integers. Span lookups avoid allocating duplicate lines.
         var ids = new Dictionary<string, int>(StringComparer.Ordinal).GetAlternateLookup<ReadOnlySpan<char>>();
         var a = Ids(ids, before);
         var b = Ids(ids, after);
@@ -143,7 +106,6 @@ public static class UnifiedDiff
         return GroupChanges(ops);
     }
 
-    /// <summary>The id of each line of <paramref name="text" />, in order.</summary>
     private static int[] Ids(Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> ids, TextLines text)
     {
         var lineIds = new int[text.Count];
@@ -166,10 +128,6 @@ public static class UnifiedDiff
         return id;
     }
 
-    /// <summary>
-    ///     The middle shown replaced when the search gives up: every old line from <paramref name="start" /> to
-    ///     <paramref name="aEnd" /> deleted, then every new one to <paramref name="bEnd" /> added.
-    /// </summary>
     private static List<Op> Replacement(int start, int aEnd, int bEnd)
     {
         var ops = new List<Op>();
@@ -186,11 +144,7 @@ public static class UnifiedDiff
         return ops;
     }
 
-    /// <summary>
-    ///     Whether diagonal <paramref name="k" /> at step <paramref name="d" /> is reached from diagonal <c>k + 1</c> (a line
-    ///     added) rather than <c>k - 1</c> (a line deleted), given the furthest x of each diagonal after step <c>d - 1</c> in
-    ///     <paramref name="row" />, diagonal 0 at <paramref name="center" />.
-    /// </summary>
+    // The forward search and backtracking must break ties the same way: k + 1 inserts, k - 1 deletes.
     private static bool FromAbove(int[] row, int center, int k, int d)
     {
         return k == -d || (k != d && row[center + k - 1] < row[center + k + 1]);
@@ -204,9 +158,6 @@ public static class UnifiedDiff
         return window;
     }
 
-    /// <summary>
-    ///     Puts the deletions of every run of changes before its insertions, keeping each side's order.
-    /// </summary>
     private static List<Op> GroupChanges(List<Op> ops)
     {
         var grouped = new List<Op>(ops.Count);
@@ -237,10 +188,6 @@ public static class UnifiedDiff
         return grouped;
     }
 
-    /// <summary>
-    ///     The count of lines of one side before each op, and after the last: every op but the other side's own
-    ///     (<paramref name="otherSide" />) takes one, so a hunk's ranges are differences of these counters.
-    /// </summary>
     private static int[] Positions(List<Op> ops, Kind otherSide)
     {
         var positions = new int[ops.Count + 1];
@@ -252,7 +199,7 @@ public static class UnifiedDiff
         return positions;
     }
 
-    /// <summary><c>a,b</c> of a hunk header: a count of 1 is left out, and an empty side starts at the line before it.</summary>
+    // Unified diff anchors an empty range to the preceding line, so only nonempty ranges add one.
     private static string LineRange(int start, int count)
     {
         return count switch
@@ -263,7 +210,6 @@ public static class UnifiedDiff
         };
     }
 
-    /// <summary>A line without its <c>\n</c> or <c>\r\n</c> break.</summary>
     private static ReadOnlySpan<char> WithoutBreak(ReadOnlySpan<char> line)
     {
         if (line.EndsWith("\r\n"))
@@ -274,15 +220,9 @@ public static class UnifiedDiff
         return line.EndsWith('\n') ? line[..^1] : line;
     }
 
-    /// <summary>
-    ///     <paramref name="prefix" /> and then a line's <paramref name="content" /> (its line break already left out) as
-    ///     shown: Control, Format and line or paragraph separator characters other than tab replaced by <c>_</c> (a
-    ///     surrogate pair is one character). <c>/diff</c> shows its lines by the same rule
-    ///     (<see cref="WorkingTreeSnapshots.DisplayLines" />).
-    /// </summary>
     internal static string Shown(string prefix, ReadOnlySpan<char> content)
     {
-        // Tab and printable ASCII stay as they are: a line made only of them is copied once.
+        // Printable ASCII and tabs need no replacement, so those lines can skip the builder.
         var first = content.IndexOfAnyExcept(_plain);
 
         if (first < 0)
@@ -310,10 +250,6 @@ public static class UnifiedDiff
         return builder.ToString();
     }
 
-    /// <summary>
-    ///     Whether a shown line has <c>_</c> for <paramref name="character" />, one UTF-16 unit or a surrogate pair: a
-    ///     Control, Format, line separator or paragraph separator character other than tab.
-    /// </summary>
     private static bool Replaced(ReadOnlySpan<char> character)
     {
         var category = character.Length == 2
@@ -333,7 +269,6 @@ public static class UnifiedDiff
 
     private readonly record struct Op(Kind Kind, int Old, int New);
 
-    /// <summary>A text and the ranges of its lines (<see cref="SplitLines" />), each with its line break.</summary>
     private readonly record struct TextLines(string Text, List<Range> Ranges)
     {
         public int Count => Ranges.Count;
@@ -341,11 +276,8 @@ public static class UnifiedDiff
         public ReadOnlySpan<char> this[int index] => Text.AsSpan()[Ranges[index]];
     }
 
-    /// <summary>
-    ///     A shortest edit script for <c>a[aStart..aEnd)</c> → <c>b[bStart..bEnd)</c> (Myers, "An O(ND) Difference Algorithm
-    ///     and Its Variations", 1986). Only the diagonals a step can reach are kept per step, so memory grows with the square
-    ///     of the edit distance, not with the input.
-    /// </summary>
+    // Myers, "An O(ND) Difference Algorithm and Its Variations" (1986).
+    // Keeping only reachable diagonals makes trace size independent of input length for a given edit distance.
     private sealed class MyersSearch(
         int[] a,
         int aStart,
@@ -360,7 +292,6 @@ public static class UnifiedDiff
         // trace[d][k + d]: the furthest x on diagonal k after step d.
         private readonly List<int[]> _trace = [];
 
-        /// <summary>The edit script; null when it needs more than <paramref name="maxD" /> edits.</summary>
         public List<Op>? Run(int maxD)
         {
             var limit = Math.Min(maxD, _n + _m);
@@ -379,11 +310,6 @@ public static class UnifiedDiff
             return null;
         }
 
-        /// <summary>
-        ///     Follows each diagonal step <paramref name="d" /> reaches as far as the lines are equal, keeping its furthest x
-        ///     in <paramref name="v" /> (diagonal 0 at <paramref name="offset" />); true, at once, when one reaches the end
-        ///     of both sides.
-        /// </summary>
         private bool Step(int[] v, int offset, int d)
         {
             for (var k = -d; k <= d; k += 2)
@@ -399,7 +325,6 @@ public static class UnifiedDiff
             return false;
         }
 
-        /// <summary>The furthest x from <paramref name="x" /> along diagonal <paramref name="k" /> while the lines are equal.</summary>
         private int Slide(int x, int k)
         {
             var y = x - k;
@@ -421,7 +346,6 @@ public static class UnifiedDiff
                 var previous = _trace[d - 1];
                 var k = x - y;
 
-                // The same choice the forward pass made for diagonal k at step d, from step d - 1.
                 var prevK = FromAbove(previous, d - 1, k, d) ? k + 1 : k - 1;
                 var prevX = previous[prevK + d - 1];
                 var prevY = prevX - prevK;
@@ -450,10 +374,6 @@ public static class UnifiedDiff
         }
     }
 
-    /// <summary>
-    ///     Writes the hunks of an edit script: each run of changes with up to <see cref="_ContextLines" /> lines of context
-    ///     on either side, joined with the next run when at most twice that many unchanged lines separate them.
-    /// </summary>
     private sealed class HunkWriter(List<Op> ops, TextLines before, TextLines after)
     {
         private readonly List<string> _lines = [];
@@ -475,7 +395,7 @@ public static class UnifiedDiff
             return _lines;
         }
 
-        /// <summary>The end of the hunk whose first change is at <paramref name="index" />, its trailing context included.</summary>
+        // When the two context ranges touch or overlap there is no gap to justify separate hunks.
         private int HunkEnd(int index)
         {
             var end = NextEqual(index);
@@ -489,7 +409,6 @@ public static class UnifiedDiff
             return Math.Min(ops.Count, end + _ContextLines);
         }
 
-        /// <summary>The index of the first change at or after <paramref name="index" />; the op count when there is none.</summary>
         private int NextChange(int index)
         {
             while (index < ops.Count && ops[index].Kind == Kind.Equal)
@@ -500,7 +419,6 @@ public static class UnifiedDiff
             return index;
         }
 
-        /// <summary>The index of the first unchanged line at or after <paramref name="index" />; the op count when there is none.</summary>
         private int NextEqual(int index)
         {
             while (index < ops.Count && ops[index].Kind != Kind.Equal)

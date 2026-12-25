@@ -2,14 +2,9 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Agents;
 
-/// <summary>
-///     Discovers the agent types (<see cref="AgentTypeCatalog.Discover" />) and checks their references, logging each
-///     warning as an <c>agent-warning</c> event, never on the terminal: at once, or later through <see cref="Log" /> when
-///     the caller collects them first (a resume logs them only once it succeeds, to the resumed session).
-/// </summary>
+// Resume defers warnings until it succeeds so they go to the resumed session's log.
 public sealed class AgentTypeDiscovery(ILogger<AgentTypeDiscovery> logger)
 {
-    /// <param name="deferred">Collects the warnings instead of logging them; null logs them now.</param>
     public AgentTypeCatalog Discover(
         string projectRoot,
         Settings? settings,
@@ -23,8 +18,6 @@ public sealed class AgentTypeDiscovery(ILogger<AgentTypeDiscovery> logger)
         return catalog;
     }
 
-    /// <summary>The catalog's references to unknown tools and skills (<see cref="AgentTypeCatalog.WarnUnknownReferences" />).</summary>
-    /// <param name="deferred">Collects the warnings instead of logging them; null logs them now.</param>
     public void WarnUnknownReferences(
         AgentTypeCatalog catalog,
         IEnumerable<string> toolNames,
@@ -37,7 +30,6 @@ public sealed class AgentTypeDiscovery(ILogger<AgentTypeDiscovery> logger)
         Collect(warnings, deferred);
     }
 
-    /// <summary>Logs warnings collected earlier, in their order.</summary>
     public void Log(IEnumerable<string> warnings)
     {
         foreach (var warning in warnings)

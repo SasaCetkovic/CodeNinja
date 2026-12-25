@@ -3,9 +3,6 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     <c>Glob</c>: lists files matching a glob pattern (Claude Code shape). Returns absolute paths in path order.
-/// </summary>
 public sealed class GlobTool
 {
     public const string Name = "Glob";
@@ -33,7 +30,6 @@ public sealed class GlobTool
     private readonly bool _respectIgnoreDefault;
     private readonly SensitiveFiles _sensitiveFiles;
 
-    /// <param name="sensitiveFiles">The sensitive-file denylist; null applies the defaults with this project root.</param>
     public GlobTool(string projectRoot, bool respectIgnoreDefault, SensitiveFiles? sensitiveFiles = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -47,10 +43,6 @@ public sealed class GlobTool
         return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, ExecuteAsync);
     }
 
-    /// <summary>
-    ///     Builds the full argv for a call: pinned prefix, then
-    ///     <c>--files --null --glob &lt;pattern&gt; [--glob !.git/] -- &lt;path&gt;</c>.
-    /// </summary>
     private List<string> BuildArguments(AIFunctionArguments args)
     {
         var argv = RipgrepRunner.BuildBaseArguments(RespectIgnore(args));
@@ -76,11 +68,7 @@ public sealed class GlobTool
         return SearchPaths.FormatHits(result with { StandardOutput = output }, "No files found", null, withheld);
     }
 
-    /// <summary>
-    ///     Runs a <c>--files --null --glob</c> argv and returns its NUL-terminated paths. A <c>--glob</c> whitelist
-    ///     overrides ignore files, so when ignore files must be respected the matches are intersected with the plain
-    ///     (ignore-respecting) listing of the same path.
-    /// </summary>
+    // A --glob whitelist overrides ignore files, so enforcing them requires a separate listing without --glob.
     internal static async Task<RipgrepResult> RunAsync(
         List<string> argv,
         bool respectIgnore,

@@ -3,13 +3,11 @@ using System.Text.Json.Serialization;
 
 namespace CodeNinja.Session;
 
-/// <summary>One canonical tool entry hashed in <see cref="PrefixHashes" />.</summary>
 internal sealed record CanonicalToolEntry(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("description")] string Description,
     [property: JsonPropertyName("schema")] JsonElement? Schema);
 
-/// <summary>One JSONL line in <c>&lt;sessionId&gt;.chat.jsonl</c>, discriminated by <c>t</c>.</summary>
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "t")]
 [JsonDerivedType(typeof(SessionChatHeaderLine), "header")]
 [JsonDerivedType(typeof(SessionChatMsgLine), "msg")]
@@ -72,7 +70,6 @@ internal sealed record SessionChatRenderedQuestion(
     [property: JsonPropertyName("question")] string Question,
     [property: JsonPropertyName("resolution")] SessionChatRenderedResolution? Resolution);
 
-/// <summary>Source-generated serialization metadata for Session models.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(PrefixHashes))]
 [JsonSerializable(typeof(List<CanonicalToolEntry>))]
@@ -81,6 +78,5 @@ internal sealed record SessionChatRenderedQuestion(
 [JsonSerializable(typeof(SessionChatRenderedQuestion))]
 internal sealed partial class SessionJsonContext : JsonSerializerContext
 {
-    /// <summary>Relaxed escaping for <see cref="SessionChat" /> JSONL lines and rendered messages.</summary>
     public static SessionJsonContext Relaxed { get; } = new(JsonText.CreateRelaxedOptions());
 }

@@ -3,23 +3,10 @@ using System.Text;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The hidden <c>codeninja tmux-chat &lt;feed&gt; &lt;inbox&gt; &lt;pid&gt;</c> command, the viewer the session chat's
-///     tmux pane runs (<see cref="TmuxPanes.OpenChatAsync" />) and each question pane too
-///     (<see cref="TmuxPanes.OpenQuestionAsync" />): it prints the feed file (the chat, or the question, which CodeNinja
-///     appends to it) to stdout as it grows, as <see cref="TmuxPaneCommand" /> does, and appends each line read from stdin
-///     (the human typing in the pane) to the inbox file, which CodeNinja reads: the chat pane's lines it posts as
-///     <c>operator</c>, a question pane's it takes as the answer or as a follow-up for main. Once process
-///     <c>&lt;pid&gt;</c> is gone it prints the rest of the feed and exits 0. A feed it cannot read prints
-///     <c>error: cannot read &lt;path&gt;: &lt;reason&gt;</c> to stderr and exits 1; an inbox it cannot write prints
-///     <c>error: cannot write &lt;path&gt;: &lt;reason&gt;</c> and drops that line. It loads no settings and starts no session.
-/// </summary>
 internal static class TmuxChatCommand
 {
-    /// <summary>The command's name.</summary>
     public const string Name = "tmux-chat";
 
-    /// <summary>Builds the hidden command over the process's standard streams.</summary>
     public static Command Create(IStandardStreams streams)
     {
         ArgumentNullException.ThrowIfNull(streams);
@@ -55,12 +42,6 @@ internal static class TmuxChatCommand
         return command;
     }
 
-    /// <summary>
-    ///     The viewer: copies <paramref name="feedPath" /> to <paramref name="output" /> as it grows until
-    ///     <paramref name="parentAlive" /> says the parent is gone (<see cref="TmuxPaneCommand.RunAsync" />), while each line of
-    ///     <paramref name="input" /> is appended to <paramref name="inboxPath" />. Returns the feed copy's exit code; the end
-    ///     of the input ends only the forwarding.
-    /// </summary>
     public static async Task<int> RunAsync(
         string feedPath,
         string inboxPath,
@@ -90,7 +71,6 @@ internal static class TmuxChatCommand
         }
     }
 
-    /// <summary>Appends each line of <paramref name="input" /> to <paramref name="inboxPath" /> until the input ends.</summary>
     private static async Task ForwardAsync(TextReader input, string inboxPath, TextWriter error, CancellationToken cancellationToken)
     {
         while (await input.ReadLineAsync(cancellationToken) is { } line)

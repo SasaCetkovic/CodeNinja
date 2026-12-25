@@ -3,9 +3,6 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     <c>Write</c>: creates or overwrites a file by absolute path (Claude Code shape), creating missing parent folders.
-/// </summary>
 public static class WriteTool
 {
     public const string Name = "Write";
@@ -34,10 +31,6 @@ public static class WriteTool
         return new ToolFunction(Name, _Description, _Schema, ToolAccess.Write, ExecuteAsync, ["file_path"]);
     }
 
-    /// <summary>
-    ///     Writes the file. A cancellation before the write leaves everything as it was, missing parent folders included;
-    ///     once the write starts it is never cut short by cancellation.
-    /// </summary>
     private static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         if (!ToolArgs.TryGetAbsoluteFilePath(args, out var filePath, out var error))
@@ -60,9 +53,8 @@ public static class WriteTool
             Directory.CreateDirectory(parent);
         }
 
-        // The token only decides whether the write starts: a cancel mid-write could leave the file truncated, so a
-        // started write is never cut short by cancellation. It runs off the caller's thread, so the invoker's timeout and
-        // a Ctrl+C still release the call while a slow write finishes.
+        // Canceling mid-write could truncate the file. Run off-thread so Ctrl+C or a timeout can
+        // release the caller without interrupting a write already in progress.
         await Task.Run(() => File.WriteAllText(filePath, content, _utf8NoBom), cancellationToken);
 
         return existed

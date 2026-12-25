@@ -2,15 +2,7 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Session;
 
-/// <summary>
-///     The session diagnostics log: writes each <see cref="DiagnosticEvents" /> entry, one whose <see cref="EventId.Name" />
-///     is one of <see cref="DiagnosticEvents.Kinds" />, to the innermost <see cref="SessionLogContext" /> of the log scopes
-///     it was logged in, at every level, as one <c>&lt;sessionId&gt;.log.jsonl</c> line
-///     (<see cref="DiagnosticState.WriteTo{TState}" />): the name is the line's <c>kind</c> and the state's pairs are its
-///     fields. An entry with another name or none, or logged outside every session scope, writes nothing. Its loggers
-///     ignore the category, and diagnostics never break a turn, so every failure is swallowed.
-/// </summary>
-/// <remarks>One provider serves every session in the process: the scope, not the logger, says where a line goes.</remarks>
+/// <summary>All sessions share one provider, so the log scope determines which session receives an event.</summary>
 public sealed class SessionLogProvider : ILoggerProvider, ISupportExternalScope
 {
     private readonly SessionLogger _logger;

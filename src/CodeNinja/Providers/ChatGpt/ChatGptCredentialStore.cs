@@ -3,7 +3,6 @@ using System.Text.Json;
 
 namespace CodeNinja.Providers.ChatGpt;
 
-/// <summary>What <see cref="ChatGptCredentialStore.Load" /> found: credentials, or none with an optional warning.</summary>
 public sealed record ChatGptStoreLoad(ChatGptCredentials? Credentials, string? Warning)
 {
     public override string ToString()
@@ -12,18 +11,7 @@ public sealed record ChatGptStoreLoad(ChatGptCredentials? Credentials, string? W
     }
 }
 
-/// <summary>
-///     CodeNinja's own ChatGPT credentials file, <c>$XDG_STATE_HOME/codeninja/auth.json</c> (see
-///     <see cref="AuthPaths.CodeNinjaAuthFile" />):
-///     <c>
-///         {"chatgpt":{"idToken","accessToken","refreshToken","accountId",
-///         "expiresAt","lastRefresh"}}
-///     </c>
-///     , UTF-8 without a BOM, times in ISO 8601 UTC. Each write goes to a temp file created
-///     with mode 0600 in the same folder and then replaces the file in one rename. A missing state folder is created with
-///     mode 0700; an existing folder's mode is never changed. A sibling <c>auth.json.lock</c> serializes refreshes across
-///     processes.
-/// </summary>
+// Lock a sibling file because each save replaces the credentials file by rename.
 public sealed class ChatGptCredentialStore
 {
     private const UnixFileMode _FileMode0600 = UnixFileMode.UserRead | UnixFileMode.UserWrite;
@@ -32,8 +20,6 @@ public sealed class ChatGptCredentialStore
 
     private readonly TimeProvider _time;
 
-    /// <param name="path">The credentials file.</param>
-    /// <param name="time">The clock the lock wait is measured on; <see cref="TimeProvider.System" /> by default.</param>
     public ChatGptCredentialStore(string path, TimeProvider? time = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -41,19 +27,12 @@ public sealed class ChatGptCredentialStore
         _time = time ?? TimeProvider.System;
     }
 
-    /// <summary>The credentials file.</summary>
     public string FilePath { get; }
 
-    /// <summary>The sibling lock file, <c>auth.json.lock</c>.</summary>
     public string LockPath => FilePath + ".lock";
 
-    /// <summary>Whether the credentials file exists (it may still be unreadable or corrupt).</summary>
     public bool Exists => File.Exists(FilePath);
 
-    /// <summary>
-    ///     Reads the file. A missing file, or one without a <c>chatgpt</c> entry, is no sign-in. A file that cannot be read
-    ///     or is corrupt is no sign-in plus a one-line <c>warning:</c> naming it; it is left in place.
-    /// </summary>
     public ChatGptStoreLoad Load()
     {
         byte[] bytes;
@@ -99,8 +78,6 @@ public sealed class ChatGptCredentialStore
         }
     }
 
-    /// <summary>Replaces the file with <paramref name="credentials" /> (mode 0600).</summary>
-    /// <exception cref="ChatGptStoreException">The folder or the file cannot be written.</exception>
     public void Save(ChatGptCredentials credentials)
     {
         ArgumentNullException.ThrowIfNull(credentials);
@@ -126,8 +103,6 @@ public sealed class ChatGptCredentialStore
         }
     }
 
-    /// <summary>Deletes the file and its lock file; returns whether the credentials file existed.</summary>
-    /// <exception cref="ChatGptStoreException">The file exists but cannot be deleted.</exception>
     public bool Delete()
     {
         bool existed;
@@ -149,11 +124,7 @@ public sealed class ChatGptCredentialStore
         return existed;
     }
 
-    /// <summary>
-    ///     Takes the exclusive refresh lock (an advisory lock on <c>auth.json.lock</c>, created with mode 0600), retrying
-    ///     until it is free, <paramref name="timeout" /> passes or the token is canceled. Dispose the result to release it.
-    /// </summary>
-    /// <exception cref="ChatGptStoreException">The lock could not be taken in time, or the lock file cannot be created.</exception>
+    /// <summary>Hold the lock through the save so two processes cannot reuse the same refresh token.</summary>
     public async Task<IDisposable> AcquireLockAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
         var deadline = _time.GetUtcNow() + timeout;
@@ -184,7 +155,6 @@ public sealed class ChatGptCredentialStore
         }
     }
 
-    /// <summary>Options for a file only its owner may read or write (mode 0600 where the OS has modes), opened unshared.</summary>
     private static FileStreamOptions PrivateFileOptions(FileMode mode, FileAccess access)
     {
         var options = new FileStreamOptions
@@ -317,10 +287,7 @@ public sealed class ChatGptCredentialStore
         }
     }
 
-    /// <summary>
-    ///     Creates each missing folder of <paramref name="directory" />, outermost first, with mode 0700 (the XDG rule for
-    ///     state folders); existing folders are left as they are.
-    /// </summary>
+    // XDG requires mode 0700 for new state directories and leaves existing permissions alone.
     private static void EnsureDirectory(string directory)
     {
         if (Directory.Exists(directory))

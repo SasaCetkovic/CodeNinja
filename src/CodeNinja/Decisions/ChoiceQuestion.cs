@@ -1,9 +1,6 @@
 namespace CodeNinja.Decisions;
 
-/// <summary>
-///     A pick-one question over 1–255 options (option name → description), in the dictionary's enumeration order. A null
-///     description is written as JSON <c>null</c>, for options the state already describes.
-/// </summary>
+// Option descriptions can be null when the state already describes them.
 public sealed record ChoiceQuestion(string Id, string Instructions, IReadOnlyDictionary<string, string?> Options)
     : DecisionQuestion(Id, Instructions)
 {

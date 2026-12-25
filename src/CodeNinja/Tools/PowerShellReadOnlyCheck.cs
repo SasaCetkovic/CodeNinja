@@ -3,13 +3,7 @@ using System.Text;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     The ask/plan-mode <c>PowerShell</c> check: a convenience, not a security boundary. A command is read-only when
-///     it has no backtick, line break (CR, LF, U+0085, U+2028, U+2029), curly quote (U+2018–U+201E) or stop-parsing token
-///     (<c>--%</c>, with any of PowerShell's dashes) anywhere, no <c>$</c> outside single quotes, no unquoted <c>;</c>
-///     <c>|</c> <c>&amp;</c> <c>&gt;</c> <c>&lt;</c> <c>(</c> <c>)</c> <c>{</c> <c>}</c>, no unterminated quote, and its token
-///     list starts with the tokens of a read-only prefix, compared ignoring case.
-/// </summary>
+/// <summary>Prefix checks in ask and plan modes are a convenience, not a security boundary.</summary>
 public static class PowerShellReadOnlyCheck
 {
     public static bool IsReadOnly(string? command, IEnumerable<string> prefixes)
@@ -39,10 +33,6 @@ public static class PowerShellReadOnlyCheck
         return false;
     }
 
-    /// <summary>
-    ///     Whether <paramref name="tokens" /> start with the space- or tab-separated tokens of <paramref name="prefix" />,
-    ///     compared ignoring case; never for a blank prefix.
-    /// </summary>
     private static bool StartsWith(List<string> tokens, string prefix)
     {
         var prefixTokens = prefix.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
@@ -61,12 +51,6 @@ public static class PowerShellReadOnlyCheck
         return match;
     }
 
-    /// <summary>
-    ///     Splits a command into words on spaces and tabs, with quotes removed by PowerShell's rules: in single quotes
-    ///     <c>''</c> is a literal <c>'</c> and <c>$</c> is literal; in double quotes <c>""</c> is a literal <c>"</c>. Returns
-    ///     null when the command has a character or a <c>--%</c> rejected anywhere, a <c>$</c> outside single quotes, an
-    ///     unquoted <c>; | &amp; &gt; &lt; ( ) { }</c>, or an unterminated quote.
-    /// </summary>
     private static List<string>? Tokenize(string command)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -79,17 +63,11 @@ public static class PowerShellReadOnlyCheck
         return new Tokenizer(command).Run();
     }
 
-    /// <summary>
-    ///     The backtick (PowerShell's escape), every line break PowerShell knows, and the curly quotes it reads as quotes
-    ///     (U+2018 to U+201E).
-    /// </summary>
+    // PowerShell treats backticks as escapes, curly quotes as delimiters and Unicode line breaks as newlines.
     private static readonly SearchValues<char> _rejectedAnywhere =
         SearchValues.Create("`\r\n\u0085\u2028\u2029\u2018\u2019\u201A\u201B\u201C\u201D\u201E");
 
-    /// <summary>
-    ///     Whether the command holds <c>--%</c>, quoted or not: after that stop-parsing token quotes are literal and a
-    ///     <c>|</c> ends it, so text that looks quoted runs.
-    /// </summary>
+    // After --% quotes are literal and a pipe resumes parsing, so text that looks quoted can run.
     private static bool HasStopParsing(string command)
     {
         for (var i = 2; i < command.Length; i++)
@@ -109,9 +87,6 @@ public static class PowerShellReadOnlyCheck
         return c is '-' or '\u2013' or '\u2014' or '\u2015';
     }
 
-    /// <summary>
-    ///     One pass of <see cref="Tokenize" /> over a command, character by character from <c>_position</c>.
-    /// </summary>
     private sealed class Tokenizer(string command)
     {
         private readonly StringBuilder _current = new();
@@ -137,9 +112,6 @@ public static class PowerShellReadOnlyCheck
             return _tokens;
         }
 
-        /// <summary>
-        ///     Reads the character at the position, and the quoted text it starts; false when it rejects the command.
-        /// </summary>
         private bool ReadNext()
         {
             var c = command[_position];
@@ -176,7 +148,6 @@ public static class PowerShellReadOnlyCheck
             }
         }
 
-        /// <summary>A space or tab ends the current token.</summary>
         private void EndToken()
         {
             if (_inToken)
@@ -189,10 +160,6 @@ public static class PowerShellReadOnlyCheck
             _position++;
         }
 
-        /// <summary>
-        ///     Text in <paramref name="quote" />s, where a doubled quote is one literal quote; false when the quote is not
-        ///     closed or a double-quoted string holds a <c>$</c>.
-        /// </summary>
         private bool ReadQuoted(char quote)
         {
             _inToken = true;

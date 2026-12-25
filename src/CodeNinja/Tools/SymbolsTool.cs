@@ -4,7 +4,6 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>Current file/directory outlines and exact repository definition lookup.</summary>
 public sealed class SymbolsTool
 {
     public const string Name = "Symbols";
@@ -69,7 +68,6 @@ public sealed class SymbolsTool
         }
     }
 
-    /// <summary>The definitions in <c>file_path</c> (a file or directory), with their declaration line ranges.</summary>
     private async Task<string> OutlineAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         if (!ToolArgs.TryGetAbsoluteFilePath(args, out var path, out var error))
@@ -101,7 +99,6 @@ public sealed class SymbolsTool
             : string.Join('\n', outline.Select(d => $"{d.FilePath}:{d.StartLine}-{d.EndLine}: {d.Kind} {d.Name}"));
     }
 
-    /// <summary>Every captured definition in ignore-respecting files under <paramref name="directory" />, grouped by file path.</summary>
     private async Task<string> OutlineDirectoryAsync(string directory, CancellationToken cancellationToken)
     {
         List<string> files;
@@ -138,7 +135,6 @@ public sealed class SymbolsTool
         return string.Join('\n', lines);
     }
 
-    /// <summary>Every repository definition named exactly <c>name</c>, at its name line.</summary>
     private async Task<string> FindDefinitionsAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         var name = ToolArgs.GetString(args, "name");

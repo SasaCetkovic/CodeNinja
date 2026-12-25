@@ -3,37 +3,22 @@ using CodeNinja.Providers.ChatGpt;
 
 namespace CodeNinja.Cli;
 
-/// <summary>The <c>login</c> and <c>logout</c> commands <see cref="LoginCommand.Create" /> builds.</summary>
 internal sealed record LoginCommands(Command Login, Command Logout);
 
-/// <summary>
-///     <c>codeninja login chatgpt [--device]</c>, <c>codeninja login status</c> and <c>codeninja logout chatgpt</c>. They
-///     load no settings and run no prerequisite check. <c>login</c> and <c>logout</c> write plain lines to
-///     stderr and <c>status</c> one line to stdout; every path, email, plan and server-provided error is labelled with
-///     <see cref="DisplayText.Safe" />, and no token, authorization code or verifier is ever printed. Exit codes: 0 on
-///     success, 1 for a denial, timeout, Ctrl+C, network or HTTP failure, or a file that cannot be written or deleted, and
-///     2 for usage errors (the parser's). Each action runs on an instance resolved from its own scope
-///     (<see cref="CommandScopes" />), with the login environment and the standard streams.
-/// </summary>
+// Never print tokens, authorization codes or PKCE verifiers, even on failure.
 internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandardStreams streams)
 {
     private const string _UnofficialWarning =
         "warning: Signing in with ChatGPT isn't officially supported for third-party tools like CodeNinja, and OpenAI may remove it at any time.";
 
-    /// <summary>The <c>login</c> command's name.</summary>
     internal const string LoginName = "login";
 
-    /// <summary>The <c>logout</c> command's name.</summary>
     internal const string LogoutName = "logout";
 
     private const string _DeviceFallback = "signing in with a device code instead";
 
-    /// <summary>
-    ///     Builds the <c>login</c> and <c>logout</c> commands. Their actions use the invocation's token only; a Ctrl+C
-    ///     reaches it through System.CommandLine's process-termination handler, which
-    ///     <see cref="CommandLineBuilder.InvocationConfigurationFor" /> keeps on for these two commands.
-    /// </summary>
-    /// <param name="scopes">Runs each action on a <see cref="LoginCommand" /> of its own scope.</param>
+    // InvocationConfigurationFor keeps System.CommandLine's Ctrl+C handler enabled for login and logout,
+    // so the invocation token is enough.
     public static LoginCommands Create(CommandScopes scopes)
     {
         ArgumentNullException.ThrowIfNull(scopes);
@@ -92,8 +77,6 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
 
         try
         {
-            // 1. CodeNinja's own sign-in, refreshed when it is close to expiry. One that can't be refreshed is replaced
-            // by a new sign-in right away: it would still win over a Codex sign-in, so reusing that would not help.
             ChatGptCredentials? own = null;
             var ownFailed = false;
             try
@@ -116,14 +99,13 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
                 return 0;
             }
 
-            // 2. A Codex CLI sign-in, reused read-only.
+            // A failed CodeNinja sign-in would still take precedence over Codex, so it must be replaced.
             var codex = ownFailed ? null : CodexAuthReader.Read(codexHome);
             if (ReusesCodex(codex, environment.Time.GetUtcNow(), stderr))
             {
                 return 0;
             }
 
-            // 3. A new sign-in.
             var tokens = await NewSignInAsync(device, environment, oauth, stderr, cancellationToken);
 
             if (tokens is null)
@@ -153,10 +135,6 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
         }
     }
 
-    /// <summary>
-    ///     Whether the Codex CLI sign-in <paramref name="codex" /> can be reused: usable and not expired at
-    ///     <paramref name="now" />. Otherwise writes why a new sign-in follows, when there is a Codex sign-in at all.
-    /// </summary>
     private static bool ReusesCodex(CodexAuthStatus? codex, DateTimeOffset now, TextWriter stderr)
     {
         switch (codex?.State)
@@ -183,7 +161,6 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
         }
     }
 
-    /// <summary>Saves the credentials of a new sign-in and reports it; 1 when the file cannot be written.</summary>
     private static int SaveSignIn(ChatGptTokenResponse tokens, ChatGptCredentialStore store, TimeProvider time, TextWriter stderr)
     {
         var credentials = ChatGptCredentials.FromTokens(tokens.IdToken!, tokens.AccessToken!, tokens.RefreshToken!, time.GetUtcNow());
@@ -205,10 +182,6 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
         return 0;
     }
 
-    /// <summary>
-    ///     The browser flow unless <c>--device</c> was given, no browser is available, the browser cannot be launched or
-    ///     both callback ports are busy; each fallback prints one line. Returns null after printing a failure line.
-    /// </summary>
     private static async Task<ChatGptTokenResponse?> NewSignInAsync(
         bool device,
         ChatGptLoginEnvironment environment,
@@ -252,7 +225,7 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
             cancellationToken);
     }
 
-    /// <summary>Tokens; or neither tokens nor a failure to fall back to the device flow; or a failure already printed.</summary>
+    // Only browser setup failures permit device fallback. A denial or timeout ends the attempt.
     private static async Task<BrowserOutcome> BrowserSignInAsync(ChatGptLoginEnvironment environment, ChatGptOAuth oauth, TextWriter stderr, CancellationToken cancellationToken)
     {
         var pkce = ChatGptOAuth.CreatePkce();
@@ -315,7 +288,6 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
         }
     }
 
-    /// <summary>One stdout line from the files alone: no network and no refresh.</summary>
     private static int Status(ChatGptLoginEnvironment environment, TextWriter stdout, TextWriter stderr)
     {
         var store = new ChatGptCredentialStore(AuthPaths.CodeNinjaAuthFile());
@@ -357,9 +329,8 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
         {
             IDisposable? fileLock = null;
 
-            // Wait for a refresh in progress, so it cannot write the file back after it is deleted. When it holds
-            // the lock past the wait, nothing is deleted. A lock file that can't even be created can't be held by a
-            // refresh either, so the file is then deleted without it.
+            // A concurrent refresh could recreate the credentials after deletion. If the lock file
+            // can't be created at all, a refresh can't hold it either.
             if (store.Exists)
             {
                 try
@@ -406,10 +377,6 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
         return 0;
     }
 
-    /// <summary>
-    ///     The expiry part of a signed-in status line, with what to run to sign in again when the sign-in from
-    ///     <paramref name="source" /> expired.
-    /// </summary>
     private static string Expiry(ChatGptSignInStatus status, ChatGptSource source)
     {
         if (status.ExpiresAt is null)
@@ -435,16 +402,12 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
         };
     }
 
-    /// <summary>
-    ///     Writes one line labelled with <see cref="DisplayText.Safe" />. The literal parts of every line are printable ASCII,
-    ///     so labelling the whole line equals labelling each path, email, plan or server-provided value in it.
-    /// </summary>
+    // The literals are printable ASCII, so sanitizing the whole line covers every untrusted value.
     private static void Write(TextWriter writer, string line)
     {
         writer.WriteLine(DisplayText.Safe(line));
     }
 
-    /// <summary><c> as &lt;email&gt; (&lt;plan&gt; plan)</c>, leaving out the parts that are unknown.</summary>
     private static string Who(string? email, string? plan)
     {
         return As(email) + (string.IsNullOrWhiteSpace(plan) ? string.Empty : $" ({plan} plan)");

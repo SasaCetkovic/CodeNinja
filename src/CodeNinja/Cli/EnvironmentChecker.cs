@@ -4,12 +4,6 @@ namespace CodeNinja.Cli;
 
 public record CheckResult(bool Success, string? ErrorMessage, int ExitCode);
 
-/// <summary>
-///     The startup check of the runtime prerequisites: <c>git</c>, <c>bash</c> and <c>rg</c> 15 or later, on every
-///     OS, each found in a folder of <c>PATH</c> (<see cref="ExecutablePaths" />) and probed there. A missing or too old
-///     one fails with exit code 2 and an install hint for the OS: <c>winget</c> on Windows, Homebrew on macOS and the
-///     common package managers elsewhere.
-/// </summary>
 public partial class EnvironmentChecker
 {
     private readonly Func<string, string?> _findExecutable;
@@ -17,12 +11,6 @@ public partial class EnvironmentChecker
     private readonly Func<bool> _isWindows;
     private readonly IProcessRunner _processRunner;
 
-    /// <param name="processRunner">Runs the <c>--version</c> probes.</param>
-    /// <param name="isWindows">Whether the hints are for Windows; <see cref="OperatingSystem.IsWindows" /> when null.</param>
-    /// <param name="isMacOs">Whether the hints are for macOS; <see cref="OperatingSystem.IsMacOS" /> when null.</param>
-    /// <param name="findExecutable">
-    ///     The path a program is probed at, null when it is missing; <see cref="ExecutablePaths.Find" /> when null.
-    /// </param>
     public EnvironmentChecker(
         IProcessRunner processRunner,
         Func<bool>? isWindows = null,
@@ -35,7 +23,6 @@ public partial class EnvironmentChecker
         _findExecutable = findExecutable ?? ExecutablePaths.Find;
     }
 
-    /// <summary>Checks git, then bash, then rg; the first that fails is the result.</summary>
     public async Task<CheckResult> CheckEnvironmentAsync(CancellationToken cancellationToken)
     {
         var gitCheck = await CheckGitAsync(cancellationToken);
@@ -62,10 +49,6 @@ public partial class EnvironmentChecker
         return Passed();
     }
 
-    /// <summary>
-    ///     <c>&lt;program&gt; --version</c> run at the path <see cref="_findExecutable" /> gives; null, with nothing
-    ///     started, when it gives none.
-    /// </summary>
     private async Task<ProcessResult?> ProbeAsync(string program, CancellationToken cancellationToken)
     {
         return _findExecutable(program) is { } path
@@ -122,7 +105,6 @@ public partial class EnvironmentChecker
         return new CheckResult(Success: true, ErrorMessage: null, ExitCode: 0);
     }
 
-    /// <summary>A failed check: exit code 2, with <paramref name="message" /> as its error.</summary>
     private static CheckResult Failed(string message)
     {
         return new CheckResult(Success: false, message, ExitCode: 2);

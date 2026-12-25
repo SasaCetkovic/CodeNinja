@@ -2,11 +2,7 @@ using System.Net.ServerSentEvents;
 
 namespace CodeNinja.Providers;
 
-/// <summary>
-///     One sent request whose response headers arrived: the response, its SSE events and the attempt's id. The shared
-///     retry loop (<see cref="ProtocolClientSupport.OpenAsync" />) reads the first event through
-///     <see cref="ReadFirstEventAsync" /> before it hands the stream over to the protocol client.
-/// </summary>
+// OpenAsync already advanced the enumerator to check for a retryable first event.
 internal sealed class SseAttempt(HttpResponseMessage response, string messageId, string? secret) : IAsyncDisposable
 {
     private IAsyncEnumerator<SseItem<SseEvent>>? _events;
@@ -14,7 +10,7 @@ internal sealed class SseAttempt(HttpResponseMessage response, string messageId,
 
     public string MessageId { get; } = messageId;
 
-    /// <summary>The credential the request was signed with; it is cut out of every server-provided error text.</summary>
+    // A server error can echo the credential used for this particular attempt.
     public string? Secret { get; } = secret;
 
     public bool HasFirstEvent { get; private set; }

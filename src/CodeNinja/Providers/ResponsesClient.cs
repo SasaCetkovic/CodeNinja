@@ -7,51 +7,28 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
 
-/// <summary>
-///     Custom <see cref="IChatClient" /> for the Responses protocol in the Codex request format, selected by
-///     the profile value <c>protocol: "responses"</c>. It is the single owner of that wire format, verified against the
-///     openai/codex <c>main</c> source on 2026-10-04 (commit <c>afb436df8b70</c>) and not yet against the live service.
-///     With a provider that has <c>auth: "chatgpt"</c> every attempt is signed with the ChatGPT sign-in; otherwise with the profile's
-///     API key. It keeps the protocol-client contract: text and reasoning stream as updates, tool calls are emitted
-///     complete at the end of the stream, each attempt has a fresh <c>MessageId</c>, call ids are unique in the session,
-///     and a request is retried only before its first SSE event. Encrypted reasoning items travel as one opaque JSON array
-///     in <see cref="TextReasoningContent.ProtectedData" /> and are sent back unchanged to the same origin only;
-///     readable reasoning text is never sent.
-/// </summary>
+// Wire format verified against openai/codex commit afb436df8b70, not the live service.
 public sealed class ResponsesClient : ProtocolChatClient
 {
-    /// <summary>The endpoint of a profile with the ChatGPT sign-in and no <c>endpoint</c>.</summary>
     private const string _DefaultChatGptEndpoint = "https://chatgpt.com/backend-api/codex";
 
-    /// <summary>The endpoint of an API-key profile with no <c>endpoint</c>.</summary>
     private const string _DefaultApiEndpoint = "https://api.openai.com/v1";
 
-    /// <summary>The header that names the ChatGPT account (workspace) a request is billed to.</summary>
+    // This header determines which ChatGPT workspace is billed.
     private const string _AccountIdHeader = "ChatGPT-Account-ID";
 
     private const string _OriginatorHeader = "originator";
 
-    /// <summary>The header that carries <see cref="SessionId" />.</summary>
     private const string _SessionIdHeader = "session-id";
 
     private const string _ParallelToolCallsExtra = "parallel_tool_calls";
 
-    /// <summary>The <c>User-Agent</c> header: <c>codeninja/</c> and the csproj <c>Version</c>.</summary>
     private const string _UserAgent = "codeninja/" + BuildInfo.Version;
 
     private readonly Func<CancellationToken, Task<ChatGptAccess>>? _access;
     private readonly bool _chatGptAuth;
     private readonly Profile _profile;
 
-    /// <param name="httpClient">The transport; disposed with the client when <paramref name="disposeHttpClient" /> is set.</param>
-    /// <param name="profile">The profile; its <c>provider</c> decides how requests are signed.</param>
-    /// <param name="access">
-    ///     The ChatGPT sign-in (<see cref="ChatGptSignIn.GetAccessAsync" />), asked before every
-    ///     attempt. Required for a profile whose provider has <c>auth: "chatgpt"</c> and ignored for any other.
-    /// </param>
-    /// <param name="maxRetries">Retries of a network error, 429 or 500–504 before the first SSE event.</param>
-    /// <param name="initialBackoff">The first retry's wait, doubled for each further one; 50 ms by default.</param>
-    /// <param name="sessionCallIds">The session's tool-call ids, so a reused id is replaced by a new one.</param>
     public ResponsesClient(
         HttpClient httpClient,
         Profile profile,
@@ -78,19 +55,12 @@ public sealed class ResponsesClient : ProtocolChatClient
         Metadata = new ChatClientMetadata(Provider, RequestUri.IsAbsoluteUri ? RequestUri : null, ModelId);
     }
 
-    /// <summary>The URL every request is posted to.</summary>
     private Uri RequestUri { get; }
 
-    /// <summary>
-    ///     One GUID per client instance, sent as the <c>session-id</c> header and as <c>prompt_cache_key</c>, so the
-    ///     requests of one client share a prompt cache.
-    /// </summary>
+    // Keep session-id and prompt_cache_key stable so requests share a prompt cache.
     private string SessionId { get; } = Guid.NewGuid().ToString();
 
-    /// <summary>
-    ///     Signs each attempt: the ChatGPT sign-in is asked again (a <see cref="ChatGptSignInException" /> fails the turn
-    ///     with its own message), otherwise the profile's API key is used.
-    /// </summary>
+    // The ChatGPT token can change between attempts.
     private protected override async ValueTask<PreparedRequest> PrepareRequestAsync(byte[] body, CancellationToken cancellationToken)
     {
         var access = _access is null ? null : await _access(cancellationToken);
@@ -159,7 +129,7 @@ public sealed class ResponsesClient : ProtocolChatClient
 
         AddSampling(body, options);
 
-        // Body extras last: one with the name of a field above replaces it. Header extras and client flags stay out.
+        // Apply extras last so profiles can override request defaults.
         foreach (var (key, value) in ProtocolClientSupport.BodyExtras(_profile))
         {
             AddBodyExtra(body, key, value);
@@ -173,7 +143,6 @@ public sealed class ResponsesClient : ProtocolChatClient
         return new ResponsesReasoning(SelectedEffort, "auto");
     }
 
-    /// <summary>The temperature, <c>top_p</c> and <c>max_output_tokens</c>.</summary>
     private void AddSampling(ResponsesRequest body, ChatOptions? options)
     {
         var temperature = options?.Temperature ?? _profile.Sampling?.Temperature;
@@ -194,10 +163,6 @@ public sealed class ResponsesClient : ProtocolChatClient
         }
     }
 
-    /// <summary>
-    ///     One body extra: <c>parallel_tool_calls</c> as a boolean, left out when it does not convert; any other extra as
-    ///     it is.
-    /// </summary>
     private static void AddBodyExtra(ResponsesRequest body, string key, JsonElement value)
     {
         if (string.Equals(key, _ParallelToolCallsExtra, StringComparison.OrdinalIgnoreCase))
@@ -214,10 +179,6 @@ public sealed class ResponsesClient : ProtocolChatClient
         }
     }
 
-    /// <summary>
-    ///     The system messages before the first other message become <c>instructions</c>; everything after becomes
-    ///     <c>input</c> items in transcript order.
-    /// </summary>
     private static RequestInput BuildInput(IEnumerable<ChatMessage> chatMessages, string origin)
     {
         var instructions = new List<string>();
@@ -245,7 +206,6 @@ public sealed class ResponsesClient : ProtocolChatClient
         return new RequestInput(string.Join("\n\n", instructions.Where(t => t.Length > 0)), input);
     }
 
-    /// <summary>The input items of a message that is not a system message.</summary>
     private static void AddInputItems(List<ResponsesInputItem> input, ChatMessage message, string origin)
     {
         if (message.Role == ChatRole.User)
@@ -268,8 +228,7 @@ public sealed class ResponsesClient : ProtocolChatClient
 
     private static void AddAssistantItems(List<ResponsesInputItem> input, ChatMessage message, string origin)
     {
-        // Encrypted reasoning first, and only back to the origin that produced it. Readable reasoning
-        // text is never sent on this protocol.
+        // Encrypted reasoning belongs to its original provider and model. Never substitute readable summaries.
         if (ProtocolClientSupport.HasOrigin(message, origin))
         {
             foreach (var reasoning in message.Contents.OfType<TextReasoningContent>())
@@ -310,10 +269,6 @@ public sealed class ResponsesClient : ProtocolChatClient
         return new ResponsesMessageItem(role, [new ResponsesTextContent(contentType, text)]);
     }
 
-    /// <summary>
-    ///     Puts each reasoning item of <paramref name="protectedData" /> (the JSON array this client emitted) into
-    ///     <paramref name="input" /> with its value unchanged. Data that is not such an array is left out.
-    /// </summary>
     private static void AddReasoningItems(List<ResponsesInputItem> input, string? protectedData)
     {
         if (string.IsNullOrWhiteSpace(protectedData))
@@ -399,14 +354,8 @@ public sealed class ResponsesClient : ProtocolChatClient
             : new Uri(trimmed + "/responses", UriKind.RelativeOrAbsolute);
     }
 
-    /// <summary>
-    ///     Reads Responses events: text and reasoning deltas stream as they arrive, finished items fill in reasoning and
-    ///     calls, and <c>response.completed</c> or an acceptable <c>response.incomplete</c> is the terminal event that ends
-    ///     the read.
-    /// </summary>
     private sealed class StreamState(string? secret) : ProtocolStreamState(secret)
     {
-        /// <summary>The raw JSON of each <c>reasoning</c> output item, in stream order.</summary>
         private readonly List<string> _reasoningItems = [];
 
         private readonly HashSet<string> _textItemIds = new(StringComparer.Ordinal);
@@ -418,10 +367,8 @@ public sealed class ResponsesClient : ProtocolChatClient
         public override string UnterminatedMessage =>
             "SSE stream ended without a terminal event (response.completed or response.incomplete).";
 
-        /// <summary>Every reasoning item as one opaque JSON array, which goes back unchanged to the same origin.</summary>
         public override string? ProtectedReasoning => _reasoningItems.Count > 0 ? "[" + string.Join(",", _reasoningItems) + "]" : null;
 
-        /// <summary>A terminal event yields the finish reason and ends the read.</summary>
         public override StreamStep Handle(SseEvent item)
         {
             var content = Read(item);
@@ -429,7 +376,6 @@ public sealed class ResponsesClient : ProtocolChatClient
             return Terminal ? new StreamStep(null, _finishReason, Stop: true) : StreamStep.Of(content);
         }
 
-        /// <exception cref="TurnFailureException">The event is a failure, or its data is not JSON.</exception>
         private AIContent? Read(SseEvent item)
         {
             if (item.IsBlank || item.IsDone)
@@ -456,7 +402,6 @@ public sealed class ResponsesClient : ProtocolChatClient
                     return ReasoningOf(Text(root, "delta"));
 
                 case "response.reasoning_summary_part.added":
-                    // A blank line between the parts of a reasoning summary.
                     return Number(root, "summary_index") > 0 ? new TextReasoningContent("\n\n") : null;
 
                 case "response.output_item.added":
@@ -494,7 +439,6 @@ public sealed class ResponsesClient : ProtocolChatClient
             _finishReason = Calls.HasCalls ? ChatFinishReason.ToolCalls : ChatFinishReason.Stop;
         }
 
-        /// <summary>An incomplete response that hit the output limit or the content filter ends the read; any other fails the turn.</summary>
         private void Incomplete(JsonElement root)
         {
             ReadUsage(root);
@@ -525,7 +469,6 @@ public sealed class ResponsesClient : ProtocolChatClient
 
         private TurnFailureException StreamError(JsonElement root)
         {
-            // The error fields are on the event itself, or under "error".
             var error = root.TryGetProperty("error", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
 
             return new TurnFailureException($"Responses stream error: {DescribeError(error)}");
@@ -562,10 +505,9 @@ public sealed class ResponsesClient : ProtocolChatClient
             Calls.AddDelta(_callIndex++, Text(item, "call_id"), Text(item, "name"), arguments);
         }
 
-        /// <summary>The text of a finished message item, unless it already streamed as deltas.</summary>
         private TextContent? MessageText(JsonElement root, JsonElement item)
         {
-            // The text already streamed as deltas; the finished item only fills in when none arrived for it.
+            // A finished item can repeat text already delivered as deltas.
             if (StreamedAsDeltas(root, item))
             {
                 return null;
@@ -586,7 +528,6 @@ public sealed class ResponsesClient : ProtocolChatClient
                    (Number(root, "output_index") is { } index && _textOutputIndexes.Contains((int)index));
         }
 
-        /// <summary>The <c>output_text</c> parts of a message's content, joined.</summary>
         private static string OutputText(JsonElement content)
         {
             var text = new StringBuilder();
@@ -645,7 +586,6 @@ public sealed class ResponsesClient : ProtocolChatClient
             };
         }
 
-        /// <summary><c>&lt;code&gt;: &lt;message&gt;</c>, with whichever of the two the error names.</summary>
         private string DescribeError(JsonElement? error)
         {
             if (error is not { } e)
@@ -665,6 +605,5 @@ public sealed class ResponsesClient : ProtocolChatClient
         }
     }
 
-    /// <summary>A request's <c>instructions</c> and its <c>input</c> items.</summary>
     private sealed record RequestInput(string Instructions, List<ResponsesInputItem> Input);
 }

@@ -12,28 +12,20 @@ using Microsoft.Extensions.Logging;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     The composition root's one registration. <see cref="Program" /> builds the provider from it with scope validation on,
-///     and tests replace a registration by adding their own after it (the last one wins). Runtime data (settings, profile,
-///     session, and everything built from them) is never registered: its owner builds it, through a registered factory
-///     whose <c>Create</c> takes that data when the object logs, so its logger comes from the container.
+///     Pass runtime data to factories so the container can supply loggers without owning settings, profiles or sessions.
 /// </summary>
 public static class CodeNinjaServices
 {
-    /// <summary>The key of the <see cref="HttpClient" /> every Jev request goes through.</summary>
     public const string JevHttpClient = "jev";
 
-    /// <summary>The key of the <see cref="HttpClient" /> ChatGPT token refreshes go through.</summary>
     public const string ChatGptHttpClient = "chatgpt";
 
     public static IServiceCollection AddCodeNinja(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        // The one logger factory: the session diagnostics log and the operator log file (CodeNinjaLogging). Loggers reach
-        // classes only through their constructors; a log scope says which session a line belongs to.
         services.AddLogging(builder => builder.AddCodeNinjaLogging());
 
-        // Singleton: shared mutable state, or a pooled resource the container disposes at shutdown.
         services.AddSingleton(TimeProvider.System);
         services.AddKeyedSingleton(JevHttpClient, (_, _) => new HttpClient { Timeout = Timeout.InfiniteTimeSpan });
         services.AddKeyedSingleton(ChatGptHttpClient, (_, _) =>
@@ -44,10 +36,8 @@ public static class CodeNinjaServices
         services.AddSingleton<DisplayReadBudget>();
         services.AddSingleton(provider => new ChatGptLoginEnvironment { Time = provider.GetRequiredService<TimeProvider>() });
 
-        // Scoped: the state of one command invocation, which runs in its own scope (CommandScopes).
         services.AddScoped<SessionSignIn>();
 
-        // Transient: stateless services and factories, which are cheap and hold only singletons.
         services.AddTransient<IStandardStreams, ConsoleStreams>();
         services.AddTransient<IProcessRunner, DefaultProcessRunner>();
         services.AddTransient<ProjectRootResolver>();
@@ -62,7 +52,7 @@ public static class CodeNinjaServices
         services.AddTransient<SkillActivationFactory>();
         services.AddTransient<SkillDiscovery>();
         services.AddTransient<AgentTypeDiscovery>();
-        // Jev is the one decision engine today; the points and their services see only Decisions.
+        // Keep decision points independent of Jev.
         services.AddTransient<IDecisionEngineFactory>(provider =>
             new JevEngineFactory(provider.GetRequiredKeyedService<HttpClient>(JevHttpClient), provider.GetRequiredService<TimeProvider>()));
         services.AddTransient<DecisionRunnerFactory>();

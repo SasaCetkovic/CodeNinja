@@ -4,25 +4,14 @@ using System.Text;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The hidden <c>codeninja tmux-pane &lt;feed&gt; &lt;pid&gt;</c> command, the viewer a sub-agent's tmux pane runs
-///     (<see cref="TmuxPanes" />): it prints the feed file, the sub-agent's output that CodeNinja appends to it, to stdout
-///     as the file grows. Once process <c>&lt;pid&gt;</c> (the CodeNinja that opened the pane) is no longer running, it prints
-///     the rest of the feed and exits 0, so a viewer never outlives a CodeNinja that crashed. A feed it cannot read prints
-///     <c>error: cannot read &lt;path&gt;: &lt;reason&gt;</c> to stderr and exits 1. It loads no settings, reads no
-///     input and starts no session; on Windows it sets the console's output to UTF-8.
-/// </summary>
 internal static class TmuxPaneCommand
 {
-    /// <summary>The command's name.</summary>
     public const string Name = "tmux-pane";
 
-    /// <summary>How often the viewer looks for new output once it has printed everything.</summary>
     public static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
 
     private const int _BufferSize = 16_384;
 
-    /// <summary>Builds the hidden command over the process's standard streams.</summary>
     public static Command Create(IStandardStreams streams)
     {
         ArgumentNullException.ThrowIfNull(streams);
@@ -48,13 +37,7 @@ internal static class TmuxPaneCommand
         return command;
     }
 
-    /// <summary>
-    ///     The viewer: copies the bytes of <paramref name="feedPath" /> to <paramref name="output" /> as they are appended,
-    ///     looking again every <paramref name="pollInterval" />, until <paramref name="parentAlive" /> says the parent is gone;
-    ///     then it copies what is left and returns 0. A feed that cannot be opened or read writes
-    ///     <c>error: cannot read &lt;path&gt;: &lt;reason&gt;</c> to <paramref name="error" /> and returns 1.
-    /// </summary>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>
+    // Watch the parent so the viewer can exit even if CodeNinja crashes.
     public static async Task<int> RunAsync(
         string feedPath,
         Func<bool> parentAlive,
@@ -74,7 +57,7 @@ internal static class TmuxPaneCommand
             var buffer = new byte[_BufferSize];
             while (true)
             {
-                // Asked before the copy: once the parent is gone, everything it wrote is in the file, so this copy ends it.
+                // Checking after the copy could miss a final write between EOF and the parent's exit.
                 var alive = parentAlive();
                 int read;
                 while ((read = await feed.ReadAsync(buffer, cancellationToken)) > 0)
@@ -99,10 +82,9 @@ internal static class TmuxPaneCommand
         }
     }
 
-    /// <summary>Whether a process with id <paramref name="pid" /> is running.</summary>
     internal static bool IsRunning(int pid)
     {
-        // TryGetProcessById throws for a pid of zero or less, which the guard keeps out.
+        // TryGetProcessById throws for a pid of zero or less.
         if (pid <= 0 || !Process.TryGetProcessById(pid, out var process))
         {
             return false;

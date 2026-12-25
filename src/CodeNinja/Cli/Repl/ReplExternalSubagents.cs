@@ -7,25 +7,10 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     Sub-agents run by an external CLI (<c>claude -p</c>, <c>agy -p</c>, <c>codex exec</c> or <c>opencode run</c>), for
-///     agent types with a <c>runner</c> and for children that resolve to a harness profile. The CLI uses its own tools,
-///     models and sign-in; <c>claude</c>'s are limited by the type's <c>tools</c> allow-list, and lose the tools that leave
-///     work behind after the run or move it out of the project root. Each <c>claude</c> session is named after the child
-///     id and the call's description. CodeNinja keeps the child id and transcript, the status lines, the jsonl events and
-///     <c>SubagentStop</c>. Such a child is one-shot: it is no member of the session chat, and its file is released when its
-///     run ends. The exception is a <c>claude</c> child with <c>agents.claude.interactive</c> on in the interactive REPL
-///     (<c>ReplInteractiveClaude</c>), which runs in its own tmux pane and stays a member of the chat.
-/// </summary>
 public partial class Repl
 {
     private readonly Func<string, string?> _resolveExecutable;
 
-    /// <summary>
-    ///     Runs <paramref name="call" /> in <paramref name="type" />'s external CLI, with the call's or the type's model and
-    ///     effort passed through as the CLI's own values (<see cref="RunRunnerChildAsync" />). A runner that
-    ///     <c>agents.routing.deniedProviders</c> denies, as a harness provider, is refused with an <c>error:</c> line.
-    /// </summary>
     private async Task<string> RunExternalChildAsync(AgentTypeDefinition type, AIFunctionArguments arguments, ChildCall call, CancellationToken cancellationToken)
     {
         var runner = type.Runner!;
@@ -44,12 +29,7 @@ public partial class Repl
             cancellationToken);
     }
 
-    /// <summary>
-    ///     Runs <paramref name="call" /> in the CLI of its resolved harness profile (the profile's <c>provider</c>), with the
-    ///     profile's model and the resolved effort; the child's header and <c>subagentStart</c> name the profile. A type that
-    ///     sets <c>tools</c> is refused unless the provider is <c>claude</c>, which applies the allow-list (<c>--tools</c>),
-    ///     since the other CLIs' own tools would ignore it.
-    /// </summary>
+    // Only Claude enforces the type's tool allow-list via --tools. Other CLIs would silently ignore it.
     private Task<string> RunHarnessChildAsync(ChildProfileResolution resolution, AIFunctionArguments arguments, ChildCall call, CancellationToken cancellationToken)
     {
         var profile = resolution.Profile;
@@ -67,10 +47,6 @@ public partial class Repl
             cancellationToken);
     }
 
-    /// <summary>
-    ///     Runs <paramref name="call" /> in <paramref name="child" />'s CLI, after checking what the CLI cannot do (a fork, an
-    ///     enforced write scope) and that it is installed; a rejected call's result is an <c>error:</c> line.
-    /// </summary>
     private async Task<string> RunRunnerChildAsync(RunnerChild child, AIFunctionArguments arguments, ChildCall call, CancellationToken cancellationToken)
     {
         var runner = child.Runner;
@@ -107,7 +83,7 @@ public partial class Repl
         var effort = child.Effort;
         cancellationToken.ThrowIfCancellationRequested();
 
-        // In the interactive REPL with tmux panes, agents.claude.interactive runs it in its own pane, a chat member.
+        // Unlike one-shot runners, an interactive Claude child must stay in the session chat.
         if (runner == ExternalRunner.Claude && _interactiveClaude)
         {
             return await RunInteractiveClaudeChildAsync(child, call, mode, executable, cancellationToken);
@@ -149,16 +125,11 @@ public partial class Repl
         return await RunChildScopeAsync(childScope, label, () => RunExternalTurnsAsync(request, childScope, cancellationToken), null, cancellationToken);
     }
 
-    /// <summary>
-    ///     The external child's run of <paramref name="request" /> and its <c>SubagentStop</c> continuations, each resuming
-    ///     the CLI's session with the hook's reason: the last answer, or an <c>error:</c> line when a run failed.
-    /// </summary>
     private async Task<string> RunExternalTurnsAsync(ExternalRunRequest request, ChildScope childScope, CancellationToken cancellationToken)
     {
         var child = childScope.Child;
 
-        // Each answer is committed as the child's assistant message before its SubagentStop hooks run. The child's tmux
-        // pane shows the count, which the CLI's calls raise, and each answer.
+        // SubagentStop hooks need the latest answer in the child's transcript.
         async Task<ExternalRunResult> RunAsync(string text, string? resumeId)
         {
             var run = await ExternalRunner.RunAsync(request with { Prompt = text, ResumeId = resumeId }, () => CountChildCall(childScope, inPane: true), cancellationToken);
@@ -204,11 +175,7 @@ public partial class Repl
         return result.Text;
     }
 
-    /// <summary>
-    ///     The name of an external child's CLI session (<c>claude</c>'s <c>--name</c>, so <c>claude --resume</c> tells it
-    ///     apart): <c>CodeNinja &lt;child id&gt;: &lt;description&gt;</c>, the description trimmed and made safe to show, or
-    ///     <c>CodeNinja &lt;child id&gt;</c> when it is blank.
-    /// </summary>
+    // Include the child ID so users can distinguish sessions in claude --resume.
     internal static string ExternalSessionName(string childId, string description)
     {
         var text = DisplayText.Safe(description.Trim());
@@ -216,10 +183,7 @@ public partial class Repl
         return string.IsNullOrWhiteSpace(text) ? $"CodeNinja {childId}" : $"CodeNinja {childId}: {text}";
     }
 
-    /// <summary>
-    ///     The text an external child continues with after a blocking <c>SubagentStop</c> hook: the hook's reason, then its
-    ///     context as plain text, since the CLI does not read CodeNinja's context blocks.
-    /// </summary>
+    // External CLIs need plain text because they don't read CodeNinja's context blocks.
     private static string ExternalContinuationText(MergedHookResult stopResult)
     {
         var reason = !string.IsNullOrWhiteSpace(stopResult.Reason) ? stopResult.Reason : "SubagentStop hook continuation";
@@ -232,11 +196,6 @@ public partial class Repl
         return reason;
     }
 
-    /// <summary>
-    ///     A child an external CLI runs: the runner, the agent type (its mode, scope, body and tools; null for none), the
-    ///     model and effort passed to the CLI, the profile or runner its header and <c>subagentStart</c> name
-    ///     (<paramref name="Label" />), the text its start line names it by, and, for a harness profile, its resolution.
-    /// </summary>
     private sealed record RunnerChild(
         string Runner,
         AgentTypeDefinition? Type,

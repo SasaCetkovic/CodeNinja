@@ -4,10 +4,7 @@ using CodeNinja.Decisions;
 
 namespace CodeNinja.Agents;
 
-/// <summary>
-///     One profile a child may be routed to: the decision data of its settings element, resolved (no endpoint, key,
-///     sign-in, extras or sampling). Null fields are unknown.
-/// </summary>
+// Candidates go to the routing engine. Keep credentials and endpoints out of them.
 public sealed record SubagentRouteCandidate(
     string Name,
     string Type,
@@ -18,28 +15,16 @@ public sealed record SubagentRouteCandidate(
     string? Description,
     bool IsHarness = false);
 
-/// <summary>
-///     The <c>subagent.route</c> input: the routing request, the routing policy (<c>agents.routing.policy</c>) and the
-///     candidate profiles, in settings order.
-/// </summary>
 public sealed record SubagentRouteInput(ChildRouteRequest Request, string Policy, IReadOnlyList<SubagentRouteCandidate> Candidates);
 
-/// <summary>
-///     The <c>subagent.route</c> decision point: one request holding a <c>profile</c> choice over the candidate profile
-///     names, asked under the routing policy. Each option is the candidate's type, provider, model, effort, cost and
-///     description; the descriptions are cut to one common cap so the question fits the request limits. A confident pick is a
-///     <see cref="ChildRouteOpinion" /> naming it; every other outcome is an empty opinion, so the resolver falls through to
-///     the parent's profile.
-/// </summary>
 public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, ChildRouteOpinion>
 {
     private const string _ProfileQuestionId = "profile";
     public const string Ellipsis = "…";
 
-    /// <summary>The most UTF-8 bytes one option's description may take.</summary>
     public const int MaxDescriptionBytes = 600;
 
-    /// <summary>The most UTF-8 bytes the question may take, so the state keeps at least the rest of the request budget.</summary>
+    // Reserve room in the request for the task and routing policy.
     public const int MaxQuestionBytes = 24_000;
 
     private const string _Preamble =
@@ -48,7 +33,6 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
         "policy. Each option is a model profile: its type, provider, model, reasoning effort and cost class, then its " +
         "description.";
 
-    /// <summary>The sentence of each routing policy (<see cref="RoutingSettings.Policies" />).</summary>
     private static readonly IReadOnlyDictionary<string, string> _policySentences = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [RoutingSettings.Economy] = "prefer the cheapest profile capable enough for the task",
@@ -66,15 +50,7 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
         return JsonSerializer.SerializeToElement(value, AgentsJsonContext.Diagnostics.ChildRouteOpinion);
     }
 
-    /// <summary>
-    ///     The candidate profiles, deterministically from <see cref="Settings.Profiles" /> in order, either type: a profile is
-    ///     skipped when <c>agents.routing.deniedProviders</c> denies its provider, when it is a harness and the call forks or
-    ///     has a write scope in edit mode, when it is a harness other than <c>claude</c> and the call's type sets
-    ///     <c>tools</c>, when it does not resolve (e.g. an unset API-key variable), and when
-    ///     <paramref name="isUsable" /> rejects the resolved profile (e.g. a missing ChatGPT sign-in, or a harness CLI that is
-    ///     not on PATH). The list is capped at <see cref="DecisionLimits.MaxChoiceOptions" />.
-    /// </summary>
-    /// <param name="isUsable">Asked for each resolved profile; null accepts every one.</param>
+    // A profile may resolve even if ChatGPT isn't signed in or a required CLI is missing from PATH.
     public static IReadOnlyList<SubagentRouteCandidate> Candidates(Settings settings, ChildRouteRequest request, Func<Profile, bool>? isUsable = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -132,10 +108,6 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
         return new DecisionRequest(BuildState(input, budget), [question]);
     }
 
-    /// <summary>
-    ///     The <c>profile</c> choice with each description cut to the largest common cap, at most
-    ///     <see cref="MaxDescriptionBytes" />, at which the question takes at most <see cref="MaxQuestionBytes" />.
-    /// </summary>
     private static ChoiceQuestion BuildQuestion(SubagentRouteInput input)
     {
         var instructions = Instructions(input.Policy);
@@ -178,7 +150,6 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
         return best;
     }
 
-    /// <summary>The question's instructions under <paramref name="policy" />.</summary>
     private static string Instructions(string policy)
     {
         var sentence = _policySentences.TryGetValue(policy, out var known) ? known : _policySentences[RoutingSettings.DefaultPolicy];
@@ -210,10 +181,6 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
         return new DecisionInterpretation<ChildRouteOpinion>(new ChildRouteOpinion(choice), profileConfidence);
     }
 
-    /// <summary>
-    ///     The structured state, with the task collapsed and cut (rune-safe, with an ellipsis) so the state fits
-    ///     <paramref name="budgetBytes" /> UTF-8 bytes.
-    /// </summary>
     private static DecisionState BuildState(SubagentRouteInput input, int budgetBytes)
     {
         var request = input.Request;
@@ -236,7 +203,7 @@ public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, Child
             return full;
         }
 
-        // Rune boundaries, so a cut never splits a surrogate pair. Binary search the longest prefix that fits.
+        // Restrict cuts to rune boundaries to avoid splitting a surrogate pair.
         var boundaries = new List<int>();
         var offset = 0;
         foreach (var rune in task.EnumerateRunes())

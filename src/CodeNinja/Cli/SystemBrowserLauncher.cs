@@ -4,22 +4,17 @@ using System.Globalization;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     Runs <c>open</c> (macOS) or <c>xdg-open</c> with the URL, its standard streams on <c>/dev/null</c> so a browser that
-///     inherits them can never block CodeNinja, and waits at most <see cref="ExitTimeout" /> for it to exit. A launcher that
-///     cannot start or exits non-zero is a failure; one still running after the wait counts as launched.
-/// </summary>
 public sealed class SystemBrowserLauncher(TimeSpan? exitTimeout = null) : IBrowserLauncher
 {
     private static readonly TimeSpan _defaultExitTimeout = TimeSpan.FromSeconds(5);
 
-    /// <summary>How long to wait for the launcher to exit: <see cref="_defaultExitTimeout" /> unless given.</summary>
     public TimeSpan ExitTimeout { get; } = exitTimeout ?? _defaultExitTimeout;
 
     public async Task<string?> LaunchAsync(string url, CancellationToken cancellationToken)
     {
         var launcher = OperatingSystem.IsMacOS() ? "open" : "xdg-open";
 
+        // Redirect all streams so an inheriting browser can't block CodeNinja.
         // exec keeps the launcher's own exit code, and a missing launcher exits 127.
         var startInfo = new ProcessStartInfo("/bin/sh") { UseShellExecute = false };
         startInfo.ArgumentList.Add("-c");
@@ -52,6 +47,7 @@ public sealed class SystemBrowserLauncher(TimeSpan? exitTimeout = null) : IBrows
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
+                // The launcher may stay open even after the browser starts.
                 return null;
             }
 

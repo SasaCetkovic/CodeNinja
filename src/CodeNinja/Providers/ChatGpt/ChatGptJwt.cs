@@ -12,7 +12,6 @@ public static class ChatGptJwt
     private const string _AuthClaim = "https://api.openai.com/auth";
     private const string _ProfileClaim = "https://api.openai.com/profile";
 
-    /// <summary>The access token's <c>exp</c> claim, or null when the token or the claim cannot be read.</summary>
     public static DateTimeOffset? ReadExpiry(string? jwt)
     {
         using var payload = ReadPayload(jwt);
@@ -38,10 +37,6 @@ public static class ChatGptJwt
         }
     }
 
-    /// <summary>
-    ///     The id token's <c>"https://api.openai.com/auth".chatgpt_account_id</c> and <c>chatgpt_plan_type</c>, and its
-    ///     <c>email</c>, falling back to <c>"https://api.openai.com/profile".email</c>.
-    /// </summary>
     public static ChatGptIdentity ReadIdentity(string? idToken)
     {
         using var payload = ReadPayload(idToken);
@@ -68,7 +63,6 @@ public static class ChatGptJwt
         return new ChatGptIdentity(accountId, email, plan);
     }
 
-    /// <summary>The decoded payload (the second base64url segment) as JSON, or null when it is not one.</summary>
     private static JsonDocument? ReadPayload(string? jwt)
     {
         if (string.IsNullOrEmpty(jwt))

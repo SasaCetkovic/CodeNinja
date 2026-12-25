@@ -5,36 +5,22 @@ using Microsoft.Extensions.Logging;
 namespace CodeNinja.Session;
 
 /// <summary>
-///     Which session log a diagnostics event belongs to, carried as the state of a log scope
-///     (<c>logger.BeginScope(context)</c>): <see cref="SessionLogProvider" /> writes each event to the innermost context of
-///     the scopes it was logged in. A context is a plain object, never a logger. Unbound, it buffers lines in order;
-///     bound to a session, it owns that session's <see cref="DiagnosticsLog" /> and writes to it. The buffer keeps at most
-///     <see cref="MaxBuffered" /> lines, dropping later ones, and its lines are lost when no session ever binds. Binding drains the
-///     buffer into the file, and binding again (a resume, a handoff or a new session) switches the file and closes the
-///     old one. An <see cref="IOncePerLogFields" /> record (MCP stderr) is kept once per key per log file, across the
-///     buffer and every bind: buffered records count for the first file they drain into, and a file bound again keeps
-///     its own set; a record the full buffer drops does not use up its key. After <see cref="Dispose" /> the file is
-///     closed, but work started inside the session (an MCP server's stderr reader, a late hook) may still hold the context
-///     through its log scope, and each line it writes reopens the file, appends and closes it, without a cap: capping
-///     would lose lines that reach the file today. A bind after <see cref="Dispose" /> drains the buffer and closes the
-///     new file at once, so no handle outlives the owner.
+///     MCP stderr readers and late hooks can retain the log scope after disposal. Their writes must still reach
+///     the file without keeping a handle open after the session ends.
 /// </summary>
-/// <remarks>Every member is thread-safe; diagnostics never break a turn, so a failing write is swallowed.</remarks>
 public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
 {
-    /// <summary>How many lines the context buffers before a session binds it; later ones are dropped.</summary>
     public const int MaxBuffered = 1000;
 
     private readonly List<Entry> _buffer = [];
     private readonly Lock _lock = new();
 
-    // The once-per-log keys of each file bound so far, by path; _onceKeys is the current file's (or the buffer's) set.
+    // Resuming a previously bound session must not repeat records already written to its file.
     private readonly Dictionary<string, HashSet<string>> _onceKeysByFile = new(ProjectPaths.Comparer);
     private DiagnosticsLog? _log;
     private int _onceRecordsSeen;
     private HashSet<string> _onceKeys = new(StringComparer.Ordinal);
 
-    /// <summary>The bound session's id; null while unbound.</summary>
     public string? SessionId
     {
         get
@@ -46,7 +32,6 @@ public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
         }
     }
 
-    /// <summary>The bound session's log file; null while unbound.</summary>
     public string? FilePath
     {
         get
@@ -58,10 +43,6 @@ public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
         }
     }
 
-    /// <summary>
-    ///     Every once-per-log record written to this context (a test seam): logged, left out as a repeat, or dropped by
-    ///     the full buffer.
-    /// </summary>
     public int OncePerLogRecordsSeen
     {
         get
@@ -73,13 +54,8 @@ public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
         }
     }
 
-    /// <summary>Whether <see cref="Dispose" /> has run (a test seam for who owns the context).</summary>
     internal bool IsDisposed { get; private set; }
 
-    /// <summary>
-    ///     Closes the bound log's file; later lines still reach it, opening it for each line (see the class remarks), and a
-    ///     later <see cref="Bind" /> leaves no file open.
-    /// </summary>
     public void Dispose()
     {
         lock (_lock)
@@ -99,7 +75,6 @@ public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
         Write(new Entry(kind, null, fields));
     }
 
-    /// <summary>A context bound to <c>&lt;sessionFolder&gt;/&lt;sessionId&gt;.log.jsonl</c> from the start, such as a child's.</summary>
     public static SessionLogContext Bound(string sessionFolder, string sessionId)
     {
         var context = new SessionLogContext();
@@ -108,12 +83,7 @@ public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
         return context;
     }
 
-    /// <summary>
-    ///     Binds the context to <c>&lt;sessionFolder&gt;/&lt;sessionId&gt;.log.jsonl</c>: the buffered lines drain into it in
-    ///     order, and the file bound before, if another, is closed. Binding the file already bound changes nothing. After
-    ///     <see cref="Dispose" /> (a deferred bind racing the REPL's shutdown) the new file is closed as soon as the buffer
-    ///     has drained; later lines still reach it, opening it for each line.
-    /// </summary>
+    /// <summary>A deferred bind can race REPL shutdown, so it must be safe after disposal.</summary>
     public void Bind(string sessionFolder, string sessionId)
     {
         var log = new DiagnosticsLog(sessionFolder, sessionId);
@@ -162,10 +132,6 @@ public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
         }
     }
 
-    /// <summary>
-    ///     The innermost <see cref="SessionLogContext" /> among <paramref name="scopes" />' current scopes, the one an event
-    ///     logged now belongs to; null when no scope holds one.
-    /// </summary>
     public static SessionLogContext? Innermost(IExternalScopeProvider? scopes)
     {
         if (scopes is null)

@@ -2,11 +2,7 @@ using System.Text;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     The ask/plan-mode <c>Bash</c> check: a convenience, not a security boundary. A command is read-only when it
-///     has no <c>$(</c> or backtick anywhere, no unquoted <c>;</c> <c>|</c> <c>&amp;</c> <c>&gt;</c> <c>&lt;</c>, newline or
-///     carriage return, no unterminated quote, and its unquoted token list starts with the tokens of a read-only prefix.
-/// </summary>
+/// <summary>Prefix checks in ask and plan modes are a convenience, not a security boundary.</summary>
 public static class BashReadOnlyCheck
 {
     public static bool IsReadOnly(string? command, IEnumerable<string> prefixes)
@@ -36,10 +32,6 @@ public static class BashReadOnlyCheck
         return false;
     }
 
-    /// <summary>
-    ///     Whether <paramref name="tokens" /> start with the space- or tab-separated tokens of <paramref name="prefix" />,
-    ///     compared ordinally; never for a blank prefix.
-    /// </summary>
     private static bool StartsWith(List<string> tokens, string prefix)
     {
         var prefixTokens = prefix.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
@@ -58,12 +50,7 @@ public static class BashReadOnlyCheck
         return match;
     }
 
-    /// <summary>
-    ///     Splits a command into words with quotes removed: single quotes are literal; double quotes and unquoted text
-    ///     honour backslash escapes. Returns null when the command has an unquoted control/redirection character, an
-    ///     unquoted newline or carriage return, or an unterminated quote. It does not look for <c>$(</c> or backticks, which a
-    ///     caller rejects itself. The session chat's <c>codeninja-chat</c> command splits its words with it too.
-    /// </summary>
+    /// <summary>Callers checking shell commands must reject <c>$(</c> and backticks before tokenizing.</summary>
     internal static List<string>? Tokenize(string command)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -71,9 +58,6 @@ public static class BashReadOnlyCheck
         return new Tokenizer(command).Run();
     }
 
-    /// <summary>
-    ///     One pass of <see cref="Tokenize" /> over a command, character by character from <c>_position</c>.
-    /// </summary>
     private sealed class Tokenizer(string command)
     {
         private readonly StringBuilder _current = new();
@@ -99,10 +83,6 @@ public static class BashReadOnlyCheck
             return _tokens;
         }
 
-        /// <summary>
-        ///     Reads the character at the position, and the escape or quoted text it starts; false when it rejects the
-        ///     command.
-        /// </summary>
         private bool ReadNext()
         {
             var c = command[_position];
@@ -143,7 +123,6 @@ public static class BashReadOnlyCheck
             }
         }
 
-        /// <summary>A space or tab ends the current token.</summary>
         private void EndToken()
         {
             if (_inToken)
@@ -156,7 +135,6 @@ public static class BashReadOnlyCheck
             _position++;
         }
 
-        /// <summary>An unquoted backslash keeps the next character literally; a final one is kept itself.</summary>
         private void ReadEscape()
         {
             _inToken = true;
@@ -172,7 +150,6 @@ public static class BashReadOnlyCheck
             }
         }
 
-        /// <summary>Single-quoted text is literal; false when the quote is not closed.</summary>
         private bool ReadSingleQuoted()
         {
             _inToken = true;
@@ -189,7 +166,6 @@ public static class BashReadOnlyCheck
             return true;
         }
 
-        /// <summary>Double-quoted text honours backslash escapes; false when the quote is not closed.</summary>
         private bool ReadDoubleQuoted()
         {
             _inToken = true;

@@ -7,10 +7,7 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
 
-/// <summary>
-///     Assembles streaming tool call deltas into complete <see cref="FunctionCallContent" /> items.
-///     Adapted from Microsoft.Extensions.AI OpenAIChatClient tool-call assembly.
-/// </summary>
+// Adapted from Microsoft.Extensions.AI OpenAIChatClient tool-call assembly.
 public sealed class ToolCallAccumulator
 {
     private readonly Dictionary<int, ToolCallState> _callsByIndex = new();
@@ -75,7 +72,6 @@ public sealed class ToolCallAccumulator
         return result;
     }
 
-    /// <exception cref="InvalidDataException">The delta has no <c>index</c>, or one that is not a non-negative 32-bit integer.</exception>
     private static int ReadIndex(JsonElement toolCallElement)
     {
         if (!toolCallElement.TryGetProperty("index", out var indexProperty))
@@ -101,10 +97,7 @@ public sealed class ToolCallAccumulator
         return element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
-    /// <summary>
-    ///     Guarantee non-empty CallId unique within the session, synthesizing new IDs when wire IDs are empty or reused.
-    ///     Without a session, only an empty id is replaced.
-    /// </summary>
+    // Providers can omit or reuse IDs, making it ambiguous which call a tool result belongs to.
     private static string UniqueCallId(string callId, ISet<string>? sessionCallIds)
     {
         if (sessionCallIds == null)
@@ -165,7 +158,6 @@ public sealed class ToolCallAccumulator
             };
         }
 
-        // Empty or invalid arguments preserved in RawRepresentation; unparseable ones also carry Exception.
         return new FunctionCallContent(callId, name)
         {
             RawRepresentation = rawArguments,

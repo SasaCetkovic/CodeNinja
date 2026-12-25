@@ -2,18 +2,7 @@ using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     When the agents of one session chat run: each member's running or idle state, its single pending wakeup, the wake
-///     budget of the current window, and the child wake runs in flight. An agent is running during a root turn (the root)
-///     or during its <c>Agent</c> run or a wake run (a child); otherwise it is idle. A mention sets the member's pending
-///     wakeup and never interrupts a running member. When an idle member has a pending wakeup it starts a wake run, if it
-///     still has unread messages and the window's budget allows one; otherwise the wakeup is dropped, the budget's first
-///     drop of a window raising <see cref="BudgetExhausted" />. A child's wake run starts at once, on the thread pool; the
-///     root's is only made startable (<see cref="RootWakeStartable" />), for the REPL to take at its input prompt
-///     (<see cref="TryTakeRootWake" />), and never in a one-shot run. An agent never has more than one run and one pending
-///     wakeup. The window also counts the sub-agent questions put to the user (<see cref="TryTakeQuestion" />), reset where
-///     the wake budget is.
-/// </summary>
+/// <summary>Mentions must never interrupt a run. Each agent can have at most one run and one pending wakeup.</summary>
 /// <remarks>
 ///     Lock order: this class may call the chat's <see cref="SessionChat.HasUnread" /> under its lock, so nothing may call
 ///     into the scheduler while it holds the chat's lock. Events are raised outside the lock.
@@ -30,15 +19,9 @@ internal sealed class ChatScheduler
     private bool _closed;
     private bool _dropReported;
     private bool _rootWakes;
-
-    // The questions put to the user in the current window (agents.questions.maxPerWindow).
     private int _windowQuestions;
     private int _windowRuns;
 
-    /// <param name="hasUnread">Whether an agent has unread messages (<see cref="SessionChat.HasUnread" />).</param>
-    /// <param name="maxWakeRuns"><c>chat.maxWakeRuns</c>: the wake runs one window may start; 0 sets no wakeup at all.</param>
-    /// <param name="lifetime">The session's lifetime; every wake run's token is linked to it.</param>
-    /// <param name="hasPostedAfter">Whether an agent has posted a message after a given id (<see cref="SessionChat.HasPostedAfter" />).</param>
     public ChatScheduler(Func<string, bool> hasUnread, int maxWakeRuns, CancellationToken lifetime, Func<string, long, bool>? hasPostedAfter = null)
     {
         _hasUnread = hasUnread ?? throw new ArgumentNullException(nameof(hasUnread));
@@ -48,10 +31,6 @@ internal sealed class ChatScheduler
         _slots[SessionChat.MainAgent] = new Slot(SessionChat.MainAgent, null);
     }
 
-    /// <summary>
-    ///     Whether mentions may wake the root: true in the interactive REPL, false (the default) in a one-shot run, where a
-    ///     wakeup of the root is dropped.
-    /// </summary>
     public bool RootWakes
     {
         get
@@ -70,10 +49,7 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>
-    ///     Whether the root has a wake run to take now: a pending wakeup, idle, with unread messages, in a REPL. The budget
-    ///     is checked when it is taken.
-    /// </summary>
+    /// <summary>The wake budget is not checked until <see cref="TryTakeRootWake" />.</summary>
     public bool RootWakeStartable
     {
         get
@@ -87,7 +63,6 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>Whether a child wake run is running now.</summary>
     public bool ChildWakeRunning
     {
         get
@@ -99,16 +74,12 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>Whether the REPL must not draw its prompt: a child wake run is running, or the root's is startable.</summary>
+    /// <summary>The REPL must not draw its prompt while wake work remains.</summary>
     public bool HasWakeWork => ChildWakeRunning || RootWakeStartable;
 
-    /// <summary>Raised with the agent and message id of the first wakeup a window's budget drops, outside the lock.</summary>
     public event Action<string, long>? BudgetExhausted;
 
-    /// <summary>
-    ///     Adds a sub-agent, running (it joins during its <c>Agent</c> run). <paramref name="wakeRun" /> runs one wake run,
-    ///     given the id of the waking mention, the id of an unreplied operator mention (when any), and a token that cancels it.
-    /// </summary>
+    // A child joins during its initial Agent run, so a mention must wait for EndRun.
     public void AddChild(string agent, Func<long, long?, CancellationToken, Task> wakeRun)
     {
         ArgumentNullException.ThrowIfNull(wakeRun);
@@ -118,17 +89,12 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>
-    ///     Adds a sub-agent, running (it joins during its <c>Agent</c> run). <paramref name="wakeRun" /> runs one wake run,
-    ///     given the id of the latest mention when it started and a token that cancels it.
-    /// </summary>
     public void AddChild(string agent, Func<long, CancellationToken, Task> wakeRun)
     {
         ArgumentNullException.ThrowIfNull(wakeRun);
         AddChild(agent, (messageId, _, token) => wakeRun(messageId, token));
     }
 
-    /// <summary>Whether <paramref name="agent" /> is running now.</summary>
     public bool IsRunning(string agent)
     {
         lock (_lock)
@@ -137,7 +103,6 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>Marks <paramref name="agent" /> running: a root turn, or a child's <c>Agent</c> run.</summary>
     public void BeginRun(string agent)
     {
         lock (_lock)
@@ -149,10 +114,6 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>
-    ///     Marks <paramref name="agent" /> idle after a run; a pending wakeup then starts the next wake run, or is dropped when
-    ///     nothing is left unread or the budget is used up.
-    /// </summary>
     public void EndRun(string agent)
     {
         var notices = new List<Action>();
@@ -171,14 +132,10 @@ internal sealed class ChatScheduler
         Raise(notices);
     }
 
-    /// <summary>
-    ///     A stored message: an operator post first starts a new budget window; then each member it mentions, other than its
-    ///     sender, gets a pending wakeup (the latest mention's id kept), and an idle one starts a wake run at once. With
-    ///     <c>chat.maxWakeRuns</c> at 0 nothing wakes, but an operator post still starts a new question window.
-    /// </summary>
     public void OnMessage(SessionChatMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
+        // Operator posts start a new question window even when wakeups are disabled.
         if (message.Sender == SessionChat.OperatorSender)
         {
             lock (_lock)
@@ -238,7 +195,6 @@ internal sealed class ChatScheduler
         Raise(notices);
     }
 
-    /// <summary>Starts a new budget window: a line typed at the prompt (an operator post starts one in <see cref="OnMessage" />).</summary>
     public void NewWindow()
     {
         lock (_lock)
@@ -249,11 +205,7 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>
-    ///     Goes on with <paramref name="previous" />'s window, the scheduler of the session this one's replaced: its wake runs
-    ///     and questions so far count here, and a drop it reported is not reported again. A one-shot run that hands off stays
-    ///     one window.
-    /// </summary>
+    /// <summary>A handoff is not new user input, so it must not reset either budget.</summary>
     public void ContinueWindow(ChatScheduler previous)
     {
         ArgumentNullException.ThrowIfNull(previous);
@@ -276,9 +228,7 @@ internal sealed class ChatScheduler
     }
 
     /// <summary>
-    ///     Whether the window can still put a question to the user (<c>agents.questions.maxPerWindow</c>
-    ///     <paramref name="max" />), without taking a slot. The REPL checks and takes inside its one-at-a-time fork
-    ///     section, and a reset only frees budget, so a take that follows a true here succeeds.
+    ///     The REPL serializes this check with <see cref="TryTakeQuestion" />. A concurrent reset can only free slots.
     /// </summary>
     public bool HasQuestionLeft(int max)
     {
@@ -288,11 +238,7 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>
-    ///     Takes one of the window's <paramref name="max" /> questions for the user (<c>agents.questions.maxPerWindow</c>):
-    ///     true and counted while fewer were taken, false once the window has put <paramref name="max" /> to the user (0
-    ///     included). A slot taken stays taken, whatever becomes of the question.
-    /// </summary>
+    /// <summary>Even unanswered questions count against the window's budget.</summary>
     public bool TryTakeQuestion(int max)
     {
         lock (_lock)
@@ -308,13 +254,7 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>
-    ///     Takes the root's wake run when it is startable: the root becomes running, and the call that took it ends it with
-    ///     <see cref="EndRun" />. False when it is not startable, or when the wakeup is dropped instead (nothing unread, or
-    ///     the budget used up).
-    /// </summary>
-    /// <param name="messageId">The latest mention of the root when it was taken.</param>
-    /// <param name="sender">That mention's sender.</param>
+    /// <summary>On success the caller must call <see cref="EndRun" /> or the root will stay marked as running.</summary>
     public bool TryTakeRootWake(out long messageId, out string sender)
     {
         messageId = 0;
@@ -343,9 +283,9 @@ internal sealed class ChatScheduler
         return taken;
     }
 
-    /// <summary>Waits until no child wake run is running, including those started while it waits; it never throws.</summary>
     public async Task WaitForChildWakesAsync()
     {
+        // A child can start another wake run while we wait.
         while (true)
         {
             Task[] running;
@@ -363,10 +303,6 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>
-    ///     Cancels every running wake run and drops every pending wakeup (the first Ctrl+C). True when it canceled or dropped
-    ///     anything.
-    /// </summary>
     public bool CancelAll()
     {
         lock (_lock)
@@ -399,7 +335,6 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>Ends the scheduler with its session: no wakeup starts any more, and the running wake runs are canceled and awaited.</summary>
     public async Task CloseAsync()
     {
         lock (_lock)
@@ -426,10 +361,7 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>
-    ///     Starts <paramref name="slot" />'s wake run, or drops its wakeup. A root's stays pending, startable, in a REPL.
-    ///     Callers hold the lock.
-    /// </summary>
+    // Callers hold the lock.
     private void TryStart(Slot slot, List<Action> notices)
     {
         if (_closed)
@@ -468,7 +400,7 @@ internal sealed class ChatScheduler
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _wakeTasks.Add(done.Task);
 
-        // The wake run carries none of the flow that mentioned it (a sibling's tool call, its log scope).
+        // Don't inherit the mentioning agent's tool call or log scope.
         using (ExecutionContext.SuppressFlow())
         {
             _ = Task.Run(async () =>
@@ -490,10 +422,7 @@ internal sealed class ChatScheduler
         }
     }
 
-    /// <summary>
-    ///     A child's wake run ended: it is idle again, and a wakeup set meanwhile starts the next one, listed before this one
-    ///     is removed, so a waiter never sees a gap.
-    /// </summary>
+    // Register the next wake before removing this one so a waiter never sees a gap.
     private void FinishWake(Slot slot, CancellationTokenSource cancellation, Task wake)
     {
         var notices = new List<Action>();
@@ -513,10 +442,7 @@ internal sealed class ChatScheduler
         Raise(notices);
     }
 
-    /// <summary>
-    ///     Whether the window's budget allows one more wake run; when not, the wakeup is dropped, and the window's first drop
-    ///     is reported. Callers hold the lock.
-    /// </summary>
+    // Callers hold the lock.
     private bool WithinBudget(Slot slot, List<Action> notices)
     {
         if (_windowRuns < _maxWakeRuns)
@@ -534,12 +460,10 @@ internal sealed class ChatScheduler
         return false;
     }
 
-    /// <summary>One member's schedule: whether it runs, its pending wakeup and the latest mention, and its wake run.</summary>
     private sealed class Slot(string agent, Func<long, long?, CancellationToken, Task>? wakeRun)
     {
         public string Agent { get; } = agent;
 
-        /// <summary>Runs one wake run of a child; null for the root, whose wake turn the REPL runs.</summary>
         public Func<long, long?, CancellationToken, Task>? WakeRun { get; } = wakeRun;
 
         public bool Running { get; set; }
@@ -548,12 +472,11 @@ internal sealed class ChatScheduler
 
         public long MentionId { get; set; }
 
-        /// <summary>The latest operator mention waiting for a chat reply; 0 when none.</summary>
+        // A later peer mention must not displace an unanswered operator mention.
         public long OperatorMentionId { get; set; }
 
         public string? MentionSender { get; set; }
 
-        /// <summary>Cancels the child's wake run in flight; null while none runs.</summary>
         public CancellationTokenSource? WakeCancellation { get; set; }
     }
 }

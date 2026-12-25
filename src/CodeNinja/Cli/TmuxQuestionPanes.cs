@@ -1,32 +1,11 @@
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     What <see cref="TmuxPanes.OpenQuestionAsync" /> opens a question pane with: its feed file, which the REPL writes the
-///     question to, its inbox file, which the pane appends the lines typed in it to (both in the session folder), and its
-///     title.
-/// </summary>
 internal sealed record TmuxQuestionRequest(string FeedPath, string InboxPath, string Title);
 
-/// <summary>The question pane <see cref="TmuxPanes.OpenQuestionAsync" /> opened, null when none, and the tmux commands that failed.</summary>
 internal sealed record TmuxQuestionOpening(TmuxQuestionPane? Pane, IReadOnlyList<TmuxFailure> Failures);
 
-/// <summary>
-///     The question panes: a sub-agent's question for the user gets a pane in the sub-agent column, placed as a feed pane
-///     is, that runs the chat pane's viewer (<c>codeninja tmux-chat &lt;feed&gt; &lt;inbox&gt; &lt;pid&gt;</c>) over a feed
-///     with the question (and main's replies to follow-ups) and an inbox the user's lines, an answer or a follow-up for
-///     main, are appended to. It is split with <c>-d</c>, so it never takes
-///     focus, and titled with <c>select-pane -T</c>; like a claude child's pane it is a split target for later panes, and
-///     neither the finished-pane sweep nor <see cref="CloseAllAsync" /> closes it: its question does, once settled
-///     (<see cref="CloseQuestionAsync" />).
-/// </summary>
 internal sealed partial class TmuxPanes
 {
-    /// <summary>
-    ///     Opens a question pane: closes every finished feed pane, places the pane as the layout places a feed pane, creates
-    ///     the feed and inbox files (emptying ones a killed run left), splits (<c>-d</c>) and titles it (each <c>#</c>
-    ///     doubled). A split that fails (or a file that cannot be created) opens no pane and leaves no file; a failed title
-    ///     keeps the pane. Never throws: a cancellation opens no pane.
-    /// </summary>
     public async Task<TmuxQuestionOpening> OpenQuestionAsync(TmuxQuestionRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -56,11 +35,6 @@ internal sealed partial class TmuxPanes
         }
     }
 
-    /// <summary>
-    ///     Closes <paramref name="pane" />: its feed is closed, <c>kill-pane</c> runs, and the feed and inbox files are
-    ///     deleted, whether or not the kill succeeded. Returns the commands that failed. Never throws: a cancellation leaves
-    ///     the pane open.
-    /// </summary>
     public async Task<IReadOnlyList<TmuxFailure>> CloseQuestionAsync(TmuxQuestionPane pane, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
@@ -100,7 +74,6 @@ internal sealed partial class TmuxPanes
         }
     }
 
-    /// <summary>Creates the files, splits the question pane at <paramref name="placement" /> and titles it, under the lock; null when the split failed.</summary>
     private async Task<TmuxQuestionPane?> SplitQuestionAsync(TmuxQuestionRequest request, TmuxPlacement placement, List<TmuxFailure> failures,
         CancellationToken cancellationToken)
     {
@@ -132,6 +105,7 @@ internal sealed partial class TmuxPanes
             return null;
         }
 
+        // A question can arrive while the user is typing. Don't steal focus.
         List<string> split = ["split-window", "-d", .. placement.Flags];
         if (placement.Target is { } target)
         {
@@ -159,7 +133,7 @@ internal sealed partial class TmuxPanes
 
         var pane = new TmuxQuestionPane(id, request.FeedPath, request.InboxPath, feed);
 
-        // Side by side, the split feed pane keeps what the new one and the border between them leave of its width.
+        // The border between panes takes one column.
         if (placement is { Flags: ["-h", ..], Listed: { } listed } && _panes.Find(p => p.Id == listed.Id) is TmuxPane narrowed)
         {
             narrowed.View.SetWidth(Math.Max(1, listed.Width - width - 1));
@@ -178,10 +152,7 @@ internal sealed partial class TmuxPanes
     }
 }
 
-/// <summary>
-///     A question pane, as CodeNinja writes it: its tmux id, its feed (<see cref="TmuxLineFeed" />) and the inbox file its
-///     viewer appends the typed lines to. No sweep closes it; its question does (<see cref="TmuxPanes.CloseQuestionAsync" />).
-/// </summary>
+// Feed cleanup must leave the pane open until the question is settled.
 internal sealed class TmuxQuestionPane : TmuxAgentPane
 {
     private readonly TmuxLineFeed _feed;
@@ -193,19 +164,15 @@ internal sealed class TmuxQuestionPane : TmuxAgentPane
         _feed = new TmuxLineFeed(feed);
     }
 
-    /// <summary>The feed file the pane's viewer prints.</summary>
     public string FeedPath { get; }
 
-    /// <summary>The file the pane's viewer appends each typed line to.</summary>
     public string InboxPath { get; }
 
-    /// <summary>Appends <paramref name="line" /> and a line break to the feed; dropped once the feed is closed or when it fails.</summary>
     public void WriteLine(string line)
     {
         _feed.WriteLine(line);
     }
 
-    /// <summary>Closes the feed; anything written after this is dropped.</summary>
     public void CloseFeed()
     {
         _feed.Close();

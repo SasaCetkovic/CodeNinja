@@ -3,19 +3,8 @@ using YamlDotNet.Core;
 
 namespace CodeNinja.Config;
 
-/// <summary>
-///     The walk that discovers definition files (skills, agent types) under a root: depth first, entries in ordinal
-///     order, never following a directory link (a linked root included). A missing root is skipped silently; a root that
-///     cannot be read, or is not a directory, and a file that fails to load are reported through <c>warn</c>, and the walk
-///     goes on.
-/// </summary>
 public static class DefinitionFiles
 {
-    /// <param name="root">The folder to walk.</param>
-    /// <param name="notDirectoryReason">The reason reported when <paramref name="root" /> is not a directory.</param>
-    /// <param name="include">Which files to load, by path.</param>
-    /// <param name="load">Loads one file; an I/O, YAML, format or decoding failure is reported for that file.</param>
-    /// <param name="warn">Receives the path and reason of each failure.</param>
     public static void Walk(
         string root,
         string notDirectoryReason,
@@ -26,7 +15,6 @@ public static class DefinitionFiles
         new Walker(notDirectoryReason, include, load, warn).Walk(root);
     }
 
-    /// <summary>One walk's callbacks, shared by every folder it visits.</summary>
     private sealed class Walker(string notDirectoryReason, Func<string, bool> include, Action<string> load, Action<string, string> warn)
     {
         public void Walk(string root)
@@ -42,10 +30,6 @@ public static class DefinitionFiles
             }
         }
 
-        /// <summary>
-        ///     The entries of <paramref name="root" /> in ordinal order; null when it is missing or a directory link, or when it
-        ///     cannot be read or is not a directory, which is reported.
-        /// </summary>
         private string[]? Children(string root)
         {
             try
@@ -75,7 +59,6 @@ public static class DefinitionFiles
             }
         }
 
-        /// <summary>Walks a child folder that is not a link, or loads a child file <c>include</c> accepts.</summary>
         private void Visit(string child)
         {
             try

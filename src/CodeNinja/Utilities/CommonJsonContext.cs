@@ -5,12 +5,7 @@ using System.Text.Json.Serialization;
 
 namespace CodeNinja.Utilities;
 
-/// <summary>
-///     Source-generated metadata for the BCL types any component serializes: primitives, strings and string lists,
-///     string-keyed dictionaries and JSON elements and nodes. Reflection-based System.Text.Json is off in the product
-///     (<c>docs/native-aot.md</c>), so every serializer call names a compile-time generated <c>JsonTypeInfo&lt;T&gt;</c>
-///     property; a component's own types live in that component's context.
-/// </summary>
+// Native AOT rules out reflection-based serialization. Keep component-specific types in their own contexts.
 [JsonSerializable(typeof(string))]
 [JsonSerializable(typeof(bool))]
 [JsonSerializable(typeof(bool?))]
@@ -41,13 +36,12 @@ namespace CodeNinja.Utilities;
 [JsonSerializable(typeof(JsonArray))]
 internal sealed partial class CommonJsonContext : JsonSerializerContext
 {
-    /// <summary>Compact JSON with relaxed escaping (<see cref="JavaScriptEncoder.UnsafeRelaxedJsonEscaping" />).</summary>
     public static CommonJsonContext Relaxed { get; } = new(new JsonSerializerOptions
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     });
 
-    /// <summary>Default escaping with trailing commas allowed (for wire tool-call argument objects).</summary>
+    // Models sometimes leave a trailing comma in tool arguments.
     public static CommonJsonContext AllowTrailingCommas { get; } = new(new JsonSerializerOptions
     {
         AllowTrailingCommas = true

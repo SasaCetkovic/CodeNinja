@@ -4,16 +4,8 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
 
-/// <summary>
-///     Custom <see cref="IChatClient" /> implementation for OpenAI-compatible Chat Completions endpoints.
-///     Supports streaming text and reasoning updates, verbatim reasoning replay, tool-call deferral,
-///     CallId synthesis, retry before first SSE event, and mid-stream failure aborts.
-///     Streams request the final usage chunk and surface it as one trailing <see cref="UsageContent" />; the
-///     <c>streamUsage: false</c> extras flag turns that off. Non-success responses throw with the status and body excerpt.
-/// </summary>
 public class ChatCompletionsClient : ProtocolChatClient
 {
-    /// <summary>Profile extras flag: <c>false</c> stops the client from sending <c>stream_options.include_usage</c>.</summary>
     public const string StreamUsageExtra = "streamUsage";
 
     private readonly Profile _profile;
@@ -52,22 +44,19 @@ public class ChatCompletionsClient : ProtocolChatClient
     {
         var request = new HttpRequestMessage(HttpMethod.Post, GetRequestUri());
 
-        // Accept header for streaming
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
-        // Authorization header
         var apiKey = _profile.ApiKey;
         if (!string.IsNullOrWhiteSpace(apiKey))
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         }
 
-        // Header extras (session-affinity, x-*, header:*)
         ProtocolClientSupport.ApplyHeaderExtras(request, _profile);
 
         request.Content = ProtocolClientSupport.JsonContent(body);
 
-        // Provider error texts are quoted as they are: this protocol never cut the key out of them.
+        // This protocol quotes provider errors verbatim, even if they echo the API key.
         return ValueTask.FromResult(new PreparedRequest(request, null));
     }
 
@@ -100,14 +89,12 @@ public class ChatCompletionsClient : ProtocolChatClient
     {
         request.Stream = true;
 
-        // Ask for the final usage chunk (token and cached-token counts) unless the profile opts out.
         if (!IsStreamUsageDisabled())
         {
             request.StreamOptions = new ChatCompletionsStreamOptions(IncludeUsage: true);
         }
     }
 
-    /// <summary>The sampling settings, <c>max_tokens</c>, <c>stop</c> and the reasoning effort.</summary>
     private void AddSamplingAndLimits(ChatCompletionsRequest request, ChatOptions? options)
     {
         var temperature = options?.Temperature ?? _profile.Sampling?.Temperature;
@@ -128,7 +115,6 @@ public class ChatCompletionsClient : ProtocolChatClient
             request.TopK = JsonValues.FromNumber(topK.Value);
         }
 
-        // Forward MaxOutputTokens and StopSequences
         if (options?.MaxOutputTokens.HasValue == true)
         {
             request.MaxTokens = options.MaxOutputTokens.Value;
@@ -142,7 +128,6 @@ public class ChatCompletionsClient : ProtocolChatClient
         request.ReasoningEffort = SelectedEffort;
     }
 
-    /// <summary>Extras into the request body (header extras and client flags stay out).</summary>
     private void AddBodyExtras(ChatCompletionsRequest request)
     {
         foreach (var (key, value) in ProtocolClientSupport.BodyExtras(_profile))
@@ -151,11 +136,6 @@ public class ChatCompletionsClient : ProtocolChatClient
         }
     }
 
-    /// <summary>
-    ///     One body extra: <c>top_k</c> (or <c>topK</c>) as a number and <c>preserve_thinking</c> and
-    ///     <c>parallel_tool_calls</c> as booleans, each under its wire name and left out when it does not convert; any
-    ///     other extra as it is.
-    /// </summary>
     private static void AddBodyExtra(ChatCompletionsRequest request, string key, JsonElement value)
     {
         if (string.Equals(key, "top_k", StringComparison.OrdinalIgnoreCase) ||
@@ -187,7 +167,6 @@ public class ChatCompletionsClient : ProtocolChatClient
         }
     }
 
-    /// <summary>The function tools and, when there are any, the tool choice of the tool mode.</summary>
     private static void AddTools(ChatCompletionsRequest request, ChatOptions? options)
     {
         if (options?.Tools == null || options.Tools.Count == 0)
@@ -215,7 +194,6 @@ public class ChatCompletionsClient : ProtocolChatClient
         request.ToolChoice = ToolChoice(options.ToolMode);
     }
 
-    /// <summary>The <c>tool_choice</c> of a tool mode; null for a mode that sets none.</summary>
     private static ChatCompletionsToolChoice? ToolChoice(ChatToolMode? toolMode)
     {
         return toolMode switch
@@ -265,7 +243,6 @@ public class ChatCompletionsClient : ProtocolChatClient
         return new ChatCompletionsTextMessage(role, ProtocolClientSupport.ExtractText(message));
     }
 
-    /// <summary>One <c>tool</c> message per function result; a tool message without results goes as its text.</summary>
     private static void AddToolMessages(List<ChatCompletionsMessage> wireMessages, ChatMessage message)
     {
         var functionResults = message.Contents.OfType<FunctionResultContent>().ToList();
@@ -290,7 +267,6 @@ public class ChatCompletionsClient : ProtocolChatClient
             var reasoningItems = message.Contents.OfType<TextReasoningContent>().ToList();
             if (reasoningItems.Count > 0)
             {
-                // Wire field name reasoning_content encapsulated solely within ChatCompletionsClient
                 reasoningContent = string.Join(string.Empty, reasoningItems.Select(r => r.Text ?? string.Empty));
             }
         }
@@ -336,7 +312,6 @@ public class ChatCompletionsClient : ProtocolChatClient
             var originModel = parts[1];
             var originProtocol = parts[2];
 
-            // Stripped only if targeting different model/protocol origin
             if (!string.Equals(originModel, targetModelId, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(originProtocol, Protocol, StringComparison.OrdinalIgnoreCase))
             {
@@ -447,13 +422,7 @@ public class ChatCompletionsClient : ProtocolChatClient
         };
     }
 
-    /// <summary>
-    ///     Converts a <c>top_k</c>/<c>topK</c> extra to a normalized JSON number: whole numbers (including floating-point
-    ///     tokens such as <c>20.0</c> or <c>1e2</c>) become integer tokens (e.g. <c>20</c>), finite fractional numbers
-    ///     stay floating-point tokens, and string values are parsed intentionally with
-    ///     <see cref="System.Globalization.CultureInfo.InvariantCulture" /> (rejecting locale-dependent separators and
-    ///     non-finite literals like <c>NaN</c>/<c>Infinity</c>).
-    /// </summary>
+    // A profile's top_k must mean the same thing in every locale. JSON also excludes NaN and Infinity.
     private static bool TryConvertNumber(JsonElement value, out JsonElement result)
     {
         if (value.ValueKind == JsonValueKind.Number)
@@ -502,7 +471,7 @@ public class ChatCompletionsClient : ProtocolChatClient
 
     private static JsonElement FromNormalizedDouble(double value)
     {
-        // Integral finite doubles (such as 20.0 or 1e2) normalize to integer JSON tokens (20, 100).
+        // long.MaxValue rounds up to 2^63 as a double, so the upper bound must be exclusive.
         if (Math.Truncate(value) == value && value >= long.MinValue && value < 9223372036854775808.0)
         {
             return JsonValues.FromNumber((long)value);
@@ -511,13 +480,7 @@ public class ChatCompletionsClient : ProtocolChatClient
         return JsonValues.FromNumber(value);
     }
 
-    /// <summary>
-    ///     Reads chat-completions chunks: reasoning and text deltas stream as they arrive, together with a chunk's finish
-    ///     reason; tool-call deltas accumulate; usage arrives on a chunk of its own. A <c>finish_reason</c> or
-    ///     <c>[DONE]</c> is the terminal signal, and only <c>[DONE]</c> ends the read, so a usage chunk after the finish
-    ///     reason is still read; after the terminal signal a malformed chunk or a broken connection ends the stream
-    ///     quietly.
-    /// </summary>
+    // A finish_reason completes the answer, but usage can still arrive before [DONE].
     private sealed class StreamState() : ProtocolStreamState(null)
     {
         public override string UnterminatedMessage => "SSE stream ended without a terminal signal ([DONE] or finish_reason).";
@@ -602,11 +565,9 @@ public class ChatCompletionsClient : ProtocolChatClient
                 }
             }
 
-            // Check for reasoning_content (or reasoning), then for content
             var reasoningDelta = Text(delta, "reasoning_content") ?? Text(delta, "reasoning");
             var contentDelta = Text(delta, "content");
 
-            // Accumulate tool calls in memory (never emit partial tool calls during active streaming)
             AddToolCallDeltas(delta);
 
             var updateContents = new List<AIContent>();
@@ -623,7 +584,6 @@ public class ChatCompletionsClient : ProtocolChatClient
             return new StreamStep(updateContents, finishReason);
         }
 
-        /// <summary>The finish reason a string <c>finish_reason</c> of <paramref name="element" /> names, or null.</summary>
         private static ChatFinishReason? FinishReasonOf(JsonElement element)
         {
             return Text(element, "finish_reason") is { } reason ? ParseFinishReason(reason) : null;

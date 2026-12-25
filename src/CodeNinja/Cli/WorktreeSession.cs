@@ -6,39 +6,22 @@ using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The git worktree a session runs in (<c>--worktree &lt;name&gt;</c>). The worktree lives outside the repository,
-///     at <see cref="SessionPaths.GetWorktreeFolder" /> for the repository's common dir, so the main checkout's status,
-///     file listing, repo map and <c>/diff</c> snapshot never see it. Entering reuses that folder when it is a worktree of
-///     the same repository, else adds it on the branch <c>&lt;name&gt;</c>, creating the branch at <c>HEAD</c> when it
-///     does not exist. The session's project root is the worktree's top level as <see cref="ProjectRootResolver" /> gives
-///     it, so a later <c>codeninja</c> run inside the worktree finds the same sessions. While the session runs it holds
-///     an exclusive lock on <c>codeninja.lock</c> in the worktree's git dir, until leaving releases it. Leaving removes
-///     the worktree, and the branch when this run created it, only when this run created the worktree, and it has no
-///     changes: an empty <c>git status</c>, untracked files included, and <c>HEAD</c> still at the commit it started at.
-/// </summary>
-/// <remarks>
-///     Git runs with an argument list and stdin closed, with no timeout: entering honours the action's token, and leaving
-///     has its own <see cref="_leaveTimeout" />. Nothing runs with <c>--force</c>, nothing is pruned, and the process's
-///     current directory never changes. Every line goes to stderr through <see cref="DisplayText.Safe" />.
-/// </remarks>
+// Keep worktrees outside the repository so the main checkout's status, repo map and /diff exclude them.
 internal sealed partial class WorktreeSession
 {
     private const string _LockFileName = "codeninja.lock";
 
-    /// <summary>How long leaving may take in all; it runs after the session ended, so the action's token may be canceled.</summary>
+    // Cleanup needs its own timeout because the action's token may already be canceled.
     private static readonly TimeSpan _leaveTimeout = TimeSpan.FromSeconds(30);
 
-    /// <summary>Git runs here: the project root resolved before the worktree was entered.</summary>
     private readonly string _repositoryRoot;
 
     private readonly string _name;
     private readonly string _path;
 
-    /// <summary>This run added the worktree, so leaving may remove it.</summary>
+    // A new worktree can reuse an existing branch. Only delete what this run created.
     private readonly bool _created;
 
-    /// <summary>This run also created the branch, so removing the worktree deletes it too.</summary>
     private readonly bool _createdBranch;
 
     private string? _startCommit;
@@ -59,36 +42,22 @@ internal sealed partial class WorktreeSession
         _createdBranch = createdBranch;
     }
 
-    /// <summary>The session's project root: the worktree's top level.</summary>
     public string ProjectRoot { get; private set; } = string.Empty;
 
-    /// <summary>The worktree's name, as <c>--worktree</c> gave it: its folder's and its branch's.</summary>
     public string Name => _name;
 
-    /// <summary>
-    ///     Whether <paramref name="name" /> is a worktree name: 1-64 letters, digits, '.', '_' or '-', starting and ending
-    ///     with a letter or digit, without <c>..</c> and not ending in <c>.lock</c>, so it is both a folder name and a
-    ///     branch name.
-    /// </summary>
+    // The name must work as both a folder name and a Git branch name.
     public static bool IsValidName(string name)
     {
         return ValidName().IsMatch(name) && !name.Contains("..", StringComparison.Ordinal)
                                          && !name.EndsWith(".lock", StringComparison.Ordinal);
     }
 
-    /// <summary>The usage error line for a name <see cref="IsValidName" /> rejects.</summary>
     public static string InvalidNameLine(string name)
     {
         return DisplayText.Safe($"invalid worktree name '{name}': use 1-64 letters, digits, '.', '_' or '-', starting and ending with a letter or digit");
     }
 
-    /// <summary>
-    ///     Enters the worktree <paramref name="name" /> of the repository at <paramref name="repositoryRoot" />, writing
-    ///     <c>worktree: created …</c> or <c>worktree: using …</c> to <paramref name="stderr" />.
-    /// </summary>
-    /// <param name="projectRoots">Gives the worktree's project root: its top level.</param>
-    /// <returns>The entered worktree, which holds its lock until <see cref="LeaveAsync" />; or the exit code 2 line.</returns>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>
     public static async Task<WorktreeEntry> EnterAsync(
         string repositoryRoot,
         string name,
@@ -134,7 +103,6 @@ internal sealed partial class WorktreeSession
         return await created.EnterCreatedAsync(commonDir, projectRoots, stderr, cancellationToken);
     }
 
-    /// <summary>Enters a worktree folder that already exists: it must be a worktree of this repository, and free.</summary>
     private async Task<WorktreeEntry> EnterExistingAsync(string commonDir, ProjectRootResolver projectRoots, TextWriter stderr, CancellationToken cancellationToken)
     {
         if ((await OpenAsync(commonDir, projectRoots, cancellationToken) ?? Lock()) is { } error)
@@ -147,11 +115,7 @@ internal sealed partial class WorktreeSession
         return WorktreeEntry.Entered(this);
     }
 
-    /// <summary>
-    ///     Enters the worktree this run just added. From here on the worktree is this run's: a failure before the lock is
-    ///     taken leaves it as leaving would. A lock another session holds means that session uses it now, so it is left
-    ///     alone.
-    /// </summary>
+    // A lock failure can mean another session already owns the new worktree. Don't remove it in that case.
     private async Task<WorktreeEntry> EnterCreatedAsync(string commonDir, ProjectRootResolver projectRoots, TextWriter stderr, CancellationToken cancellationToken)
     {
         string? openError;
@@ -174,13 +138,7 @@ internal sealed partial class WorktreeSession
         return Lock() is { } lockError ? WorktreeEntry.Failed(lockError) : WorktreeEntry.Entered(this);
     }
 
-    /// <summary>
-    ///     Leaves the worktree: removes the worktree (and the branch this run created) when this run created it and it
-    ///     has no changes, and writes what happened to <paramref name="stderr" />. The lock is held through the checks, so
-    ///     no other session starts in a worktree about to be removed, and released just before the removal (at once for a
-    ///     worktree this run did not create). A git failure keeps the worktree and is reported in the line; nothing here
-    ///     throws for it.
-    /// </summary>
+    // Hold the lock through the cleanup checks so another session can't start while we decide whether to remove the worktree.
     public async Task LeaveAsync(TextWriter stderr)
     {
         if (!_created)
@@ -215,11 +173,6 @@ internal sealed partial class WorktreeSession
         });
     }
 
-    /// <summary>
-    ///     Checks that the folder is a worktree of the repository whose common dir is <paramref name="commonDir" />, and
-    ///     reads its git dir, its start commit (for a worktree this run created) and its project root.
-    /// </summary>
-    /// <returns>Null, or the exit code 2 line.</returns>
     private async Task<string?> OpenAsync(string commonDir, ProjectRootResolver projectRoots, CancellationToken cancellationToken)
     {
         var notWorktree = $"cannot use worktree '{_name}': {_path} is not a worktree of this repository";
@@ -247,12 +200,12 @@ internal sealed partial class WorktreeSession
         }
 
         _lockPath = Path.Combine(lines[1], _LockFileName);
+        // Use the same root as a later run started inside this worktree so both find the same sessions.
         ProjectRoot = await projectRoots.ResolveProjectRootAsync(_path, cancellationToken);
 
         return null;
     }
 
-    /// <summary>Takes the worktree's lock; null, or the exit code 2 line.</summary>
     private string? Lock()
     {
         try
@@ -281,10 +234,7 @@ internal sealed partial class WorktreeSession
         _lock = null;
     }
 
-    /// <summary>
-    ///     Whether the worktree's <c>.codeninja/chats/</c> holds a <c>.jsonl</c> file that is not empty: a session chat, which
-    ///     is kept. An empty one is what a failed first write leaves.
-    /// </summary>
+    // A failed first write can leave an empty file with no chat to preserve.
     private bool HoldsSessionChat()
     {
         try
@@ -300,7 +250,6 @@ internal sealed partial class WorktreeSession
         }
     }
 
-    /// <summary>The cleanup rule of <see cref="LeaveAsync" /> for a worktree this run created.</summary>
     private async Task<Removal> RemoveIfUnchangedAsync(CancellationToken cancellationToken)
     {
         if (_startCommit == null)
@@ -348,7 +297,7 @@ internal sealed partial class WorktreeSession
             return new Removal(Removed: true, Reason: null);
         }
 
-        // Deletes the branch only while it still points at the start commit, atomically.
+        // The branch could advance after the HEAD check. Have Git compare and delete it atomically.
         var delete = await RunGitAsync(_repositoryRoot, ["update-ref", "-d", "refs/heads/" + _name, _startCommit], cancellationToken);
 
         return new Removal(Removed: true, Reason: delete.Failure);
@@ -359,28 +308,21 @@ internal sealed partial class WorktreeSession
         return string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)), StringComparison.Ordinal);
     }
 
-    /// <summary>Writes <paramref name="line" /> to <paramref name="stderr" /> through <see cref="DisplayText.Safe" />.</summary>
     private static void Write(TextWriter stderr, string line)
     {
         stderr.WriteLine(DisplayText.Safe(line));
     }
 
-    /// <summary>The first line of <paramref name="text" /> that is not blank, trimmed; empty when there is none.</summary>
     private static string FirstLine(string text)
     {
         return text.Split('\n').Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) ?? string.Empty;
     }
 
-    /// <summary>
-    ///     Runs git in <paramref name="directory" /> until it exits. <see cref="GitRun.Failure" /> is null on exit code 0,
-    ///     else why git did not run, its first stderr line, or its exit code.
-    /// </summary>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled; git was killed.</exception>
     private static async Task<GitRun> RunGitAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
         try
         {
-            // Inside the try: a git that is not on PATH did not run, like one that cannot start.
+            // Resolve Git inside the try so a missing executable counts as a startup failure.
             var start = new ProcessStartInfo(ExecutablePaths.Require(ExecutablePaths.Git)) { WorkingDirectory = directory };
             foreach (var argument in arguments)
             {
@@ -409,11 +351,7 @@ internal sealed partial class WorktreeSession
 
     private sealed record GitRun(string Stdout, string? Failure);
 
-    /// <param name="Removed">The worktree was removed.</param>
-    /// <param name="Reason">
-    ///     Why the worktree was kept despite having no changes, or, when it was removed, why its branch was kept; null when
-    ///     it was kept for its changes, or removed with its branch.
-    /// </param>
+    // Branch deletion can fail after the worktree is gone. In that case Reason refers to the branch.
     private sealed record Removal(bool Removed, string? Reason)
     {
         public static Removal Kept(string? reason)

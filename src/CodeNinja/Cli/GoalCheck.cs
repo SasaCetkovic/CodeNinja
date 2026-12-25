@@ -4,10 +4,8 @@ using CodeNinja.Hooks;
 
 namespace CodeNinja.Cli;
 
-/// <summary>A goal check's verdict and its reason (empty when the model gave none).</summary>
 internal sealed record GoalVerdict(GoalVerdictKind Kind, string Reason)
 {
-    /// <summary>The verdict as the jsonl <c>goal</c> event names it: <c>met</c>, <c>notMet</c> or <c>impossible</c>.</summary>
     public string Wire => Kind switch
     {
         GoalVerdictKind.Met => "met",
@@ -16,14 +14,8 @@ internal sealed record GoalVerdict(GoalVerdictKind Kind, string Reason)
     };
 }
 
-/// <summary>
-///     The text of <c>/goal</c>: the condition limit, the clear words, the <c>goal</c> context block that the directive and
-///     every goal continuation carry, the check prompt, the continuation prompt, the verdict parser and the elapsed time
-///     format. Pure, so it is tested on its own.
-/// </summary>
 internal static class GoalCheck
 {
-    /// <summary>The longest condition, in UTF-16 code units of the trimmed argument.</summary>
     public const int MaxConditionLength = 4000;
 
     private static readonly string[] _clearWords = ["clear", "stop", "off", "reset", "none", "cancel"];
@@ -34,7 +26,6 @@ internal static class GoalCheck
         CommentHandling = JsonCommentHandling.Skip
     };
 
-    /// <summary>Whether <paramref name="argument" />, as the whole argument of <c>/goal</c>, clears the goal (any case).</summary>
     public static bool IsClearWord(string argument)
     {
         ArgumentNullException.ThrowIfNull(argument);
@@ -43,10 +34,6 @@ internal static class GoalCheck
         return _clearWords.Any(clear => string.Equals(word, clear, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>
-    ///     The <c>&lt;cn-context kind="goal"&gt;</c> block: the condition (its context tags escaped), that a separate check
-    ///     judges it from the conversation alone after each turn, and the request to show the evidence.
-    /// </summary>
     public static string ContextBlock(string condition)
     {
         ArgumentNullException.ThrowIfNull(condition);
@@ -60,11 +47,7 @@ internal static class GoalCheck
                "</cn-context>";
     }
 
-    /// <summary>
-    ///     The goal check's user message: the condition, which check of the goal this is (<paramref name="check" />, this
-    ///     one included) and how long the goal has run, so a bound in the condition can be judged, and the verdict format.
-    ///     It is never persisted.
-    /// </summary>
+    // A goal may impose a time or turn limit, so the judge needs both elapsed time and the check number.
     public static string CheckPrompt(string condition, int check, TimeSpan elapsed)
     {
         ArgumentNullException.ThrowIfNull(condition);
@@ -79,10 +62,6 @@ internal static class GoalCheck
                "when it shows the condition cannot be met. Otherwise use \"not_met\" and say what is still missing.";
     }
 
-    /// <summary>
-    ///     The prompt of a goal continuation turn: <c>The goal is not met yet: &lt;reason&gt;</c> with the reason's context
-    ///     tags escaped, or <c>The goal is not met yet.</c> when the check gave no reason.
-    /// </summary>
     public static string ContinuationPrompt(string reason)
     {
         ArgumentNullException.ThrowIfNull(reason);
@@ -92,12 +71,6 @@ internal static class GoalCheck
             : "The goal is not met yet: " + HookModels.EscapeContextTags(reason.Trim());
     }
 
-    /// <summary>
-    ///     The verdict in a check's answer: the JSON object from its first <c>{</c> to its last <c>}</c>, whose
-    ///     <c>verdict</c> is <c>met</c>, <c>impossible</c> or one of <c>not_met</c>, <c>not met</c>, <c>not-met</c>,
-    ///     <c>notmet</c> (any case), with its <c>reason</c> (trimmed; empty when missing or not a string). Null for anything
-    ///     else.
-    /// </summary>
     public static GoalVerdict? ParseVerdict(string? text)
     {
         if (string.IsNullOrEmpty(text))
@@ -126,7 +99,6 @@ internal static class GoalCheck
         }
     }
 
-    /// <summary>The verdict of the answer's JSON object; null without a known string <c>verdict</c>.</summary>
     private static GoalVerdict? ReadVerdict(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("verdict", out var verdict) || verdict.ValueKind != JsonValueKind.String)
@@ -154,7 +126,6 @@ internal static class GoalCheck
         return new GoalVerdict(known, reason);
     }
 
-    /// <summary>Elapsed time as <c>&lt;s&gt;s</c>, <c>&lt;m&gt;m &lt;ss&gt;s</c> or <c>&lt;h&gt;h &lt;mm&gt;m</c>, rounded down.</summary>
     public static string FormatElapsed(TimeSpan elapsed)
     {
         var seconds = Math.Max(0L, (long)elapsed.TotalSeconds);
@@ -167,7 +138,6 @@ internal static class GoalCheck
         };
     }
 
-    /// <summary><c>1 turn</c>, otherwise <c>&lt;n&gt; turns</c>.</summary>
     public static string Turns(int count)
     {
         return count == 1 ? "1 turn" : string.Create(CultureInfo.InvariantCulture, $"{count} turns");

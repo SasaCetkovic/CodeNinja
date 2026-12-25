@@ -4,7 +4,6 @@ using System.Text.Json;
 
 namespace CodeNinja.Mcp;
 
-/// <summary>An MCP tool's identity: the server that offers it and the tool's own name.</summary>
 public readonly record struct McpToolKey(string Server, string Tool);
 
 public static class McpToolNames
@@ -16,7 +15,7 @@ public static class McpToolNames
 
         var bases = sorted.ToDictionary(x => x, x => Sanitize($"mcp__{x.Server}__{x.Tool}"));
 
-        // A name over 64 characters gets a 16-character identity hash from the start.
+        // Truncating to 64 characters alone could give two tools the same name.
         var lengths = sorted.ToDictionary(x => x, x => bases[x].Length > 64 ? 16 : 0);
         var result = new Dictionary<McpToolKey, string>();
         while (true)
@@ -38,10 +37,6 @@ public static class McpToolNames
         }
     }
 
-    /// <summary>
-    ///     <paramref name="name" /> as is when <paramref name="hashLength" /> is 0; otherwise cut to make room for
-    ///     <c>__</c> and that many characters of the identity's hash, so the result stays within 64 characters.
-    /// </summary>
     private static string WithHash(McpToolKey identity, string name, int hashLength)
     {
         if (hashLength <= 0)
@@ -54,7 +49,6 @@ public static class McpToolNames
         return name[..Math.Min(name.Length, 64 - hashLength - 2)] + "__" + hash[..hashLength];
     }
 
-    /// <summary>Gives each colliding name a hash, or a hash four characters longer than it had.</summary>
     private static void LengthenHashes(IEnumerable<McpToolKey> colliding, Dictionary<McpToolKey, int> lengths)
     {
         foreach (var identity in colliding)

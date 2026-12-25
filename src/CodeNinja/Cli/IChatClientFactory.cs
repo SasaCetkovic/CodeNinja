@@ -3,10 +3,8 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;
 
-/// <summary>Makes a profile's provider client, which the caller owns and disposes.</summary>
 internal interface IChatClientFactory
 {
-    /// <param name="sessionCallIds">The session's tool-call ids, which the client keeps unique.</param>
-    /// <param name="chatGptSignIn">The sign-in a profile whose provider has <c>auth: "chatgpt"</c> signs its requests with; null for others.</param>
+    // The caller owns the client. Tool-call IDs must stay unique across clients in the same session.
     IChatClient Create(Profile profile, ISet<string> sessionCallIds, ChatGptSignIn? chatGptSignIn);
 }

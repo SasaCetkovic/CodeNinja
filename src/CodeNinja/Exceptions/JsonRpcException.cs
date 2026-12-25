@@ -1,6 +1,5 @@
 namespace CodeNinja.Exceptions;
 
-/// <summary>A JSON-RPC error the peer answered one of our requests with.</summary>
 public sealed class JsonRpcException(int code, string message) : Exception(message)
 {
     public const int MethodNotFound = -32601;

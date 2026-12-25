@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 
 namespace CodeNinja.CodeIntel;
 
-/// <summary>A definition with binding-free name and declaration locations.</summary>
 public sealed record SymbolDefinition(
     string FilePath,
     string Kind,
@@ -16,13 +15,9 @@ public sealed record SymbolDefinition(
     public int EndLine => Math.Max(StartLine, DeclarationRange.End.Line + (DeclarationRange.End.Column == 0 ? 0 : 1));
 }
 
-/// <summary>
-///     Extracts definitions from current supplied files; file discovery belongs to the caller.
-///     Per-file definitions are cached by file stamp, and instances are safe for concurrent use.
-/// </summary>
 public sealed class SymbolIndex
 {
-    /// <summary>Last-write times this close to the stat time are not trusted for caching ("racy git").</summary>
+    // Coarse timestamps can hide a second write of the same length ("racy git").
     private static readonly TimeSpan _racyWindow = TimeSpan.FromSeconds(2);
 
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(ProjectPaths.Comparer);
@@ -47,10 +42,6 @@ public sealed class SymbolIndex
         return ProjectDefinitions(filePath, _parser.Parse(language, source).Captures);
     }
 
-    /// <summary>
-    ///     Projects one file's tag captures to definitions: one per (name, node range), preferring
-    ///     <c>definition.method</c>, in source order.
-    /// </summary>
     public static IReadOnlyList<SymbolDefinition> ProjectDefinitions(string filePath, IEnumerable<TagCapture> captures)
     {
         ArgumentNullException.ThrowIfNull(captures);
@@ -69,13 +60,6 @@ public sealed class SymbolIndex
             .ToArray());
     }
 
-    /// <summary>
-    ///     Reads and extracts one file, serving cached definitions while the file's
-    ///     <c>(LastWriteTimeUtc, Length)</c> stamp is unchanged. The stamp is taken before the read, so a
-    ///     write racing the read can only cause an extra reparse. Entries whose last-write time is within
-    ///     <see cref="_racyWindow" /> of the stat time are never stored (coarse timestamps), and any read or
-    ///     parse failure evicts the file's entry.
-    /// </summary>
     public async Task<IReadOnlyList<SymbolDefinition>> ReadFileAsync(string filePath, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -88,6 +72,7 @@ public sealed class SymbolIndex
         var key = Path.GetFullPath(filePath);
         try
         {
+            // Stamp before reading so a concurrent write can't put stale definitions under the new stamp.
             var info = new FileInfo(key);
             var stamp = info.Exists ? new FileStamp(info.LastWriteTimeUtc, info.Length) : null;
             var statTime = DateTime.UtcNow;
@@ -120,10 +105,6 @@ public sealed class SymbolIndex
         }
     }
 
-    /// <summary>
-    ///     Extracts definitions from every supplied file, skipping files that cannot be read. Files are read and parsed in
-    ///     parallel; the definitions come in path order, each file's in source order.
-    /// </summary>
     public async Task<IReadOnlyList<SymbolDefinition>> BuildAsync(IEnumerable<string> files, CancellationToken cancellationToken)
     {
         var paths = files.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();

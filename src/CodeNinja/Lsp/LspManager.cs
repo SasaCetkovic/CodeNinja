@@ -2,12 +2,6 @@ using CodeNinja.Search;
 
 namespace CodeNinja.Lsp;
 
-/// <summary>
-///     The session's language servers: one per server id, started on the first call that needs it (concurrent
-///     callers share one start), started again by the next call after it exited, and shared by the session and its
-///     sub-agents. Each call is bounded by <c>lsp.timeout</c>, which covers the server start, the readiness wait and the
-///     request. <see cref="DisposeAsync" /> shuts every server down within about three seconds.
-/// </summary>
 public sealed class LspManager : IAsyncDisposable
 {
     private static readonly TimeSpan _shutdownBudget = TimeSpan.FromSeconds(2);
@@ -22,10 +16,6 @@ public sealed class LspManager : IAsyncDisposable
     private readonly LspTimings _timings;
     private bool _disposed;
 
-    /// <param name="findExecutable">
-    ///     Finds a bare server command; <see cref="ExecutableSearch.FindOnPath(string, bool)" /> with <c>PATHEXT</c> when null.
-    /// </param>
-    /// <param name="timings">The readiness wait's delays; <see cref="LspTimings.Default" /> when null.</param>
     public LspManager(string projectRoot, LspSettings? settings, Func<string, string?>? findExecutable = null, LspTimings? timings = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -35,16 +25,11 @@ public sealed class LspManager : IAsyncDisposable
         _timings = timings ?? LspTimings.Default;
     }
 
-    /// <summary>The <c>lsp.timeout</c> in seconds: the setting, or its default.</summary>
     public int TimeoutSeconds => _settings?.Timeout ?? LspSettings.DefaultTimeout;
 
     // CancellationTokenSource timers accept at most UInt32.MaxValue - 1 milliseconds.
     private TimeSpan Timeout => TimeSpan.FromMilliseconds(Math.Min(TimeoutSeconds * 1000L, uint.MaxValue - 1L));
 
-    /// <summary>
-    ///     Shuts every server down (<c>shutdown</c>, <c>exit</c>, then a tree kill), in parallel and within about three
-    ///     seconds in all; a start still running is abandoned and its process killed. Later calls fail.
-    /// </summary>
     public async ValueTask DisposeAsync()
     {
         Task<LspServer>[] starts;
@@ -73,19 +58,11 @@ public sealed class LspManager : IAsyncDisposable
         _lifetime.Dispose();
     }
 
-    /// <summary>The server for <paramref name="path" />, with its <c>lsp.servers</c> override; null when none serves it.</summary>
     public LspServerDefinition? ServerFor(string path)
     {
         return LspServers.FindByPath(path, _settings);
     }
 
-    /// <summary>
-    ///     Runs one operation against the server for <paramref name="filePath" />: starts it if need be, checks that it
-    ///     declares <paramref name="capability" />, brings it in sync with the disk, waits until it is ready and runs
-    ///     <paramref name="run" />, all within <c>lsp.timeout</c>. Every failure comes back as an <c>error:</c> line; only the
-    ///     caller's cancellation is thrown, and it leaves the server running.
-    /// </summary>
-    /// <param name="operation">The tool operation, as a capability error names it.</param>
     public async Task<string> RunAsync(
         LspServerDefinition server,
         string filePath,
@@ -138,12 +115,7 @@ public sealed class LspManager : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    ///     The running server for <paramref name="definition" />'s id: the one already started, or a new start that
-    ///     concurrent callers share. A server that exited, or a start that failed, is replaced by a new start. The start
-    ///     runs under the manager's lifetime and <c>lsp.timeout</c>, not the caller's token, so a caller that stops waiting
-    ///     leaves it running for the next.
-    /// </summary>
+    // Callers share startup, so canceling one wait must not stop the server for everyone else.
     internal async Task<LspServer> GetServerAsync(LspServerDefinition definition, CancellationToken cancellationToken)
     {
         Task<LspServer> start;

@@ -3,23 +3,11 @@ using System.Text.Json.Nodes;
 
 namespace CodeNinja.Config;
 
-/// <summary>
-///     How a log entry's state becomes diagnostics fields, the one mapping every log destination shares: the state's
-///     pairs, in their order, are the fields, the generator's <c>{OriginalFormat}</c> left out. One
-///     <see cref="IDiagnosticFields" /> value is that record, and one <see cref="JsonObject" /> value is those fields. A
-///     value is written as JSON null, a boolean, a string or a number, a <see cref="JsonNode" /> as a copy, a
-///     <see cref="DateTime" /> or <see cref="DateTimeOffset" /> in the round-trip (ISO-8601) format, and anything else as
-///     its invariant-culture text.
-/// </summary>
 public static class DiagnosticState
 {
     private const string _OriginalFormat = "{OriginalFormat}";
 
-    /// <summary>
-    ///     Writes <paramref name="state" /> to <paramref name="sink" /> as one <paramref name="kind" /> line: a single record
-    ///     as that record, so the sink sees its type, a single <see cref="JsonObject" /> as those fields, and any other
-    ///     pairs as fields without the envelope's <c>ts</c>, <c>session</c> and <c>kind</c>.
-    /// </summary>
+    // Pass records through intact so the sink can inspect their type.
     public static void WriteTo<TState>(IDiagnosticsSink sink, string kind, TState state)
     {
         ArgumentNullException.ThrowIfNull(sink);
@@ -51,10 +39,6 @@ public static class DiagnosticState
         sink.Write(kind, fields);
     }
 
-    /// <summary>
-    ///     <paramref name="state" />'s pairs as one object of fields, every name kept: a single record or
-    ///     <see cref="JsonObject" /> expanded into its fields.
-    /// </summary>
     public static JsonObject Fields<TState>(TState state)
     {
         var pairs = Pairs(state);
@@ -78,7 +62,6 @@ public static class DiagnosticState
         return fields;
     }
 
-    /// <summary>A state value as a diagnostics field value.</summary>
     public static JsonNode? FieldValue(object? value)
     {
         return value switch
@@ -105,7 +88,6 @@ public static class DiagnosticState
         };
     }
 
-    /// <summary>The state's pairs without <c>{OriginalFormat}</c>; none for a state that is no list of pairs.</summary>
     private static List<KeyValuePair<string, object?>> Pairs<TState>(TState state)
     {
         var pairs = new List<KeyValuePair<string, object?>>();

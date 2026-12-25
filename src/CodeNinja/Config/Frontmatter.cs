@@ -6,24 +6,14 @@ using YamlDotNet.RepresentationModel;
 
 namespace CodeNinja.Config;
 
-/// <summary>
-///     A split text: the header lines joined by <c>\n</c>, and where the body starts (a character offset for
-///     <see cref="Frontmatter.Split" />, a byte offset for <see cref="Frontmatter.ReadHeader" />). Only
-///     <see cref="FrontmatterStatus.Found" /> carries a header.
-/// </summary>
+// BodyStart counts characters for Split but bytes for ReadHeader. The offsets differ for multibyte text.
 public readonly record struct FrontmatterSplit(FrontmatterStatus Status, string Header, long BodyStart);
 
-/// <summary>
-///     The YAML frontmatter of skill files and agent definitions: the first line is <c>---</c> (after any
-///     byte order marks), and the next line that is exactly <c>---</c> closes the block. A line ends at <c>\n</c>, and one
-///     <c>\r</c> before it belongs to the line break.
-/// </summary>
 public static class Frontmatter
 {
     private const string _Delimiter = "---";
     private const int _ChunkBytes = 8192;
 
-    /// <summary>Splits <paramref name="text" /> into its frontmatter header and body.</summary>
     public static FrontmatterSplit Split(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -48,11 +38,7 @@ public static class Frontmatter
         return new FrontmatterSplit(FrontmatterStatus.Unclosed, string.Empty, 0);
     }
 
-    /// <summary>
-    ///     Reads the file at <paramref name="path" /> only through the closing delimiter, decoding each header line on its own
-    ///     with <paramref name="encoding" />; the body is never read or decoded.
-    /// </summary>
-    /// <exception cref="DecoderFallbackException">A header line is not valid in a throwing <paramref name="encoding" />.</exception>
+    // Decode one line at a time so invalid bytes in the body cannot invalidate a good header.
     public static FrontmatterSplit ReadHeader(string path, Encoding encoding)
     {
         ArgumentNullException.ThrowIfNull(path);
@@ -85,9 +71,6 @@ public static class Frontmatter
         }
     }
 
-    /// <summary>The header as one YAML mapping.</summary>
-    /// <exception cref="YamlException">The header is not valid YAML.</exception>
-    /// <exception cref="FormatException">The header is not exactly one YAML document holding a mapping.</exception>
     public static YamlMappingNode Mapping(string header)
     {
         var yaml = new YamlStream();
@@ -120,7 +103,6 @@ public static class Frontmatter
         return line.EndsWith('\r') ? line[..^1] : line;
     }
 
-    /// <summary>Reads lines from a file handle in chunks, without a stream buffer and without reading past what it needs.</summary>
     private sealed class LineReader(SafeFileHandle handle, Encoding encoding) : IDisposable
     {
         private byte[] _buffer = ArrayPool<byte>.Shared.Rent(_ChunkBytes);
@@ -129,7 +111,6 @@ public static class Frontmatter
         private long _fileOffset;
         private int _start;
 
-        /// <summary>The byte offset just after the last line returned.</summary>
         public long Consumed { get; private set; }
 
         public void Dispose()
@@ -185,7 +166,6 @@ public static class Frontmatter
 
         private void Fill()
         {
-            // Keep the unfinished line at the front, growing the buffer when that line fills it.
             var pending = _count - _start;
             if (_start > 0)
             {

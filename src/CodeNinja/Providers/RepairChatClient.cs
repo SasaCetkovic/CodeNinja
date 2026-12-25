@@ -7,14 +7,8 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Providers;
 
-/// <summary>
-///     One tool call of a discarded attempt: its id, name and raw argument string.
-/// </summary>
 public sealed record DiscardedCall(string CallId, string Name, string Arguments);
 
-/// <summary>
-///     A rejected attempt, reported to the <c>onDiscard</c> callback (logged as a <c>retry</c> diagnostic event).
-/// </summary>
 public sealed record DiscardedAttempt(
     string MessageId,
     int Attempt,
@@ -30,21 +24,13 @@ public sealed record DiscardedAttempt(
     }
 }
 
-/// <summary>
-///     Repair decorator between FICC and the protocol client: streams text and reasoning live, holds an
-///     attempt's tool calls until its stream ends, and re-requests up to <c>tools.maxRepairs</c> times when
-///     the attempt is malformed. Each rejected attempt is announced by a <c>cn.discard</c> marker update. When
-///     repairs run out, every malformed call is rewritten to the reserved <c>InvalidToolCall {name, raw}</c> tool.
-/// </summary>
+/// <summary>FICC could execute a tool twice if it saw calls from an attempt that we later retry.</summary>
 public sealed class RepairChatClient : DelegatingChatClient
 {
     public const string DiscardKey = "cn.discard";
     public const string RetryReasonKey = "cn.retryReason";
 
-    /// <summary>
-    ///     Name of the reserved tool malformed calls are rewritten to. Must equal <c>CodeNinja.Tools.InvalidToolCallTool.Name</c>;
-    ///     duplicated as a literal because Providers may not reference Tools, and pinned by a test.
-    /// </summary>
+    // Must match CodeNinja.Tools.InvalidToolCallTool.Name; Providers cannot reference Tools.
     private const string _InvalidToolCallName = "InvalidToolCall";
 
     private static readonly string[] _reasoningMarkers =
@@ -63,8 +49,6 @@ public sealed class RepairChatClient : DelegatingChatClient
     private readonly int _maxRepairs;
     private readonly Action<DiscardedAttempt>? _onDiscard;
 
-    /// <param name="logger">Where each discarded attempt's <c>retry</c> event goes.</param>
-    /// <param name="onDiscard">Also gets each discarded attempt, for uses other than the log.</param>
     public RepairChatClient(IChatClient inner, int maxRepairs, ILogger<RepairChatClient> logger, Action<DiscardedAttempt>? onDiscard = null)
         : base(inner)
     {
@@ -108,7 +92,6 @@ public sealed class RepairChatClient : DelegatingChatClient
             var state = new AttemptState(attempt);
             await foreach (var update in base.GetStreamingResponseAsync(request, options, cancellationToken))
             {
-                // Text and reasoning stream live; an update with a tool call is held until the attempt is judged.
                 if (!state.Hold(update))
                 {
                     yield return update;
@@ -135,11 +118,6 @@ public sealed class RepairChatClient : DelegatingChatClient
         }
     }
 
-    /// <summary>
-    ///     The updates that end an attempt: its held updates when it is well formed; a <c>cn.discard</c> marker when it is
-    ///     malformed and repairs remain, after which the attempt is <see cref="AttemptState.Discarded" />; otherwise its
-    ///     malformed calls rewritten to <c>InvalidToolCall</c>.
-    /// </summary>
     private IEnumerable<ChatResponseUpdate> Conclude(AttemptState state, HashSet<string> toolNames)
     {
         var calls = state.Held.SelectMany(u => u.Contents.OfType<FunctionCallContent>()).ToList();
@@ -165,7 +143,7 @@ public sealed class RepairChatClient : DelegatingChatClient
             yield break;
         }
 
-        // Repairs exhausted: rewrite malformed calls to InvalidToolCall so the choke point answers with `error:`.
+        // InvalidToolCall gives the model an `error:` result even if the attempt produced no usable call.
         if (calls.Count == 0)
         {
             yield return InvalidCallUpdate(state, reasoningText);
@@ -181,7 +159,7 @@ public sealed class RepairChatClient : DelegatingChatClient
         }
     }
 
-    /// <summary>Records the attempt as discarded, reports it, and returns the <c>cn.discard</c> marker that announces it.</summary>
+    // Consumers may already have displayed text from this attempt and need its message ID to retract it.
     private ChatResponseUpdate Discard(AttemptState state, string reason, List<FunctionCallContent> calls, string reasoningText)
     {
         var rejectedId = state.MessageId ?? string.Empty;
@@ -214,10 +192,6 @@ public sealed class RepairChatClient : DelegatingChatClient
         };
     }
 
-    /// <summary>
-    ///     The one update of an attempt that made no call: a synthesized <c>InvalidToolCall</c> carrying the reasoning from
-    ///     its first tool-call marker, stamped with the attempt's origin.
-    /// </summary>
     private static ChatResponseUpdate InvalidCallUpdate(AttemptState state, string reasoningText)
     {
         var raw = ExtractReasoningCall(reasoningText) ?? string.Empty;
@@ -244,9 +218,6 @@ public sealed class RepairChatClient : DelegatingChatClient
             : content;
     }
 
-    /// <summary>
-    ///     Returns the retry reason of the first failing check, or null when the attempt is well formed.
-    /// </summary>
     private static string? Judge(List<FunctionCallContent> calls, HashSet<string> toolNames, bool toolCallsFinish, string reasoning)
     {
         if (toolCallsFinish && calls.Count == 0)
@@ -270,7 +241,6 @@ public sealed class RepairChatClient : DelegatingChatClient
         return null;
     }
 
-    /// <summary>Why <paramref name="call" /> is malformed, or null when it is well formed.</summary>
     private static string? CallProblem(FunctionCallContent call, HashSet<string> toolNames)
     {
         if (string.IsNullOrWhiteSpace(call.Name))
@@ -296,9 +266,6 @@ public sealed class RepairChatClient : DelegatingChatClient
         return string.IsNullOrWhiteSpace(call.Name) || !toolNames.Contains(call.Name) || call.Exception != null;
     }
 
-    /// <summary>
-    ///     The reasoning from the earliest tool-call marker onward, or null when it contains none.
-    /// </summary>
     private static string? ExtractReasoningCall(string reasoning)
     {
         var first = -1;
@@ -341,9 +308,6 @@ public sealed class RepairChatClient : DelegatingChatClient
         }
     }
 
-    /// <summary>
-    ///     True when <paramref name="update" /> is a <c>cn.discard</c> marker; outputs the discarded MessageId.
-    /// </summary>
     public static bool IsDiscardMarker(ChatResponseUpdate update, [NotNullWhen(true)] out string? messageId)
     {
         messageId = null;
@@ -359,15 +323,10 @@ public sealed class RepairChatClient : DelegatingChatClient
         return false;
     }
 
-    /// <summary>
-    ///     What one attempt's stream has shown: the held tool-call updates, the streamed text and reasoning, the first
-    ///     message id, the last finish reason, whether any finish reason was <c>tool_calls</c>, and the first origin stamp.
-    /// </summary>
     private sealed class AttemptState(int attempt)
     {
         private object? _origin;
 
-        /// <summary>The attempt's number, from 1.</summary>
         public int Attempt { get; } = attempt;
 
         public List<ChatResponseUpdate> Held { get; } = [];
@@ -384,10 +343,8 @@ public sealed class RepairChatClient : DelegatingChatClient
 
         public object? Origin => _origin;
 
-        /// <summary>Whether the attempt was rejected and is requested again.</summary>
         public bool Discarded { get; set; }
 
-        /// <summary>Records <paramref name="update" />; returns whether it carries a tool call, which holds it back.</summary>
         public bool Hold(ChatResponseUpdate update)
         {
             MessageId ??= update.MessageId;

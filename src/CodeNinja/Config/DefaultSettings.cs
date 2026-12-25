@@ -1,11 +1,7 @@
 namespace CodeNinja.Config;
 
-/// <summary>
-///     The built-in defaults every settings load starts from (precedence's last layer), with the shipped provider
-///     definitions (<see cref="DefaultProviders" />) as its <c>providers</c>. They hold no profiles: the shipped profiles
-///     (<see cref="DefaultProfiles" />) are data that <see cref="UserSettingsFile" /> seeds into a new user settings file. The defaults choose no <c>defaultProfile</c>, so a start without <c>--profile</c> or
-///     <c>defaultProfile</c> can be told apart (<see cref="StartProfileChooser" />).
-/// </summary>
+// Seed profiles only in new user files so removing them sticks. Leave DefaultProfile unset
+// so StartProfileChooser can tell when the user made no selection.
 public static class DefaultSettings
 {
     public static Settings Get()

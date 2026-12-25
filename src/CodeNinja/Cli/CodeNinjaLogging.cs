@@ -8,11 +8,7 @@ using Microsoft.Extensions.Primitives;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     CodeNinja's logging providers, added to the container's one logger factory: <see cref="SessionLogProvider" />, the
-///     session diagnostics log, which takes the diagnostics kinds (all <c>Information</c> or higher) and is never
-///     filtered by <c>logging.logLevel</c>, and <see cref="FileLogProvider" />, the operator log, whose filter rules are
-///     <c>logging.logLevel</c> translated by <see cref="FileLogFilterRules" />. There is no console, debug or
-///     event-source provider: stdout and stderr never get a log line.
+///     Keep logs off stdout and stderr. The operator's <c>logging.logLevel</c> must not suppress session diagnostics.
 /// </summary>
 public static class CodeNinjaLogging
 {
@@ -23,7 +19,7 @@ public static class CodeNinjaLogging
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ILoggerProvider, SessionLogProvider>());
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ILoggerProvider, FileLogProvider>());
 
-        // One FileLogFilterRules serves both interfaces, so one change token is the one the factory watches.
+        // Both interfaces must share the instance whose change token the factory watches.
         builder.Services.TryAddSingleton<FileLogFilterRules>();
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<LoggerFilterOptions>, FileLogFilterRules>(static sp => sp.GetRequiredService<FileLogFilterRules>()));
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IOptionsChangeTokenSource<LoggerFilterOptions>, FileLogFilterRules>(static sp => sp.GetRequiredService<FileLogFilterRules>()));
@@ -33,13 +29,6 @@ public static class CodeNinjaLogging
     }
 }
 
-/// <summary>
-///     <see cref="FileLogProvider" />'s filter rules, from <see cref="FileLogOptions" />, and the change token that makes the
-///     logger factory read them again whenever settings are applied. Before that every level passes, so the provider can
-///     hold the early entries; then no file means no entry, and otherwise <see cref="LoggingSettings.DefaultLevel" /> is
-///     the rule for every category, followed by each <c>logging.logLevel</c> entry (<c>default</c> as the rule for every
-///     category), so .NET's own selection (longest category prefix, one <c>*</c> wildcard, the last of equals) decides.
-/// </summary>
 internal sealed class FileLogFilterRules : IConfigureOptions<LoggerFilterOptions>, IOptionsChangeTokenSource<LoggerFilterOptions>
 {
     private readonly FileLogOptions _options;
@@ -57,6 +46,7 @@ internal sealed class FileLogFilterRules : IConfigureOptions<LoggerFilterOptions
     {
         if (!_options.IsConfigured)
         {
+            // Let the provider buffer early entries until the configured levels are known.
             options.AddFilter<FileLogProvider>(null, LogLevel.Trace);
 
             return;
@@ -69,6 +59,7 @@ internal sealed class FileLogFilterRules : IConfigureOptions<LoggerFilterOptions
             return;
         }
 
+        // .NET picks the last equally specific rule, so the default must come first.
         options.AddFilter<FileLogProvider>(null, LoggingSettings.DefaultLevel);
         foreach (var (category, level) in _options.Levels)
         {

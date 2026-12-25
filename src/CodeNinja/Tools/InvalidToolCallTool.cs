@@ -1,9 +1,6 @@
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     <c>InvalidToolCall</c>: the reserved tool a malformed call is rewritten to once repairs are exhausted.
-///     It lives in FICC's <c>AdditionalTools</c>, never in the <c>tools</c> parameter, and always answers with <c>error:</c>.
-/// </summary>
+/// <summary>Keep this fallback in FICC's <c>AdditionalTools</c> so the model can't select it as a regular tool.</summary>
 public static class InvalidToolCallTool
 {
     public const string Name = "InvalidToolCall";
@@ -30,10 +27,7 @@ public static class InvalidToolCallTool
         return Create(() => known);
     }
 
-    /// <summary>
-    ///     The tool over the session's tool names as <paramref name="toolNames" /> gives them at each call, so tools adopted
-    ///     after the tool was made (an interactive start's MCP tools) are known.
-    /// </summary>
+    // Interactive sessions can add MCP tools after startup, so look up names at call time.
     public static ToolFunction Create(Func<IEnumerable<string>> toolNames)
     {
         ArgumentNullException.ThrowIfNull(toolNames);

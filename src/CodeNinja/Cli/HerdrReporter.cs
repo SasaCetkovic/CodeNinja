@@ -4,27 +4,14 @@ using System.Globalization;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     Runs one <c>herdr</c> command for the Herdr reports: an argument list after the executable (<c>pane report-agent …</c>,
-///     <c>pane release-agent …</c>), never through a shell.
-/// </summary>
 public interface IHerdrRunner
 {
-    /// <summary>
-    ///     Runs <c>herdr &lt;arguments&gt;</c>: null when it succeeded, else why it failed (a non-zero exit, a timeout, a
-    ///     <c>herdr</c> that cannot start). Only a cancellation of <paramref name="cancellationToken" /> throws.
-    /// </summary>
+    // A failed report must not fault the worker. Return the error; only cancellation may throw.
     Task<string?> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken);
 }
 
-/// <summary>
-///     The <c>herdr</c> executable as an <see cref="IHerdrRunner" />: each command runs as an argument list with stdin
-///     closed, under <see cref="Timeout" />, after which its process tree is killed. It inherits CodeNinja's environment,
-///     <c>HERDR_SOCKET_PATH</c> included.
-/// </summary>
 internal sealed class HerdrProcessRunner(string executable) : IHerdrRunner
 {
-    /// <summary>How long one herdr command may run.</summary>
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(2);
 
     private const int _MaxCapturedChars = 4_096;
@@ -59,38 +46,17 @@ internal sealed class HerdrProcessRunner(string executable) : IHerdrRunner
     }
 }
 
-/// <summary>
-///     The outcome of the Herdr check (<see cref="HerdrReporter.Check" />): the reporter, or the <c>startup-note</c> text
-///     that says which variable is missing; both null outside Herdr.
-/// </summary>
 internal sealed record HerdrCheck(HerdrReporter? Reporter, string? Note);
 
-/// <summary>
-///     The session a report names, so Herdr can resume it after a restart: its id and the command that resumes it
-///     (<c>codeninja [-w &lt;worktree&gt;] --resume &lt;id&gt;</c>, starting with the plain command name).
-/// </summary>
+// Herdr needs the resume command to reopen the session after a restart.
 internal sealed record HerdrSession(string Id, IReadOnlyList<string> ResumeCommand);
 
-/// <summary>
-///     One state for Herdr: the state, the question of the offer that blocks (<see cref="HerdrState.Blocked" /> only),
-///     and the session to resume, when there is one.
-/// </summary>
 internal sealed record HerdrReport(HerdrState State, string? Message, HerdrSession? Session);
 
-/// <summary>
-///     Reports the interactive REPL's state to the Herdr pane it runs in, as the agent <c>codeninja</c> of the source
-///     <c>codeninja</c>: <c>herdr pane report-agent</c> for each new state and <c>herdr pane release-agent</c> at the end.
-///     Reports run on the thread pool, one at a time, and only the latest counts: a state reported while another is in
-///     flight replaces the one queued, if any. Each command carries <c>--seq</c>, which only rises (the Unix time in
-///     milliseconds, or one more than the last). It writes nothing to the terminal and never logs: a failed report raises
-///     <see cref="Failed" /> for its owner to log.
-/// </summary>
 internal sealed class HerdrReporter
 {
-    /// <summary>The <c>--source</c> and <c>--agent</c> of every command.</summary>
     public const string Name = "codeninja";
 
-    // The startup note's beginning and end, around the variable it names.
     private const string _InsideHerdr = "CodeNinja runs inside Herdr (HERDR_ENV is 1)";
     private const string _ReportsNothing = "so it reports nothing to Herdr";
 
@@ -103,18 +69,13 @@ internal sealed class HerdrReporter
 
     private long _lastSeq;
 
-    // The report waiting for the one in flight; null when none waits.
+    // Only the latest pane state matters, so a slow command need not queue every transition.
     private HerdrReport? _queued;
 
-    // Set by ReleaseAsync: nothing more is reported.
     private bool _released;
 
-    // The worker that runs the queued reports; null while none runs.
     private Task? _worker;
 
-    /// <param name="runner">Runs every herdr command.</param>
-    /// <param name="pane">The Herdr pane CodeNinja runs in (<c>HERDR_PANE_ID</c>).</param>
-    /// <param name="clock">The Unix time in milliseconds; the system clock when null.</param>
     public HerdrReporter(IHerdrRunner runner, string pane, Func<long>? clock = null)
     {
         _runner = runner ?? throw new ArgumentNullException(nameof(runner));
@@ -123,15 +84,9 @@ internal sealed class HerdrReporter
         _clock = clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
-    /// <summary>A report failed: the subcommand (<c>report-agent</c>) and why. Raised on the worker's thread.</summary>
+    // Handlers run on the worker thread.
     public event Action<string, string>? Failed;
 
-    /// <summary>
-    ///     Whether CodeNinja runs inside Herdr: nothing outside it (<c>HERDR_ENV</c> is not <c>1</c>); inside it, a reporter
-    ///     when <c>HERDR_PANE_ID</c>, <c>HERDR_BIN_PATH</c> (an absolute path) and <c>HERDR_SOCKET_PATH</c> are set and not
-    ///     blank, run by <paramref name="runner" /> or else by that executable, otherwise the note naming the first that is
-    ///     not.
-    /// </summary>
     public static HerdrCheck Check(Func<string, string?> environment, IHerdrRunner? runner = null)
     {
         ArgumentNullException.ThrowIfNull(environment);
@@ -154,10 +109,6 @@ internal sealed class HerdrReporter
         return new HerdrCheck(new HerdrReporter(runner ?? new HerdrProcessRunner(executable), environment("HERDR_PANE_ID")!), null);
     }
 
-    /// <summary>
-    ///     Reports <paramref name="report" /> in the background, under <paramref name="cancellationToken" />, which ends a
-    ///     report in flight; dropped once <see cref="ReleaseAsync" /> has begun.
-    /// </summary>
     public void Report(HerdrReport report, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(report);
@@ -181,10 +132,7 @@ internal sealed class HerdrReporter
         }
     }
 
-    /// <summary>
-    ///     The end: the queued report is dropped, the one in flight ends, then <c>herdr pane release-agent</c> runs under
-    ///     <paramref name="cancellationToken" />; its failure is ignored. Nothing is reported afterwards.
-    /// </summary>
+    // Wait for the worker so no report can arrive after release-agent.
     public async Task ReleaseAsync(CancellationToken cancellationToken)
     {
         Task? worker;
@@ -222,11 +170,6 @@ internal sealed class HerdrReporter
         }
     }
 
-    /// <summary>
-    ///     The arguments of <paramref name="report" />: <c>pane report-agent &lt;pane&gt; --source codeninja --agent codeninja
-    ///     --state &lt;state&gt; --seq &lt;seq&gt;</c>, then <c>--message &lt;question&gt;</c> for a blocked state, and the session
-    ///     to resume, <c>--agent-session-id &lt;id&gt; -- &lt;command&gt;</c>, when there is one.
-    /// </summary>
     internal static List<string> ReportArguments(string pane, HerdrReport report, string seq)
     {
         List<string> arguments = ["pane", "report-agent", pane, "--source", Name, "--agent", Name, "--state", StateName(report.State), "--seq", seq];
@@ -254,7 +197,6 @@ internal sealed class HerdrReporter
         };
     }
 
-    /// <summary>Runs the queued reports, the latest each time, until none is queued.</summary>
     private async Task DrainAsync(CancellationToken cancellationToken)
     {
         while (true)
@@ -291,7 +233,7 @@ internal sealed class HerdrReporter
         }
     }
 
-    /// <summary>The next <c>--seq</c>: the Unix time in milliseconds, or one more than the last when that is not later.</summary>
+    // Herdr sequence numbers must increase even if the clock stalls or moves backward.
     private string NextSeq()
     {
         lock (_lock)

@@ -7,48 +7,25 @@ using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
 
-/// <summary>What the fork of main decided about a sub-agent's question.</summary>
 internal enum QuestionVerdictKind
 {
-    /// <summary>The fork answered on main's behalf (<c>ANSWER:</c>).</summary>
     Answer,
-
-    /// <summary>The fork wants the user to answer (<c>ASK USER:</c>).</summary>
     AskUser
 }
 
-/// <summary>
-///     The fork's parsed verdict: an <see cref="QuestionVerdictKind.Answer" /> with its <see cref="Text" />, or an
-///     <see cref="QuestionVerdictKind.AskUser" /> with the question for the user (<see cref="Text" />), its numbered
-///     <see cref="Options" /> and the text of the recommended <see cref="Default" /> option, or null without one.
-/// </summary>
 internal sealed record QuestionVerdict(QuestionVerdictKind Kind, string Text, IReadOnlyList<string> Options, string? Default)
 {
-    /// <summary>The verdict as the <c>question</c> diagnostic names it: <c>answer</c> or <c>askUser</c>.</summary>
     public string Wire => Kind == QuestionVerdictKind.Answer ? "answer" : "askUser";
 }
 
-/// <summary>
-///     The text of a sub-agent's question to a fork of main (<c>RequestInput</c>): the fork's user message, the verdict
-///     parser and the results the asking child gets. Pure, so it is tested on its own.
-/// </summary>
 internal static partial class QuestionFork
 {
-    /// <summary>The result when nobody answers and there is no default: the child decides itself.</summary>
     public const string DecideYourselfResult = "No answer is available; decide yourself and state the assumption in your final answer.";
 
     private const string _AnswerMarker = "ANSWER:";
     private const string _AskUserMarker = "ASK USER:";
     private const string _DefaultMarker = "DEFAULT:";
 
-    /// <summary>
-    ///     The fork's user message: a <c>&lt;cn-context kind="question"&gt;</c> block holding one JSON object with the asking
-    ///     <paramref name="agent" /> (<c>agent-&lt;n&gt;</c>), the <paramref name="description" /> and <paramref name="prompt" />
-    ///     of its <c>Agent</c> call, the session chat's <paramref name="resolved" /> question records (<c>resolved</c>, oldest
-    ///     first, each with its <c>id</c>, <c>agent</c>, <c>question</c>, <c>source</c>, <c>label</c> and <c>answer</c>) and
-    ///     the <paramref name="question" />, each text's context tags escaped; then the instructions and the two reply forms
-    ///     <see cref="Parse" /> reads. It is never persisted.
-    /// </summary>
     public static string Prompt(string agent, string description, string prompt, IReadOnlyList<SessionChatMessage> resolved, string question)
     {
         ArgumentNullException.ThrowIfNull(agent);
@@ -80,13 +57,6 @@ internal static partial class QuestionFork
                _DefaultMarker + " <option number or none>";
     }
 
-    /// <summary>
-    ///     A follow-up's user message to the fork, after its question message and verdict: a
-    ///     <c>&lt;cn-context kind="question-reply"&gt;</c> block holding <c>{"line": …}</c>, the line the user typed in the
-    ///     question's pane, its context tags escaped; then the instructions: the user wrote it instead of answering, so
-    ///     reply briefly in plain text from this conversation and the user's instructions, without tools, and without
-    ///     answering the question for the user. It is never persisted.
-    /// </summary>
     public static string FollowUpPrompt(string line)
     {
         ArgumentNullException.ThrowIfNull(line);
@@ -100,19 +70,6 @@ internal static partial class QuestionFork
                "ASK USER: form: the question stays open until the user answers it in the pane.";
     }
 
-    /// <summary>
-    ///     The verdict in the fork's reply: the first line that starts (ignoring case, leading whitespace and the Markdown
-    ///     marks <c>* _ # &gt;</c> and backticks) with <c>ANSWER:</c> or <c>ASK USER:</c> decides, and earlier text is
-    ///     ignored; emphasis that closes right after the marker (<c>**ANSWER:** 8080</c>) or before its colon
-    ///     (<c>**ANSWER**: 8080</c>, also for <c>DEFAULT:</c>) is dropped. An answer is the rest
-    ///     of that line and every later line, trimmed, without an unpaired code-fence line (a reply wrapped in a fence); an
-    ///     empty one is no verdict. A question to the user is the rest of its line and the lines up to the first option or
-    ///     <c>DEFAULT:</c> line; each <c>N. text</c> or <c>N) text</c> line after it (its number may be emphasized,
-    ///     <c>**1.** text</c>) is an option, up to the first
-    ///     <c>DEFAULT:</c> line, whose number (<c>2</c>, <c>**2**</c> or <c>option 2</c>) names the default, which counts
-    ///     only when it is one of the options' positions (from 1); code-fence lines are skipped. Null for a reply with no
-    ///     verdict.
-    /// </summary>
     public static QuestionVerdict? Parse(string? text)
     {
         if (string.IsNullOrEmpty(text))
@@ -140,7 +97,6 @@ internal static partial class QuestionFork
         return null;
     }
 
-    /// <summary>The result of a question the fork answered: <c>Answered on main's behalf: &lt;answer&gt;</c>.</summary>
     public static string ForkResult(string answer)
     {
         ArgumentNullException.ThrowIfNull(answer);
@@ -148,10 +104,6 @@ internal static partial class QuestionFork
         return "Answered on main's behalf: " + answer;
     }
 
-    /// <summary>
-    ///     The result of a question for the user, who cannot be asked, with the fork's recommended option:
-    ///     <c>The user cannot be asked; proceed with the default: &lt;option&gt;</c>.
-    /// </summary>
     public static string DefaultResult(string option)
     {
         ArgumentNullException.ThrowIfNull(option);
@@ -193,7 +145,6 @@ internal static partial class QuestionFork
         return new QuestionVerdict(QuestionVerdictKind.AskUser, question.ToString(), options, DefaultOption(defaultValue, options));
     }
 
-    /// <summary>The option the <c>DEFAULT:</c> value's leading number names; null for <c>none</c>, no number or one out of range.</summary>
     private static string? DefaultOption(string? value, List<string> options)
     {
         if (value is null || DefaultNumber().Match(value) is not { Success: true } match ||
@@ -211,22 +162,17 @@ internal static partial class QuestionFork
         return line.StartsWith(marker, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>The line without its leading whitespace and Markdown marks (<c>* _ # &gt;</c> and backticks).</summary>
     private static string Unmarked(string line)
     {
         return line.TrimStart().TrimStart('*', '_', '#', '>', '`', ' ', '\t');
     }
 
-    /// <summary>
-    ///     The line <see cref="Unmarked" />, with emphasis that closes between a marker's word and its colon dropped:
-    ///     <c>ANSWER**: 8080</c> reads as <c>ANSWER: 8080</c>.
-    /// </summary>
+    // Models put the colon on either side of Markdown emphasis: **ANSWER**: or **ANSWER:**.
     private static string Normalized(string line)
     {
         return EmphasizedMarker().Replace(Unmarked(line), "$1:");
     }
 
-    /// <summary>The text after <paramref name="marker" />, without emphasis that closes right after it, trimmed.</summary>
     private static string AfterMarker(string line, string marker)
     {
         return line[marker.Length..].TrimStart('*', '_', '`').Trim();
@@ -237,10 +183,7 @@ internal static partial class QuestionFork
         return line.TrimStart().StartsWith("```", StringComparison.Ordinal);
     }
 
-    /// <summary>
-    ///     <paramref name="lines" /> without its last code-fence line when the fences do not pair up: the closing fence of
-    ///     a reply wrapped in one, whose opening fence came before the marker.
-    /// </summary>
+    // When the whole reply is fenced, the opening fence precedes the marker and is already gone.
     private static IEnumerable<string> WithoutUnpairedFence(string[] lines)
     {
         var last = Array.FindLastIndex(lines, IsFence);
@@ -284,15 +227,12 @@ internal static partial class QuestionFork
             CliJsonContext.Relaxed.QuestionFollowUpPayloadDto);
     }
 
-    /// <summary>An option line: a number, <c>.</c> or <c>)</c>, then its text; emphasis may wrap the number (<c>**1.**</c>).</summary>
     [GeneratedRegex(@"^[*_]*[0-9]+[.)][*_]*\s+(\S.*)$", RegexOptions.CultureInvariant)]
     private static partial Regex OptionLine();
 
-    /// <summary>A marker's word followed by emphasis marks before its colon (<c>ANSWER**:</c>).</summary>
     [GeneratedRegex(@"^(answer|ask user|default)[*_`]+:", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex EmphasizedMarker();
 
-    /// <summary>A <c>DEFAULT:</c> value's number, after any emphasis and an optional <c>option</c> word.</summary>
     [GeneratedRegex(@"^[*_`(\s]*(?:option\s*)?#?([0-9]+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex DefaultNumber();
 }

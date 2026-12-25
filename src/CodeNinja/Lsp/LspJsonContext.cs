@@ -35,8 +35,6 @@ internal sealed record JsonRpcErrorResponse(
     JsonElement Id,
     [property: JsonPropertyName("error")] JsonRpcErrorBody Error) : JsonRpcResponseEnvelope(JsonRpc, Id);
 
-// ---- Typed LSP request / notification parameters and replies ----
-
 public sealed record LspEmptyObject;
 
 public sealed record LspCancelParams(long Id);
@@ -122,7 +120,6 @@ public sealed record LspInitializeParams(
     LspWorkspaceFolder[] WorkspaceFolders,
     LspClientCapabilities Capabilities);
 
-/// <summary>Source-generated serialization metadata for JSON-RPC 2.0 envelopes and all LSP parameter/reply payloads.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(JsonRpcRequestEnvelope))]
 [JsonSerializable(typeof(JsonRpcNotificationEnvelope))]

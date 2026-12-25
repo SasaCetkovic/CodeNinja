@@ -4,11 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace CodeNinja.Providers.ChatGpt;
 
-/// <summary>
-///     One read of the Codex CLI's sign-in. For <see cref="CodexAuthState.Usable" />, <see cref="AccessToken" /> and
-///     <see cref="ExpiresAt" /> are set. <see cref="Reason" /> never quotes file contents, and <see cref="ToString" /> never
-///     contains the token.
-/// </summary>
+/// <summary>Keep credentials out of diagnostics: never quote file contents in <see cref="Reason" /> or <see cref="ToString" />.</summary>
 public sealed record CodexAuthStatus(
     CodexAuthState State,
     string AuthPath,
@@ -26,13 +22,9 @@ public sealed record CodexAuthStatus(
     }
 }
 
-/// <summary>
-///     Reads the Codex CLI's <c>$CODEX_HOME/auth.json</c> (and the store setting in its <c>config.toml</c>) read-only:
-///     nothing here ever writes, renames, changes the mode of or deletes a Codex file, and the OS keyring is never read.
-/// </summary>
+/// <summary>Codex owns these credentials. Never modify its files or access the OS keyring.</summary>
 public static partial class CodexAuthReader
 {
-    /// <summary>Classifies the sign-in in <paramref name="codexHome" />.</summary>
     public static CodexAuthStatus Read(string codexHome)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(codexHome);
@@ -125,7 +117,6 @@ public static partial class CodexAuthReader
             identity.Plan);
     }
 
-    /// <summary>Whether the file is a ChatGPT sign-in: its <c>auth_mode</c> says so, or, without one, it holds no API key.</summary>
     private static bool IsChatGptMode(JsonElement root)
     {
         if (root.TryGetProperty("auth_mode", out var mode) && mode.ValueKind != JsonValueKind.Null)
@@ -137,10 +128,7 @@ public static partial class CodexAuthReader
         return !root.TryGetProperty("OPENAI_API_KEY", out var apiKey) || apiKey.ValueKind == JsonValueKind.Null;
     }
 
-    /// <summary>
-    ///     The top-level <c>cli_auth_credentials_store</c> value of <c>config.toml</c>, or null when the file, the line or a
-    ///     readable value is missing (Codex then uses its file store).
-    /// </summary>
+    // Codex defaults to its file store when the top-level setting is missing.
     private static string? ReadStoreMode(string configPath)
     {
         string[] lines;
@@ -185,7 +173,6 @@ public static partial class CodexAuthReader
         return new CodexAuthStatus(CodexAuthState.Unusable, authPath, reason);
     }
 
-    // A top-level `cli_auth_credentials_store = "<mode>"` line (before any [table] header); quotes are optional.
     [GeneratedRegex("""^\s*cli_auth_credentials_store\s*=\s*(?:"(?<v>[^"]*)"|'(?<v>[^']*)'|(?<v>[A-Za-z0-9_-]+))\s*(?:#.*)?$""",
         RegexOptions.CultureInvariant)]
     private static partial Regex StoreLine();

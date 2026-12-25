@@ -5,11 +5,7 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     Orders <c>write</c>/<c>exec</c> calls within one assistant message. FICC runs calls concurrently;
-///     each non-<c>read</c> call waits for every lower-index non-<c>read</c> call of the same message to finish
-///     (success, failure, cancellation or error), so they run one at a time in call order. <c>read</c> calls skip it.
-/// </summary>
+/// <summary>FICC runs calls concurrently, but writes and shell commands can depend on earlier calls in the batch.</summary>
 public sealed class WriteSequencer
 {
     private readonly ConditionalWeakTable<FunctionCallContent, TaskCompletionSource> _done = new();
@@ -27,9 +23,7 @@ public sealed class WriteSequencer
 
     public TimeSpan DefaultTimeout { get; }
 
-    /// <summary>
-    ///     Waits for this call's turn. Disposing the result marks the call finished; it must be disposed in a <c>finally</c>.
-    /// </summary>
+    /// <summary>Dispose the result in a <c>finally</c> so failed or canceled calls don't block later calls.</summary>
     public async Task<IDisposable> EnterAsync(FunctionInvocationContext context, CancellationToken cancellationToken, TimeSpan? timeout = null)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -78,13 +72,11 @@ public sealed class WriteSequencer
         return release;
     }
 
-    /// <summary>Whether <paramref name="timeout" /> is invalid: negative and not <see cref="Timeout.InfiniteTimeSpan" />.</summary>
     private static bool IsInvalidTimeout([NotNullWhen(true)] TimeSpan? timeout)
     {
         return timeout.HasValue && timeout.Value < TimeSpan.Zero && timeout.Value != Timeout.InfiniteTimeSpan;
     }
 
-    /// <summary>Takes the fallback lock, which orders nothing but runs calls one at a time.</summary>
     private async Task<IDisposable> EnterFallbackAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
         if (!await _fallback.WaitAsync(timeout, cancellationToken))
@@ -96,7 +88,6 @@ public sealed class WriteSequencer
         return new Releaser(() => _fallback.Release());
     }
 
-    /// <summary>Waits for the preceding call at <paramref name="index" /> to finish; a timeout names that call.</summary>
     private async Task WaitForAsync(FunctionCallContent call, int index, TimeSpan timeout, CancellationToken cancellationToken)
     {
         try
@@ -120,10 +111,7 @@ public sealed class WriteSequencer
         return _done.GetValue(call, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
     }
 
-    /// <summary>
-    ///     A call is waited on only when its name resolves to a non-<c>read</c> tool FICC will route through the choke point;
-    ///     unresolved names (e.g. <c>InvalidToolCall</c> from <c>AdditionalTools</c>) never fill a slot, so they are skipped.
-    /// </summary>
+    // Unresolved names (e.g. InvalidToolCall from AdditionalTools) never claim a slot, so waiting would time out.
     private static bool IsSequenced(string name, IList<AITool>? tools)
     {
         if (tools == null)
@@ -142,9 +130,7 @@ public sealed class WriteSequencer
         return false;
     }
 
-    /// <summary>
-    ///     The non-informational function calls of the trailing assistant-role messages: FICC's list for this iteration.
-    /// </summary>
+    // Batch order must match FICC's function call indices, which exclude informational calls.
     internal static List<FunctionCallContent> CurrentBatch(IList<ChatMessage>? messages)
     {
         var batch = new List<FunctionCallContent>();
@@ -186,7 +172,6 @@ public sealed class WriteSequencer
             return functionCallIndex;
         }
 
-        // Fallback: the call's position in the assistant message.
         for (var i = 0; i < batch.Count; i++)
         {
             if (SameCall(batch[i], current))

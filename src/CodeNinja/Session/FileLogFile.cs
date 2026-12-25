@@ -1,11 +1,6 @@
 namespace CodeNinja.Session;
 
-/// <summary>
-///     How the operator log file is opened on disk, shared by <see cref="FileLogOptions" />, which probes the path when
-///     the settings are applied, and <see cref="FileLogProvider" />, which writes to it, so the probe and the real open
-///     behave the same: the missing folders are created first, on Unix each the owner's alone (<c>0700</c>), and a new file
-///     is readable and writable by its owner only (<c>0600</c>); an existing file keeps its mode.
-/// </summary>
+/// <summary>The settings probe must open the log with the same permissions and sharing as the writer.</summary>
 internal static class FileLogFile
 {
     internal const UnixFileMode FileMode0600 = UnixFileMode.UserRead | UnixFileMode.UserWrite;
@@ -14,9 +9,6 @@ internal static class FileLogFile
     private const UnixFileMode _OthersMask = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
                                              | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
 
-    /// <summary>Opens <paramref name="path" /> for writing, shared with other writers and readers, creating it and its folders.</summary>
-    /// <exception cref="IOException">A folder or the file cannot be created or opened.</exception>
-    /// <exception cref="UnauthorizedAccessException">The folder or the file is not writable.</exception>
     internal static FileStream Open(string path)
     {
         CreateFolders(Path.GetDirectoryName(path)!);
@@ -29,10 +21,6 @@ internal static class FileLogFile
         return new FileStream(path, options);
     }
 
-    /// <summary>
-    ///     The mode of the existing file at <paramref name="path" /> when a group or other bit is set, as <c>0644</c>; null
-    ///     when only its owner can read it, on Windows, or when the mode cannot be read.
-    /// </summary>
     internal static string? ModeReadableByOthers(string path)
     {
         if (OperatingSystem.IsWindows())
@@ -52,7 +40,6 @@ internal static class FileLogFile
         }
     }
 
-    /// <summary>Creates the missing folders of <paramref name="folder" />; on Unix each is the owner's alone.</summary>
     private static void CreateFolders(string folder)
     {
         if (OperatingSystem.IsWindows())

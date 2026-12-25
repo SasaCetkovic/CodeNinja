@@ -7,18 +7,8 @@ using System.Text.RegularExpressions;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     <c>codeninja mcp [list]</c>, <c>mcp add</c> and <c>mcp remove</c>, and the REPL's <c>/mcp</c> with the same syntax:
-///     one System.CommandLine definition serves both, so they cannot drift apart. It lists the MCP servers the next start
-///     configures, and adds or removes a whole <c>mcp.servers</c> definition in a CodeNinja settings file through
-///     <see cref="SettingsEditor" />: the user file, or with <c>--project</c> or <c>--local</c> the project's. Nothing
-///     connects to a server or reaches a model; a change applies from the next start. The CLI form seeds the user settings
-///     file first (<see cref="UserSettingsFile.Seed" />), after its arguments are checked. Exit codes: 0 on success, 2 for a
-///     usage error, 1 when the change cannot be made or a file cannot be read, written or validated. Every line goes
-///     through <see cref="DisplayText.Safe" />; header and env values are never printed. Each CLI action runs on an
-///     instance resolved from its own scope (<see cref="CommandScopes" />), with the standard streams and the project root
-///     resolver.
-/// </summary>
+// Share the command definition so the CLI and /mcp accept the same syntax.
+// Header and environment values may contain secrets; never print them.
 internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootResolver projectRoots)
 {
     private const string _ReplUsage =
@@ -32,16 +22,10 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
     private const int _Failed = 1;
     private const int _UsageError = 2;
 
-    // The charset of mcp__<server>__<tool> aliases, so a new server's tool names show its name unchanged, unless the
-    // alias passes 64 characters.
+    // Match the tool alias alphabet so server names survive in mcp__<server>__<tool> up to the 64-character limit.
     [GeneratedRegex(@"\A[A-Za-z0-9_-]+\z", RegexOptions.CultureInvariant)]
     private static partial Regex NamePattern();
 
-    /// <summary>
-    ///     The <c>codeninja mcp</c> subcommand, writing to the standard streams, for the project of
-    ///     <see cref="ProjectRootResolver" />.
-    /// </summary>
-    /// <param name="scopes">Runs each action on a <see cref="McpCommand" /> of its own scope.</param>
     public static Command Create(CommandScopes scopes)
     {
         ArgumentNullException.ThrowIfNull(scopes);
@@ -49,7 +33,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         return Build(run => scopes.RunAsync<McpCommand>(command => run(command.CliIo())));
     }
 
-    /// <summary>The CLI's I/O: the standard streams, the resolved project's settings and the user settings seeding.</summary>
     private Io CliIo()
     {
         return new Io(
@@ -59,13 +42,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             () => UserSettingsFile.Seed(streams.Error));
     }
 
-    /// <summary>
-    ///     Runs <c>/mcp &lt;arguments&gt;</c>: splits <paramref name="arguments" /> into words as a POSIX shell would (<see cref="TrySplitWords" />) and parses <c>mcp</c> followed by them with the command of <see cref="Create" />.
-    ///     System.CommandLine's own errors and help are captured and forwarded line by line; a usage error also prints <see cref="_ReplUsage" />.
-    ///     It runs inside a session, so System.CommandLine's process-termination handler stays off and a Ctrl+C keeps the session's meaning.
-    /// </summary>
-    /// <param name="editor">Returns the settings editor of the session's project.</param>
-    /// <returns>The exit code the CLI would return.</returns>
     internal static async Task<int> RunInReplAsync(
         string arguments,
         Func<CancellationToken, Task<SettingsEditor>> editor,
@@ -99,6 +75,7 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
 
         await using var output = new StringWriter();
         await using var errors = new StringWriter();
+        // Leave Ctrl+C to the session rather than System.CommandLine's process-termination handler.
         var code = await parseResult.InvokeAsync(new InvocationConfiguration { Output = output, Error = errors, ProcessTerminationTimeout = null }, cancellationToken);
         Forward(output, stdout);
         Forward(errors, stderr);
@@ -125,7 +102,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         }
     }
 
-    /// <param name="withIo">Runs one action with the <see cref="Io" /> of its run.</param>
     private static Command Build(Func<Func<Io, Task<int>>, Task<int>> withIo)
     {
         var mcp = new Command("mcp", "List, add and remove the MCP servers in the CodeNinja settings files");
@@ -141,7 +117,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         return mcp;
     }
 
-    /// <summary><c>mcp add &lt;name&gt;</c>, with <c>--url</c> and <c>--header</c>, or <c>--env</c> and a command after <c>--</c>.</summary>
     private static Command BuildAdd(Func<Func<Io, Task<int>>, Task<int>> withIo)
     {
         var options = AddOptions.Create();
@@ -155,7 +130,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         return add;
     }
 
-    /// <summary><c>mcp remove &lt;name&gt;</c>.</summary>
     private static Command BuildRemove(Func<Func<Io, Task<int>>, Task<int>> withIo)
     {
         var removeName = new Argument<string>("name") { Description = "The server name, matched ignoring case" };
@@ -213,12 +187,9 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         });
     }
 
-    /// <summary>Where one run of the command reads and writes.</summary>
-    /// <param name="Editor">Returns the settings editor of the project.</param>
-    /// <param name="Prepare">Runs once the arguments are checked and before the files are read: the CLI's seeding.</param>
+    // Defer CLI settings seeding until validation succeeds so usage errors don't create files.
     private sealed record Io(Func<CancellationToken, Task<SettingsEditor>> Editor, Action<string> Stdout, Action<string> Stderr, Action? Prepare);
 
-    /// <summary>The <c>--project</c> and <c>--local</c> options that choose the settings file a command changes.</summary>
     private sealed record TargetOptions(Option<bool> Project, Option<bool> Local)
     {
         public static TargetOptions Create()
@@ -252,10 +223,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         }
     }
 
-    /// <summary>
-    ///     One row per server: name, type, URL or command line, and <c>(source)</c>; names and types aligned. The
-    ///     loader's warnings for <c>.mcp.json</c> servers it skips go to <paramref name="stderr" /> first.
-    /// </summary>
     private static int List(SettingsEditor editor, Action<string> stdout, Action<string> stderr)
     {
         using var warnings = new StringWriter();
@@ -283,7 +250,7 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         return 0;
     }
 
-    // The rule McpConnections uses to pick transport.
+    // Keep the listed transport consistent with McpConnections.
     private static string TypeOf(McpServerSettings server)
     {
         return server.Type ?? (server.Url is null ? "stdio" : "http");
@@ -304,7 +271,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         return string.Join(' ', new[] { server.Command ?? string.Empty }.Concat(server.Args ?? []).Select(Quote));
     }
 
-    /// <summary>A word as typed for <c>/mcp</c>: POSIX-quoted (<see cref="ShellQuote.Quote" />).</summary>
     private static string Quote(string word)
     {
         return ShellQuote.Quote(word);
@@ -320,7 +286,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         return problem is null;
     }
 
-    /// <summary>Checks the arguments of <c>mcp add</c> and builds the definition; false with one line naming the problem.</summary>
     private static bool TryReadAdd(ParseResult parseResult, AddOptions options, [NotNullWhen(true)] out AddRequest? request, [NotNullWhen(false)] out string? problem)
     {
         request = null;
@@ -354,24 +319,13 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         return true;
     }
 
-    /// <summary>
-    ///     A URL with a <c>${VAR}</c> reference is checked when the server starts; any other must be absolute
-    ///     <c>http</c> or <c>https</c>.
-    /// </summary>
+    // A URL containing ${VAR} can only be validated after expansion at server startup.
     private static bool IsUrl(string url)
     {
         return url.Contains("${", StringComparison.Ordinal)
                || (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https");
     }
 
-    /// <summary>
-    ///     Reads <c>&lt;name&gt;&lt;separator&gt;&lt;value&gt;</c> pairs. A header name and value are trimmed, as curl
-    ///     does; an env name and value are kept as typed. The values never appear in <paramref name="repeated" />.
-    /// </summary>
-    /// <returns>
-    ///     False for a pair without the separator or with a blank name or one holding whitespace
-    ///     (<paramref name="repeated" /> null), or for a name given twice (<paramref name="repeated" /> names it).
-    /// </returns>
     private static bool TryReadPairs(
         string[] pairs,
         char separator,
@@ -399,10 +353,7 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         return true;
     }
 
-    /// <summary>
-    ///     Splits one pair at its first <paramref name="separator" />, trimming the name and value of a header (a <c>:</c>
-    ///     pair); false for a pair without the separator or with a blank name or one holding whitespace.
-    /// </summary>
+    // Match curl's header trimming. Whitespace can be significant in environment values.
     private static bool TrySplitPair(string pair, char separator, out string key, out string value)
     {
         var trim = separator == ':';
@@ -425,13 +376,7 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         return true;
     }
 
-    /// <summary>
-    ///     Splits <paramref name="text" /> into words as a POSIX shell does, without expansions: whitespace separates words,
-    ///     <c>'…'</c> is literal, <c>"…"</c> is literal except that <c>\"</c>, <c>\\</c>, <c>\$</c> and <c>\`</c>
-    ///     stand for the character after the backslash, an unquoted <c>\</c> takes the next character literally, and
-    ///     adjacent parts join into one word (<c>''</c> is an empty word).
-    /// </summary>
-    /// <returns>False, with the problem, for an unterminated quote or a <c>\</c> at the end.</returns>
+    // The REPL has no shell to split arguments. Keep POSIX quoting without expanding ${VAR} references.
     private static bool TrySplitWords(string text, out List<string> words, [NotNullWhen(false)] out string? problem)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -441,7 +386,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         return splitter.TrySplit(out problem);
     }
 
-    /// <summary>The arguments and options of <c>mcp add</c>.</summary>
     private sealed record AddOptions(
         Argument<string> Name,
         Argument<string[]> Command,
@@ -475,7 +419,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             return new AddOptions(name, command, url, header, env, TargetOptions.Create());
         }
 
-        /// <summary>The values given; <see cref="AddValues.AfterDash" /> counts the tokens after <c>--</c>.</summary>
         public AddValues Read(ParseResult parseResult)
         {
             var name = parseResult.GetValue(Name) ?? string.Empty;
@@ -490,10 +433,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         }
     }
 
-    /// <summary>
-    ///     The values of <c>mcp add</c>: <paramref name="Dash" /> is the index of the <c>--</c> token, -1 without one, and
-    ///     <paramref name="AfterDash" /> the count of tokens after it.
-    /// </summary>
     private sealed record AddValues(
         string Name,
         string? Url,
@@ -503,11 +442,7 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         int Dash,
         int AfterDash)
     {
-        /// <summary>The first problem with the values, as one line; null when there is none.</summary>
-        /// <remarks>
-        ///     Everything after -- belongs to the command: a word before it that no option took is a mistake (not echoed,
-        ///     since it may be part of an unquoted header value), and so is a name taken from after it.
-        /// </remarks>
+        // Never echo unexpected words before --. They may be part of an unquoted header value.
         public string? Problem()
         {
             return this switch
@@ -525,7 +460,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             };
         }
 
-        /// <summary>The server definition: an http server with its headers, or a stdio server with its arguments and environment.</summary>
         public McpServerSettings Definition(Dictionary<string, string> headerMap, Dictionary<string, string> envMap)
         {
             if (Url is not null)
@@ -541,19 +475,14 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         }
     }
 
-    /// <summary>
-    ///     The state of <see cref="TrySplitWords" />: the text, the index of the character read, and the word it is in.
-    /// </summary>
     private sealed class WordSplitter(string text)
     {
         private readonly StringBuilder _word = new();
         private int _index;
         private bool _inWord;
 
-        /// <summary>The words split so far.</summary>
         public List<string> Words { get; } = [];
 
-        /// <summary>Splits the whole text; false, with the problem, for an unterminated quote or a <c>\</c> at the end.</summary>
         public bool TrySplit([NotNullWhen(false)] out string? problem)
         {
             for (_index = 0; _index < text.Length; _index++)
@@ -571,7 +500,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             return true;
         }
 
-        /// <summary>Reads the character at the index, and a quoted part or escape it starts; the problem, or null.</summary>
         private string? ReadCharacter()
         {
             var c = text[_index];
@@ -598,7 +526,7 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             }
         }
 
-        /// <summary>Adds the word being read, if any, and starts a new one.</summary>
+        // An empty quoted argument still counts as a word.
         private void EndWord()
         {
             if (_inWord)
@@ -610,7 +538,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             _inWord = false;
         }
 
-        /// <summary><c>'…'</c>: everything up to the closing quote, literally.</summary>
         private string? ReadSingleQuoted()
         {
             var close = text.IndexOf('\'', _index + 1);
@@ -625,7 +552,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             return null;
         }
 
-        /// <summary><c>"…"</c>: literal up to the closing quote, except that a backslash escapes <c>"</c>, <c>\</c>, <c>$</c> and <c>`</c>.</summary>
         private string? ReadDoubleQuoted()
         {
             for (_index++;; _index++)
@@ -649,7 +575,6 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             }
         }
 
-        /// <summary>An unquoted <c>\</c>: the next character, literally.</summary>
         private string? ReadEscaped()
         {
             if (_index + 1 >= text.Length)

@@ -6,11 +6,7 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Providers;
 
-/// <summary>
-///     One model request as seen by <see cref="ProviderDiagnosticsChatClient" /> (logged as a <c>provider</c> diagnostic
-///     event): the model, <c>ok</c> or <c>error</c>, the finish reason, the token counts the provider reported (null when
-///     it reported none) and, for a failure, the exception message (at most 500 characters).
-/// </summary>
+// An unreported token count is unknown, not zero.
 public sealed record ProviderCallRecord(
     string? Model,
     string Outcome,
@@ -28,12 +24,7 @@ public sealed record ProviderCallRecord(
     }
 }
 
-/// <summary>
-///     Innermost decorator over the protocol client: logs one <see cref="ProviderCallRecord" /> per streaming request as a
-///     <c>provider</c> event (so every repair attempt is its own record), hands it to the optional observer too, and passes
-///     every update and exception through unchanged. A failure
-///     after the caller's token is canceled is not reported. Token counts come from MEAI <see cref="UsageContent" />; this class never sees wire field names.
-/// </summary>
+/// <summary>Wrap the protocol client inside <see cref="RepairChatClient" /> so each repair attempt gets its own record.</summary>
 public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
 {
     public const string Ok = "ok";
@@ -43,7 +34,6 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
     private readonly ILogger<ProviderDiagnosticsChatClient> _logger;
     private readonly Action<ProviderCallRecord>? _onCall;
 
-    /// <param name="onCall">Also gets each record, for uses other than the log (usage tracking, jsonl events).</param>
     public ProviderDiagnosticsChatClient(IChatClient inner, ILogger<ProviderDiagnosticsChatClient> logger, Action<ProviderCallRecord>? onCall = null)
         : base(inner)
     {
@@ -128,7 +118,6 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
             usage?.ReasoningTokenCount));
     }
 
-    /// <summary>The details of the update's last usage content; null when it has none.</summary>
     private static UsageDetails? LastUsage(ChatResponseUpdate update)
     {
         return update.Contents.OfType<UsageContent>().LastOrDefault()?.Details;

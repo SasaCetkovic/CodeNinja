@@ -2,18 +2,8 @@ using System.Text.Json;
 
 namespace CodeNinja.Agents;
 
-/// <summary>
-///     The router's advisory opinion: the profile it picked, or null for no opinion. The router never picks an effort.
-/// </summary>
 public sealed record ChildRouteOpinion(string? Model = null);
 
-/// <summary>
-///     What a delegated task is routed by: its prompt, its agent type, the parent's profile name, and whether the call forks
-///     the parent's history (<paramref name="Fork" />) or has a write scope in edit mode (<paramref name="ScopedEdit" />),
-///     which no harness profile can serve, since its CLI's own tools bypass the mode gate, or has a type that sets a
-///     <c>tools</c> allow-list (<paramref name="TypeTools" />), which only a <c>claude</c> one serves, since that CLI
-///     applies the list itself (<c>--tools</c>).
-/// </summary>
 public sealed record ChildRouteRequest(
     string Prompt,
     string? AgentType,
@@ -22,19 +12,14 @@ public sealed record ChildRouteRequest(
     bool ScopedEdit = false,
     bool TypeTools = false)
 {
-    /// <summary>
-    ///     Whether a harness profile on <paramref name="provider" /> cannot serve the call: it forks, enforces a write scope,
-    ///     or limits the tools and the provider is not <c>claude</c>.
-    /// </summary>
+    // External CLIs can't inherit history and their tools bypass our write gate.
+    // Only Claude can enforce a tool allow-list itself (--tools).
     public bool RulesOutHarness(string? provider)
     {
         return Fork || ScopedEdit || (TypeTools && provider != HarnessProviders.Claude);
     }
 }
 
-/// <summary>
-///     The routing seam for delegated tasks: the decision-backed <see cref="DecisionChildRouter" /> (<c>subagent.route</c>).
-/// </summary>
 public interface IChildRouter
 {
     ValueTask<ChildRouteOpinion> RouteAsync(ChildRouteRequest request, CancellationToken cancellationToken);
@@ -42,16 +27,8 @@ public interface IChildRouter
 
 public sealed record ChildProfileResolution(string ProfileName, Profile Profile, string ProfileSource, string EffortSource);
 
-/// <summary>
-///     Resolves a child's profile and effort without changing configured or current profiles. The profile is the call's
-///     <c>model</c>, else the type's, else the route's pick, else the parent's profile. The call's effort overrides the
-///     type's; the chosen profile must offer the requested level. With neither, the session preference applies if available,
-///     otherwise the profile's default. A profile whose provider <c>agents.routing.deniedProviders</c> denies is refused
-///     on every path with <see cref="ProfileNotPermittedException" />, and never replaced by another one.
-/// </summary>
 public static class ChildProfileResolver
 {
-    /// <summary>Where a child's profile or effort came from; its lowercase name is the reported source.</summary>
     private enum Source
     {
         Call,
@@ -62,12 +39,6 @@ public static class ChildProfileResolver
         Profile
     }
 
-    /// <exception cref="ArgumentException">The call supplies a blank effort.</exception>
-    /// <exception cref="KeyNotFoundException">The call, type or route names no configured profile.</exception>
-    /// <exception cref="ProfileNotPermittedException">
-    ///     The chosen profile's provider is denied or the profile does not offer the effort requested by the call or type.
-    /// </exception>
-    /// <exception cref="UnsetEnvironmentVariableException">The chosen profile references an unset variable.</exception>
     public static ChildProfileResolution Resolve(
         Settings settings,
         string parentName,
@@ -107,7 +78,7 @@ public static class ChildProfileResolver
                              ?? throw new KeyNotFoundException($"Profile '{DisplayText.Safe(model)}' not found in settings.");
             profileName = configured.Name;
 
-            // Checked before the profile resolves, so a denied profile is refused for that even when it would not resolve.
+            // Resolution errors must not mask a provider denial.
             if (RoutingSettings.IsDenied(settings, configured.Provider))
             {
                 throw new ProfileNotPermittedException(DeniedText(configured));
@@ -124,8 +95,7 @@ public static class ChildProfileResolver
             effortSource = callEffort is not null ? Source.Call : Source.Type;
         }
 
-        // Child selection owns these wire fields, even when the profile's effort is null.
-        // Other extras retain their existing provider behavior; the original dictionary stays untouched.
+        // Extras must not override the child's selected model or effort, even when effort is null.
         var extras = profile.Extras is null ? null : new Dictionary<string, JsonElement>(profile.Extras, StringComparer.Ordinal);
         extras?.Remove("model");
         extras?.Remove("reasoning_effort");
@@ -137,7 +107,6 @@ public static class ChildProfileResolver
             Name(effortSource));
     }
 
-    /// <summary>The refusal of an explicitly chosen <paramref name="profile" /> whose provider is denied.</summary>
     public static string DeniedText(Profile profile)
     {
         return $"profile '{DisplayText.Safe(profile.Name)}' uses provider '{DisplayText.Safe(profile.Provider ?? "")}', " +

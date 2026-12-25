@@ -5,48 +5,26 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
 
-/// <summary>
-///     Custom <see cref="IChatClient" /> for the Anthropic Messages API, selected by the profile value
-///     <c>protocol: "anthropic"</c>. It is the single owner of that wire format, built on <see cref="HttpClient" /> and the
-///     in-box SSE parser with no Anthropic SDK. Requests go to <c>&lt;endpoint&gt;/v1/messages</c>, where a blank endpoint is
-///     <see cref="BaseUrlVariable" /> or <see cref="DefaultEndpoint" /> (<see cref="ProtocolClientSupport.EffectiveEndpoint" />),
-///     and carry the profile's key in <c>x-api-key</c>. It keeps the protocol-client contract: text and reasoning
-///     stream as updates, tool calls are emitted complete at the end of the stream, each attempt has a fresh
-///     <c>MessageId</c>, call ids are unique in the session, and a request is retried only before its first SSE event
-///     (an <c>error</c> event of a transient type as the first event counts as a transient status).
-///     The raw <c>thinking</c> (with its signature) and <c>redacted_thinking</c> blocks travel as one JSON array in
-///     <see cref="TextReasoningContent.ProtectedData" />, with stubs that record where the text and tool_use blocks came,
-///     and are sent back unchanged and in that order, to the same origin only and only within the current turn: a
-///     signature is bound to the exact prefix, which can change between turns, and dropping an earlier turn's thinking is
-///     allowed. Readable reasoning text is never sent.
-/// </summary>
 public sealed partial class AnthropicMessagesClient : ProtocolChatClient
 {
-    /// <summary>The endpoint of an <c>anthropic</c> profile with no <c>endpoint</c> and no <see cref="BaseUrlVariable" />.</summary>
     public const string DefaultEndpoint = "https://api.anthropic.com";
 
-    /// <summary>The variable that replaces <see cref="DefaultEndpoint" /> for an <c>anthropic</c> profile with no endpoint.</summary>
     public const string BaseUrlVariable = "ANTHROPIC_BASE_URL";
 
-    /// <summary>The header that carries the profile's key.</summary>
     private const string _ApiKeyHeader = "x-api-key";
 
     private const string _VersionHeader = "anthropic-version";
 
     private const string _ApiVersion = "2023-06-01";
 
-    /// <summary><c>max_tokens</c> when the request sets no <see cref="ChatOptions.MaxOutputTokens" />: room for thinking plus the answer.</summary>
+    // The limit must cover both thinking and the answer.
     private const int _DefaultMaxTokens = 32000;
 
     private const string _MessagesPath = "/v1/messages";
 
-    /// <summary>Anthropic's "overloaded" status, retried like 429 and 500–504 by this client only.</summary>
     private const int _OverloadedStatusCode = 529;
 
-    /// <summary>
-    ///     The <c>error</c> event types retried as a stream's first event: the types Anthropic uses for 429, 500, 504 and
-    ///     529, all statuses <see cref="IsTransient" /> already retries.
-    /// </summary>
+    // Anthropic can report the equivalent of HTTP 429, 500, 504 or 529 inside a successful stream.
     private static readonly HashSet<string> _transientErrorTypes =
         new(["rate_limit_error", "api_error", "timeout_error", "overloaded_error"], StringComparer.Ordinal);
 
@@ -55,11 +33,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
 
     private readonly Profile _profile;
 
-    /// <param name="httpClient">The transport; disposed with the client when <paramref name="disposeHttpClient" /> is set.</param>
-    /// <param name="profile">The profile; its key, if any, is sent as <c>x-api-key</c>.</param>
-    /// <param name="maxRetries">Retries of a network error, 429, 500–504 or 529 before the first SSE event.</param>
-    /// <param name="initialBackoff">The first retry's wait, doubled for each further one; 50 ms by default.</param>
-    /// <param name="sessionCallIds">The session's tool-call ids, so a reused id is replaced by a new one.</param>
     public AnthropicMessagesClient(
         HttpClient httpClient,
         Profile profile,
@@ -75,7 +48,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         Metadata = new ChatClientMetadata(Provider, RequestUri.IsAbsoluteUri ? RequestUri : null, ModelId);
     }
 
-    /// <summary>The URL every request is posted to.</summary>
     private Uri RequestUri { get; }
 
     private protected override ValueTask<PreparedRequest> PrepareRequestAsync(byte[] body, CancellationToken cancellationToken)
@@ -85,13 +57,11 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         return ValueTask.FromResult(new PreparedRequest(CreateHttpRequestMessage(body, secret), secret));
     }
 
-    /// <summary>429, 500–504, and Anthropic's 529 (overloaded).</summary>
     private protected override bool IsTransient(HttpStatusCode statusCode)
     {
         return ProtocolClientSupport.IsTransientStatusCode(statusCode) || (int)statusCode == _OverloadedStatusCode;
     }
 
-    /// <summary>An <c>error</c> event whose type is in <see cref="_transientErrorTypes" />.</summary>
     private protected override bool IsTransientFirstEvent(SseEvent item)
     {
         return StreamState.IsTransientError(item);
@@ -146,8 +116,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         AddTools(body, options);
         AddSampling(body, options);
 
-        // Body extras last: one with the name of a field above replaces it (extras.max_tokens, extras.thinking, …).
-        // Header extras and client flags stay out.
+        // Apply extras last so profiles can override defaults such as max_tokens and thinking.
         foreach (var (key, value) in ProtocolClientSupport.BodyExtras(_profile))
         {
             body.ClearDeclaredProperty(key);
@@ -157,7 +126,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         return JsonSerializer.SerializeToUtf8Bytes(body, ProvidersJsonContext.Default.AnthropicRequest);
     }
 
-    /// <summary>The function tools and, when there are any, the tool choice of the tool mode.</summary>
     private static void AddTools(AnthropicRequest body, ChatOptions? options)
     {
         var tools = BuildTools(options);
@@ -170,7 +138,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         body.ToolChoice = BuildToolChoice(options);
     }
 
-    /// <summary>The temperature, <c>top_p</c> and <c>top_k</c>.</summary>
     private void AddSampling(AnthropicRequest body, ChatOptions? options)
     {
         var temperature = options?.Temperature ?? _profile.Sampling?.Temperature;
@@ -192,11 +159,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         }
     }
 
-    /// <summary>
-    ///     The system messages before the first other message become <c>system</c>; everything after becomes
-    ///     <c>messages</c> in transcript order, with consecutive messages of one role merged (tool results first) and
-    ///     empty text blocks, and messages left without blocks, dropped.
-    /// </summary>
     private static RequestMessages BuildMessages(IEnumerable<ChatMessage> chatMessages, string origin)
     {
         var transcript = chatMessages as IReadOnlyList<ChatMessage> ?? chatMessages.ToList();
@@ -204,7 +166,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         var turns = new List<Turn>();
         var leadingSystem = true;
 
-        // Thinking goes back for the current turn only: the assistant messages after the last user message.
+        // The signed prefix can change between turns. Anthropic allows us to omit earlier turns' thinking.
         var lastUser = LastUserIndex(transcript);
         for (var i = 0; i < transcript.Count; i++)
         {
@@ -228,7 +190,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         return new RequestMessages(string.Join("\n\n", system.Where(t => t.Length > 0)), MergeTurns(turns));
     }
 
-    /// <summary>The index of the last user message; -1 for none.</summary>
     private static int LastUserIndex(IReadOnlyList<ChatMessage> transcript)
     {
         var lastUser = -1;
@@ -243,10 +204,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         return lastUser;
     }
 
-    /// <summary>
-    ///     The turn of a message that is not a system message: an assistant turn, or a user turn for tool results and any
-    ///     other role. <paramref name="inCurrentTurn" /> says the message follows the last user message.
-    /// </summary>
     private static Turn BuildTurn(ChatMessage message, bool inCurrentTurn, string origin)
     {
         if (message.Role == ChatRole.Assistant)
@@ -262,10 +219,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         return new Turn("user", [TextBlock(ProtocolClientSupport.ExtractText(message))]);
     }
 
-    /// <summary>
-    ///     The <c>messages</c> list: consecutive turns of one role merged into one message, empty text blocks dropped, and
-    ///     a turn left without blocks dropped.
-    /// </summary>
     private static List<AnthropicMessage> MergeTurns(List<Turn> turns)
     {
         var messages = new List<AnthropicMessage>();
@@ -294,7 +247,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         return messages;
     }
 
-    /// <summary>Adds the message of <paramref name="role" /> with <paramref name="blocks" />; nothing for no role or no blocks.</summary>
     private static void AddMessage(List<AnthropicMessage> messages, string? role, List<AnthropicContentBlock> blocks)
     {
         if (role == null || blocks.Count == 0)
@@ -339,11 +291,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         return tools;
     }
 
-    /// <summary>
-    ///     A function's JSON schema without the top-level <c>oneOf</c>, <c>allOf</c> and <c>anyOf</c> the API rejects there
-    ///     (for example <c>Symbols</c>' "exactly one of"). The tool still validates its arguments against the whole
-    ///     schema at the choke point, and the same schema always gives the same bytes.
-    /// </summary>
+    // Only the wire schema can omit the unsupported combinators. Tools still validate against the full schema.
     private static JsonElement InputSchema(JsonElement schema)
     {
         if (schema.ValueKind != JsonValueKind.Object)
@@ -378,7 +326,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         return JsonValues.FromObject(filtered);
     }
 
-    /// <summary>The <c>tool_choice</c> for the tool mode; null for auto, the API's default.</summary>
+    // Anthropic defaults to auto when tool_choice is omitted.
     private static AnthropicToolChoice? BuildToolChoice(ChatOptions? options)
     {
         return options?.ToolMode switch
@@ -401,14 +349,8 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             : new Uri(trimmed + _MessagesPath, UriKind.RelativeOrAbsolute);
     }
 
-    /// <summary>
-    ///     Reads Messages events: text and thinking deltas stream as they arrive, thinking blocks and tool inputs are
-    ///     captured, every text, thinking and tool_use block is recorded in arrival order (thinking verbatim, text and
-    ///     tool_use as stubs), and <c>message_stop</c> is the terminal event that ends the read.
-    /// </summary>
     private sealed class StreamState(string? secret) : ProtocolStreamState(secret)
     {
-        /// <summary>Every text, <c>thinking</c>, <c>redacted_thinking</c> and tool_use block, in the order they started.</summary>
         private readonly List<StreamedBlock> _blocks = [];
 
         private readonly Dictionary<int, StreamedText> _textByIndex = new();
@@ -426,18 +368,12 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
 
         public override string UnterminatedMessage => "SSE stream ended without a terminal event (message_stop).";
 
-        /// <summary>
-        ///     Every recorded block in one opaque JSON array: the thinking blocks as they arrived and the text and tool_use
-        ///     stubs. Null without a thinking block, when no signature is at stake.
-        /// </summary>
+        // Without thinking there is no signature to preserve, so the stubs aren't needed.
         public override string? ProtectedReasoning => _blocks.Any(b => b is CapturedBlock)
             ? JsonSerializer.Serialize(_blocks.Select(b => b.ToEntry()).ToList(), ProvidersJsonContext.Default.ListAnthropicRecordedEntry)
             : null;
 
-        /// <summary>
-        ///     Whether <paramref name="item" /> is an <c>error</c> event (read as <see cref="Read" /> reads it) whose type is
-        ///     transient. Data that is not JSON is not: <see cref="Handle" /> reports it.
-        /// </summary>
+        // Leave malformed events to Handle so a retry doesn't hide the parse error.
         public static bool IsTransientError(SseEvent item)
         {
             if (item.IsBlank)
@@ -461,10 +397,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             }
         }
 
-        /// <summary>
-        ///     The usage the stream reported: input counts the uncached, cache-write and cache-read tokens, cached is the
-        ///     cache reads, and total is input plus output.
-        /// </summary>
+        // Anthropic's input_tokens excludes cache reads and writes; MEAI's input count includes both.
         public override UsageDetails? Usage
         {
             get
@@ -489,7 +422,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             }
         }
 
-        /// <summary><c>message_stop</c> yields the finish reason and ends the read.</summary>
         public override StreamStep Handle(SseEvent item)
         {
             var content = Read(item);
@@ -497,7 +429,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             return Terminal ? new StreamStep(null, _finishReason, Stop: true) : StreamStep.Of(content);
         }
 
-        /// <exception cref="TurnFailureException">The event is an error, ends the message for an unknown reason, or is not JSON.</exception>
         private AIContent? Read(SseEvent item)
         {
             if (item.IsBlank)
@@ -568,7 +499,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             ReadUsage(root);
         }
 
-        /// <summary>The finish reason of the stop reason read before; an unknown stop reason fails the turn.</summary>
         private void StopMessage()
         {
             _finishReason = _stopReason switch
@@ -588,7 +518,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             return new TurnFailureException($"Anthropic stream error: {DescribeError(ErrorOf(root))}");
         }
 
-        /// <summary>The error fields of an <c>error</c> event: under <c>error</c>, or on the event itself.</summary>
         private static JsonElement ErrorOf(JsonElement root)
         {
             return root.TryGetProperty("error", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
@@ -673,10 +602,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             }
         }
 
-        /// <summary>
-        ///     Counts <paramref name="text" /> in the text stub of <paramref name="index" /> and streams it. A delta for a block
-        ///     that never started as text gets a stub here, so every streamed char is counted.
-        /// </summary>
+        // Replay needs every streamed character counted, even if a text delta arrived without a block start.
         private TextContent? AppendText(int index, string? text)
         {
             if (!_textByIndex.TryGetValue(index, out var stub))
@@ -691,7 +617,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             return TextOf(text);
         }
 
-        /// <summary>Appends to the captured thinking block of <paramref name="index" />, if any, and streams the text.</summary>
         private TextReasoningContent? AppendThinking(int index, string? thinking)
         {
             if (_thinkingByIndex.TryGetValue(index, out var block))
@@ -729,7 +654,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             }
         }
 
-        /// <summary>Reads the <c>usage</c> of <paramref name="parent" />; each count it has replaces the one read before.</summary>
+        // Usage counts are cumulative, and later events can omit fields reported at message_start.
         private void ReadUsage(JsonElement parent)
         {
             if (!parent.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
@@ -748,7 +673,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             }
         }
 
-        /// <summary><c>&lt;type&gt;: &lt;message&gt;</c>, with whichever of the two the error names.</summary>
         private string DescribeError(JsonElement error)
         {
             // The error event's own type is not a kind of error.
@@ -763,9 +687,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         }
     }
 
-    /// <summary>A request's <c>system</c> text and its <c>messages</c>.</summary>
     private sealed record RequestMessages(string System, List<AnthropicMessage> Messages);
 
-    /// <summary>One message's role and content blocks, before consecutive turns of one role are merged.</summary>
     private sealed record Turn(string Role, List<AnthropicContentBlock> Blocks);
 }

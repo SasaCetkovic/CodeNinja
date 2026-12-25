@@ -3,7 +3,6 @@ using ModelContextProtocol.Protocol;
 
 namespace CodeNinja.Mcp;
 
-/// <summary>Converts protocol content into ordinary tool output without forwarding binary payloads.</summary>
 internal static class McpResultFormatter
 {
     public static string Format(CallToolResult result)
@@ -48,7 +47,6 @@ internal static class McpResultFormatter
         };
     }
 
-    /// <summary>A resource link's title (or name), URI and description, one per line, skipping empty ones.</summary>
     private static string LinkText(ResourceLinkBlock link)
     {
         var lines = new[] { string.IsNullOrEmpty(link.Title) ? link.Name : link.Title, link.Uri, link.Description };

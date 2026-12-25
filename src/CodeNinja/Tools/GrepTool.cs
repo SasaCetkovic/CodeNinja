@@ -5,9 +5,6 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     <c>Grep</c>: regex search over file contents (Claude Code shape). Returns raw hits in path order with absolute paths.
-/// </summary>
 public sealed class GrepTool
 {
     public const string Name = "Grep";
@@ -43,17 +40,13 @@ public sealed class GrepTool
                                   }
                                   """;
 
-    /// <summary>The longest path any file system accepts (Windows' extended-length limit), in UTF-16 units.</summary>
+    // Windows' extended-length path limit, in UTF-16 units.
     private const int _LongestPath = 32_767;
 
     private const string _NoticeOffset = " (found \"\\0\" byte around offset ";
 
     private const int _FilesPerBatch = 500;
 
-    /// <summary>
-    ///     How much backend output one call reads: the backend is stopped there, and the result ends with
-    ///     <see cref="CappedMarker" />. <c>Glob</c>, <c>Search</c> and file discovery read their whole output.
-    /// </summary>
     private const int _MaxOutputChars = 1_000_000;
 
     internal const string CappedMarker = "[output capped: further output discarded]";
@@ -65,7 +58,6 @@ public sealed class GrepTool
     private readonly bool _respectIgnoreDefault;
     private readonly SensitiveFiles _sensitiveFiles;
 
-    /// <param name="sensitiveFiles">The sensitive-file denylist; null applies the defaults with this project root.</param>
     public GrepTool(string projectRoot, bool respectIgnoreDefault, SensitiveFiles? sensitiveFiles = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -79,9 +71,6 @@ public sealed class GrepTool
         return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, ExecuteAsync);
     }
 
-    /// <summary>
-    ///     Builds the full argv for a call (pinned prefix first).
-    /// </summary>
     private List<string> BuildArguments(AIFunctionArguments args)
     {
         var pattern = ToolArgs.GetString(args, "pattern") ?? string.Empty;
@@ -99,9 +88,8 @@ public sealed class GrepTool
                 argv.Add(RipgrepRunner.MaxLineColumns.ToString(CultureInfo.InvariantCulture));
                 argv.Add("--max-columns-preview");
 
-                // A NUL after the path and an always-present line number make every line's path and kind (match or
-                // context) unambiguous, so sensitive files can be filtered; ContentLines restores rg's plain
-                // path:N:text (path-N-text for context) lines, without the number when -n is false.
+                // Filtering needs an unambiguous path and a way to distinguish matches from context,
+                // even when the caller hides line numbers.
                 argv.Add("--null");
                 argv.Add("--line-number");
                 AddCount(argv, "--after-context", ToolArgs.GetInt(args, "-A"));
@@ -112,8 +100,6 @@ public sealed class GrepTool
             case "count":
                 argv.Add("--count");
                 argv.Add("--with-filename");
-
-                // path NUL N: CountLines reads each whole path and restores rg's plain path:N line.
                 argv.Add("--null");
 
                 break;
@@ -174,14 +160,12 @@ public sealed class GrepTool
                 cancellationToken)
             : await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, maxOutputChars: _MaxOutputChars);
 
-        // A capped run may end inside a record: line-based output keeps its whole lines, and the NUL-terminated paths
-        // of the files mode drop a piece without its NUL.
+        // The cap may split a record. Files mode already ignores paths without a terminating NUL.
         var raw = result.OutputCapped && mode is "content" or "count"
             ? result.StandardOutput[..(result.StandardOutput.LastIndexOf('\n') + 1)]
             : result.StandardOutput;
 
-        // The final output is filtered on every path: the backend searches an explicitly passed file even when an
-        // exclusion glob matches it, and listed-file batches pass every candidate explicitly.
+        // Exclusion globs don't apply to explicit paths, including every file in a listed-file batch.
         var (output, withheld) = mode switch
         {
             "content" => ContentLines(raw, ToolArgs.GetBool(args, "-n") ?? true),
@@ -198,22 +182,6 @@ public sealed class GrepTool
         return result.OutputCapped ? hits + "\n" + CappedMarker : hits;
     }
 
-    /// <summary>
-    ///     Filters <c>--null --line-number</c> content output record by record and rebuilds each kept record as rg prints
-    ///     it without <c>--null</c>: <c>path</c> + sep + (<paramref name="lineNumbers" /> ? <c>N</c> + sep : "") + text, where sep is
-    ///     <c>:</c> for a match and <c>-</c> for a context line; a kept binary-file notice is kept verbatim.
-    /// </summary>
-    /// <remarks>
-    ///     At a record boundary (the output start, or just after a record's final line break) a line that is exactly
-    ///     <c>--</c> is a group separator, kept only between two kept records. Otherwise the record's path runs from the
-    ///     boundary, line breaks included, to the first NUL. A line that ends with a binary-file notice suffix is a
-    ///     notice only when the longer path, from the boundary through that line to the next NUL after it, is not an
-    ///     existing file, and the text before the suffix is a fully qualified path that names an existing file. Otherwise
-    ///     it is part of a longer path: confirmed when that longer path exists, unconfirmed when it does not. A NUL record
-    ///     is withheld when its path is not fully qualified, is sensitive, or ends a run with an unconfirmed line (that run
-    ///     cannot be framed unambiguously): a match counts, a context line does not. A notice never counts, and one that
-    ///     names a sensitive file is dropped. A trailing piece that never reaches its terminator is dropped uncounted.
-    /// </remarks>
     private FilteredOutput ContentLines(string output, bool lineNumbers)
     {
         return new ContentFilter(output, lineNumbers, _sensitiveFiles).Run();
@@ -224,14 +192,6 @@ public sealed class GrepTool
         return Path.IsPathFullyQualified(path) && File.Exists(path);
     }
 
-    /// <summary>
-    ///     Where the exact binary-file notice suffix
-    ///     <c>
-    ///         : (binary file matches|WARNING: stopped searching binary file
-    ///         after match) (found "\0" byte around offset N)
-    ///     </c>
-    ///     starts in <paramref name="line" />, or -1.
-    /// </summary>
     private static int NoticeSuffixStart(ReadOnlySpan<char> line)
     {
         if (line.IsEmpty || line[^1] != ')')
@@ -263,10 +223,6 @@ public sealed class GrepTool
         return -1;
     }
 
-    /// <summary>
-    ///     Filters <c>--count --null</c> output (<c>path NUL N</c> records) and rebuilds each kept record as the plain
-    ///     <c>path:N</c> line rg prints without <c>--null</c>. A withheld record counts its N; a trailing piece without a NUL is dropped uncounted.
-    /// </summary>
     private FilteredOutput CountLines(string output)
     {
         var kept = new List<string>();
@@ -299,23 +255,12 @@ public sealed class GrepTool
         return new FilteredOutput(string.Join('\n', kept), withheld);
     }
 
-    /// <summary>
-    ///     The matches a withheld <c>path NUL N</c> record counts: its N, or 1 when N does not parse.
-    /// </summary>
     private static int WithheldCount(string count)
     {
         return int.TryParse(count, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 1;
     }
 
-    /// <summary>
-    ///     A <c>--glob</c> whitelist overrides ignore files, so with ignore files respected the candidate files are
-    ///     listed first (the same way <c>Glob</c> lists them) and then searched explicitly, in path order.
-    /// </summary>
-    /// <param name="nulTerminated">
-    ///     Whether the batch output is NUL-terminated paths (files mode), concatenated whole; otherwise each batch's
-    ///     output is line-based (content, count), trimmed of its final line break and joined with <c>\n</c>, so the
-    ///     batches read as one search's output.
-    /// </param>
+    // --glob overrides ignore files, so let Glob filter out ignored files before the search.
     private async Task<RipgrepResult> SearchListedFilesAsync(
         List<string> argv,
         string glob,
@@ -361,10 +306,6 @@ public sealed class GrepTool
         }
     }
 
-    /// <summary>
-    ///     One pass of <see cref="ContentLines" /> over the output, line by line. The current record starts at
-    ///     <c>_start</c> (a record boundary), the current line at <c>_lineStart</c>.
-    /// </summary>
     private sealed class ContentFilter(string output, bool lineNumbers, SensitiveFiles sensitiveFiles)
     {
         private readonly StringBuilder _kept = new(output.Length);
@@ -373,7 +314,7 @@ public sealed class GrepTool
         private int _lineStart;
         private int _next;
 
-        // The first NUL at or after the start of the line after a notice-shaped line, cached; output.Length when none.
+        // Several apparent notices can share one terminator. Avoid rescanning the same suffix.
         private int _nulAfter = -1;
         private bool _separatorPending;
         private int _start;
@@ -397,10 +338,6 @@ public sealed class GrepTool
             return new FilteredOutput(_kept.ToString(), _withheld);
         }
 
-        /// <summary>
-        ///     Reads the current line and moves past it: the text of the record or notice it completes, or null when it
-        ///     completes nothing that is kept.
-        /// </summary>
         private string? ReadLine()
         {
             var line = output.AsSpan(_lineStart, _lineEnd - _lineStart);
@@ -424,20 +361,15 @@ public sealed class GrepTool
                 return ReadNotice(_lineStart + suffix);
             }
 
-            // Part of a path that continues to the next terminator.
+            // A newline can be part of the path, so keep the record start.
             _lineStart = _next;
 
             return null;
         }
 
-        /// <summary>
-        ///     The record whose path ends at the NUL at <paramref name="nul" />, rebuilt as rg prints it without <c>--null</c>; null when it is
-        ///     withheld.
-        /// </summary>
         private string? ReadRecord(int nul)
         {
-            // path NUL digits sep text, with sep ':' for a match and '-' for a context line. A path never holds a
-            // NUL, so the first one after the boundary ends it.
+            // rg uses ':' for matches and '-' for context. Only matches count toward the withheld total.
             var path = output[_start..nul];
             var rest = output[(nul + 1).._lineEnd];
             var digits = LeadingDigits(rest);
@@ -467,13 +399,10 @@ public sealed class GrepTool
             return lineNumbers ? $"{path}{separator}{number}{separator}{after}" : $"{path}{separator}{after}";
         }
 
-        /// <summary>
-        ///     A line whose binary-file notice suffix starts at <paramref name="suffixStart" />: the notice, or null when it
-        ///     is part of a longer path or names a sensitive file.
-        /// </summary>
+        // rg omits the NUL in binary-file notices. A multiline filename can look like a notice,
+        // so prefer an existing full path and withhold the record if neither path can be confirmed.
         private string? ReadNotice(int suffixStart)
         {
-            // No path is longer than LongestPath, so a longer run is never an existing file.
             var nulAfter = NulAfterLine();
             var longerExists = nulAfter < output.Length && nulAfter - _start <= _LongestPath &&
                                IsExistingFile(output[_start..nulAfter]);
@@ -481,14 +410,12 @@ public sealed class GrepTool
             var noticePath = output[_start..suffixStart];
             if (longerExists || !IsExistingFile(noticePath))
             {
-                // Part of a longer path; unless that path exists, the record ending this run is withheld.
                 _unconfirmed |= !longerExists;
                 _lineStart = _next;
 
                 return null;
             }
 
-            // A binary-file notice (no NUL) never counts; one that names a sensitive file is dropped.
             var text = output[_start.._lineEnd];
             _start = _lineStart = _next;
             _unconfirmed = false;
@@ -536,20 +463,14 @@ public sealed class GrepTool
         }
     }
 
-    /// <summary>
-    ///     The batch outputs of a listed-file search, joined as one backend run would print them, and the room left under
-    ///     <see cref="_MaxOutputChars" />.
-    /// </summary>
     private sealed class ListedFileOutput(bool nulTerminated)
     {
         private readonly List<string> _errors = [];
         private readonly List<string> _output = [];
         private int _exitCode = 1;
 
-        /// <summary>Whether the last batch reached its cap, which ends the search.</summary>
         public bool Capped { get; private set; }
 
-        /// <summary>The output characters left under the cap.</summary>
         public int Room { get; private set; } = _MaxOutputChars;
 
         public void Add(RipgrepResult batch)

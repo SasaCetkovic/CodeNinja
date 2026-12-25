@@ -1,16 +1,9 @@
 namespace CodeNinja.Cli;
 
-/// <summary>Finds the project root, probing git through <paramref name="processRunner" />.</summary>
 public class ProjectRootResolver(IProcessRunner processRunner)
 {
     private readonly IProcessRunner _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
 
-    /// <summary>
-    ///     The project root: <c>git rev-parse --show-toplevel</c> run in <paramref name="currentWorkingDirectory" />
-    ///     (else <c>CODENINJA_PROJECT_ROOT</c>, else the current directory), or that directory itself outside a repository
-    ///     or without git in a folder of <c>PATH</c> (<see cref="ExecutablePaths" />).
-    /// </summary>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>
     public async Task<string> ResolveProjectRootAsync(string? currentWorkingDirectory, CancellationToken cancellationToken)
     {
         var envRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");

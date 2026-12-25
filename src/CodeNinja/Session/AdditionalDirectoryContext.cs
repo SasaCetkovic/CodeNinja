@@ -4,17 +4,9 @@ using CodeNinja.Hooks;
 
 namespace CodeNinja.Session;
 
-/// <summary>
-///     Builds the <c>&lt;cn-context kind="dirs"&gt;</c> block announcing a session's additional working directories and
-///     loading <c>AGENTS.md</c> (or <c>CLAUDE.md</c> when there is no <c>AGENTS.md</c>) from newly added directories.
-///     Delivered on the next user message so the system prompt prefix stays byte-stable and the provider cache stays warm.
-/// </summary>
+/// <summary>Send directory changes on the next user message to preserve the provider's cached system prompt.</summary>
 public static class AdditionalDirectoryContext
 {
-    /// <summary>
-    ///     Reads <c>AGENTS.md</c>, or <c>CLAUDE.md</c> when there is no <c>AGENTS.md</c>, directly inside
-    ///     <paramref name="directory" />. Returns null when neither exists, is unreadable or is whitespace-only.
-    /// </summary>
     public static (string FilePath, string Content)? ReadInstructions(string directory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
@@ -37,11 +29,6 @@ public static class AdditionalDirectoryContext
         }
     }
 
-    /// <summary>
-    ///     Builds the <c>&lt;cn-context kind="dirs"&gt;</c> block for <paramref name="activeDirectories" />, loading
-    ///     <c>AGENTS.md</c>/<c>CLAUDE.md</c> only for directories in <paramref name="loadInstructionsFor" /> that are active.
-    ///     Every path and instruction body is escaped through <see cref="HookModels.EscapeContextTags" />.
-    /// </summary>
     public static string BuildBlock(IReadOnlyList<string> activeDirectories, IReadOnlyList<string> loadInstructionsFor)
     {
         ArgumentNullException.ThrowIfNull(activeDirectories);

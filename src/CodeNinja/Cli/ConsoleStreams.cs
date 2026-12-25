@@ -1,9 +1,6 @@
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The console's standard streams, read from <see cref="Console" /> at each use, so a caller that redirects
-///     <see cref="Console.In" />, <see cref="Console.Out" /> or <see cref="Console.Error" /> is followed.
-/// </summary>
+// Callers can redirect Console streams after construction, so don't cache them.
 internal sealed class ConsoleStreams : IStandardStreams
 {
     public TextReader In => Console.In;

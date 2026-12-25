@@ -3,38 +3,23 @@ using CodeNinja.Tools;
 
 namespace CodeNinja.Cli;
 
-/// <summary>A <c>codeninja-chat</c> command, parsed: a post or a read, the closed hierarchy's only cases.</summary>
 internal closed record ClaudeChatRequest;
 
-/// <summary><c>codeninja-chat post</c>: the text (its words joined by one space) and the agents it mentions.</summary>
 internal sealed record ClaudeChatPost(string Text, IReadOnlyList<string> Mentions) : ClaudeChatRequest;
 
-/// <summary><c>codeninja-chat read</c>: the messages after <paramref name="After" />, at most <paramref name="Limit" />.</summary>
 internal sealed record ClaudeChatRead(long After, int Limit) : ClaudeChatRequest;
 
-/// <summary>
-///     The session chat's shell commands for an interactive <c>claude</c> child, which its <c>PreToolUse</c> hook answers so
-///     that they never run: <c>codeninja-chat post [--mention &lt;agent&gt;]… [--] &lt;text…&gt;</c> posts as the child
-///     (<see cref="ChatRoom.Post" />), and <c>codeninja-chat read [--after &lt;id&gt;] [--limit &lt;n&gt;]</c> reads
-///     (<see cref="ChatRoom.Read" />, the limit 50 when unset and kept from 1 to 200). The command is split into words by
-///     the POSIX tokenizer of the read-only check (<see cref="BashReadOnlyCheck.Tokenize" />); one it cannot split (an
-///     unquoted <c>;</c>, <c>|</c>, <c>&amp;</c>, a redirection, a line break) or holding <c>$(</c> or a backtick, and any
-///     other shape, is the <see cref="Usage" /> error.
-/// </summary>
 internal static class ClaudeChatCommand
 {
-    /// <summary>The command's name, its first word.</summary>
     public const string Name = "codeninja-chat";
 
-    /// <summary>The result of a command that is no post or read.</summary>
     public const string Usage = "error: usage: codeninja-chat post [--mention <agent>]... <text> | codeninja-chat read [--after <id>] [--limit <n>]";
 
     private const int _MaxReadLimit = 200;
 
     /// <summary>
-    ///     Whether <paramref name="command" /> is a chat command: its text starts with <see cref="Name" /> followed by its end
-    ///     or a character that cannot continue the name (not a letter, digit, <c>-</c> or <c>_</c>), as in
-    ///     <c>codeninja-chat;echo x</c>, or its first word is <see cref="Name" /> once quotes are removed.
+    ///     The <c>PreToolUse</c> hook must intercept even malformed commands like <c>codeninja-chat;echo x</c>
+    ///     so they never reach the shell.
     /// </summary>
     public static bool IsChatCommand(string? command)
     {
@@ -53,7 +38,6 @@ internal static class ClaudeChatCommand
         return BashReadOnlyCheck.Tokenize(trimmed) is [Name, ..];
     }
 
-    /// <summary>The post or read <paramref name="command" /> asks for; null for the usage error.</summary>
     public static ClaudeChatRequest? Parse(string command)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -71,7 +55,6 @@ internal static class ClaudeChatCommand
         };
     }
 
-    /// <summary>The result text of <paramref name="command" /> run as <paramref name="agent" /> in <paramref name="room" />.</summary>
     public static string Run(ChatRoom room, string agent, string command)
     {
         ArgumentNullException.ThrowIfNull(room);
@@ -84,7 +67,6 @@ internal static class ClaudeChatCommand
         };
     }
 
-    /// <summary>The options, each <c>--mention &lt;agent&gt;</c>, then an optional <c>--</c>, then at least one word of text.</summary>
     private static ClaudeChatPost? ParsePost(List<string> words)
     {
         var mentions = new List<string>();
@@ -132,7 +114,6 @@ internal static class ClaudeChatCommand
         return i < words.Count ? new ClaudeChatPost(string.Join(' ', words.Skip(i)), mentions) : null;
     }
 
-    /// <summary><c>--after &lt;id&gt;</c> and <c>--limit &lt;n&gt;</c>, each an integer, in either order.</summary>
     private static ClaudeChatRead? ParseRead(List<string> words)
     {
         long after = 0;

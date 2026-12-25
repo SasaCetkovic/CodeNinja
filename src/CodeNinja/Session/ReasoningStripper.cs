@@ -3,11 +3,7 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
 
-/// <summary>
-///     Origin-aware reasoning replay: when history moves to a different origin
-///     (<c>&lt;provider&gt;|&lt;model&gt;|&lt;protocol&gt;</c>), reasoning <c>Text</c> is removed if (model, protocol) differs
-///     and <c>ProtectedData</c> is removed if (provider, model, protocol) differs. Messages are never mutated.
-/// </summary>
+/// <summary>Reasoning text is specific to the model and protocol. Protected data is also tied to the provider.</summary>
 public static class ReasoningStripper
 {
     public const string OriginKey = "cn.origin";
@@ -19,9 +15,6 @@ public static class ReasoningStripper
         return messages.Select(m => Strip(m, targetOrigin)).ToList();
     }
 
-    /// <summary>
-    ///     Returns <paramref name="message" /> itself when nothing needs stripping, otherwise a stripped copy.
-    /// </summary>
     public static ChatMessage Strip(ChatMessage message, string targetOrigin)
     {
         ArgumentNullException.ThrowIfNull(message);
@@ -56,7 +49,6 @@ public static class ReasoningStripper
         return StrippedCopy(message, stripText, stripProtected);
     }
 
-    /// <summary>A copy of <paramref name="message" /> whose reasoning contents are stripped; one left empty is dropped.</summary>
     private static ChatMessage StrippedCopy(ChatMessage message, bool stripText, bool stripProtected)
     {
         var contents = new List<AIContent>(message.Contents.Count);
@@ -84,7 +76,6 @@ public static class ReasoningStripper
         };
     }
 
-    /// <summary>The reasoning without its text and/or protected data; null when nothing is left.</summary>
     private static TextReasoningContent? StripReasoning(TextReasoningContent reasoning, bool stripText, bool stripProtected)
     {
         var text = stripText ? string.Empty : reasoning.Text;

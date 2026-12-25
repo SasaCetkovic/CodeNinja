@@ -3,12 +3,6 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     <c>PowerShell</c>: runs <c>pwsh -NoProfile -NonInteractive -Command &lt;command&gt;</c> (PowerShell 7.6 or later from
-///     PATH) in the project root with <c>NO_COLOR=1</c>, and returns the combined output followed by
-///     <c>exit code: &lt;n&gt;</c>. It shares <c>Bash</c>'s schema and output contract (<see cref="ShellProcess" />), with its
-///     cap from <c>tools.powershell.timeout</c>. A <c>pwsh</c> that cannot start is one <c>error:</c> line.
-/// </summary>
 public sealed class PowerShellTool
 {
     public const string Name = "PowerShell";
@@ -17,7 +11,6 @@ public sealed class PowerShellTool
 
     private readonly string _projectRoot;
 
-    /// <param name="executable">A test's stand-in program; <c>pwsh</c> from PATH (<see cref="ExecutablePaths" />) when null.</param>
     public PowerShellTool(string projectRoot, int? capSeconds, string? executable = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -49,7 +42,6 @@ public sealed class PowerShellTool
     {
         try
         {
-            // A pwsh that is not on PATH throws as one that cannot start does.
             var startInfo = ShellProcess.StartInfo(_executable ?? ExecutablePaths.Require(ExecutablePaths.Pwsh), _projectRoot);
             startInfo.ArgumentList.Add("-NoProfile");
             startInfo.ArgumentList.Add("-NonInteractive");

@@ -2,14 +2,6 @@ using System.Text.RegularExpressions;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     <c>/config</c> and its alias <c>/settings</c>: lists the configurable settings (<see cref="SettingsEditor.Catalog" />)
-///     with their effective value and source, shows one key in each layer, and sets or unsets a key in the user file, or
-///     with <c>--project</c> or <c>--local</c> in the project's. A change to a live key (<c>context.warnPercent</c>,
-///     <c>handoff.testCommands</c>, <c>hooks.maxStopContinuations</c>, <c>editor.variable</c>) replaces that one value in
-///     the session's settings at once; every other key applies from the next start. Display-only: nothing reaches the
-///     model, the transcript or the session file, and it needs nothing from the background startup load.
-/// </summary>
 public partial class Repl
 {
     private const string _ConfigUsage = "Usage: /config [<key> [<value>|--unset]] [--project|--local]";
@@ -17,15 +9,7 @@ public partial class Repl
 
     private SettingsEditor ConfigEditor => new(_projectRoot, _xdgConfigHomeOverride, _userHomeOverride);
 
-    /// <summary>
-    ///     Reads the arguments of <c>/config</c>. <c>--project</c>, <c>--local</c> and <c>--unset</c> (any case) may stand
-    ///     anywhere after the command word; the key is the first other word and the value is the text from the next other
-    ///     word to the last one, as typed, so a flag inside it stays part of the value.
-    /// </summary>
-    /// <returns>
-    ///     False for a usage error: both targets, a target without a set or unset, or <c>--unset</c> without a key
-    ///     or with a value.
-    /// </returns>
+    // A flag inside a multi-word value is literal text, so only strip flags outside the value.
     private static bool TryParseConfigArguments(string input, out ConfigArguments arguments)
     {
         var words = NonSpaceRun().Matches(input).Skip(1).ToArray();
@@ -52,7 +36,6 @@ public partial class Repl
         return IsValidConfigUsage(flags, arguments);
     }
 
-    /// <summary>The settings file a <c>/config</c> change goes to: <c>--project</c>, else <c>--local</c>, else the user file.</summary>
     private static SettingsLayer ConfigTarget(HashSet<string> flags)
     {
         if (flags.Contains("--project"))
@@ -63,10 +46,6 @@ public partial class Repl
         return flags.Contains("--local") ? SettingsLayer.Local : SettingsLayer.User;
     }
 
-    /// <summary>
-    ///     Whether the arguments are a valid <c>/config</c> usage; false for a usage error: both targets, a target without a
-    ///     set or unset, or <c>--unset</c> without a key or with a value.
-    /// </summary>
     private static bool IsValidConfigUsage(HashSet<string> flags, ConfigArguments arguments)
     {
         var targeted = flags.Contains("--project") || flags.Contains("--local");
@@ -145,11 +124,7 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     Replaces the one live value <paramref name="key" /> names in the session's settings with its value in
-    ///     <paramref name="effective" />; every other value, profiles included, stays as the session started. A new
-    ///     <c>context.warnPercent</c> above the current fill re-arms the context warning, as a <c>/profile</c> switch does.
-    /// </summary>
+    // Replacing all settings would also pick up profile changes that must wait until restart.
     private bool ApplyLiveSetting(SettingsKey key, Settings effective)
     {
         _settings = key.Name switch
@@ -181,7 +156,6 @@ public partial class Repl
         return true;
     }
 
-    /// <summary>The settings the <c>/config</c> key suggestions show: the files' effective values, else the session's.</summary>
     private Settings ConfigSuggestionSettings()
     {
         try
@@ -199,7 +173,6 @@ public partial class Repl
         return layer.ToString().ToLowerInvariant();
     }
 
-    /// <summary>The words after the command word: the key, the value text as typed, the target file and <c>--unset</c>.</summary>
     internal readonly record struct ConfigArguments(string? Key, string? Value, SettingsLayer Target, bool Unset);
 
     [GeneratedRegex(@"\S+")]

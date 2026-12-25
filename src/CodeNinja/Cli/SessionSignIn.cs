@@ -2,11 +2,7 @@ using CodeNinja.Providers.ChatGpt;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The ChatGPT sign-in of a new session, made when a profile first needs it, so the start-profile choice, the start
-///     check and the REPL share one object and its warnings show once. They go to stderr until the terminal exists, then to
-///     its error output. One per command invocation (scoped).
-/// </summary>
+// Share one sign-in per invocation so profile selection, startup checks and the REPL don't repeat warnings.
 internal sealed class SessionSignIn(ChatGptSignInFactory signIns, IStandardStreams streams)
 {
     private ChatGptSignIn? _signIn;

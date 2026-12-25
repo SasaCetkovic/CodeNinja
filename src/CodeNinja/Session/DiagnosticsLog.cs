@@ -7,16 +7,9 @@ using System.Text.Json.Nodes;
 namespace CodeNinja.Session;
 
 /// <summary>
-///     Appends diagnostic events to <c>&lt;sessionFolder&gt;/&lt;sessionId&gt;.log.jsonl</c>, one camelCase JSON line each:
-///     <c>{ts, session, kind, ...fields}</c>, where a field never overrides the first three. IO failures are swallowed;
-///     diagnostics never break a turn.
+///     On Unix, .NET opens <see cref="FileMode.Append" /> streams without <c>O_APPEND</c>. Each session binding has
+///     its own stream, so the seek, write and flush must share a per-file lock to avoid overwriting lines.
 /// </summary>
-/// <remarks>
-///     The file is opened on the first write and kept open until <see cref="Dispose" />; a write after that opens, appends
-///     and closes it again, and a write that finds the file gone creates it again. Every instance for the same file shares one lock, and each line is written at the current end
-///     of the file and flushed, so lines from several instances (each bind of a session makes one) never overwrite or
-///     split each other: .NET does not open a <see cref="FileMode.Append" /> stream with <c>O_APPEND</c> on Unix.
-/// </remarks>
 public sealed class DiagnosticsLog : IDiagnosticsSink, IDisposable
 {
     private static readonly ConcurrentDictionary<string, Lock> _fileLocks = new(ProjectPaths.Comparer);
@@ -39,10 +32,9 @@ public sealed class DiagnosticsLog : IDiagnosticsSink, IDisposable
 
     public string FilePath { get; }
 
-    /// <summary>The session the lines belong to: every line's <c>session</c>.</summary>
     public string SessionId => _sessionId;
 
-    /// <summary>Closes the file; later writes still reach it, opening it for each line.</summary>
+    /// <summary>Writes are still allowed after disposal.</summary>
     public void Dispose()
     {
         lock (_lock)
@@ -73,7 +65,7 @@ public sealed class DiagnosticsLog : IDiagnosticsSink, IDisposable
 
     public void Write(string kind, IDiagnosticFields fields)
     {
-        // A lambda, not the method group: a null record then fails inside the swallowing write, not here.
+        // A method group would dereference null before Write can catch the exception.
         Write(kind, () => fields.ToJsonObject());
     }
 
@@ -94,7 +86,7 @@ public sealed class DiagnosticsLog : IDiagnosticsSink, IDisposable
 
                 try
                 {
-                    // A file removed meanwhile (with its folder, say) is created again, as an append per line would.
+                    // An open stream can still point at an unlinked file.
                     if (_stream is not null && !File.Exists(FilePath))
                     {
                         _stream.Dispose();

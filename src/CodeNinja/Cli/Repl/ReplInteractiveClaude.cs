@@ -7,51 +7,23 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     Interactive claude children (<c>agents.claude.interactive</c>): in the interactive REPL with tmux panes, off Windows,
-///     every claude child runs an interactive <c>claude</c> in its own tmux pane instead of <c>claude -p</c>
-///     (<see cref="ClaudeChild" />). CodeNinja pastes the task into the pane; the child's Claude Code hooks call the hidden
-///     <c>codeninja claude-relay hook</c>, which reaches the REPL's relay (<see cref="ClaudeRelayServer" />, started with the
-///     first such child) over a private Unix socket: <c>SessionStart</c> says it is ready, <c>Stop</c> returns the answer,
-///     <c>PostToolUse</c> counts its calls and delivers chat messages, and <c>PreToolUse</c> answers its
-///     <c>codeninja-chat</c> commands. The child is a member of the session chat; a mention wakes it by pasting a wake
-///     prompt. An idle child's pane closes after <c>agents.claude.idleMinutes</c>, and a mention reopens it with
-///     <c>--resume</c>. When its session ends, it gets <c>/exit</c>, and <c>kill-pane</c> after 5 s. When the setting is on
-///     and a condition fails, one <c>startup-note</c> names it, and claude children run in print mode as before.
-/// </summary>
 public partial class Repl
 {
-    /// <summary>The result of a claude child that never reported <c>SessionStart</c>.</summary>
     internal const string ClaudeDidNotStart = "error: child failed: claude did not start";
 
-    /// <summary>The status line while a dialog waits for the user, after <c>Agent &lt;n&gt;: </c>.</summary>
     internal const string ClaudeDialogLeft = "answer Claude Code's dialog in its pane";
 
-    // The claude children's dialog decision point.
     private readonly ClaudeDialogPoint _claudeDialogPoint = new();
 
     // Guards the relay, its folder, the closings and whether the relay has stopped.
     private readonly Lock _claudeLock = new();
-
-    // The claude children's closings at the end of their sessions, which the REPL's disposal awaits.
     private readonly List<Task> _claudeClosings = [];
-
-    // The clock of the claude children's waits and idle timers (ReplOptions.ClaudeTime).
     private readonly TimeProvider _claudeTime;
-
-    // Whether claude children run interactively: decided when the interactive REPL starts.
     private bool _interactiveClaude;
-
-    // The relay, started with the first interactive claude child; null before, and once stopped.
     private ClaudeRelayServer? _claudeRelay;
     private string? _claudeRelayFolder;
     private bool _claudeRelayStopped;
 
-    /// <summary>
-    ///     Decides, once, whether claude children run interactively: only with <c>agents.claude.interactive</c> on, in the
-    ///     interactive REPL (<paramref name="interactiveRepl" />), with tmux panes, and off Windows. With the setting on and
-    ///     a condition failing, one <c>startup-note</c> names it.
-    /// </summary>
     private void DecideInteractiveClaude(bool interactiveRepl)
     {
         if (_settings.Agents?.Claude?.EffectiveInteractive != true)
@@ -69,10 +41,6 @@ public partial class Repl
         _interactiveClaude = true;
     }
 
-    /// <summary>
-    ///     The first condition of interactive claude children that fails, as the <c>startup-note</c> names it; null when
-    ///     they all hold.
-    /// </summary>
     internal static string? InteractiveClaudeBlocker(bool interactiveRepl, bool tmuxEnabled, bool tmuxPanes, bool windows)
     {
         if (!interactiveRepl)
@@ -93,12 +61,6 @@ public partial class Repl
         return windows ? "CodeNinja runs on Windows" : null;
     }
 
-    /// <summary>
-    ///     Runs <paramref name="call" /> as an interactive claude child, after <see cref="RunRunnerChildAsync" />'s checks:
-    ///     its file (whose header records the Claude Code session id), its pane, the task pasted, the answer from its
-    ///     <c>Stop</c>, then its <c>SubagentStop</c> continuations. It joins the session chat once <c>claude</c> has
-    ///     started, and then lives on, idle, until its session ends; a child whose <c>claude</c> did not start is released.
-    /// </summary>
     private async Task<string> RunInteractiveClaudeChildAsync(
         RunnerChild child,
         ChildCall call,
@@ -176,10 +138,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     The claude run of <paramref name="call" />: the print-mode request's model, effort, mode, tools and session name,
-    ///     with the session chat's prompt block (<see cref="ClaudeChatPromptBlock" />) after the type's body.
-    /// </summary>
     private ExternalRunRequest ClaudeRequest(RunnerChild child, ChildCall call, AgentMode mode, string executable, string childId, string agent)
     {
         var body = child.Type?.Body;
@@ -199,12 +157,6 @@ public partial class Repl
             AdditionalDirectories: SnapshotAdditionalDirectories());
     }
 
-    /// <summary>
-    ///     The fixed block an interactive claude child's appended system prompt ends with: who it is in the session chat, the
-    ///     <c>codeninja-chat</c> commands, that they are allowed in every mode and run no program, that their
-    ///     <c>PreToolUse:Bash hook error:</c> prefix is normal, and what <c>ChatPost</c>, <c>ChatRead</c> and <c>after_id</c>
-    ///     in chat texts mean for it.
-    /// </summary>
     internal static string ClaudeChatPromptBlock(string agent)
     {
         return "# Session chat\n\n" +
@@ -222,10 +174,6 @@ public partial class Repl
                "and `--after`.";
     }
 
-    /// <summary>
-    ///     Starts the relay when it is not running yet: an owner-only folder and its socket. Null when it runs, else the
-    ///     child's <c>error:</c> result.
-    /// </summary>
     private string? StartClaudeRelay()
     {
         lock (_claudeLock)
@@ -261,7 +209,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>Stops serving the claude child of <paramref name="token" />, when the relay still runs.</summary>
     private void UnregisterClaude(string token)
     {
         lock (_claudeLock)
@@ -270,7 +217,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>The running relay; only called once <see cref="StartClaudeRelay" /> has started it.</summary>
     private ClaudeRelayServer ClaudeRelay
     {
         get
@@ -282,12 +228,7 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     One wake run of an idle claude child, on the thread pool: <c>Agent &lt;n&gt;: woken by chat message #&lt;id&gt;
-    ///     (…)</c>, its pane reopened with <c>--resume</c> when it was closed (a failure ends the run and logs one
-    ///     <c>reopenFailed</c> record), then <see cref="Repl.WakePrompt" />, a blank line and the chat block pasted as one
-    ///     prompt, the answer from its next <c>Stop</c>, its <c>SubagentStop</c> continuations and the finish line.
-    /// </summary>
+    // An idle timeout can close the pane while the child is still a member of the chat.
     private async Task RunClaudeWakeAsync(ClaudeChild claude, long messageId, long? operatorMentionId, CancellationToken cancellationToken)
     {
         var scope = claude.Scope;
@@ -346,10 +287,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     Releases a claude child whose session ended: in the background, its pane gets <c>/exit</c> and <c>kill-pane</c>
-    ///     after 5 s when still there, then its token and file are released. The REPL's disposal awaits it.
-    /// </summary>
     private void ReleaseClaude(ClaudeChild claude)
     {
         lock (_claudeLock)
@@ -364,10 +301,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     The REPL's end: waits for the claude children's closings, then stops the relay and deletes its folder. Nothing
-    ///     starts the relay again.
-    /// </summary>
     private async Task StopClaudeRelayAsync()
     {
         Task[] closings;
@@ -400,7 +333,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>What CodeNinja pastes into a claude child's pane: its task, or a wake prompt.</summary>
     private enum ClaudePaste
     {
         Task,

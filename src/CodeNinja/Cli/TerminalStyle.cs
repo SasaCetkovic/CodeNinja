@@ -1,9 +1,5 @@
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     ANSI styling and color-capability rules for terminal output. Color is enabled only on a non-redirected terminal
-///     whose <c>TERM</c> is not <c>dumb</c> and when <c>NO_COLOR</c> is unset or empty.
-/// </summary>
 internal static class TerminalStyle
 {
     public const string Reset = "\u001b[0m";
@@ -18,7 +14,6 @@ internal static class TerminalStyle
     public const string BoldWhite = "\u001b[1;97m";
     private const string _ClearToLineEnd = "\u001b[K";
 
-    /// <summary>Whether ANSI color may be written to the process's stdout.</summary>
     public static bool StdoutColorEnabled()
     {
         try
@@ -34,7 +29,6 @@ internal static class TerminalStyle
         }
     }
 
-    /// <summary>Whether ANSI color may be written to the process's stderr.</summary>
     public static bool StderrColorEnabled()
     {
         try
@@ -50,10 +44,6 @@ internal static class TerminalStyle
         }
     }
 
-    /// <summary>
-    ///     False when the stream is redirected, when <paramref name="term" /> is <c>dumb</c>, or when
-    ///     <paramref name="noColor" /> is non-empty (<c>NO_COLOR</c>).
-    /// </summary>
     internal static bool Evaluate(bool redirected, string? term, string? noColor)
     {
         return !redirected &&
@@ -61,7 +51,6 @@ internal static class TerminalStyle
                !string.Equals(term, "dumb", StringComparison.Ordinal);
     }
 
-    /// <summary>Wraps non-empty <paramref name="text" /> with <paramref name="code" /> and <see cref="Reset" />.</summary>
     public static string Wrap(string text, string code)
     {
         return string.IsNullOrEmpty(text) ? text : code + text + Reset;
@@ -83,10 +72,6 @@ internal static class TerminalStyle
 
     public static string MagentaText(string text) => Wrap(text, Magenta);
 
-    /// <summary>
-    ///     Colors the REPL mode prompts (<c>ask&gt; </c>, <c>plan&gt; </c>, <c>edit&gt; </c>) and mid-turn compose
-    ///     prompts (<c>steer&gt; </c>, <c>queue&gt; </c>); leaves other prompts (such as offer questions) unchanged.
-    /// </summary>
     public static string StylePrompt(string prompt)
     {
         return prompt switch
@@ -100,11 +85,7 @@ internal static class TerminalStyle
         };
     }
 
-    /// <summary>
-    ///     Renders a submitted user command as a full-width shaded banner (dark-slate background, bold mode-colored prompt,
-    ///     bold bright-white command text, filled to the right edge with <c>ESC[K</c> and reset before any trailing screen
-    ///     erase or line break) so user commands stand out clearly when scrolling back through a session.
-    /// </summary>
+    // A full-width background makes submitted commands easy to spot in scrollback.
     public static string StyleSubmittedCommand(string prompt, string text)
     {
         var promptCode = prompt switch
@@ -120,7 +101,6 @@ internal static class TerminalStyle
         return $"{promptCode}{prompt}{BoldWhite}{text}{_ClearToLineEnd}{Reset}";
     }
 
-    /// <summary>Colors a unified diff line (<c>@@</c> cyan, <c>+</c> green, <c>-</c> red, file headers gray).</summary>
     public static string StyleDiffLine(string line)
     {
         if (string.IsNullOrEmpty(line))
@@ -151,10 +131,6 @@ internal static class TerminalStyle
         };
     }
 
-    /// <summary>
-    ///     Colors one status line from <see cref="ToolActivityRenderer" />: warnings yellow, errors red, everything else
-    ///     gray. Already-styled lines (containing ESC) are returned unchanged.
-    /// </summary>
     public static string StyleStatusLine(string line)
     {
         if (string.IsNullOrEmpty(line) || line.Contains('\u001b'))
@@ -175,10 +151,6 @@ internal static class TerminalStyle
         return GrayText(line);
     }
 
-    /// <summary>
-    ///     Applies semantic coloring to a plain stderr line: errors red, warnings/cancellations yellow, quiet status/meter
-    ///     lines gray, and everything else unchanged. Already-styled lines (containing ESC) are returned unchanged.
-    /// </summary>
     public static string StyleErrorLine(string line)
     {
         if (string.IsNullOrEmpty(line) || line.Contains('\u001b'))

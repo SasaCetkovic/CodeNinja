@@ -2,44 +2,16 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     The text of a successful <c>Write</c>, <c>Edit</c> or <c>Delete</c> target just before and just after the tool ran.
-/// </summary>
-/// <param name="FilePath">The target's full path.</param>
-/// <param name="Before">The text before the call; null when the file did not exist.</param>
-/// <param name="After">The text after the call; empty for a deleted file.</param>
+/// <summary>A new file has null <c>Before</c>; a deleted file has empty <c>After</c>.</summary>
 public sealed record ToolFileChange(string FilePath, string? Before, string After);
 
-/// <summary>
-///     A call about to run: raised after validation, the mode gate and <c>PreToolUse</c>, just before the tool is invoked.
-/// </summary>
-/// <param name="Context">The invocation context; one instance per call, so it identifies the call.</param>
-/// <param name="Function">The tool being invoked.</param>
-/// <param name="Arguments">The arguments the tool runs with, including a hook's <c>updatedInput</c>.</param>
+/// <summary>Use the context instance to correlate events for concurrent calls, even with identical arguments.</summary>
 public sealed record ToolCallStarted(FunctionInvocationContext Context, AIFunction Function, AIFunctionArguments Arguments);
 
 /// <summary>
-///     A finished call, raised once per call on every path, including calls that never started and cancellation.
+///     Blocked or canceled calls can complete without a start event. A null <c>Change</c> does not imply
+///     that nothing changed: display reads can fail or exceed their budget, and symlink deletions have no diff.
 /// </summary>
-/// <param name="Context">The invocation context; the same instance as the call's <see cref="ToolCallStarted" />.</param>
-/// <param name="Function">The tool that was called.</param>
-/// <param name="Arguments">The arguments the call ran with, or the last arguments it had when it never started.</param>
-/// <param name="Started">True when <see cref="ToolInvoker.CallStarted" /> was reached for this call.</param>
-/// <param name="Outcome">How the call ended.</param>
-/// <param name="Reason">
-///     The gate's or hook's reason for <see cref="ToolCallOutcome.BlockedByGate" /> and
-///     <see cref="ToolCallOutcome.BlockedByHook" />, or <c>repeated N times</c> (N the limit) for
-///     <see cref="ToolCallOutcome.StoppedRepeated" />; otherwise null.
-/// </param>
-/// <param name="Result">The result text exactly as the model receives it.</param>
-/// <param name="Change">
-///     The target's text before and after a <c>Write</c>, <c>Edit</c> or <c>Delete</c> whose tool result
-///     was not <c>error:</c>, read just before the tool runs and just after it returns (before <c>PostToolUse</c>; a
-///     deleted file reads as empty); null for a <c>Delete</c> of a symbolic link, for other
-///     calls or when either read failed, timed out or was canceled, was not started because the invoker's
-///     <see cref="DisplayReadBudget" /> already had <see cref="DisplayReadBudget.MaxOutstanding" /> reads running, or found
-///     the target over <see cref="DisplayReadBudget.MaxBytes" />.
-/// </param>
 public sealed record ToolCallCompleted(
     FunctionInvocationContext Context,
     AIFunction Function,

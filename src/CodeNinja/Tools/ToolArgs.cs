@@ -6,19 +6,11 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     Small argument readers tolerant of <see cref="JsonElement" /> values (from the wire) and plain CLR values (from tests).
-/// </summary>
+// Wire arguments arrive as JsonElements; tests can pass plain CLR values.
 public static class ToolArgs
 {
-    /// <summary>The result of a file tool whose <c>file_path</c> is not absolute.</summary>
     private const string _NotAbsoluteFilePath = "error: file_path must be an absolute path";
 
-    /// <summary>
-    ///     The preamble the file tools (<c>Read</c>, <c>Edit</c>, <c>Write</c>, <c>Delete</c>, <c>Symbols</c>, <c>LSP</c>) share: the
-    ///     <c>file_path</c> argument (empty when missing), and false with <paramref name="error" />, the result the tool
-    ///     returns, when it is not absolute.
-    /// </summary>
     public static bool TryGetAbsoluteFilePath(AIFunctionArguments args, out string filePath, [NotNullWhen(false)] out string? error)
     {
         filePath = GetString(args, "file_path") ?? string.Empty;
@@ -27,13 +19,11 @@ public static class ToolArgs
         return error is null;
     }
 
-    /// <summary>The result for a <paramref name="filePath" /> that is a directory; null otherwise.</summary>
     public static string? DirectoryError(string filePath)
     {
         return Directory.Exists(filePath) ? $"error: {filePath} is a directory" : null;
     }
 
-    /// <summary>The result for a <paramref name="filePath" /> that is a directory or names no file; null for a file.</summary>
     public static string? ExistingFileError(string filePath)
     {
         return DirectoryError(filePath) ?? (File.Exists(filePath) ? null : $"error: file not found: {filePath}");
@@ -105,11 +95,6 @@ public static class ToolArgs
         };
     }
 
-    /// <summary>
-    ///     Reads a string array argument strictly: accepts a JSON array (<see cref="JsonElement" />, <see cref="JsonArray" />
-    ///     or <see cref="JsonDocument" />) of strings or a CLR sequence of strings (every item a string, JSON string element
-    ///     or JSON string value). Returns false when the value is null, not an array, or holds any non-string item.
-    /// </summary>
     public static bool TryGetStringArray(object? value, [NotNullWhen(true)] out string[]? items)
     {
         items = null;

@@ -4,19 +4,11 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;
 
-/// <summary><c>/profile</c>: switching the session to another model profile.</summary>
 public partial class Repl
 {
-    /// <summary>
-    ///     <c>/profile &lt;name&gt;</c>: builds the new profile, prefix and provider into a <see cref="ProfileSwitch" /> (a
-    ///     <c>sub</c> profile is refused with one error line), persists the <c>profile</c> (and, if the prefix changed,
-    ///     <c>prefix</c>) event in one append when the session file exists, and only then commits and disposes the replaced
-    ///     provider. Any failure keeps the current profile. A committed switch re-arms the context warning when it puts the
-    ///     fill below <c>context.warnPercent</c>.
-    /// </summary>
     private void SwitchProfile(string profileName)
     {
-        // The settings name (or the typed text when none matches) names the profile in success and failure.
+        // Keep the current provider usable if preparing or recording the switch fails.
         var canonicalName = CanonicalProfileName(profileName);
         if (PrepareProfileSwitch(canonicalName) is not { } next || !TryRecordProfileSwitch(canonicalName, next, out var recordedPrefix))
         {
@@ -30,10 +22,7 @@ public partial class Repl
         _recordedPrefix = recordedPrefix;
         ReplaceClient(next.Profile, next.Client);
 
-        // A switch can drop the fill below context.warnPercent without a turn (through the new window or, for an
-        // estimated fill, the new prompt), so evaluate the committed profile's fill as the meter does and re-arm then. A
-        // switch only re-arms: it never disarms and prints nothing, and a window-less profile (no percent) leaves the
-        // latch as it is.
+        // A new window or prompt can drop the fill below the warning threshold without a turn.
         RearmContextWarningBelowThreshold();
         RefreshStatusView();
 
@@ -49,7 +38,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>Both switches keep the session, history, tool invoker and call ids.</summary>
     private void ReplaceClient(Profile profile, ClientPipeline client)
     {
         var previousProvider = _provider;
@@ -60,7 +48,7 @@ public partial class Repl
         DisposeIfNotCurrent(previousProvider);
     }
 
-    /// <summary>Change effort in place on protocol clients. An invocation-local preference needs no profile or prefix event.</summary>
+    // Effort applies only to this invocation, so it needs no profile or prefix event.
     private void EffortCommand(string argument)
     {
         if (argument.Length == 0)
@@ -112,10 +100,6 @@ public partial class Repl
         _terminal.WriteLine(DisplayText.Safe($"Reasoning effort: {selected} for the next turn."));
     }
 
-    /// <summary>
-    ///     The resolved profile with its prefix and client pipeline, built without changing any field; null after a failure,
-    ///     which prints the reason and the available profiles.
-    /// </summary>
     private ProfileSwitch? PrepareProfileSwitch(string canonicalName)
     {
         try
@@ -149,7 +133,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>The <c>Available profiles:</c> line, then the name of each profile a session can run on (type <c>main</c>).</summary>
     private void ShowAvailableProfiles()
     {
         _terminal.WriteLine("Available profiles:");
@@ -159,15 +142,10 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     Persists a prepared switch: the <c>profile</c> event and, when the prefix changed, the <c>prefix</c> event, in one
-    ///     append. Before the file exists nothing is persisted: its lazily built header captures the committed state.
-    ///     <paramref name="recordedPrefix" /> is the prefix the file records then. False after a failed append, which
-    ///     disposes the new provider and prints one line.
-    /// </summary>
     private bool TryRecordProfileSwitch(string canonicalName, ProfileSwitch next, out PrefixHashes? recordedPrefix)
     {
         recordedPrefix = _recordedPrefix;
+        // A new session file will already have the committed profile and prefix in its header.
         if (!_store.IsCreated)
         {
             return true;
@@ -192,11 +170,6 @@ public partial class Repl
         return true;
     }
 
-    /// <summary>
-    ///     Re-arms a disarmed context warning when the current fill, evaluated as the meter does, is below
-    ///     <c>context.warnPercent</c>. It never disarms and prints nothing; a fill without a percent (no window) leaves the
-    ///     latch as it is. Only a disarmed latch needs the measurement.
-    /// </summary>
     private void RearmContextWarningBelowThreshold()
     {
         if (!_contextWarning.IsArmed && CurrentContextFill().Percent is long percent && percent < WarnPercent)
@@ -205,6 +178,5 @@ public partial class Repl
         }
     }
 
-    /// <summary>What <see cref="PrepareProfileSwitch" /> builds for <c>/profile</c>, before any field holds it.</summary>
     private sealed record ProfileSwitch(Profile Profile, PrefixParts Parts, ChatMessage Prefix, ClientPipeline Client);
 }

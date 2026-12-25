@@ -4,16 +4,10 @@ using System.Text;
 
 namespace CodeNinja.Search;
 
-/// <summary>
-///     Result of one search-backend process run. <paramref name="OutputCapped" /> is true when stdout reached the run's
-///     cap and the backend was stopped: the output is its first part, possibly ending in an incomplete record, and the
-///     exit code is 0 (hits were found).
-/// </summary>
+// Capped output can end mid-record even when the exit code is zero.
 public sealed record RipgrepResult(int ExitCode, string StandardOutput, string StandardError, bool OutputCapped = false)
 {
-    /// <summary>
-    ///     First non-empty stderr line with the backend's own <c>rg: </c> prefix removed, so it never reaches the model.
-    /// </summary>
+    // Keep ripgrep's backend-specific prefix out of model-facing errors.
     public string FirstErrorLine
     {
         get
@@ -27,24 +21,14 @@ public sealed record RipgrepResult(int ExitCode, string StandardOutput, string S
     }
 }
 
-/// <summary>
-///     The only file walker. The only place that builds the pinned flag prefix every call starts with.
-/// </summary>
 public static class RipgrepRunner
 {
-    /// <summary>
-    ///     Maximum matched-line length shown by Search and Grep (content mode); longer lines become a
-    ///     preview followed by <see cref="OmittedLineMarker" />. Search counts UTF-16 units, while Grep
-    ///     passes the value to rg, which measures line length in bytes (non-ASCII lines are cut sooner).
-    /// </summary>
+    // rg counts bytes, so Grep can truncate non-ASCII lines sooner than Search, which counts UTF-16 units.
     public const int MaxLineColumns = 500;
 
-    /// <summary>The omission marker rg's <c>--max-columns-preview</c> appends; Search mirrors it.</summary>
+    // Keep Search previews consistent with rg --max-columns-preview.
     public const string OmittedLineMarker = " [... omitted end of long line]";
 
-    /// <summary>
-    ///     <c>--no-config --sort=path --hidden --glob !.git/</c> then <c>--no-ignore</c> (default) or <c>--no-ignore-global</c>.
-    /// </summary>
     public static List<string> BuildBaseArguments(bool respectIgnore)
     {
         return
@@ -58,10 +42,7 @@ public static class RipgrepRunner
         ];
     }
 
-    /// <summary>
-    ///     Appends a caller-supplied glob filter. A later glob takes precedence over earlier ones, so the
-    ///     <c>!.git/</c> exclusion is re-appended after it (otherwise e.g. <c>*</c> would re-include <c>.git</c>).
-    /// </summary>
+    // The last matching glob wins, so a caller's * could otherwise re-include .git.
     public static void AddGlob(List<string> argv, string glob)
     {
         argv.Add("--glob");
@@ -70,13 +51,7 @@ public static class RipgrepRunner
         argv.Add("!.git/");
     }
 
-    /// <summary>
-    ///     Runs the backend, rg from <c>PATH</c> (<see cref="ExecutablePaths" />), with the given argv (which must
-    ///     start with <see cref="BuildBaseArguments" />). On cancellation the whole process tree is killed and
-    ///     <see cref="OperationCanceledException" /> is thrown. Output is read whole, unless
-    ///     <paramref name="maxOutputChars" /> is set: then the backend is killed as soon as its output reaches that
-    ///     many characters, and the result keeps those and is <see cref="RipgrepResult.OutputCapped" />.
-    /// </summary>
+    // Callers must start with BuildBaseArguments to apply the shared ignore rules.
     public static async Task<RipgrepResult> RunAsync(
         IReadOnlyList<string> arguments,
         string workingDirectory,

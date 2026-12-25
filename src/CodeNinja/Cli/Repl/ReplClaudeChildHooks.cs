@@ -7,10 +7,6 @@ namespace CodeNinja.Cli;
 
 public partial class Repl
 {
-    /// <summary>
-    ///     A claude child's Claude Code hooks, as the relay calls them (<see cref="IClaudeRelayChild" />): they never wait
-    ///     for <see cref="Gate" />, and answer at once, except <c>Stop</c> during a run, which waits for the run's decision.
-    /// </summary>
     private sealed partial class ClaudeChild
     {
         public Task<string?> SessionStartAsync(JsonElement hook, CancellationToken cancellationToken)
@@ -23,11 +19,7 @@ public partial class Repl
             return Task.FromResult<string?>(null);
         }
 
-        /// <summary>
-        ///     A prompt was submitted: the idle time starts again. The prompt CodeNinja pasted gets, for the task, the join
-        ///     block (when the chat held messages as the child joined) and the delivery block, and for a wake nothing; a prompt
-        ///     the user typed is committed and gets the delivery block.
-        /// </summary>
+        // RunAsync already committed pasted prompts. Only text typed directly in the pane needs a transcript entry.
         public Task<string?> UserPromptSubmitAsync(JsonElement hook, CancellationToken cancellationToken)
         {
             ClaudePaste? kind;
@@ -66,10 +58,7 @@ public partial class Repl
             return Task.FromResult(context is null ? null : ClaudeRelayProtocol.AdditionalContext("UserPromptSubmit", context));
         }
 
-        /// <summary>
-        ///     A <c>Bash</c> call: a <c>codeninja-chat</c> command is answered here and denied, so it never runs; any other
-        ///     command runs, unless the type's <c>tools</c> leave out <c>Bash</c>.
-        /// </summary>
+        // Deny the shell call even on success: the relay already handled the chat command.
         public Task<string?> PreToolUseAsync(JsonElement hook, CancellationToken cancellationToken)
         {
             if (ClaudeRelayProtocol.StringProperty(hook, "tool_name") != "Bash")
@@ -86,7 +75,6 @@ public partial class Repl
             return Task.FromResult(ExternalRunner.LeavesOutBash(_request.Tools) ? ClaudeRelayProtocol.Deny(ClaudeRelayCommand.NoShellReason) : null);
         }
 
-        /// <summary>A tool call ended: a run counts it, and a run or a typed turn gets its unread chat messages.</summary>
         public Task<string?> PostToolUseAsync(JsonElement hook, CancellationToken cancellationToken)
         {
             bool running;
@@ -110,10 +98,7 @@ public partial class Repl
             return Task.FromResult(delivery is null ? null : ClaudeRelayProtocol.AdditionalContext("PostToolUse", delivery));
         }
 
-        /// <summary>
-        ///     A turn ended: during a run, its answer goes to the run, and the reply waits for the run's decision (a block, or
-        ///     nothing); otherwise it ends a typed turn, whose answer is committed.
-        /// </summary>
+        // The run's SubagentStop hooks can still block completion, so wait for their decision before replying.
         public async Task<string?> StopAsync(JsonElement hook, CancellationToken cancellationToken)
         {
             var message = ClaudeRelayProtocol.StringProperty(hook, "last_assistant_message") ?? string.Empty;
@@ -134,7 +119,6 @@ public partial class Repl
 
             if (stop is null)
             {
-                // The end of a turn the user typed: the idle time starts again.
                 Commit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, message)));
                 ArmIdle();
 
@@ -146,10 +130,7 @@ public partial class Repl
             return await stop.Reply.Task;
         }
 
-        /// <summary>
-        ///     A turn failed (such as on an API error), which Claude Code ends with <c>StopFailure</c> instead of <c>Stop</c>:
-        ///     a run ends with <c>error: child failed: &lt;error&gt;: &lt;its last message&gt;</c>; a typed turn just ends.
-        /// </summary>
+        // Claude Code sends StopFailure instead of Stop on errors, so the run would otherwise wait indefinitely.
         public Task<string?> StopFailureAsync(JsonElement hook, CancellationToken cancellationToken)
         {
             var error = ClaudeRelayProtocol.StringProperty(hook, "error");

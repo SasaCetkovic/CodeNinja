@@ -7,7 +7,6 @@ using System.Text.Json;
 
 namespace CodeNinja.Providers.ChatGpt;
 
-/// <summary>A PKCE pair: the secret verifier and its S256 challenge. <see cref="ToString" /> shows neither.</summary>
 public sealed record PkceCodes(string Verifier, string Challenge)
 {
     public override string ToString()
@@ -16,10 +15,7 @@ public sealed record PkceCodes(string Verifier, string Challenge)
     }
 }
 
-/// <summary>
-///     The tokens an <c>/oauth/token</c> response returned; a refresh may leave any of them out. <see cref="ToString" />
-///     shows which are present, never their text.
-/// </summary>
+/// <summary>Unlike the initial exchange, a refresh can omit the ID and refresh tokens.</summary>
 public sealed record ChatGptTokenResponse(string? IdToken, string? AccessToken, string? RefreshToken)
 {
     public override string ToString()
@@ -33,10 +29,7 @@ public sealed record ChatGptTokenResponse(string? IdToken, string? AccessToken, 
     }
 }
 
-/// <summary>
-///     A device code: the id to poll with, the code the user enters and the poll interval (at least one second).
-///     <see cref="ToString" /> hides the device auth id, which anyone could poll with.
-/// </summary>
+// Keep the device auth ID out of logs: anyone with it and the user code could poll for authorization.
 public sealed record ChatGptDeviceCode(string DeviceAuthId, string UserCode, TimeSpan Interval)
 {
     public override string ToString()
@@ -45,7 +38,6 @@ public sealed record ChatGptDeviceCode(string DeviceAuthId, string UserCode, Tim
     }
 }
 
-/// <summary>An approved device code: the authorization code and the verifier to exchange it with. Never shown.</summary>
 public sealed record ChatGptDeviceAuthorization(string AuthorizationCode, string CodeVerifier)
 {
     public override string ToString()
@@ -54,42 +46,31 @@ public sealed record ChatGptDeviceAuthorization(string AuthorizationCode, string
     }
 }
 
-/// <summary>The device code was not approved before the deadline.</summary>
 public sealed class ChatGptDeviceCodeTimeoutException(TimeSpan timeout)
     : ChatGptOAuthException($"the device code was not approved within {ChatGptOAuth.FormatDuration(timeout)}")
 {
     public TimeSpan Timeout { get; } = timeout;
 }
 
-/// <summary>
-///     The single owner of the ChatGPT (Codex) OAuth wire format, verified against the openai/codex <c>main</c> source on
-///     2026-10-04 (commit <c>afb436df8b70</c>): the authorize URL, the PKCE and state values, the authorization-code
-///     exchange, the device-code request and poll, and the refresh. Every request goes through the injected
-///     <see cref="HttpClient" /> to <see cref="Issuer" />. There is no API-key token exchange.
-/// </summary>
+// OAuth wire format verified against openai/codex commit afb436df8b70.
 public sealed class ChatGptOAuth
 {
     public const string DefaultIssuer = "https://auth.openai.com";
     private const string _ClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
 
-    /// <summary>
-    ///     The four base scopes. Codex also asks for its own connector scopes, which CodeNinja does not need; if the issuer
-    ///     ever rejects this narrower set, switch to Codex's exact string.
-    /// </summary>
+    // CodeNinja does not need Codex's connector scopes.
     private const string _Scope = "openid profile email offline_access";
 
     public const string Originator = "codex_cli_rs";
 
-    /// <summary>Server-provided error fields are cut to this many characters in messages.</summary>
     private const int _MaxErrorFieldLength = 200;
 
-    /// <summary>The only ports on Codex's redirect allow-list, tried in this order, on 127.0.0.1 only.</summary>
+    // Codex's redirect allow-list permits only these ports on 127.0.0.1.
     public static readonly IReadOnlyList<int> CallbackPorts = [1455, 1457];
 
-    /// <summary>How long the device flow polls before it gives up.</summary>
     public static readonly TimeSpan DeviceCodeTimeout = TimeSpan.FromMinutes(15);
 
-    /// <summary>The poll interval when the device-code response names none (RFC 8628's default).</summary>
+    // RFC 8628's default when the issuer omits the interval.
     private static readonly TimeSpan _defaultPollInterval = TimeSpan.FromSeconds(5);
 
     private static readonly TimeSpan _minimumPollInterval = TimeSpan.FromSeconds(1);
@@ -110,19 +91,15 @@ public sealed class ChatGptOAuth
 
     public Uri Issuer { get; }
 
-    /// <summary>The page where the user enters a device code: <c>{issuer}/codex/device</c>.</summary>
     public string DeviceVerificationUrl => _issuer + "/codex/device";
 
-    /// <summary>The redirect URI the device flow's code exchange names: <c>{issuer}/deviceauth/callback</c>.</summary>
     public string DeviceRedirectUri => _issuer + "/deviceauth/callback";
 
-    /// <summary>The browser flow's redirect URI for a callback listener on <paramref name="port" />.</summary>
     public static string CallbackRedirectUri(int port)
     {
         return string.Create(CultureInfo.InvariantCulture, $"http://127.0.0.1:{port}/auth/callback");
     }
 
-    /// <summary>A verifier of 64 random bytes, base64url without padding, and its S256 challenge.</summary>
     public static PkceCodes CreatePkce()
     {
         var verifier = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(64));
@@ -130,7 +107,6 @@ public sealed class ChatGptOAuth
         return new PkceCodes(verifier, ComputeChallenge(verifier));
     }
 
-    /// <summary>The base64url-no-pad SHA-256 of the verifier's ASCII bytes.</summary>
     private static string ComputeChallenge(string verifier)
     {
         ArgumentNullException.ThrowIfNull(verifier);
@@ -138,13 +114,11 @@ public sealed class ChatGptOAuth
         return Base64Url.EncodeToString(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
     }
 
-    /// <summary>32 random bytes, base64url without padding.</summary>
     public static string CreateState()
     {
         return Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
     }
 
-    /// <summary>The <c>{issuer}/oauth/authorize</c> URL that starts the browser sign-in.</summary>
     public string BuildAuthorizeUrl(string redirectUri, string codeChallenge, string state)
     {
         var query = new (string Name, string Value)[]
@@ -165,10 +139,6 @@ public sealed class ChatGptOAuth
                string.Join("&", query.Select(p => p.Name + "=" + Uri.EscapeDataString(p.Value)));
     }
 
-    /// <summary>
-    ///     Exchanges an authorization code (form-urlencoded <c>POST {issuer}/oauth/token</c>). The response must carry
-    ///     <c>id_token</c>, <c>access_token</c> and <c>refresh_token</c>.
-    /// </summary>
     public async Task<ChatGptTokenResponse> ExchangeCodeAsync(string code, string redirectUri, string codeVerifier, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(code);
@@ -204,11 +174,6 @@ public sealed class ChatGptOAuth
         return tokens;
     }
 
-    /// <summary>
-    ///     Requests a device code (<c>POST {issuer}/api/accounts/deviceauth/usercode</c>, JSON <c>{client_id}</c>). The
-    ///     response names <c>device_auth_id</c>, <c>user_code</c> (or <c>usercode</c>) and <c>interval</c>, a number or a
-    ///     numeric string; the interval is at least one second.
-    /// </summary>
     public async Task<ChatGptDeviceCode> RequestDeviceCodeAsync(CancellationToken cancellationToken)
     {
         var content = JsonContent(writer => writer.WriteString("client_id", _ClientId));
@@ -231,11 +196,7 @@ public sealed class ChatGptOAuth
         return new ChatGptDeviceCode(deviceAuthId, userCode, ReadInterval(root));
     }
 
-    /// <summary>
-    ///     Polls once (<c>POST {issuer}/api/accounts/deviceauth/token</c>, JSON <c>{device_auth_id, user_code}</c>): 403
-    ///     and 404 mean the code is still pending (null), 2xx returns the authorization code and verifier, and any other
-    ///     status is a failure.
-    /// </summary>
+    // On the device poll endpoint, 403 and 404 mean approval is still pending.
     private async Task<ChatGptDeviceAuthorization?> PollDeviceCodeAsync(ChatGptDeviceCode deviceCode, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(deviceCode);
@@ -266,11 +227,6 @@ public sealed class ChatGptOAuth
         return new ChatGptDeviceAuthorization(authorizationCode, codeVerifier);
     }
 
-    /// <summary>
-    ///     Polls until the device code is approved, waiting the code's interval between polls through
-    ///     <paramref name="delay" />, and throws <see cref="ChatGptDeviceCodeTimeoutException" /> once
-    ///     <paramref name="timeout" /> has passed on <paramref name="time" />.
-    /// </summary>
     public async Task<ChatGptDeviceAuthorization> WaitForDeviceAuthorizationAsync(
         ChatGptDeviceCode deviceCode,
         TimeProvider time,
@@ -303,11 +259,6 @@ public sealed class ChatGptOAuth
         }
     }
 
-    /// <summary>
-    ///     Refreshes the tokens (<c>POST {issuer}/oauth/token</c>, JSON <c>{client_id, grant_type, refresh_token}</c>).
-    ///     A 401, a 400 with <c>invalid_grant</c>, or a <c>refresh_token_expired</c>, <c>refresh_token_reused</c> or
-    ///     <c>refresh_token_invalidated</c> code is permanent; anything else, including no response, is transient.
-    /// </summary>
     public async Task<ChatGptTokenResponse> RefreshAsync(string refreshToken, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(refreshToken);
@@ -330,7 +281,6 @@ public sealed class ChatGptOAuth
         return tokens;
     }
 
-    /// <summary>Whole minutes when the span is a whole number of minutes, otherwise seconds.</summary>
     internal static string FormatDuration(TimeSpan span)
     {
         if (span.TotalMinutes >= 1 && span.Ticks % TimeSpan.TicksPerMinute == 0)
@@ -490,7 +440,6 @@ public sealed class ChatGptOAuth
         return new ChatGptOAuthException(message, status, code, permanent);
     }
 
-    /// <summary>The error codes a response body names, the one in <c>error</c> first, without repeats.</summary>
     private static List<string> ErrorCodes(JsonElement root)
     {
         // The error code may sit in "error" (a string), in "error.code" or in a top-level "code".
@@ -518,7 +467,6 @@ public sealed class ChatGptOAuth
         return codes;
     }
 
-    /// <summary>A refresh failure a retry cannot fix: a 401, a 400 with <c>invalid_grant</c>, or a permanent refresh code.</summary>
     private static bool IsPermanentRefreshFailure(int status, List<string> codes)
     {
         return status == 401
@@ -526,7 +474,6 @@ public sealed class ChatGptOAuth
                || codes.Any(c => _permanentRefreshCodes.Contains(c, StringComparer.Ordinal));
     }
 
-    /// <summary><c>&lt;code&gt;: &lt;description&gt;</c>, each clipped, with whichever of the two is present; empty for neither.</summary>
     private static string Detail(string? code, string? description)
     {
         var detail = new StringBuilder();

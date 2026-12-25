@@ -4,50 +4,20 @@ using CodeNinja.Decisions;
 
 namespace CodeNinja.Agents;
 
-/// <summary>
-///     One earlier follow-up in a question pane: the line the user typed and the reply the fork of main gave it, or null
-///     when it gave none.
-/// </summary>
 public sealed record InputReplyExchange(string User, string? Main);
 
-/// <summary>
-///     The <c>input.reply</c> input: the question for the user, its options in order, the pane's earlier follow-ups
-///     (oldest first) and the line just typed.
-/// </summary>
 public sealed record InputReplyInput(string Question, IReadOnlyList<string> Options, IReadOnlyList<InputReplyExchange> Exchange, string Line);
 
-/// <summary>
-///     The <c>input.reply</c> decision point: one <c>isAnswer</c> noul over the state <c>{question, options, exchange,
-///     line}</c>, each text cut rune-safe with <c>…</c> (the question to <see cref="MaxQuestionBytes" />, at most
-///     <see cref="MaxOptions" /> options of <see cref="MaxOptionBytes" />, the last <see cref="MaxExchange" /> follow-ups,
-///     each text <see cref="MaxExchangeBytes" />, and the line, trimmed, to <see cref="MaxLineBytes" />). A confident "no"
-///     is <see cref="FollowUp" />: the line goes to the fork and the question stays open; every other outcome is
-///     <see cref="Answer" />, the line answers the question.
-/// </summary>
 public sealed class InputReplyPoint : DecisionPoint<InputReplyInput, string>
 {
-    /// <summary>The value for a line that answers the question: the fallback.</summary>
     public const string Answer = "answer";
-
-    /// <summary>The value for a line that asks or remarks back to the one who asked.</summary>
     public const string FollowUp = "followUp";
 
-    /// <summary>The most UTF-8 bytes of the question the state carries.</summary>
     public const int MaxQuestionBytes = InputEscalatePoint.MaxQuestionBytes;
-
-    /// <summary>The most options the state carries.</summary>
     public const int MaxOptions = InputEscalatePoint.MaxOptions;
-
-    /// <summary>The most UTF-8 bytes of each option the state carries.</summary>
     public const int MaxOptionBytes = InputEscalatePoint.MaxOptionBytes;
-
-    /// <summary>The most earlier follow-ups the state carries, the latest ones.</summary>
     public const int MaxExchange = 10;
-
-    /// <summary>The most UTF-8 bytes of each text of an earlier follow-up the state carries.</summary>
     public const int MaxExchangeBytes = 1_000;
-
-    /// <summary>The most UTF-8 bytes of the line the state carries.</summary>
     public const int MaxLineBytes = 4_000;
 
     private const string _IsAnswerQuestionId = "isAnswer";
@@ -100,10 +70,6 @@ public sealed class InputReplyPoint : DecisionPoint<InputReplyInput, string>
         return Answer;
     }
 
-    /// <summary>
-    ///     The <c>isAnswer</c> probability <c>p</c>: at <c>p &gt;= 0.5</c> <see cref="Answer" /> with confidence <c>p</c>,
-    ///     else <see cref="FollowUp" /> with <c>1 - p</c>; null without a usable probability.
-    /// </summary>
     public override DecisionInterpretation<string>? Interpret(InputReplyInput input, DecisionResult result, double threshold)
     {
         ArgumentNullException.ThrowIfNull(result);

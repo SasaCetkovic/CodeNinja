@@ -8,10 +8,7 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
 
-/// <summary>
-///     Header line of a session file. <see cref="ClaudeSessionId" /> is set for a child that runs as an interactive
-///     <c>claude</c>: the id of its Claude Code session, which a reopened pane resumes.
-/// </summary>
+/// <summary>Reopened panes need <see cref="ClaudeSessionId" /> to resume the child's interactive Claude Code session.</summary>
 public sealed record SessionHeader(
     string SessionId,
     string Cwd,
@@ -21,20 +18,9 @@ public sealed record SessionHeader(
     string? SpawnCallId = null,
     string? ClaudeSessionId = null);
 
-/// <summary>
-///     A session file found by <see cref="SessionStore.ListRecent" />: its id (the file name), path and last-write time (UTC).
-/// </summary>
 public sealed record SessionFileInfo(string SessionId, string FilePath, DateTime LastWriteUtc);
 
-/// <summary>
-///     A session file as loaded for resume: its header, its committed units, and the latest profile name and
-///     prefix hashes (header values overridden by later <c>profile</c>/<c>prefix</c> events), the latest
-///     recorded <c>mode</c> event's mode (null when there is none), the <c>/diff</c> baseline tree id: the first
-///     <c>baseline</c> event's <c>tree</c> that is 40 or 64 lowercase hex characters (null when there is none), the
-///     active goal: the latest <c>goal</c> event's <c>condition</c> (null when there is none or that event ended the goal),
-///     and the latest recorded <c>dirs</c> event's additional directories (null when there is none) along with whether a
-///     user message followed it (<see cref="DirsAnnounced" />).
-/// </summary>
+/// <summary>On resume, use the loaded profile and prefix. Later events can supersede the header.</summary>
 public sealed record LoadedSession(
     string FilePath,
     SessionHeader Header,
@@ -47,32 +33,20 @@ public sealed record LoadedSession(
     IReadOnlyList<string>? AdditionalDirectories = null,
     bool DirsAnnounced = true);
 
-/// <summary>A session file opened by <see cref="SessionStore.Open" />: the store that holds its lock, and what it loaded.</summary>
+/// <summary>Dispose the store to release the exclusive session file lock.</summary>
 public sealed record OpenedSession(SessionStore Store, LoadedSession Session);
 
-/// <summary>
-///     The session file is locked by another process or store.
-/// </summary>
 public sealed class SessionInUseException(string path, Exception inner)
     : IOException($"session in use: {path}", inner)
 {
     public string FilePath { get; } = path;
 }
 
-/// <summary>
-///     The JSONL session store: <c>&lt;folder&gt;/&lt;sessionId&gt;.jsonl</c>, one envelope per line
-///     <c>{"t":"header"|"msg"|"event","ts":…}</c>. Each exchange unit is one buffered write followed by a flush.
-///     The file is created lazily on the first unit or event and stays open with an exclusive lock
-///     (<see cref="FileShare.None" />, flock on Unix) until disposed. A new session's <c>/diff</c> baseline is
-///     written as a <c>{"t":"event","kind":"baseline","tree":"&lt;id&gt;"}</c> line right after the header, in the same
-///     buffered write that creates the file, and never later.
-/// </summary>
 public sealed class SessionStore : IDisposable
 {
     public const string Schema = "codeninja.session";
     public const int Version = 1;
 
-    // MEAI's own source-generated metadata for ChatMessage and its contents.
     private static readonly JsonTypeInfo<ChatMessage> _messageType = AIJsonUtilities.DefaultOptions.GetTypeInfo<ChatMessage>();
 
     // What File.GetLastWriteTimeUtc reports for a file that does not exist.
@@ -100,15 +74,8 @@ public sealed class SessionStore : IDisposable
     public string FilePath { get; }
     public string SessionId { get; }
 
-    /// <summary>
-    ///     The session's <c>/diff</c> baseline tree id: the one given to <see cref="Create" /> or <see cref="SetBaselineTree" />,
-    ///     or the one <see cref="Open" /> loaded from the file; null when the session has none.
-    /// </summary>
     public string? BaselineTree { get; private set; }
 
-    /// <summary>
-    ///     Whether the file exists and is held by this store.
-    /// </summary>
     public bool IsCreated
     {
         get
@@ -135,15 +102,6 @@ public sealed class SessionStore : IDisposable
         return Path.Combine(folder, sessionId + ".jsonl");
     }
 
-    /// <summary>
-    ///     A store for a new session. Nothing touches the disk until the first unit or event; the header is built
-    ///     by <paramref name="headerFactory" /> at that moment.
-    /// </summary>
-    /// <param name="baselineTree">
-    ///     The session's <c>/diff</c> baseline tree id (40 or 64 lowercase hex characters), written
-    ///     as a <c>baseline</c> event right after the header when the file is created; null for none.
-    /// </param>
-    /// <exception cref="ArgumentException"><paramref name="baselineTree" /> is not a tree id.</exception>
     public static SessionStore Create(string folder, string sessionId, Func<SessionHeader> headerFactory, string? baselineTree = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
@@ -158,12 +116,7 @@ public sealed class SessionStore : IDisposable
         return new SessionStore(PathFor(folder, sessionId), sessionId, headerFactory, null, baselineTree);
     }
 
-    /// <summary>
-    ///     Supplies a new session's <c>/diff</c> baseline after <see cref="Create" />, for a start that captures it later; it
-    ///     is written like one given to <see cref="Create" />, so it must arrive before the file exists.
-    /// </summary>
-    /// <exception cref="ArgumentException"><paramref name="baselineTree" /> is not a tree id.</exception>
-    /// <exception cref="InvalidOperationException">The file was already created, or the store was opened from a file.</exception>
+    /// <summary>The baseline must arrive before the first write because it is saved with the header.</summary>
     public void SetBaselineTree(string? baselineTree)
     {
         if (baselineTree != null && !IsTreeId(baselineTree))
@@ -185,11 +138,9 @@ public sealed class SessionStore : IDisposable
     }
 
     /// <summary>
-    ///     Locks and loads an existing session file. A torn tail (partial last line, or a trailing assistant message
-    ///     without all its results) is dropped and the file truncated to the end of the last complete unit.
+    ///     Opening can truncate an interrupted write at the tail, including an assistant message missing tool results.
+    ///     Corruption before the tail is fatal.
     /// </summary>
-    /// <exception cref="SessionInUseException">The file is locked elsewhere.</exception>
-    /// <exception cref="SessionCorruptException">A line before the tail cannot be loaded.</exception>
     public static OpenedSession Open(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -221,19 +172,11 @@ public sealed class SessionStore : IDisposable
         }
     }
 
-    /// <summary>
-    ///     The most recently written <c>&lt;uuid&gt;.jsonl</c> in <paramref name="folder" /> (ties broken by the higher id),
-    ///     excluding diagnostics logs, dotted child files and <paramref name="excludeId" />; null when there is none.
-    /// </summary>
     public static string? FindLatest(string folder, string? excludeId)
     {
         return ListRecent(folder, excludeId, 1).FirstOrDefault()?.FilePath;
     }
 
-    /// <summary>
-    ///     Up to <paramref name="max" /> session files of <paramref name="folder" />, newest first, by <see cref="FindLatest" />'s
-    ///     rules; empty when the folder does not exist. No file is opened or locked, and a file deleted while listing is left out.
-    /// </summary>
     public static IReadOnlyList<SessionFileInfo> ListRecent(string folder, string? excludeId, int max)
     {
         if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder) || max <= 0)
@@ -256,10 +199,8 @@ public sealed class SessionStore : IDisposable
     }
 
     /// <summary>
-    ///     Writes every message of <paramref name="unit" /> as one buffered write, then flushes. Accepted JSON-shaped CLR
-    ///     values in MEAI <see cref="object" /> slots (call arguments, tool results and additional properties) are
-    ///     normalized to <see cref="JsonElement" /> before serialization so reflection-free metadata handles them;
-    ///     unnormalized non-JSON CLR objects still throw <see cref="NotSupportedException" /> without touching the file.
+    ///     MEAI's object slots can contain CLR types unknown to the reflection-free serializer. Normalize them to
+    ///     <see cref="JsonElement" /> and reject unsupported values before touching the file.
     /// </summary>
     public void AppendUnit(ExchangeUnit unit)
     {
@@ -402,7 +343,6 @@ public sealed class SessionStore : IDisposable
         });
     }
 
-    /// <summary>Reserve a new child file immediately, refusing to overwrite existing transcripts.</summary>
     public void Initialize()
     {
         EnsureCreated();
@@ -424,9 +364,6 @@ public sealed class SessionStore : IDisposable
         Append(buffer);
     }
 
-    /// <summary>
-    ///     Records the mode announced to the model: <c>{"t":"event","kind":"mode","mode":"&lt;m&gt;"}</c>.
-    /// </summary>
     public void AppendModeEvent(string mode)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mode);
@@ -441,9 +378,6 @@ public sealed class SessionStore : IDisposable
         Append(buffer);
     }
 
-    /// <summary>
-    ///     Records the session's active additional directories: <c>{"t":"event","kind":"dirs","dirs":["…"]}</c>.
-    /// </summary>
     public void AppendDirsEvent(IReadOnlyList<string> dirs)
     {
         ArgumentNullException.ThrowIfNull(dirs);
@@ -469,12 +403,6 @@ public sealed class SessionStore : IDisposable
         Append(buffer);
     }
 
-    /// <summary>
-    ///     Records the session's goal (<c>/goal</c>): a set goal as <c>{"t":"event","kind":"goal","condition":"&lt;text&gt;"}</c>,
-    ///     or, with a null <paramref name="condition" />, its end as
-    ///     <c>{"t":"event","kind":"goal","condition":null,"outcome":"&lt;outcome&gt;"}</c> (<c>cleared</c>, <c>achieved</c> or
-    ///     <c>impossible</c>).
-    /// </summary>
     public void AppendGoalEvent(string? condition, string? outcome)
     {
         if (condition != null)
@@ -505,9 +433,6 @@ public sealed class SessionStore : IDisposable
         Append(buffer);
     }
 
-    /// <summary>
-    ///     Records an accepted plan handoff: <c>{"t":"event","kind":"planAccepted","path":"&lt;project-relative path&gt;"}</c>.
-    /// </summary>
     public void AppendPlanAcceptedEvent(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -522,10 +447,7 @@ public sealed class SessionStore : IDisposable
         Append(buffer);
     }
 
-    /// <summary>
-    ///     Records a handoff: <c>{"t":"event","kind":"handoff","from":"&lt;old id&gt;","to":"&lt;new id&gt;","file":"&lt;project-relative path&gt;"}</c>.
-    ///     The same line goes into both sessions' files, so the link can be followed from either side.
-    /// </summary>
+    /// <summary>Write the handoff to both sessions so the link can be followed from either side.</summary>
     public void AppendHandoffEvent(string from, string to, string file)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(from);
@@ -544,11 +466,7 @@ public sealed class SessionStore : IDisposable
         Append(buffer);
     }
 
-    /// <summary>
-    ///     Records a profile/prefix transition as one buffered write: the <c>profile</c> event line (when
-    ///     <paramref name="profileName" /> is non-null), then the <c>prefix</c> event line (when <paramref name="prefix" />
-    ///     is non-null). Either both lines reach the file or neither does. A no-op when both are null.
-    /// </summary>
+    /// <summary>Write both events together so a failed transition does not leave a new profile with the old prefix.</summary>
     public void AppendTransitionEvents(string? profileName, PrefixHashes? prefix)
     {
         if (profileName == null && prefix == null)
@@ -585,10 +503,7 @@ public sealed class SessionStore : IDisposable
         Append(buffer);
     }
 
-    /// <summary>
-    ///     Creates the file (header first, then the baseline event when there is one) before a unit's lines are stamped, so
-    ///     timestamps stay in file order.
-    /// </summary>
+    /// <summary>Create the file before stamping the first unit so timestamps stay in file order.</summary>
     private void EnsureCreated()
     {
         lock (_lock)
@@ -676,10 +591,7 @@ public sealed class SessionStore : IDisposable
         }
     }
 
-    /// <summary>
-    ///     One buffered write, then a flush. On failure the file is cut back (best effort) to where the write began,
-    ///     so a partial write never leaves a broken line in the middle of the file.
-    /// </summary>
+    /// <summary>Roll back partial writes so later appends don't turn a recoverable tail into mid-file corruption.</summary>
     private static void WriteAll(FileStream stream, MemoryStream lines)
     {
         var start = stream.Position;
@@ -720,7 +632,7 @@ public sealed class SessionStore : IDisposable
 
     private static LoadedSession Load(string path, FileStream stream)
     {
-        // One read into one buffer; the file is locked, so its length holds.
+        // The exclusive lock keeps the length stable during the read.
         var bytes = new byte[stream.Length];
         stream.Position = 0;
         stream.ReadExactly(bytes);
@@ -729,7 +641,6 @@ public sealed class SessionStore : IDisposable
         reader.ReadLines();
         var loaded = reader.ToLoadedSession();
 
-        // An incomplete trailing unit (or a torn last line) is dropped: truncate to the last complete unit.
         if (reader.GoodEnd < bytes.Length)
         {
             stream.SetLength(reader.GoodEnd);
@@ -768,7 +679,7 @@ public sealed class SessionStore : IDisposable
         }
     }
 
-    /// <summary>A SHA-1 or SHA-256 object id: 40 or 64 lowercase hex characters, the only baseline ids written or loaded.</summary>
+    /// <summary>Git repositories can use either SHA-1 or SHA-256 object IDs.</summary>
     internal static bool IsTreeId(string? tree)
     {
         return tree is { Length: 40 or 64 } && !tree.AsSpan().ContainsAnyExcept(_lowerHex);
@@ -776,12 +687,7 @@ public sealed class SessionStore : IDisposable
 
     private static readonly SearchValues<char> _lowerHex = SearchValues.Create("0123456789abcdef");
 
-    /// <summary>
-    ///     Reads one line's shape without building a document: the string value of its last top-level <c>t</c> (null when
-    ///     that is missing or not a string, or the line is no object) and where its last top-level <c>msg</c> value lies
-    ///     (length -1 when there is none). It validates the whole line as one JSON value, as a document parse would.
-    /// </summary>
-    /// <exception cref="JsonException">The line is not one valid JSON value.</exception>
+    /// <summary>Match a document parse without allocating a document: validate the whole line and use the last duplicate key.</summary>
     private static LineShape Scan(ReadOnlySpan<byte> line)
     {
         var reader = new Utf8JsonReader(line);
@@ -810,7 +716,6 @@ public sealed class SessionStore : IDisposable
         return shape;
     }
 
-    /// <summary>Reads an object's members, from just after its start to its end, keeping the last <c>t</c> and <c>msg</c>.</summary>
     private static LineShape ScanObject(ref Utf8JsonReader reader)
     {
         string? type = null;
@@ -857,12 +762,6 @@ public sealed class SessionStore : IDisposable
         return true;
     }
 
-    /// <summary>
-    ///     Reads a session file's lines in order and keeps what they leave: the header, the latest profile name, prefix
-    ///     hashes, mode and goal, the baseline tree, the committed units, and <see cref="GoodEnd" />, where the last complete
-    ///     unit (or line outside a unit) ends. An assistant message with calls stays pending until tool messages answer
-    ///     every call.
-    /// </summary>
     private sealed class SessionFileReader(string path, byte[] bytes)
     {
         private readonly List<ExchangeUnit> _units = new();
@@ -878,7 +777,7 @@ public sealed class SessionStore : IDisposable
         private PrefixHashes? _prefix;
         private string? _profileName;
 
-        /// <summary>The end of the last complete unit or line outside a unit; the file is cut back to it.</summary>
+        /// <summary>Recovery truncates here, so don't advance past an assistant message until every call has a result.</summary>
         public long GoodEnd { get; private set; }
 
         public void ReadLines()
@@ -905,7 +804,6 @@ public sealed class SessionStore : IDisposable
             }
         }
 
-        /// <exception cref="SessionCorruptException">The file has no header.</exception>
         public LoadedSession ToLoadedSession()
         {
             if (_header == null)
@@ -916,7 +814,6 @@ public sealed class SessionStore : IDisposable
             return new LoadedSession(path, _header, _units, _profileName!, _prefix!, _mode, _baselineTree, _goal, _additionalDirectories, _dirsAnnounced);
         }
 
-        /// <summary>The lines of <paramref name="file" />, each with where it ends (after its '\n').</summary>
         private static List<LineBounds> SplitLines(byte[] file)
         {
             var lines = new List<LineBounds>();
@@ -938,8 +835,6 @@ public sealed class SessionStore : IDisposable
             return lines;
         }
 
-        /// <summary>Reads one non-blank line.</summary>
-        /// <returns>False for a torn tail, which ends the read.</returns>
         private bool ReadLine(LineBounds line, int lineNumber, bool isTail)
         {
             LineShape shape;
@@ -957,7 +852,7 @@ public sealed class SessionStore : IDisposable
             {
                 if (isTail)
                 {
-                    return false; // torn tail
+                    return false;
                 }
 
                 throw new SessionCorruptException(path, lineNumber, "unparseable JSON");
@@ -1018,12 +913,7 @@ public sealed class SessionStore : IDisposable
             GoodEnd = line.End;
         }
 
-        /// <summary>
-        ///     Applies one event line: <c>profile</c>, <c>prefix</c>, <c>mode</c> and <c>goal</c> update the latest values, and
-        ///     the first <c>baseline</c> event whose <c>tree</c> is a tree id sets the baseline. A known kind without its field
-        ///     is corrupt, and so is a <c>goal</c> whose <c>condition</c> is neither a string nor null; other kinds
-        ///     (<c>planAccepted</c>, <c>childSpawned</c>, <c>handoff</c>, kinds of later versions) are ignored.
-        /// </summary>
+        /// <summary>Ignore unknown event kinds so sessions written by later versions can still resume.</summary>
         private void ReadEvent(int lineNumber, JsonElement root)
         {
             try
@@ -1040,7 +930,6 @@ public sealed class SessionStore : IDisposable
 
                         break;
                     case "mode":
-                        // An unknown mode name keeps the earlier recorded mode.
                         var recorded = root.GetProperty("mode").GetString();
                         if (AgentModes.TryParse(recorded, out var parsed))
                         {
@@ -1049,7 +938,6 @@ public sealed class SessionStore : IDisposable
 
                         break;
                     case "baseline":
-                        // A tree that is not a tree id (any other string, or not a string) is ignored; the first valid one wins.
                         var tree = root.GetProperty("tree");
                         if (_baselineTree == null && tree.ValueKind == JsonValueKind.String && IsTreeId(tree.GetString()))
                         {
@@ -1058,7 +946,6 @@ public sealed class SessionStore : IDisposable
 
                         break;
                     case "goal":
-                        // A set goal names its condition; an ended one has a null condition.
                         var condition = root.GetProperty("condition");
                         _goal = condition.ValueKind switch
                         {
@@ -1127,7 +1014,6 @@ public sealed class SessionStore : IDisposable
         {
             try
             {
-                // Deserialized straight from the line's bytes: the value's own span, as JsonElement.Deserialize reads it.
                 if (shape.MessageLength < 0)
                 {
                     throw new KeyNotFoundException();
@@ -1155,7 +1041,6 @@ public sealed class SessionStore : IDisposable
             GoodEnd = line.End;
         }
 
-        /// <summary>An assistant message without calls is a unit; one with calls waits for their results.</summary>
         private void AddAssistantMessage(ChatMessage message, LineBounds line, int lineNumber)
         {
             if (_pendingAssistant != null)
@@ -1177,7 +1062,6 @@ public sealed class SessionStore : IDisposable
             }
         }
 
-        /// <summary>A tool message answers pending calls; the one that answers the last call completes the unit.</summary>
         private void AddToolMessage(ChatMessage message, LineBounds line, int lineNumber)
         {
             if (_pendingAssistant == null)
@@ -1202,6 +1086,5 @@ public sealed class SessionStore : IDisposable
         }
     }
 
-    /// <summary>One line of a session file: its start and length (without the '\n'), where it ends, and whether it has its '\n'.</summary>
     private readonly record struct LineBounds(int Start, int Length, long End, bool Terminated);
 }

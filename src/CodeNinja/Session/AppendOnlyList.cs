@@ -2,11 +2,7 @@ using System.Collections.ObjectModel;
 
 namespace CodeNinja.Session;
 
-/// <summary>
-///     An append-only list read through snapshots that never change: each append (made under the owner's lock) publishes
-///     a read-only view of the items so far. Items go into spare room of the backing array, beyond every earlier view, or
-///     into a new array when it is full, so an earlier view never sees a later item.
-/// </summary>
+/// <summary>Snapshots can share the backing array because appends never write inside an earlier view.</summary>
 internal sealed class AppendOnlyList<T>
 {
     private static readonly ReadOnlyCollection<T> _empty = new([]);
@@ -17,7 +13,7 @@ internal sealed class AppendOnlyList<T>
 
     public IReadOnlyList<T> Snapshot => Volatile.Read(ref _snapshot);
 
-    /// <summary>Appends <paramref name="items" />; the caller serializes appends.</summary>
+    /// <summary>The caller must serialize appends.</summary>
     public void Append(IReadOnlyList<T> items)
     {
         if (items.Count == 0)

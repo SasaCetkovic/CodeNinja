@@ -6,21 +6,11 @@ using CodeNinja.Search;
 
 namespace CodeNinja.Lsp;
 
-/// <summary>
-///     How long the readiness wait holds a request back: <paramref name="QuietPeriod" /> after the last work-done progress
-///     begin or end, and <paramref name="FirstRequestDelay" /> after <c>initialized</c>.
-/// </summary>
 public sealed record LspTimings(TimeSpan QuietPeriod, TimeSpan FirstRequestDelay)
 {
     public static LspTimings Default { get; } = new(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(1));
 }
 
-/// <summary>
-///     One running language server process: launch in the project root, <c>initialize</c>/<c>initialized</c>, the
-///     answers to the server's own requests, work-done progress tracking and the readiness wait, the disk sync before each
-///     request (the file snapshot and the open documents), and shutdown. Its stderr is kept as a 20-line tail that only
-///     error results quote. Concurrent calls are safe; the sync step runs one at a time.
-/// </summary>
 public sealed class LspServer : IAsyncDisposable
 {
     private const int _StderrTailLines = 20;
@@ -36,13 +26,11 @@ public sealed class LspServer : IAsyncDisposable
     private readonly Dictionary<string, OpenDocument> _open = new(ProjectPaths.Comparer);
     private readonly Process _process;
 
-    // Work-done progress in flight: token (raw JSON) → its title and begin order.
     private readonly Dictionary<string, Progress> _progress = new(StringComparer.Ordinal);
     private readonly Lock _progressLock = new();
     private readonly string _projectRoot;
     private readonly Queue<string> _stderrTail = new();
     private readonly Task _stderrPump;
-    // Canceled when the server is disposed: the stderr pump and the exit wait stop with it.
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _syncLock = new(1, 1);
     private readonly LspTimings _timings;
@@ -75,10 +63,9 @@ public sealed class LspServer : IAsyncDisposable
 
     public LspServerDefinition Definition { get; }
 
-    /// <summary>The OS process id, for tests that check the process is gone.</summary>
+    // Lifecycle tests need the PID to check that the process is gone.
     public int ProcessId => _process.Id;
 
-    /// <summary>Whether the process has exited or its connection has closed; the next call then starts a new server.</summary>
     public bool HasExited
     {
         get
@@ -99,7 +86,6 @@ public sealed class LspServer : IAsyncDisposable
         }
     }
 
-    /// <summary>The title of the newest work-done progress still in flight, else of the last one seen; null when none was.</summary>
     public string? LoadingTitle
     {
         get
@@ -111,10 +97,6 @@ public sealed class LspServer : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    ///     Kills the process tree without asking (a server that already exited, or one whose start failed) and releases the
-    ///     connection. Never throws.
-    /// </summary>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -132,7 +114,7 @@ public sealed class LspServer : IAsyncDisposable
         }
         catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException)
         {
-            // It did not exit within the wait, or never started; nothing more to do.
+            // A stalled or unstarted process must not block connection cleanup.
         }
 
         await _connection.DisposeAsync();
@@ -150,11 +132,6 @@ public sealed class LspServer : IAsyncDisposable
         SignalProgress();
     }
 
-    /// <summary>
-    ///     Starts the server: resolves its command, takes the first file snapshot, launches it in
-    ///     <paramref name="projectRoot" /> and runs <c>initialize</c> and <c>initialized</c>. A failed start leaves no process.
-    /// </summary>
-    /// <exception cref="LspException">The command is not found, cannot start, or the server fails or exits during startup.</exception>
     public static async Task<LspServer> StartAsync(
         LspServerDefinition definition,
         string projectRoot,
@@ -214,7 +191,6 @@ public sealed class LspServer : IAsyncDisposable
         }
     }
 
-    /// <summary>Whether the server declared <paramref name="capability" /> (present, and neither <c>false</c> nor <c>null</c>).</summary>
     public bool Supports(string capability)
     {
         return _capabilities.ValueKind == JsonValueKind.Object &&
@@ -222,12 +198,6 @@ public sealed class LspServer : IAsyncDisposable
                value.ValueKind is not (JsonValueKind.False or JsonValueKind.Null or JsonValueKind.Undefined);
     }
 
-    /// <summary>
-    ///     Brings the server in sync with the disk: an open document that changed gets <c>didChange</c> (full text) and one
-    ///     that is gone gets <c>didClose</c>; every other source file created, changed or deleted since the last snapshot
-    ///     goes in one <c>workspace/didChangeWatchedFiles</c>, with every project file (such as <c>go.mod</c>) that changed; and <paramref name="targetPath" /> is opened when it is not
-    ///     open yet. Opened documents stay open.
-    /// </summary>
     public async Task SyncAsync(string targetPath, CancellationToken cancellationToken)
     {
         await _syncLock.WaitAsync(cancellationToken);
@@ -285,11 +255,7 @@ public sealed class LspServer : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    ///     Waits until no work-done progress is in flight and <see cref="LspTimings.QuietPeriod" /> has passed since the last
-    ///     progress begin or end, and at least <see cref="LspTimings.FirstRequestDelay" /> since <c>initialized</c>.
-    /// </summary>
-    /// <exception cref="LspException">The server exited meanwhile.</exception>
+    // A server can still be loading the project after the initialized notification.
     public async Task WaitUntilReadyAsync(CancellationToken cancellationToken)
     {
         while (true)
@@ -318,10 +284,6 @@ public sealed class LspServer : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    ///     What the readiness wait waits for next: with progress in flight, only its next change; otherwise the rest of the
-    ///     quiet period or of the first-request delay, whichever is longer (ready when it is not positive).
-    /// </summary>
     private ReadinessWait NextWait()
     {
         lock (_progressLock)
@@ -340,12 +302,6 @@ public sealed class LspServer : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    ///     Sends a request and returns its result. An answer of <c>ContentModified</c> or <c>ServerCancelled</c> is retried,
-    ///     after the readiness wait, until <paramref name="cancellationToken" /> ends it.
-    /// </summary>
-    /// <exception cref="LspException">The server answered with another error, or exited.</exception>
-    /// <summary>Sends a typed LSP request using its compile-time <see cref="JsonTypeInfo{T}" />.</summary>
     public Task<JsonElement> RequestAsync<TParams>(string method, TParams parameters, JsonTypeInfo<TParams> typeInfo, CancellationToken cancellationToken)
     {
         return RequestAsync(method, JsonSerializer.SerializeToElement(parameters, typeInfo), cancellationToken);
@@ -375,10 +331,6 @@ public sealed class LspServer : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    ///     Asks the server to stop (<c>shutdown</c>, then <c>exit</c>), waits for the process within
-    ///     <paramref name="budget" />, then kills its tree. Never throws.
-    /// </summary>
     public async Task ShutdownAsync(TimeSpan budget)
     {
         using var bound = new CancellationTokenSource(budget);
@@ -452,11 +404,6 @@ public sealed class LspServer : IAsyncDisposable
                     new LspEmptyObject())));
     }
 
-    /// <summary>
-    ///     Answers a request from the server: <c>null</c> for progress creation, capability (un)registration and message
-    ///     requests, one <c>null</c> per item for <c>workspace/configuration</c>, <c>{applied: false}</c> for
-    ///     <c>workspace/applyEdit</c> (the tool never edits), and method-not-found for anything else.
-    /// </summary>
     private static JsonRpcReply AnswerRequest(string method, JsonElement parameters)
     {
         switch (method)
@@ -473,6 +420,7 @@ public sealed class LspServer : IAsyncDisposable
                     Enumerable.Repeat(JsonValues.Null, items).ToArray(),
                     LspJsonContext.Default.JsonElementArray));
             case "workspace/applyEdit":
+                // The LSP tool is read-only, even for server-initiated requests.
                 return new JsonRpcReply(JsonSerializer.SerializeToElement(
                     new LspApplyEditReply(Applied: false),
                     LspJsonContext.Default.LspApplyEditReply));
@@ -606,10 +554,6 @@ public sealed class LspServer : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    ///     The server's source and project files that repository discovery lists (ignore files respected), with their
-    ///     stamps.
-    /// </summary>
     private static async Task<Dictionary<string, FileStamp>> SnapshotAsync(LspServerDefinition definition, string projectRoot, CancellationToken cancellationToken)
     {
         var snapshot = new Dictionary<string, FileStamp>(ProjectPaths.Comparer);
@@ -624,11 +568,6 @@ public sealed class LspServer : IAsyncDisposable
         return snapshot;
     }
 
-    /// <summary>
-    ///     The executable and arguments that start <paramref name="definition" />. A command with a directory part is a path
-    ///     (relative to the project root); a bare name is looked up on <c>PATH</c>. On Windows a <c>.cmd</c> or <c>.bat</c>
-    ///     runs through <c>cmd.exe /d /c</c>.
-    /// </summary>
     private static Launch ResolveLaunch(LspServerDefinition definition, string projectRoot, Func<string, string?> findExecutable)
     {
         var command = definition.Command;
@@ -679,9 +618,7 @@ public sealed class LspServer : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    ///     The error for a server that exited: its stderr tail, once the process has had a moment to finish writing it.
-    /// </summary>
+    // The connection can close before the final stderr lines arrive.
     private async Task<string> ExitedMessageAsync()
     {
         try
@@ -697,7 +634,7 @@ public sealed class LspServer : IAsyncDisposable
         }
         catch (Exception ex) when (ex is TimeoutException or InvalidOperationException or ObjectDisposedException or OperationCanceledException)
         {
-            // Report what the tail holds so far.
+            // A stalled stderr pump must not delay the exit error indefinitely.
         }
 
         string tail;
@@ -723,19 +660,12 @@ public sealed class LspServer : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    ///     The progress change the readiness wait can stop at, and how long it waits at most; no delay while work-done
-    ///     progress is in flight.
-    /// </summary>
     private readonly record struct ReadinessWait(Task Changed, TimeSpan? Delay);
 
-    /// <summary>A work-done progress in flight: its title and the order it began in.</summary>
     private readonly record struct Progress(string Title, long Order);
 
-    /// <summary>The executable and arguments that start a server.</summary>
     private sealed record Launch(string FileName, IReadOnlyList<string> Arguments);
 
-    /// <summary>A file's size and last write time, compared to tell whether it changed between two syncs.</summary>
     private readonly record struct FileStamp(long Length, long LastWriteTicks)
     {
         public static FileStamp? Of(string path)
@@ -753,7 +683,6 @@ public sealed class LspServer : IAsyncDisposable
         }
     }
 
-    /// <summary>A document the server has open, with the text and version it was last sent.</summary>
     private sealed class OpenDocument(string uri, string text, FileStamp stamp)
     {
         public string Uri { get; } = uri;

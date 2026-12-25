@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace CodeNinja.Exceptions;
 
-/// <summary>A native, query or resource contract fault, distinct from malformed source.</summary>
+// Syntax errors belong in ParseResult so callers can still use captures from malformed source.
 public sealed class CodeParserException : Exception
 {
     public CodeParserException(string language, string grammar, string stage, Exception innerException)

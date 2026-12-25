@@ -9,43 +9,26 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
 
-/// <summary>
-///     What every protocol client shares: the origin an assistant message is stamped with and the check of that
-///     stamp, provider resolution (with the effective endpoint of an <c>anthropic</c> profile), header and body extras
-///     classification, the request that is retried only before its first SSE event, the non-success throw, the collected
-///     response, and the string forms of tool results and call arguments. One copy, so <see cref="ChatCompletionsClient" />,
-///     <see cref="ResponsesClient" /> and <see cref="AnthropicMessagesClient" /> cannot drift apart.
-/// </summary>
 internal static class ProtocolClientSupport
 {
-    /// <summary>The key of the origin stamp on updates and assistant messages.</summary>
     public const string OriginKey = "cn.origin";
 
-    /// <summary>The protocol of a profile whose <c>protocol</c> is blank.</summary>
     private const string _DefaultProtocol = Profile.ChatCompletionsProtocol;
 
-    /// <summary>The provider name of the ChatGPT subscription endpoint.</summary>
     private const string _ChatGptProvider = "chatgpt";
 
-    /// <summary>The provider name of the Anthropic API host, <c>api.anthropic.com</c>.</summary>
     private const string _AnthropicProvider = "anthropic";
 
-    /// <summary>An error response body is cut to this many characters in the exception message.</summary>
     public const int MaxErrorBodyChars = 1000;
 
-    /// <summary>The extras keys that set the session-affinity headers, matched ignoring case.</summary>
     private static readonly FrozenSet<string> _affinitySpellings =
         new[] { "sessionAffinity", "session-affinity", "session_affinity", "x-session-affinity" }
             .ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The characters a wire id may hold where the API requires <c>^[a-zA-Z0-9_-]+$</c>.</summary>
     private static readonly SearchValues<char> _idChars =
         SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
 
-    /// <summary>
-    ///     Endpoint fragments that name a provider, checked in this order against the lower-cased endpoint; the first one the
-    ///     endpoint contains wins.
-    /// </summary>
+    // Order matters when an endpoint contains more than one fragment: the first match wins.
     private static readonly KeyValuePair<string, string>[] _providerFragments =
     [
         new("bigmodel.cn", "zhipu"),
@@ -60,13 +43,11 @@ internal static class ProtocolClientSupport
         new("openai.com", "openai")
     ];
 
-    /// <summary>The profile's protocol as written, or <see cref="_DefaultProtocol" /> when it is blank.</summary>
     public static string ProtocolOf(Profile profile)
     {
         return string.IsNullOrWhiteSpace(profile.Protocol) ? _DefaultProtocol : profile.Protocol;
     }
 
-    /// <summary>Whether <paramref name="profile" /> selects the Responses protocol client (the value is matched ignoring case).</summary>
     public static bool IsResponses(Profile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
@@ -74,7 +55,6 @@ internal static class ProtocolClientSupport
         return string.Equals(profile.Protocol, Profile.ResponsesProtocol, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Whether <paramref name="profile" /> selects the Anthropic Messages client (the value is matched ignoring case).</summary>
     public static bool IsAnthropic(Profile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
@@ -82,12 +62,7 @@ internal static class ProtocolClientSupport
         return string.Equals(profile.Protocol, Profile.AnthropicProtocol, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>
-    ///     The endpoint requests of <paramref name="profile" /> go to: its <c>endpoint</c> as resolved, except that a blank
-    ///     one on an <c>anthropic</c> profile is the default Anthropic provider, the trimmed
-    ///     <see cref="AnthropicMessagesClient.BaseUrlVariable" /> when it is non-blank, else
-    ///     <see cref="AnthropicMessagesClient.DefaultEndpoint" />. The variable is read for <c>anthropic</c> profiles only.
-    /// </summary>
+    // ANTHROPIC_BASE_URL must not redirect requests for other protocols or explicit endpoints.
     public static string? EffectiveEndpoint(Profile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
@@ -102,10 +77,6 @@ internal static class ProtocolClientSupport
         return string.IsNullOrWhiteSpace(baseUrl) ? AnthropicMessagesClient.DefaultEndpoint : baseUrl.Trim();
     }
 
-    /// <summary>
-    ///     Whether <paramref name="profile" /> signs its requests with the ChatGPT sign-in: its provider definition has
-    ///     <c>auth: "chatgpt"</c> (the resolved profile's <see cref="Profile.Auth" />).
-    /// </summary>
     public static bool UsesChatGptSignIn(Profile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
@@ -113,10 +84,6 @@ internal static class ProtocolClientSupport
         return profile.Auth == ProviderDefinition.ChatGptAuth;
     }
 
-    /// <summary>
-    ///     The origin <c>&lt;provider&gt;|&lt;model&gt;|&lt;protocol&gt;</c> a client built for <paramref name="profile" />
-    ///     stamps on its assistant messages, whichever protocol client that is.
-    /// </summary>
     public static string OriginFor(Profile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
@@ -170,7 +137,6 @@ internal static class ProtocolClientSupport
         return UsesChatGptSignIn(profile) ? _ChatGptProvider : "custom";
     }
 
-    /// <summary>The non-blank text of the profile's <c>provider</c> extra, or null.</summary>
     private static string? ExtrasProvider(Profile profile)
     {
         if (profile.Extras == null || !profile.Extras.TryGetValue("provider", out var value) || value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
@@ -183,10 +149,9 @@ internal static class ProtocolClientSupport
         return string.IsNullOrWhiteSpace(name) ? null : name;
     }
 
-    /// <summary>The provider a lower-cased endpoint names, or null for an endpoint no known provider serves.</summary>
     private static string? ProviderOfEndpoint(string endpoint)
     {
-        // The ChatGPT subscription endpoint, whichever way the profile signs its requests.
+        // A ChatGPT subscription endpoint can be configured independently of the sign-in method.
         if (IsOnChatGptHost(endpoint))
         {
             return _ChatGptProvider;
@@ -219,7 +184,6 @@ internal static class ProtocolClientSupport
         return Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out var uri) && uri.Host == host;
     }
 
-    /// <summary>Whether <paramref name="msg" /> is stamped with <paramref name="origin" /> (provider, model and protocol, ignoring case).</summary>
     public static bool HasOrigin(ChatMessage msg, string origin)
     {
         if (msg.AdditionalProperties == null || !msg.AdditionalProperties.TryGetValue(OriginKey, out var value))
@@ -238,11 +202,7 @@ internal static class ProtocolClientSupport
         return string.Equals(stamped, origin, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>
-    ///     Applies the profile's header extras (<c>sessionAffinity</c> and its spellings, <c>header:&lt;name&gt;</c>,
-    ///     <c>x-*</c> and the <c>headers</c> object). With <paramref name="replace" />, an extra replaces a header the
-    ///     request already has; without it, the value is added, as Chat Completions always did.
-    /// </summary>
+    // Append by default to preserve Chat Completions' handling of duplicate headers.
     public static void ApplyHeaderExtras(HttpRequestMessage request, Profile profile, bool replace = false)
     {
         if (profile.Extras == null)
@@ -259,7 +219,6 @@ internal static class ProtocolClientSupport
         }
     }
 
-    /// <summary>Applies one extra, if it is a header extra; any other extra is left for the body.</summary>
     private static void ApplyHeaderExtra(HttpRequestHeaders headers, string key, JsonElement value, bool replace)
     {
         if (_affinitySpellings.Contains(key))
@@ -287,7 +246,6 @@ internal static class ProtocolClientSupport
         return value.ValueKind == JsonValueKind.String ? value.GetString() ?? string.Empty : value.ToString();
     }
 
-    /// <summary>Applies each entry of the <c>headers</c> extra, a JSON object; a null entry is skipped.</summary>
     private static void ApplyHeadersObject(HttpRequestHeaders headers, JsonElement value, bool replace)
     {
         if (value.ValueKind != JsonValueKind.Object)
@@ -304,7 +262,6 @@ internal static class ProtocolClientSupport
         }
     }
 
-    /// <summary>Adds a header value; with <paramref name="replace" />, any value the request already has is removed first.</summary>
     private static void SetHeader(HttpRequestHeaders headers, string name, string? value, bool replace)
     {
         if (replace)
@@ -315,10 +272,6 @@ internal static class ProtocolClientSupport
         headers.TryAddWithoutValidation(name, value);
     }
 
-    /// <summary>
-    ///     The profile's extras that go into a request body, in order: every non-null one that is neither a header extra
-    ///     nor a client flag.
-    /// </summary>
     public static IEnumerable<KeyValuePair<string, JsonElement>> BodyExtras(Profile profile)
     {
         if (profile.Extras == null)
@@ -335,7 +288,6 @@ internal static class ProtocolClientSupport
         }
     }
 
-    /// <summary>Extras that become request headers; they are never copied into the request body.</summary>
     public static bool IsHeaderExtra(string key)
     {
         return _affinitySpellings.Contains(key)
@@ -344,13 +296,11 @@ internal static class ProtocolClientSupport
                || string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Extras a client interprets as its own flags; they are never forwarded into the request body.</summary>
     public static bool IsClientFlagExtra(string key)
     {
         return string.Equals(key, ChatCompletionsClient.StreamUsageExtra, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>429 and 500–504: retried, but only before the first SSE event.</summary>
     public static bool IsTransientStatusCode(HttpStatusCode statusCode)
     {
         var code = (int)statusCode;
@@ -358,10 +308,6 @@ internal static class ProtocolClientSupport
         return code == 429 || (code >= 500 && code <= 504);
     }
 
-    /// <summary>
-    ///     The wait before retry number <paramref name="attempt" />: <c>Retry-After</c> when the response has one (a date
-    ///     is measured on <paramref name="time" />, the system clock by default), else exponential.
-    /// </summary>
     private static TimeSpan GetBackoff(TimeSpan initialBackoff, int attempt, RetryConditionHeaderValue? retryAfter = null, TimeProvider? time = null)
     {
         if (retryAfter != null)
@@ -389,17 +335,7 @@ internal static class ProtocolClientSupport
         return TimeSpan.FromMilliseconds(initialBackoff.TotalMilliseconds * factor);
     }
 
-    /// <summary>
-    ///     Sends <paramref name="request" /> until its stream has produced a first SSE event (or ended cleanly). Each attempt
-    ///     is prepared afresh (<see cref="SseRequest.PrepareRequest" />: a ChatGPT sign-in is asked again) and gets a fresh
-    ///     <c>MessageId</c>. A network error, a status <see cref="SseRequest.IsTransient" /> accepts, a connection that
-    ///     drops before the first event, and a first event <see cref="SseRequest.IsTransientFirstEvent" /> accepts are
-    ///     retried with backoff up to <see cref="SseRequest.MaxRetries" /> times; nothing after the first event is. A
-    ///     retried first event has no <c>Retry-After</c>, so its wait is the exponential backoff. Once the retries are
-    ///     spent, that first event goes to the stream state like any other. Any other non-success status throws
-    ///     (<see cref="ThrowForStatusAsync" />) with the attempt's secret cut out and <see cref="SseRequest.FailureHint" />
-    ///     appended.
-    /// </summary>
+    /// <summary>Once the caller sees an event, retrying could duplicate output or tool calls.</summary>
     public static async Task<SseAttempt> OpenAsync(SseRequest request, CancellationToken cancellationToken)
     {
         var time = request.Time ?? TimeProvider.System;
@@ -427,11 +363,6 @@ internal static class ProtocolClientSupport
         }
     }
 
-    /// <summary>
-    ///     Sends one attempt of <paramref name="request" />. A network error or a transient status that
-    ///     <paramref name="canRetry" /> lets through gives no response, only the <c>Retry-After</c> to back off with (null for
-    ///     none); any other non-success status throws.
-    /// </summary>
     private static async Task<SendOutcome> SendAsync(SseRequest request, PreparedRequest prepared, bool canRetry, CancellationToken cancellationToken)
     {
         HttpResponseMessage response;
@@ -461,11 +392,6 @@ internal static class ProtocolClientSupport
         return new SendOutcome(response, null);
     }
 
-    /// <summary>
-    ///     Reads the first event of <paramref name="opened" />. A connection that drops before it, or a first event
-    ///     <paramref name="isTransientFirstEvent" /> accepts, when <paramref name="canRetry" />, disposes the event and the
-    ///     attempt and gives false; any other failure disposes the attempt and propagates.
-    /// </summary>
     private static async Task<bool> TryReadFirstEventAsync(SseAttempt opened, Func<SseEvent, bool>? isTransientFirstEvent, bool canRetry,
         CancellationToken cancellationToken)
     {
@@ -474,7 +400,6 @@ internal static class ProtocolClientSupport
             await opened.ReadFirstEventAsync(cancellationToken);
             if (canRetry && opened.HasFirstEvent && isTransientFirstEvent is { } isTransient && isTransient(opened.Events.Current.Data))
             {
-                // A transient failure reported as the first event: nothing was streamed, so the request can be sent again.
                 opened.Events.Current.Data.Dispose();
                 await opened.DisposeAsync();
 
@@ -485,7 +410,6 @@ internal static class ProtocolClientSupport
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException && canRetry && !cancellationToken.IsCancellationRequested)
         {
-            // The connection dropped before any event arrived: nothing was streamed, so the request can be sent again.
             await opened.DisposeAsync();
 
             return false;
@@ -498,11 +422,6 @@ internal static class ProtocolClientSupport
         }
     }
 
-    /// <summary>
-    ///     The non-streaming response of a protocol client: the streamed updates collected into one assistant message
-    ///     (reasoning text with any protected data, then text, then the tool calls), stamped with <paramref name="origin" />,
-    ///     with the last message id and finish reason the stream reported and its usage.
-    /// </summary>
     public static async Task<ChatResponse> CollectAsync(IAsyncEnumerable<ChatResponseUpdate> updates, string effectiveModelId, string origin)
     {
         var reasoning = new StringBuilder();
@@ -572,7 +491,6 @@ internal static class ProtocolClientSupport
         };
     }
 
-    /// <summary>A request body as <c>application/json; charset=utf-8</c> content, sent as it is.</summary>
     public static HttpContent JsonContent(byte[] body)
     {
         var content = new ByteArrayContent(body);
@@ -581,10 +499,7 @@ internal static class ProtocolClientSupport
         return content;
     }
 
-    /// <summary>
-    ///     Whether <paramref name="id" /> already matches <c>^[a-zA-Z0-9_-]+$</c> as a .NET regex does: one or more allowed
-    ///     characters, where <c>$</c> also matches before a final line feed.
-    /// </summary>
+    // Match ^[a-zA-Z0-9_-]+$ as .NET does: $ also matches before a final line feed.
     public static bool IsValidId(string id)
     {
         var span = id.AsSpan();
@@ -596,7 +511,6 @@ internal static class ProtocolClientSupport
         return span.Length > 0 && !span.ContainsAnyExcept(_idChars);
     }
 
-    /// <summary><paramref name="id" /> with every character outside <c>[a-zA-Z0-9_-]</c> (each UTF-16 unit) replaced by <c>_</c>.</summary>
     public static string ReplaceInvalidIdChars(string id)
     {
         if (!id.AsSpan().ContainsAnyExcept(_idChars))
@@ -613,12 +527,7 @@ internal static class ProtocolClientSupport
         });
     }
 
-    /// <summary>
-    ///     Disposes a non-success response and throws <see cref="HttpRequestException" /> carrying the status code and the
-    ///     first 1000 characters of the body, so provider rejections (e.g. an unsupported request parameter) are diagnosable.
-    ///     <paramref name="secret" />, the credential the request was signed with, is cut out of the body first, and
-    ///     <paramref name="hint" /> (what to do next) is appended after <c>; </c>.
-    /// </summary>
+    // The status alone rarely identifies a rejected parameter. Redact the body before truncating it.
     private static async Task ThrowForStatusAsync(HttpResponseMessage response, CancellationToken cancellationToken, string? secret = null, string? hint = null)
     {
         using (response)
@@ -655,7 +564,6 @@ internal static class ProtocolClientSupport
         }
     }
 
-    /// <summary>Replaces every occurrence of <paramref name="secret" /> in server-provided text with <c>[redacted]</c>.</summary>
     public static string Redact(string text, string? secret)
     {
         return string.IsNullOrEmpty(secret) || string.IsNullOrEmpty(text) ? text : text.Replace(secret, "[redacted]", StringComparison.Ordinal);
@@ -680,7 +588,6 @@ internal static class ProtocolClientSupport
         return false;
     }
 
-    /// <summary>The text of a message: its text contents joined, else the message's own text.</summary>
     public static string ExtractText(ChatMessage msg)
     {
         var textItems = msg.Contents.OfType<TextContent>().ToList();
@@ -693,13 +600,11 @@ internal static class ProtocolClientSupport
         return msg.Text ?? string.Empty;
     }
 
-    /// <summary>A tool result as the string a provider is sent: a string as it is, anything else as JSON, null as empty.</summary>
     public static string ToolResultText(FunctionResultContent result)
     {
         return MeaiJson.ResultToString(result.Result);
     }
 
-    /// <summary>A call's arguments as the JSON string a provider is sent; the raw text when they never parsed, else <c>{}</c>.</summary>
     public static string ArgumentsJson(FunctionCallContent call)
     {
         if (call.Arguments != null)
@@ -715,6 +620,5 @@ internal static class ProtocolClientSupport
         return "{}";
     }
 
-    /// <summary>One sent attempt: its successful response, or none and the <c>Retry-After</c> to back off with (null for none).</summary>
     private readonly record struct SendOutcome(HttpResponseMessage? Response, RetryConditionHeaderValue? RetryAfter);
 }

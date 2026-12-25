@@ -5,27 +5,10 @@ using CodeNinja.Skills;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The REPL's suggestions for the <see cref="LineEditor" />: built-in commands then skills for a <c>/word</c> at the
-///     start of the line; the argument of <c>/profile</c>, <c>/reasoning</c>, <c>/resume</c>, <c>/config</c>
-///     (or <c>/settings</c>), whose keys show their effective values, and <c>/mcp</c> (its subcommands); and project
-///     files for a word starting with <c>@</c>. Items match case-insensitively by prefix, an exact match first and the rest
-///     in their own order; files by substring of the relative path, ordered by a match at a path-segment start, then
-///     length, then ordinal. Every match is returned (files up to 200, sessions the 8 most recent); the editor shows them
-///     8 rows at a time.
-/// </summary>
-/// <remarks>
-///     Profiles are resolved and sessions listed at most once per prompt, when their list first opens. Files are listed
-///     once per prompt in the background, starting when the prompt begins (<see cref="BeginPrompt" />): a key never waits
-///     for the listing, and an <c>@</c> typed before it is ready shows no file suggestions until a later key finds it
-///     ready. A failure to list sessions or files, or a file listing that takes over 2 seconds (it is then canceled and
-///     not retried within that prompt), shows no suggestions and no error.
-/// </remarks>
 public sealed class ReplSuggestions : ISuggestionSource
 {
     private const string _SignInNeed = "codeninja login chatgpt";
 
-    // The most file matches offered, which bounds sorting and rendering in a large repository.
     private const int _MaxFileSuggestions = 200;
 
     private static readonly IReadOnlyList<Suggestion> _reasoningValues = [new("on", "show reasoning"), new("off", "hide reasoning")];
@@ -42,7 +25,6 @@ public sealed class ReplSuggestions : ISuggestionSource
         new("remove", "Remove an additional directory from this session")
     ];
 
-    // How long a prompt's file listing may run before it is canceled and the prompt shows no file suggestions.
     private static readonly TimeSpan _fileDiscoveryTimeout = TimeSpan.FromSeconds(2);
 
     private static readonly Task<IReadOnlyList<string>?> _noListing = Task.FromResult<IReadOnlyList<string>?>(null);
@@ -59,8 +41,6 @@ public sealed class ReplSuggestions : ISuggestionSource
     private readonly Settings _settings;
     private readonly Func<SkillCatalog> _skills;
 
-    // The current prompt's file listing: the relative paths once it succeeded, null after a failure, a cancellation or
-    // the timeout; it never faults. Its token source is canceled when the next prompt begins.
     private Task<IReadOnlyList<string>?> _listing = _noListing;
     private CancellationTokenSource? _listingCts;
 
@@ -68,27 +48,6 @@ public sealed class ReplSuggestions : ISuggestionSource
     private IReadOnlyList<Suggestion>? _sessions;
     private IReadOnlyList<Suggestion>? _settingKeys;
 
-    /// <param name="projectRoot">The project root that file suggestions are relative to.</param>
-    /// <param name="settings">The merged settings whose profiles <c>/profile</c> offers.</param>
-    /// <param name="skills">The session's current skill catalog.</param>
-    /// <param name="hasSignIn">Whether a resolved profile's ChatGPT sign-in is usable; true for one that needs none.</param>
-    /// <param name="sessionFolder">This project's session folder.</param>
-    /// <param name="currentSessionId">The open session's id, which <c>/resume</c> does not offer.</param>
-    /// <param name="sensitiveFiles">The denylist file suggestions leave out.</param>
-    /// <param name="discoverFiles">
-    ///     Lists the project's files as absolute paths; <see cref="RepositoryFiles.DiscoverAsync" />
-    ///     over the whole project with <c>respectIgnore: false</c> (including gitignored files, excluding <c>.git</c>)
-    ///     when null.
-    /// </param>
-    /// <param name="effectiveSettings">
-    ///     The merged settings whose values the <c>/config</c> keys show; <paramref name="settings" />
-    ///     when null.
-    /// </param>
-    /// <param name="lifetime">
-    ///     The session's lifetime: every file listing is canceled when it is. A token that cannot be canceled
-    ///     (the default) leaves only the per-prompt timeout.
-    /// </param>
-    /// <param name="currentProfile">The live profile whose effort levels are offered after <c>/effort</c>.</param>
     public ReplSuggestions(
         string projectRoot,
         Settings settings,
@@ -116,21 +75,12 @@ public sealed class ReplSuggestions : ISuggestionSource
         _lifetime = lifetime;
     }
 
-    /// <summary>The built-in commands offered after <c>/</c>, in <c>/help</c> order (<see cref="Repl.SlashCommands" />).</summary>
     private static IReadOnlyList<Suggestion> Commands { get; } =
         Repl.SlashCommands.Select(command => new Suggestion(command.Name, command.Description)).ToArray();
 
-    /// <summary>
-    ///     Test seam: the current prompt's file listing, which completes (it never faults) once the files are listed, the
-    ///     listing failed or it timed out.
-    /// </summary>
+    // Only tests wait for discovery; the editor must stay responsive.
     internal Task FileListing => _listing;
 
-    /// <summary>
-    ///     Drops what the previous prompt listed, cancels its file listing if it still runs and starts this prompt's on the
-    ///     thread pool, under a token linked to the session's lifetime that times out after 2 seconds. Nothing of the
-    ///     discovery runs on the caller's thread, and it never waits for the listing.
-    /// </summary>
     public void BeginPrompt()
     {
         _profiles = null;
@@ -139,7 +89,7 @@ public sealed class ReplSuggestions : ISuggestionSource
 
         if (_listingCts is { } previous)
         {
-            // A listing still running sees its token canceled, which stays observable after the dispose.
+            // A running discovery can still observe cancellation after the source is disposed.
             _listingCts = null;
             previous.Cancel();
             previous.Dispose();
@@ -185,12 +135,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         return null;
     }
 
-    /// <summary>
-    ///     The argument suggestions for the rest of the line after the command word that ends at
-    ///     <paramref name="commandEnd" />. The argument is that rest with surrounding whitespace trimmed, as the command reads
-    ///     it, so a profile name may contain spaces. The span is exactly that argument, so an accepted item equals it (Enter
-    ///     then submits) and a space is appended only when none follows it already.
-    /// </summary>
+    // Profile names can contain spaces. Match the whole trimmed argument so Enter submits an accepted item.
     private static SuggestionList? SuggestArgument(string line, int commandEnd, Func<IReadOnlyList<Suggestion>> arguments)
     {
         var argumentStart = SkipWhiteSpace(line, commandEnd);
@@ -203,7 +148,6 @@ public sealed class ReplSuggestions : ISuggestionSource
         return List(argumentStart, argumentEnd, Filter(arguments(), line[argumentStart..argumentEnd]), argumentEnd == line.Length);
     }
 
-    /// <summary>The first index from <paramref name="index" /> on that is not whitespace, or the line's length.</summary>
     private static int SkipWhiteSpace(string line, int index)
     {
         while (index < line.Length && char.IsWhiteSpace(line[index]))
@@ -214,7 +158,6 @@ public sealed class ReplSuggestions : ISuggestionSource
         return index;
     }
 
-    /// <summary>The first index from <paramref name="index" /> on that is whitespace, or the line's length.</summary>
     private static int SkipToWhiteSpace(string line, int index)
     {
         while (index < line.Length && !char.IsWhiteSpace(line[index]))
@@ -225,7 +168,6 @@ public sealed class ReplSuggestions : ISuggestionSource
         return index;
     }
 
-    /// <summary>The start of the space-separated word the <paramref name="cursor" /> is in or at the end of.</summary>
     private static int SpaceWordStart(string line, int cursor)
     {
         while (cursor > 0 && line[cursor - 1] != ' ')
@@ -236,7 +178,6 @@ public sealed class ReplSuggestions : ISuggestionSource
         return cursor;
     }
 
-    /// <summary>The end of the space-separated word the <paramref name="cursor" /> is in or at the start of.</summary>
     private static int SpaceWordEnd(string line, int cursor)
     {
         while (cursor < line.Length && line[cursor] != ' ')
@@ -247,10 +188,6 @@ public sealed class ReplSuggestions : ISuggestionSource
         return cursor;
     }
 
-    /// <summary>
-    ///     Whether <paramref name="word" /> names a built-in command (including <c>/quit</c> and <c>/settings</c>),
-    ///     ignoring case.
-    /// </summary>
     private static bool IsBuiltInCommand(string word)
     {
         return Repl.IsBuiltInSlashCommand(word);
@@ -261,8 +198,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         return items.Count == 0 ? null : new SuggestionList(start, end, items, appendSpace);
     }
 
-    // An exact match comes first, so the editor's Enter submits it rather than accepting a longer item; the rest keep
-    // their order (OrderBy is stable).
+    // Put exact matches first so Enter submits them rather than accepting a longer item.
     private static IReadOnlyList<Suggestion> Filter(IEnumerable<Suggestion> items, string prefix)
     {
         return items.Where(s => s.Item.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
@@ -270,7 +206,6 @@ public sealed class ReplSuggestions : ISuggestionSource
             .ToArray();
     }
 
-    /// <summary>The built-in commands, then a <c>/&lt;name&gt;</c> for each skill no built-in shadows.</summary>
     private IEnumerable<Suggestion> CommandItems()
     {
         return Commands.Concat(_skills().Entries
@@ -278,7 +213,6 @@ public sealed class ReplSuggestions : ISuggestionSource
             .Select(skill => new Suggestion("/" + skill.Name, skill.Description)));
     }
 
-    /// <summary>The argument list of the command word <paramref name="command" /> (in lower case); null when it takes none.</summary>
     private Func<IReadOnlyList<Suggestion>>? ArgumentItems(string command)
     {
         return Repl.FindSlashCommand(command)?.Arguments switch
@@ -302,7 +236,6 @@ public sealed class ReplSuggestions : ISuggestionSource
             new("default", "reset to the profile default")];
     }
 
-    /// <summary>Every <c>main</c> profile in settings order: its model id, or what it needs to be usable.</summary>
     private IReadOnlyList<Suggestion> ProfileItems()
     {
         var items = new List<Suggestion>();
@@ -329,13 +262,11 @@ public sealed class ReplSuggestions : ISuggestionSource
         return items;
     }
 
-    /// <summary>Every <c>/config</c> key in catalog order, with its effective value.</summary>
     private IReadOnlyList<Suggestion> SettingItems()
     {
         return SettingsEditor.Values(_effectiveSettings()).Select(v => new Suggestion(v.Key.Name, v.Value)).ToArray();
     }
 
-    /// <summary>This project's most recent sessions except the open one, newest first, with their last-write time.</summary>
     private IReadOnlyList<Suggestion> SessionItems()
     {
         try
@@ -350,15 +281,9 @@ public sealed class ReplSuggestions : ISuggestionSource
         }
     }
 
-    /// <summary>
-    ///     The project files whose relative path contains <paramref name="query" /> (ignoring case; one leading <c>./</c> is
-    ///     dropped), best first. A query with <c>/</c> that is not a substring also matches a path with path segments
-    ///     starting with its pieces, in order (<c>src/Repl</c> matches <c>src/CodeNinja/Cli/Repl.cs</c>); such a match counts
-    ///     as a segment-start match. A path with a space is inserted in double quotes.
-    /// </summary>
     private IReadOnlyList<Suggestion> MatchFiles(string query)
     {
-        // Never waits: a listing still running, failed, canceled or timed out offers no files.
+        // The editor calls this on every keystroke, so it must never wait for discovery.
         if (_listing is not { IsCompletedSuccessfully: true, Result: { } files })
         {
             return [];
@@ -372,11 +297,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         return BestFileMatches(files, query).Select(m => new Suggestion(m.Path.Contains(' ') ? "\"" + m.Path + "\"" : m.Path)).ToArray();
     }
 
-    /// <summary>
-    ///     The best <see cref="_MaxFileSuggestions" /> matches of <paramref name="query" /> among <paramref name="files" />,
-    ///     best first. They are kept in a heap whose root is the worst kept one, so a keystroke over a large repository
-    ///     never sorts every match.
-    /// </summary>
+    // A bounded worst-first heap avoids sorting every match on each keystroke in large repositories.
     private static FileMatch[] BestFileMatches(IReadOnlyList<string> files, string query)
     {
         var pieces = query.Split('/', StringSplitOptions.RemoveEmptyEntries);
@@ -410,10 +331,6 @@ public sealed class ReplSuggestions : ISuggestionSource
 
     private readonly record struct FileMatch(string Path, bool SegmentStart);
 
-    /// <summary>
-    ///     The suggestion order reversed: a segment-start match before any other, then the shorter path, then ordinal
-    ///     order. A larger value is a better match, so the heap's root is the worst one kept.
-    /// </summary>
     private sealed class FileMatchWorstFirst : IComparer<FileMatch>
     {
         public static readonly FileMatchWorstFirst Instance = new();
@@ -434,7 +351,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         }
     }
 
-    /// <summary>Null when <paramref name="path" /> does not match; otherwise whether a match starts a path segment.</summary>
+    // False is still a match, ranked below segment starts. Only null excludes the file.
     private static bool? Match(string path, string query, string[] pieces)
     {
         if (MatchSubstring(path, query) is { } segmentStart)
@@ -450,10 +367,6 @@ public sealed class ReplSuggestions : ISuggestionSource
         return MatchPieces(path, pieces) ? true : null;
     }
 
-    /// <summary>
-    ///     Null when <paramref name="query" /> is not in <paramref name="path" /> (ignoring case); otherwise whether an
-    ///     occurrence starts a path segment.
-    /// </summary>
     private static bool? MatchSubstring(string path, string query)
     {
         var found = false;
@@ -477,7 +390,6 @@ public sealed class ReplSuggestions : ISuggestionSource
         return found ? false : null;
     }
 
-    /// <summary>Whether path segments of <paramref name="path" /> start with each of <paramref name="pieces" />, in order.</summary>
     private static bool MatchPieces(string path, string[] pieces)
     {
         var from = 0;
@@ -505,10 +417,6 @@ public sealed class ReplSuggestions : ISuggestionSource
         return index == 0 || path[index - 1] == '/';
     }
 
-    /// <summary>
-    ///     The project's files relative to the root with <c>/</c> separators, without sensitive ones; null on failure,
-    ///     cancellation or timeout. It never faults.
-    /// </summary>
     private async Task<IReadOnlyList<string>?> ListFilesAsync(CancellationToken cancellationToken)
     {
         try
@@ -523,7 +431,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         }
         catch (Exception)
         {
-            // A failure, a cancellation or the timeout shows no file suggestions and no error.
+            // The editor never awaits this background task, so a fault would go unobserved.
             return null;
         }
     }

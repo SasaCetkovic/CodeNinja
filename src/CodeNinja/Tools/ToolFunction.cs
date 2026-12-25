@@ -3,11 +3,7 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     A built-in tool exposed to the model as an <see cref="AIFunction" />.
-///     Carries a canonical (recursively key-sorted) JSON schema and <c>cn.access</c> metadata (its <see cref="ToolAccess" />).
-///     Argument validation is not done here: the choke point validates before invoking.
-/// </summary>
+/// <summary>Direct calls bypass the argument validation in <see cref="ToolInvoker" />.</summary>
 public sealed class ToolFunction : AIFunction
 {
     private const string _AccessKey = "cn.access";
@@ -61,23 +57,14 @@ public sealed class ToolFunction : AIFunction
 
     public override string Name { get; }
 
-    /// <summary>
-    ///     True when the tool enforces its own timeout (e.g. <c>Bash</c>), so the invoker skips the generic <c>tools.timeoutSeconds</c> limit.
-    ///     Deliberately not in <see cref="AdditionalProperties" />.
-    /// </summary>
     public bool ManagesOwnTimeout { get; }
 
-    /// <summary>Keep successful output intact, including trailing whitespace, when composing hook context.</summary>
+    /// <summary>Transcript markers can depend on exact output, including trailing whitespace.</summary>
     public bool PreserveSuccessfulResult { get; }
 
-    /// <summary>How output longer than <c>tools.maxResultChars</c> is cut before spilling the full text.</summary>
     public ToolTruncation Truncation { get; }
 
-    /// <summary>
-    ///     True when a successful call with these arguments returns its output whole: the invoker neither truncates it to
-    ///     <c>tools.maxResultChars</c> nor spills it (<c>Read</c> with <c>full: true</c>, which bounds its own output). Unlike
-    ///     <see cref="PreserveSuccessfulResult" />, hook context is composed as for any other result.
-    /// </summary>
+    /// <summary>Only tools that bound their own output should bypass truncation and spill.</summary>
     public bool KeepsWholeOutput(AIFunctionArguments arguments)
     {
         ArgumentNullException.ThrowIfNull(arguments);
@@ -85,7 +72,6 @@ public sealed class ToolFunction : AIFunction
         return _keepWholeOutput?.Invoke(arguments) == true;
     }
 
-    /// <summary>Optional transient coordination notified after the entire invocation pipeline completes.</summary>
     public Action<FunctionInvocationContext, object?>? InvocationCompleted { get; }
 
     public override string Description { get; }
@@ -94,7 +80,6 @@ public sealed class ToolFunction : AIFunction
 
     public override IReadOnlyDictionary<string, object?> AdditionalProperties { get; }
 
-    /// <summary>The tool's <c>cn.access</c>; a tool without it is treated as <see cref="ToolAccess.Exec" />.</summary>
     public static ToolAccess GetAccess(AIFunction function)
     {
         ArgumentNullException.ThrowIfNull(function);
@@ -109,9 +94,6 @@ public sealed class ToolFunction : AIFunction
         return await _handler(arguments, cancellationToken);
     }
 
-    /// <summary>
-    ///     Parses schema JSON and rebuilds every object with its keys ordered ordinally (recursively); array order is kept.
-    /// </summary>
     private static JsonElement Canonicalize(string schemaJson)
     {
         return JsonElement.Parse(JsonValues.ToCanonicalJson(JsonElement.Parse(schemaJson)));

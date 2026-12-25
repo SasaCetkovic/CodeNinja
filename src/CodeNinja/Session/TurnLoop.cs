@@ -6,23 +6,13 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
 
-/// <summary>
-///     Result status of executing a turn.
-/// </summary>
 public record TurnResult(bool IsSuccess, bool IsCanceled, Exception? Error = null, ChatMessage? AssistantMessage = null)
 {
-    /// <summary>Whether the turn stopped for a handoff (<see cref="HandedOff" />).</summary>
     public bool IsHandedOff { get; init; }
 
-    /// <summary>
-    ///     Full path of the last plan the turn wrote in plan mode; set only on a successful turn.
-    /// </summary>
     public string? PlanPath { get; init; }
 
-    /// <summary>
-    ///     The tool calls of the turn's rounds that were committed with every call answered (a goal's stall check reads
-    ///     it); calls committed as not executed are not counted. Set on a successful or handed-off turn.
-    /// </summary>
+    /// <summary>The goal stall check counts only fully answered rounds so skipped calls cannot signal progress.</summary>
     public int ToolCalls { get; init; }
 
     public static TurnResult Success(ChatMessage message)
@@ -40,10 +30,6 @@ public record TurnResult(bool IsSuccess, bool IsCanceled, Exception? Error = nul
         return new TurnResult(IsSuccess: false, IsCanceled: false, error);
     }
 
-    /// <summary>
-    ///     A turn stopped after a completed round so the run can hand off to a fresh session; neither a success nor
-    ///     a cancellation. <paramref name="message" /> is the last committed assistant message.
-    /// </summary>
     public static TurnResult HandedOff(ChatMessage message)
     {
         return new TurnResult(IsSuccess: false, IsCanceled: false, AssistantMessage: message) { IsHandedOff = true };
@@ -51,19 +37,14 @@ public record TurnResult(bool IsSuccess, bool IsCanceled, Exception? Error = nul
 }
 
 /// <summary>
-///     Executes a prompt turn over the transcript and chat client.
-///     Streams text and dimmed reasoning, collapses reasoning per round, and commits one exchange unit per
-///     completed round (assistant message + one tool message holding a result for every call, in call order).
-///     On failure/cancel the trailing assistant message is discarded when none of its calls ran; otherwise it is
-///     committed with the results that exist and <c>error: not executed</c> for the rest. Every call committed as not
-///     executed, on any path, is reported through <see cref="ITurnTerminal.CallNotExecuted" /> once the commit succeeds.
+///     Once a tool has run, its effects must survive cancellation in the transcript. Replay requires a result for
+///     every call, including calls that never ran.
 /// </summary>
 public class TurnLoop
 {
     public const string NotExecutedResult = "error: not executed";
     private readonly IChatClient _chatClient;
 
-    // The agent's unread session-chat messages as a context block, taken when its user message is built; null for none.
     private readonly Func<string?>? _chatBlock;
     private readonly Func<bool>? _handOffAfterRound;
 
@@ -72,17 +53,6 @@ public class TurnLoop
     private readonly ToolInvoker? _toolInvoker;
     private readonly IReadOnlyList<AITool>? _tools;
 
-    /// <param name="toolInvoker">The choke point whose plan-write reports are collected for <see cref="TurnResult.PlanPath" />.</param>
-    /// <param name="handOffAfterRound">
-    ///     Asked each time a round ends with every call answered, so the model would be
-    ///     called again: true stops the turn there, before the next request, with <see cref="TurnResult.HandedOff" />. A
-    ///     response without calls ends the turn and never asks. Null never stops.
-    /// </param>
-    /// <param name="chatBlock">
-    ///     Called once as each turn's user message is built: the agent's unread session-chat messages as a
-    ///     <c>&lt;cn-context kind="chat"&gt;</c> block, put last before the prompt text, or null when there are none. Null
-    ///     adds nothing.
-    /// </param>
     public TurnLoop(
         Session session,
         IChatClient chatClient,
@@ -101,14 +71,7 @@ public class TurnLoop
         _tools = tools;
     }
 
-    /// <param name="contextBlocks">
-    ///     Per-turn <c>&lt;cn-context&gt;</c> blocks, each put on its own line before the
-    ///     prompt text in the one user message; they are persisted with it and never sent as a <c>system</c> message.
-    /// </param>
-    /// <param name="leadingUnit">
-    ///     A complete assistant unit committed right after the user message and before the model is
-    ///     called (the user's own <c>Skill</c> call and its result); none when null.
-    /// </param>
+    /// <summary>Keep per-turn context in the user message so the cached system prefix stays unchanged.</summary>
     public async Task<TurnResult> RunTurnAsync(
         string userPrompt,
         ChatMessage stablePrefix,
@@ -125,7 +88,6 @@ public class TurnLoop
         // A new prompt or a hook continuation is a change, so identical calls are counted per turn.
         _toolInvoker?.ResetRepeats();
 
-        // Register turn cancellation for Ctrl+C interception
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var cancelRegistration = _terminal.RegisterTurnCancellation(linkedCts);
 
@@ -138,10 +100,8 @@ public class TurnLoop
 
         try
         {
-            // 1. Commit user message unit; a session-store failure is reported as a turn failure.
             CommitPrompt(userPrompt, contextBlocks, leadingUnit, provenance);
 
-            // 2. Build request: stable prefix held outside transcript, followed by all transcript messages
             var requestMessages = BuildRequest(stablePrefix);
             var streamingResponse = _chatClient.GetStreamingResponseAsync(requestMessages, options, linkedCts.Token);
 
@@ -158,7 +118,6 @@ public class TurnLoop
         }
         catch (OperationCanceledException)
         {
-            // Keep completed units; commit the trailing round only if some of its calls ran.
             TryCommitIfAnyResult(turn.Round);
             _terminal.WriteLine();
             _terminal.WriteError("Turn canceled.");
@@ -183,10 +142,6 @@ public class TurnLoop
         }
     }
 
-    /// <summary>
-    ///     Commits the user message (the context blocks, each on its own line, then the chat block, before the prompt) and
-    ///     the leading unit.
-    /// </summary>
     private void CommitPrompt(string userPrompt, IReadOnlyList<string>? contextBlocks, AssistantExchangeUnit? leadingUnit, PromptProvenance? provenance)
     {
         var blocks = contextBlocks ?? [];
@@ -221,11 +176,8 @@ public class TurnLoop
         return requestMessages;
     }
 
-    /// <summary>Applies one streamed update to the turn.</summary>
-    /// <returns>False when the turn hands off, so no further update may be read.</returns>
     private bool HandleUpdate(TurnProgress turn, ChatResponseUpdate update, CancellationToken cancellationToken)
     {
-        // A rejected attempt: keep what was printed, announce the retry, and drop the round uncommitted.
         if (TryGetDiscardReason(update, out var reason))
         {
             CollapseReasoning(turn.Round);
@@ -251,8 +203,6 @@ public class TurnLoop
         return true;
     }
 
-    /// <summary>Records the update's function results and commits the round once every call has its result.</summary>
-    /// <returns>False when the committed round hands off.</returns>
     private bool HandleResults(TurnProgress turn, ChatResponseUpdate update, CancellationToken cancellationToken)
     {
         if (update.Contents is { } contents)
@@ -263,7 +213,6 @@ public class TurnLoop
             }
         }
 
-        // Round boundary: every call of the current assistant message has its result.
         if (turn.Round.AllCallsAnswered)
         {
             turn.LastCommitted = CommitRound(turn.Round);
@@ -286,7 +235,6 @@ public class TurnLoop
         return !turn.HandOff;
     }
 
-    /// <summary>The result at the stream's end: handed off, or a success after any pending round is committed.</summary>
     private TurnResult Complete(TurnProgress turn)
     {
         if (turn.HandOff)
@@ -294,7 +242,6 @@ public class TurnLoop
             return TurnResult.HandedOff(turn.LastCommitted!) with { ToolCalls = turn.ToolCalls };
         }
 
-        // Stream end: commit any pending round (missing results → not executed) and the final message.
         if (turn.Round.HasUpdates || turn.LastCommitted == null)
         {
             turn.LastCommitted = CommitRound(turn.Round);
@@ -387,7 +334,6 @@ public class TurnLoop
         }
     }
 
-    /// <summary>Starts the reasoning timer on the round's first reasoning, then streams its text and keeps its first protected data.</summary>
     private void AppendReasoning(Round round, TextReasoningContent reasoning)
     {
         if (!round.HasReasoning)
@@ -423,9 +369,7 @@ public class TurnLoop
         }
     }
 
-    /// <summary>
-    ///     Catch-path commit: a session-store failure here is reported, never rethrown out of the handler.
-    /// </summary>
+    /// <summary>A save error must not mask the original failure or cancellation.</summary>
     private void TryCommitIfAnyResult(Round round)
     {
         try
@@ -446,9 +390,6 @@ public class TurnLoop
         }
     }
 
-    /// <summary>
-    ///     Builds the round's assistant message and tool-results message and commits them as one unit.
-    /// </summary>
     private ChatMessage CommitRound(Round round)
     {
         CollapseReasoning(round);
@@ -518,10 +459,8 @@ public class TurnLoop
     }
 
     /// <summary>
-    ///     Normalizes a committed tool call's arguments for history, persistence and replay: accepted JSON-shaped values
-    ///     become detached <see cref="System.Text.Json.JsonElement" /> values, and any rejected non-JSON CLR value becomes
-    ///     the deterministic <c>{"$unsupportedType":"…"}</c> placeholder without calling <c>ToString()</c>, preserving
-    ///     valid siblings and call metadata. Runs only at round commit, never before tool validation/invocation.
+    ///     Substitute placeholders only at commit. Tool validation must see the original arguments, and replay
+    ///     needs a serializable record even when a tool rejected a non-JSON value.
     /// </summary>
     private static FunctionCallContent NormalizeCommittedCall(FunctionCallContent call)
     {
@@ -536,7 +475,6 @@ public class TurnLoop
         };
     }
 
-    /// <summary>Normalizes a committed tool result for persistence while keeping string results untouched.</summary>
     private static FunctionResultContent NormalizeCommittedResult(FunctionResultContent result)
     {
         if (MeaiJson.IsNormalizedValue(result.Result) && !AdditionalPropertiesNeedNormalization(result.AdditionalProperties))
@@ -586,9 +524,6 @@ public class TurnLoop
         return normalized;
     }
 
-    /// <summary>
-    ///     Accumulates one round: the assistant message's content and the results for its calls.
-    /// </summary>
     private sealed class Round
     {
         public readonly List<FunctionCallContent> Calls = new();
@@ -606,10 +541,6 @@ public class TurnLoop
         public bool AllCallsAnswered => Calls.Count > 0 && Calls.All(c => Results.ContainsKey(c.CallId));
     }
 
-    /// <summary>
-    ///     The progress of one turn: the open round, the last committed assistant message, the tool calls committed with
-    ///     every call answered, whether to hand off, and the last plan written (a tool may report it from another thread).
-    /// </summary>
     private sealed class TurnProgress
     {
         private string? _planPath;
@@ -624,7 +555,7 @@ public class TurnLoop
 
         public int ToolRounds { get; set; }
 
-        /// <summary>The last plan written during this turn wins.</summary>
+        // A tool may report the plan from another thread.
         public string? PlanPath => Volatile.Read(ref _planPath);
 
         public void RecordPlan(string path)

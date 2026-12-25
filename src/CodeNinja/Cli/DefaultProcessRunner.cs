@@ -3,15 +3,8 @@ using System.Globalization;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The runner for startup probes (<c>git rev-parse</c>, <c>--version</c> checks), on
-///     <see cref="ProcessRunner" />: both output streams are read together, so a probe that fills its stderr pipe first
-///     cannot deadlock, and one that hangs past its timeout (<see cref="DefaultTimeout" /> unless set) is killed and fails
-///     like any other.
-/// </summary>
 public class DefaultProcessRunner(TimeSpan? timeout = null) : IProcessRunner
 {
-    /// <summary>How long a probe may run unless the constructor says otherwise.</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(10);
 
     private readonly TimeSpan _timeout = timeout ?? DefaultTimeout;
@@ -28,6 +21,7 @@ public class DefaultProcessRunner(TimeSpan? timeout = null) : IProcessRunner
                 CreateNoWindow = true
             };
 
+            // ProcessRunner drains both pipes concurrently so a probe that fills stderr first cannot deadlock.
             var run = await ProcessRunner.RunAsync(startInfo, new ProcessRunOptions(_timeout), cancellationToken);
 
             return run.TimedOut

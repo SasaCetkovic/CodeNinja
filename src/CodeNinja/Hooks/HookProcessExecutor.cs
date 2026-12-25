@@ -2,9 +2,6 @@ using System.Diagnostics;
 
 namespace CodeNinja.Hooks;
 
-/// <summary>
-///     Interface for subprocess execution of hook commands.
-/// </summary>
 public interface IHookProcessExecutor
 {
     Task<HookProcessOutput> ExecuteAsync(
@@ -15,12 +12,6 @@ public interface IHookProcessExecutor
         CancellationToken cancellationToken = default);
 }
 
-/// <summary>
-///     Default hook executor: runs <c>bash -c &lt;command&gt;</c> in the given working directory through
-///     <see cref="ProcessRunner" />, with the payload on stdin, each output stream capped at
-///     <see cref="ProcessRunner.DefaultMaxCapturedChars" /> characters, and the whole process tree killed on timeout or
-///     cancellation; after the shell exits or is killed, its output is read for at most <see cref="ProcessRunner.ReaderGrace" />.
-/// </summary>
 public class DefaultHookProcessExecutor : IHookProcessExecutor
 {
     public const int DefaultTimeoutSeconds = 60;
@@ -46,7 +37,7 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
         ProcessRunResult run;
         try
         {
-            // Inside the try: a bash that is not on PATH fails the hook like one that cannot start.
+            // A missing bash on PATH should count as a hook startup failure.
             var startInfo = ShellStartInfo(command, cwd);
             var standardInput = string.IsNullOrEmpty(stdinPayload) ? null : ProcessRunner.Utf8NoBom.GetBytes(stdinPayload);
             var options = new ProcessRunOptions(TimeSpan.FromSeconds(effectiveTimeout), StandardInput: standardInput);
@@ -75,12 +66,6 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
             stopwatch.Elapsed);
     }
 
-    /// <summary>
-    ///     <c>bash -c &lt;command&gt;</c> (bash from <c>PATH</c>, <see cref="ExecutablePaths" />) in <paramref name="cwd" />,
-    ///     or in the current directory when it is blank, without Herdr's pane variables
-    ///     (<see cref="HerdrSettings.PaneVariables" />).
-    /// </summary>
-    /// <exception cref="System.ComponentModel.Win32Exception">bash is not on <c>PATH</c>.</exception>
     private static ProcessStartInfo ShellStartInfo(string command, string cwd)
     {
         var startInfo = new ProcessStartInfo
@@ -102,7 +87,6 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
         return startInfo;
     }
 
-    /// <summary>The timeout message, on a line of its own after any stderr.</summary>
     private static string WithTimeoutMessage(string stderr, int timeoutSeconds)
     {
         var timeoutMessage = $"Hook timed out after {timeoutSeconds} seconds";

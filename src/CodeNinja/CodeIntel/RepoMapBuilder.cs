@@ -3,13 +3,6 @@ using System.Text;
 
 namespace CodeNinja.CodeIntel;
 
-/// <summary>
-///     Builds a compact, directory-grouped repository file tree from supplied files without parsing file contents.
-///     Discovery belongs to the caller. Directories are rendered in ordinal path order within <c>tokenBudget</c>
-///     estimated tokens (<see cref="TokenEstimator" />): non-test, shallower directories take priority over test and
-///     fixture directories for both full and partial expansions before test directories expand, and any collapse or
-///     omission is marked explicitly in the output.
-/// </summary>
 public sealed class RepoMapBuilder
 {
     internal const string Heading = "Repository files:\n";
@@ -20,12 +13,6 @@ public sealed class RepoMapBuilder
     private static readonly HashSet<string> _secondaryDirectoryNames =
         [with(StringComparer.OrdinalIgnoreCase), "test", "tests", "__tests__", "spec", "specs", "fixture", "fixtures", "testdata", "e2e"];
 
-    /// <summary>
-    ///     Renders the directory-grouped file tree within <paramref name="tokenBudget" /> estimated tokens
-    ///     (<see cref="TokenEstimator" />): the heading, every included directory line and any omission footer never
-    ///     exceed it. The blank line that joins the map to the system message is not part of its size. A budget of 0 or
-    ///     less, an empty file list, or a budget too small for any directory returns <see cref="RepoMapSnapshot.Empty" />.
-    /// </summary>
     public Task<RepoMapSnapshot> BuildAsync(
         string projectRoot,
         IEnumerable<string> files,
@@ -37,7 +24,6 @@ public sealed class RepoMapBuilder
         return Task.FromResult(Build(projectRoot, files, tokenBudget, cancellationToken, sensitiveFiles, excludedDirectories));
     }
 
-    /// <summary>Synchronous implementation of <see cref="BuildAsync" /> (no file contents are read).</summary>
     public RepoMapSnapshot Build(
         string projectRoot,
         IEnumerable<string> files,
@@ -179,8 +165,7 @@ public sealed class RepoMapBuilder
         var totalFiles = groups.Sum(g => g.Files.Length);
         var totalDirs = groups.Count;
 
-        // Step 1: select directories at their cheapest representation (expanded when no longer than the count summary,
-        // else collapsed). Prefer non-test, shallower directories if even minimum lines exceed the budget.
+        // A short file list can cost less than the count summary.
         var allMinBytes = headingBytes + groups.Sum(g => g.MinBytes);
         List<DirectoryGroup> selected;
         long usedBytes;
@@ -230,11 +215,9 @@ public sealed class RepoMapBuilder
             usedBytes = selectedBytes + Encoding.UTF8.GetByteCount(FooterLine(omittedDirs, omittedFiles));
         }
 
-        // Initialize each selected directory at its cheapest state.
         var states = selected.ToDictionary(g => g, g => g.InitialState());
 
-        // Step 2: expand by tier so production directories get both full AND partial expansion opportunities before
-        // test/fixture directories spend remaining budget.
+        // Even a partial production listing takes priority over a full test or fixture listing.
         var primary = selected
             .Where(g => !g.IsSecondary)
             .OrderBy(g => g.Depth)
@@ -251,7 +234,6 @@ public sealed class RepoMapBuilder
         usedBytes = ExpandTier(primary, states, usedBytes, tokenBudget, cancellationToken);
         _ = ExpandTier(secondary, states, usedBytes, tokenBudget, cancellationToken);
 
-        // Step 3: render in deterministic ordinal directory order (root first, then subdirectories alphabetically).
         var ordered = selected.OrderBy(g => g.RelativePath, StringComparer.Ordinal).ToArray();
         var text = new StringBuilder(Heading);
         var renderedDirs = new List<RepoMapDirectory>(ordered.Length);
@@ -284,7 +266,6 @@ public sealed class RepoMapBuilder
         int tokenBudget,
         CancellationToken cancellationToken)
     {
-        // Pass 1: full expansions within this tier.
         foreach (var group in tierGroups)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -304,7 +285,6 @@ public sealed class RepoMapBuilder
             }
         }
 
-        // Pass 2: partial expansions (`dir/: a.cs, b.cs, … (+N more)`) for directories in this tier still collapsed.
         foreach (var group in tierGroups)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -333,7 +313,7 @@ public sealed class RepoMapBuilder
         CancellationToken cancellationToken,
         out RenderState partial)
     {
-        // Count UTF-8 bytes incrementally in O(N) without allocating intermediate strings; render the winner once.
+        // Counting prefix bytes avoids allocating a string for every candidate.
         long prefixBytes = group.DisplayPrefixBytes;
         var bestCount = 0;
         long bestBytes = 0;

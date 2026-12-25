@@ -4,15 +4,7 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     The mode gate: decides each tool call from (mode, writeScope) using <c>cn.access</c>/<c>cn.pathArgs</c>.
-///     <c>read</c> is allowed in every mode except that children cannot invoke <c>Agent</c> and the root cannot invoke
-///     <c>RequestInput</c>, which an agent type's <c>tools</c> list never blocks; <c>write</c> needs every path argument inside the mode's write scope (ask has
-///     none, plan has <c>.agents/plans/**</c>, edit has <c>**</c> unless a scope is passed to the constructor). Supplied and inherited scopes also restrict plan writes; <c>exec</c> (including a
-///     tool without <c>cn.access</c>, or a <c>write</c> tool without <c>cn.pathArgs</c>) is allowed in edit only, except that
-///     ask/plan allow a read-only <c>Bash</c> or <c>PowerShell</c> command. Not a security boundary: writes made through a
-///     shell tool are not enforced.
-/// </summary>
+/// <summary>Write scopes are not a security boundary: they cannot restrict writes made through a shell.</summary>
 public sealed class ModeGate
 {
     public static readonly IReadOnlyList<string> PlanScope = [".agents/plans/**"];
@@ -56,43 +48,29 @@ public sealed class ModeGate
     private int DelegationDepth { get; }
     public IReadOnlyList<IReadOnlyList<string>> WriteScopes { get; }
 
-    /// <summary>
-    ///     The normalized additional directories (<c>--add-dir</c>/<c>/add-dir</c>) where edit-mode writes are also allowed
-    ///     when no explicit write scope restricts the gate.
-    /// </summary>
+    /// <summary>Additional directories must not widen an explicit or inherited write scope.</summary>
     public IReadOnlyList<string> AdditionalDirectories => _additionalDirectories;
 
-    /// <summary>Replaces the gate's additional directories atomically, normalizing and deduplicating them.</summary>
     public void SetAdditionalDirectories(IEnumerable<string> directories)
     {
         ArgumentNullException.ThrowIfNull(directories);
         _additionalDirectories = AdditionalDirectoryPaths.Deduplicate(directories, ProjectRoot).ToArray();
     }
 
-    /// <summary>
-    ///     The mode calls are gated by. The REPL sets it only between turns, so a turn is never gated by two modes.
-    /// </summary>
+    /// <summary>The REPL sets this only between turns so all calls in a turn use the same mode.</summary>
     public AgentMode Mode
     {
         get => _mode;
         set => _mode = value;
     }
 
-    /// <summary>The <c>Bash</c> read-only prefixes.</summary>
     public IReadOnlyList<string> ReadOnlyPrefixes { get; }
 
-    /// <summary>The <c>PowerShell</c> read-only prefixes.</summary>
     public IReadOnlyList<string> PowerShellReadOnlyPrefixes { get; }
 
-    /// <summary>
-    ///     The normalized project root (no trailing separator) that write scopes are relative to.
-    /// </summary>
     public string ProjectRoot { get; }
 
-    /// <summary>
-    ///     Decides one call; re-callable (the invoker re-runs it after a hook rewrites the input).
-    ///     Returns null when the call may run, otherwise a one-line <c>tool call blocked:</c> or <c>error:</c> result.
-    /// </summary>
+    // Keep this side-effect free: the invoker checks again if a hook rewrites the arguments.
     public string? Check(AIFunction function, AIFunctionArguments arguments)
     {
         ArgumentNullException.ThrowIfNull(function);
@@ -133,11 +111,6 @@ public sealed class ModeGate
         return CheckExec(mode, function, arguments);
     }
 
-    /// <summary>
-    ///     The plan this call writes: the project-relative path (<c>/</c> separators) of its last path argument when the
-    ///     mode is plan, the tool's access is <c>write</c>, it is not <c>Delete</c> and every path argument is inside
-    ///     <see cref="PlanScope" />; otherwise null.
-    /// </summary>
     public string? PlanWritePath(AIFunction function, AIFunctionArguments arguments)
     {
         ArgumentNullException.ThrowIfNull(function);
@@ -263,9 +236,6 @@ public sealed class ModeGate
         return relative != null && scope.Any(glob => glob.IsMatch(relative));
     }
 
-    /// <summary>
-    ///     The path relative to the project root with <c>/</c> separators, or null when it is empty, invalid or outside the root.
-    /// </summary>
     private string? RelativeToRoot(string? value)
     {
         if (string.IsNullOrEmpty(value))
@@ -301,10 +271,6 @@ public sealed class ModeGate
         };
     }
 
-    /// <summary>
-    ///     Converts a root-relative glob to an anchored regex: <c>**</c> matches any segments, <c>*</c> any characters
-    ///     within a segment, <c>?</c> one character within a segment.
-    /// </summary>
     private static Regex GlobToRegex(string glob)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(glob);
@@ -316,7 +282,7 @@ public sealed class ModeGate
                 i++;
                 if (IsAt(glob, i + 1, '/'))
                 {
-                    // "**/" matches zero or more whole segments.
+                    // The slash must be optional too: "**/" can match zero segments.
                     i++;
                     pattern.Append("(?:.*/)?");
                 }
@@ -336,13 +302,11 @@ public sealed class ModeGate
         return new Regex(pattern.ToString(), RegexOptions.CultureInvariant | RegexOptions.Singleline);
     }
 
-    /// <summary>Whether <paramref name="glob" /> has <paramref name="c" /> at <paramref name="index" />.</summary>
     private static bool IsAt(string glob, int index, char c)
     {
         return index < glob.Length && glob[index] == c;
     }
 
-    /// <summary>The pattern for one glob character within a segment: <c>*</c>, <c>?</c> or a literal.</summary>
     private static string SegmentPattern(char c)
     {
         return c switch

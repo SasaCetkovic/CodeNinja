@@ -3,109 +3,30 @@ using System.Text;
 
 namespace CodeNinja.Cli;
 
-/// <summary>One row of the suggestion list: the text accepting it inserts, and what it is.</summary>
 public sealed record Suggestion(string Item, string Description = "");
 
-/// <summary>
-///     The suggestions for the token at the cursor: the token's range in the line (<paramref name="Start" /> inclusive,
-///     <paramref name="End" /> exclusive), the matching items in the order shown, and whether accepting one adds a space.
-///     Accepting replaces the whole range with the item.
-/// </summary>
+// The replacement range [Start, End) covers the whole token, even when the cursor is in the middle.
 public sealed record SuggestionList(int Start, int End, IReadOnlyList<Suggestion> Items, bool AppendSpace);
 
-/// <summary>Supplies the <see cref="LineEditor" /> with suggestions as the user types.</summary>
 public interface ISuggestionSource
 {
-    /// <summary>Called once before each prompt is read; drops anything listed for the previous prompt.</summary>
     void BeginPrompt();
 
-    /// <summary>The suggestions for the token at <paramref name="cursor" />, or null when there are none.</summary>
     SuggestionList? Suggest(string line, int cursor);
 }
 
-/// <summary>
-///     What <see cref="LineEditor.ReadLine" /> read: how it ended, and the line when it was submitted. A preempted read
-///     carries the draft instead, its text in <see cref="Line" /> and its cursor in <see cref="Cursor" />.
-/// </summary>
 public readonly record struct LineEditorResult(LineEditorOutcome Outcome, string? Line)
 {
-    /// <summary>The cursor's index in a preempted read's draft; 0 otherwise.</summary>
+    // A preempted read needs both the draft and the cursor to resume editing.
     public int Cursor { get; init; }
 }
 
-/// <summary>
-///     A multiline editor for an interactive terminal, with a live suggestion list under the input. It reads keys from
-///     a key source and writes ANSI output through a writer, so it runs without a console.
-/// </summary>
-/// <remarks>
-///     Printable characters insert at the cursor (not with Alt), one UTF-16 code unit per key; Backspace, Delete, ←/→,
-///     Home/End and Ctrl+A/Ctrl+E edit, Backspace (also Ctrl+H, which sends <c>\b</c>), Delete, ← and → stepping over a whole
-///     grapheme cluster of the line (a letter with its marks, an emoji sequence); Shift+Enter or Ctrl+J inserts a newline; Enter submits;
-///     Ctrl+D on an empty line ends input and on a typed one deletes at the cursor; Ctrl+C clears a typed line and, on an
-///     empty one, interrupts. The readline keys edit over the same clusters, the line being the whole input: Ctrl+T swaps
-///     the cluster before the cursor with the one at it and moves past both (at the end, the two before it), Ctrl+K and
-///     Ctrl+U delete to the end and to the start of the line, Ctrl+W deletes the word before the cursor (a run of
-///     non-whitespace), and the Alt word keys use letter-or-digit words, anything else separating: Alt+B, Alt+← and Ctrl+←
-///     move to the start of the word before the cursor, Alt+F, Alt+→ and Ctrl+→ to the end of the word after it,
-///     Alt+Backspace deletes the word before, and Alt+D, Alt+Delete and Ctrl+Delete the word after. An Alt key also
-///     arrives as Esc and then its key (<c>b</c>, <c>f</c>, <c>d</c>, either case, DEL, <c>\b</c>, ←, → or Delete), read
-///     ahead only while keys are available; any other key, or none ready, leaves the Esc an Esc and the key read next. Input wider than
-///     the terminal scrolls horizontally on the active row, and tall drafts scroll vertically. The row, the cursor
-///     position and the suggestion rows are measured in terminal columns (<see cref="DisplayWidth" />: a wide character
-///     such as a CJK ideograph or an emoji takes two, a combining mark none), and the visible input starts at a grapheme
-///     cluster boundary. An edit that joins the characters around the cursor can leave it inside a cluster: typing (a
-///     letter before a bare mark, a ZWJ between two emoji) or deleting what separated them; the editing keys then step
-///     to the nearest boundary on either side. With the list shown, ↑/↓ move the highlight (wrapping around; at most
-///     <see cref="MaxRows" /> rows show, scrolled to keep the highlight visible), Tab accepts, Enter accepts unless the
-///     token already equals the highlighted item (then it submits), and Esc hides the list until the token changes. The
-///     list is erased before the line is submitted.
-///     <para>
-///         With no list shown, ↑ and ↓ recall the history given to the constructor (oldest first; the caller records
-///         submitted lines in it between reads): ↑ shows the previous entry whatever is typed, keeping the typed text as the
-///         draft, the newest entry after the history, that ↓ returns to; ↑ at the oldest entry and ↓ at the draft change
-///         nothing. A recalled entry is shown by the row's rules below, with the cursor at its end, and edits like typed text;
-///         moving away and back shows the entry as submitted. A recalled line opens no list, as if Esc had hidden it, so the
-///         next ↑/↓ goes on through history; the first edit of the line brings the list back. Ctrl+C clearing the line, and
-///         each read, leave the navigation, so the next ↑ shows the newest entry.
-///     </para>
-///     <para>
-///         Two keys call hooks given to the constructor, and do nothing without them (a complete <c>ESC [ Z</c> is still
-///         consumed, not typed as <c>[Z</c>; only an incomplete sequence is replayed as typed). Shift+Tab (a Tab key with the
-///         Shift modifier, or the sequence <c>ESC [ Z</c>, read ahead like the paste markers only while keys are available) calls
-///         the rotate hook and redraws the row with the prompt it returns (nothing happens when it returns null); the text,
-///         the cursor and any list shown stay, and Tab alone keeps its meaning. Ctrl+G (or a <c>\a</c> character) clears the row and calls the editor hook with the
-///         text typed so far: a returned text is submitted as the line, shown on the row as a submitted line is; null redraws
-///         the row with the typed text intact.
-///     </para>
-///     <para>
-///         With a key-availability check, the editor takes bracketed paste: after an Esc it reads ahead for the paste markers
-///         <c>ESC [200~</c> (only while keys are available) and, inside a paste, <c>ESC [201~</c> (waiting for each key); keys
-///         that do not complete a marker are replayed as typed. Inside a paste, <c>\r</c>, <c>\n</c> and <c>\r\n</c> each become one <c>\n</c>, a tab is kept,
-///         every other control character is dropped, and the block is inserted at the cursor, with one redraw, when the end
-///         marker arrives; Ctrl+C ends the paste and clears the line. Each line starts on its own row, aligned with the
-///         first line. A tab displays as a space. The editor shows a <c>_</c> per UTF-16 unit for other controls (in a suggestion,
-///         for example), for U+2028 and U+2029, and for every Format character outside its joining context. A bidi control
-///         such as U+202E is always a <c>_</c>, and so, whatever surrounds them, are these characters that can draw blank:
-///         a lone surrogate, a private-use or unassigned code point and a Hangul filler letter. A ZWJ or ZWNJ shows only
-///         between two characters that are not control, Format, space, separator or such blank characters (nor a line edge),
-///         a Prepend sign only before such a character, and a tag character only inside an emoji tag sequence such as a
-///         subdivision flag. A combining mark shows only after a base the row shows, with only shown marks and joiners
-///         between; an invisible mark such as a variation selector shows only directly after the base or a visible mark, and
-///         one at most per base. The submitted line keeps them all. No list is shown while the text holds a line break.
-///         Suggestion rows show each item and description by the same rule, a line break as a space, and every Format
-///         character the rule keeps as a <c>_</c>, so a mark the rule keeps after a joiner or a tag sequence then follows that
-///         <c>_</c>; accepting a suggestion still inserts its item as it is.
-///     </para>
-/// </remarks>
 public sealed partial class LineEditor
 {
-    /// <summary>The most suggestion rows shown at once; a longer list scrolls to keep the highlight visible.</summary>
     public const int MaxRows = 8;
 
-    // The fewest input columns kept beside a long prompt.
     private const int _MinInputColumns = 8;
 
-    // How often a preemptible read looks for a key or for its preemption while it waits.
     private static readonly TimeSpan _PreemptPoll = TimeSpan.FromMilliseconds(20);
 
     private const string _Inverse = "\u001b[7m";
@@ -118,7 +39,7 @@ public sealed partial class LineEditor
 
     private const string _PasteEnd = "[201~";
 
-    // The back-tab sequence terminals send for Shift+Tab when it does not arrive as a Tab key with the Shift modifier.
+    // Some terminals send Shift+Tab as ESC [ Z instead of a modified Tab key.
     private const string _BackTab = "[Z";
     private readonly Func<string, string?>? _editor;
     private readonly IReadOnlyList<string> _history;
@@ -127,7 +48,7 @@ public sealed partial class LineEditor
 
     private readonly Func<ConsoleKeyInfo> _readKey;
 
-    // Keys read ahead for a paste marker that did not complete it, read again before the key source.
+    // An incomplete escape sequence may be ordinary input, so lookahead must be reversible.
     private readonly List<ConsoleKeyInfo> _replay = [];
     private readonly Func<string?>? _rotate;
     private readonly ISuggestionSource? _suggestions;
@@ -139,13 +60,12 @@ public sealed partial class LineEditor
     private string? _dismissedToken;
     private string _draft = string.Empty;
 
-    // The history entry shown, or _history.Count for the draft: the text typed before the first ↑ of this navigation.
+    // Reserve _history.Count for the draft so navigating back restores unsent text.
     private int _historyIndex;
 
-    // The token the highlight belongs to, and the token Esc hid the list for; "<start>:<token>".
     private string? _listToken;
 
-    // Whether the last pasted key was a \r, so a \n right after it adds no second line break.
+    // A pasted CRLF must count as a single line break.
     private bool _pastedReturn;
     private bool _pasting;
 
@@ -158,37 +78,8 @@ public sealed partial class LineEditor
     private bool _tabRotates;
     private bool _clearOnSubmit;
 
-    // The index of the first list item shown.
-
-    /// <param name="readKey">Reads the next key without echoing it.</param>
-    /// <param name="write">Writes output to the terminal.</param>
-    /// <param name="width">The terminal width in columns, read at every redraw.</param>
-    /// <param name="suggestions">The suggestion source; none shows no list.</param>
-    /// <param name="keyAvailable">
-    ///     Whether a key can be read without waiting; with none, an Esc reads nothing ahead and
-    ///     bracketed paste is not recognized.
-    /// </param>
-    /// <param name="history">
-    ///     The lines ↑ and ↓ recall, oldest first; read at each key, so the caller can add to it
-    ///     between reads. None recalls nothing.
-    /// </param>
-    /// <param name="rotate">
-    ///     What Shift+Tab does: returns the new prompt, which the row is redrawn with, or null to do
-    ///     nothing. None makes Shift+Tab do nothing.
-    /// </param>
-    /// <param name="editor">
-    ///     What Ctrl+G does: given the text typed so far, returns the text to submit as the line, or
-    ///     null to go on editing the typed text. None makes Ctrl+G do nothing.
-    /// </param>
-    /// <param name="stylePrompt">
-    ///     Optional ANSI styler applied to the prompt string only when writing to the terminal, after column width has been
-    ///     measured on the plain prompt text.
-    /// </param>
-    /// <param name="styleSubmitted">
-    ///     Optional ANSI styler applied to a non-blank submitted line (<c>(prompt, displayedText)</c>) on Enter or Ctrl+G so
-    ///     the user's command stands out in scrollback; must reset attributes before returning.
-    /// </param>
-    /// <param name="height">Available rows for a multiline draft; defaults to 24.</param>
+    // Read keys without echo because the editor redraws the input. Stylers must preserve
+    // the measured column width and reset ANSI attributes before subsequent output.
     public LineEditor(
         Func<ConsoleKeyInfo> readKey,
         Action<string> write,
@@ -215,33 +106,17 @@ public sealed partial class LineEditor
         _styleSubmitted = styleSubmitted;
     }
 
-    /// <summary>The line as typed so far.</summary>
     private string Text { get; set; } = string.Empty;
 
-    /// <summary>The cursor's index in <see cref="Text" />.</summary>
     private int Cursor { get; set; }
 
-    /// <summary>The suggestion list on screen, or null when none is shown.</summary>
     private SuggestionList? List { get; set; }
 
-    /// <summary>The index of the highlighted row of <see cref="List" />.</summary>
     private int Highlight { get; set; }
 
-    /// <summary>The index of the first item of <see cref="List" /> shown; at most <see cref="MaxRows" /> rows show.</summary>
     private int Top { get; set; }
 
-    /// <summary>
-    ///     Reads one line after <paramref name="prompt" />, which is already on screen at the start of the cursor's row and is
-    ///     redrawn with the input. Returns the line for <see cref="LineEditorOutcome.Submitted" />, otherwise null. Calls the
-    ///     source's <see cref="ISuggestionSource.BeginPrompt" /> first; an exception from the source shows no list.
-    ///     <para>
-    ///         The read starts with <paramref name="initialText" /> typed and the cursor at <paramref name="initialCursor" />
-    ///         (clamped to the text), shown at once. With <paramref name="preempt" /> and a key-availability check, while no
-    ///         key is ready (and no paste is in progress) the editor asks <paramref name="preempt" /> every 20 ms: true ends
-    ///         the read as <see cref="LineEditorOutcome.Preempted" />, with the prompt row and the list under it cleared, the
-    ///         cursor at the row's start, and the draft and its cursor in the result.
-    ///     </para>
-    /// </summary>
+    // The caller has already printed the prompt at the start of the row.
     public LineEditorResult ReadLine(
         string prompt,
         string initialText = "",
@@ -289,10 +164,7 @@ public sealed partial class LineEditor
         }
     }
 
-    /// <summary>
-    ///     Waits, polling, until a key is ready (false) or <paramref name="preempt" /> says the read must end (true). Keys read
-    ///     ahead, a paste in progress and an editor without a key-availability check never wait here.
-    /// </summary>
+    // Preempting mid-paste or during replay would lose buffered keys when the next read resets.
     private bool WaitForKeyOrPreemption(Func<bool> preempt)
     {
         if (_keyAvailable is null || _replay.Count > 0 || _pasting)
@@ -313,10 +185,6 @@ public sealed partial class LineEditor
         return false;
     }
 
-    /// <summary>
-    ///     Starts a read: <paramref name="text" /> after <paramref name="prompt" /> with the cursor at
-    ///     <paramref name="cursor" />, no list, no paste and no history navigation.
-    /// </summary>
     private void Reset(string prompt, string text, int cursor)
     {
         _prompt = prompt;
@@ -337,7 +205,6 @@ public sealed partial class LineEditor
         _draft = string.Empty;
     }
 
-    /// <summary>Tells the suggestion source a prompt is read.</summary>
     private void BeginSuggestions()
     {
         try
@@ -346,14 +213,10 @@ public sealed partial class LineEditor
         }
         catch (Exception)
         {
-            // A failing source only means no suggestions.
+            // A broken suggestion source must not prevent typing.
         }
     }
 
-    /// <summary>
-    ///     Handles one key: inside a paste, the paste's; after an Esc, a paste start, a back-tab sequence or an Alt key
-    ///     (<see cref="ReadAltKey" />); else Shift+Tab, then the editing keys (<see cref="HandleEditingKey" />).
-    /// </summary>
     private KeyEffect HandleKey(ConsoleKeyInfo key)
     {
         var escape = key.Key == ConsoleKey.Escape || key.KeyChar == '\u001b';
@@ -389,7 +252,6 @@ public sealed partial class LineEditor
         return HandleEditingKey(key, escape);
     }
 
-    /// <summary>Dispatches every key outside a paste other than Shift+Tab, in the order the keys are told apart.</summary>
     private KeyEffect HandleEditingKey(ConsoleKeyInfo key, bool escape)
     {
         return key switch
@@ -428,20 +290,13 @@ public sealed partial class LineEditor
         };
     }
 
-    /// <summary>
-    ///     Whether <paramref name="key" /> is the control character <paramref name="character" /> or Ctrl with
-    ///     <paramref name="letter" /> (not AltGr typing a character on it).
-    /// </summary>
     private static bool IsControlKey(ConsoleKeyInfo key, char character, ConsoleKey letter)
     {
         return key.KeyChar == character ||
                ((key.Modifiers & ConsoleModifiers.Control) != 0 && key.Key == letter && !IsAltGr(key));
     }
 
-    /// <summary>
-    ///     Whether <paramref name="key" /> is AltGr typing a character: Windows reports AltGr as Ctrl+Alt, with the character
-    ///     it produces (<c>|</c> on W, <c>{</c> on B in a Croatian layout).
-    /// </summary>
+    // Windows reports AltGr as Ctrl+Alt, so typing | on a Croatian keyboard can look like Ctrl+W.
     private static bool IsAltGr(ConsoleKeyInfo key)
     {
         const ConsoleModifiers altGr = ConsoleModifiers.Control | ConsoleModifiers.Alt;
@@ -449,13 +304,11 @@ public sealed partial class LineEditor
         return (key.Modifiers & altGr) == altGr && key.KeyChar != '\0' && !char.IsControl(key.KeyChar);
     }
 
-    /// <summary>Whether <paramref name="key" /> is a Tab key with the Shift modifier.</summary>
     private static bool IsShiftTab(ConsoleKeyInfo key)
     {
         return key.Key == ConsoleKey.Tab && (key.Modifiers & ConsoleModifiers.Shift) != 0;
     }
 
-    /// <summary>Whether <paramref name="key" /> types its character: a printable one, not with Alt.</summary>
     private static bool IsTyped(ConsoleKeyInfo key)
     {
         var c = key.KeyChar;
@@ -463,7 +316,6 @@ public sealed partial class LineEditor
         return c != '\0' && !char.IsControl(c) && (key.Modifiers & ConsoleModifiers.Alt) == 0;
     }
 
-    /// <summary>After the paste start marker: collects the pasted keys until the end marker.</summary>
     private void StartPaste()
     {
         _pasting = true;
@@ -471,7 +323,6 @@ public sealed partial class LineEditor
         _paste.Clear();
     }
 
-    /// <summary>Shift+Tab: the prompt changes; the text, cursor and list stay. A null from the hook changes nothing.</summary>
     private KeyEffect RotatePrompt()
     {
         if (_rotate?.Invoke() is not { } rotated)
@@ -485,7 +336,6 @@ public sealed partial class LineEditor
         return KeyEffect.Handled;
     }
 
-    /// <summary>Ctrl+G: hands the typed text to the editor hook, and submits the text it returns.</summary>
     private KeyEffect OpenEditor()
     {
         if (_editor is null)
@@ -510,7 +360,6 @@ public sealed partial class LineEditor
         return KeyEffect.Submitted;
     }
 
-    /// <summary>Enter: accepts the highlighted item unless the token already equals it; otherwise submits the line.</summary>
     private KeyEffect Enter()
     {
         if (List is { } list && !TokenEquals(list, list.Items[Highlight].Item))
@@ -532,7 +381,6 @@ public sealed partial class LineEditor
         return KeyEffect.Submitted;
     }
 
-    /// <summary>Ctrl+C: clears a typed line; on an empty one, interrupts.</summary>
     private KeyEffect Interrupt()
     {
         if (Text.Length == 0)
@@ -554,7 +402,6 @@ public sealed partial class LineEditor
         return KeyEffect.Edited;
     }
 
-    /// <summary>Ctrl+D: ends input on an empty line; on a typed one, deletes the grapheme cluster at the cursor.</summary>
     private KeyEffect EndInput()
     {
         if (Text.Length > 0)
@@ -574,7 +421,6 @@ public sealed partial class LineEditor
         return KeyEffect.EndOfInput;
     }
 
-    /// <summary>Tab: accepts the highlighted item of the list shown, or rotates the prompt when <see cref="_tabRotates" /> is set.</summary>
     private KeyEffect AcceptHighlighted()
     {
         if (List is not { } list)
@@ -587,7 +433,6 @@ public sealed partial class LineEditor
         return KeyEffect.Edited;
     }
 
-    /// <summary>Esc: hides the list until the token changes, or cancels the read when <see cref="_escapeCancels" /> is set.</summary>
     private KeyEffect HideList()
     {
         if (List is null)
@@ -607,7 +452,6 @@ public sealed partial class LineEditor
         return KeyEffect.Edited;
     }
 
-    /// <summary>↑ (<paramref name="step" /> -1) or ↓ (1): moves the highlight of the list shown, or else through history.</summary>
     private KeyEffect MoveVertically(int step)
     {
         if (List is { } list)
@@ -645,7 +489,6 @@ public sealed partial class LineEditor
         return KeyEffect.Edited;
     }
 
-    /// <summary>Backspace: deletes the grapheme cluster before the cursor.</summary>
     private KeyEffect DeleteBackward()
     {
         if (Cursor == 0)
@@ -660,7 +503,6 @@ public sealed partial class LineEditor
         return KeyEffect.Edited;
     }
 
-    /// <summary>Delete: deletes the grapheme cluster at the cursor.</summary>
     private KeyEffect DeleteForward()
     {
         if (Cursor == Text.Length)
@@ -673,7 +515,6 @@ public sealed partial class LineEditor
         return KeyEffect.Edited;
     }
 
-    /// <summary>Inserts a typed character at the cursor.</summary>
     private KeyEffect InsertTyped(char c)
     {
         Text = Text.Insert(Cursor, c.ToString());
@@ -682,7 +523,6 @@ public sealed partial class LineEditor
         return KeyEffect.Edited;
     }
 
-    /// <summary>The next key: one read ahead and not used first, then one from the key source.</summary>
     private ConsoleKeyInfo Next()
     {
         if (_replay.Count == 0)
@@ -696,11 +536,6 @@ public sealed partial class LineEditor
         return key;
     }
 
-    /// <summary>
-    ///     After an Esc, reads ahead while the keys match <paramref name="marker" />: only while keys are available, or, with
-    ///     <paramref name="wait" />, waiting for each one. True when they complete it; otherwise every key read ahead is put
-    ///     back to be read next, in order.
-    /// </summary>
     private bool ReadMarker(string marker, bool wait)
     {
         if (_keyAvailable is null)
@@ -735,18 +570,13 @@ public sealed partial class LineEditor
         return false;
     }
 
-    /// <summary>
-    ///     Handles one key inside a paste. Returns true while the paste goes on; false when it ended (the end marker inserted
-    ///     the block, or Ctrl+C cleared the line), so the caller updates the list and redraws.
-    /// </summary>
     private bool ReadPasteKey(ConsoleKeyInfo key, bool escape)
     {
         var afterReturn = _pastedReturn;
         _pastedReturn = false;
         if (escape)
         {
-            // An Esc that does not start the end marker is a control character, and dropped. The rest of the marker may
-            // arrive in a later chunk of a large paste, so it is waited for.
+            // A large paste can split the end marker across chunks.
             if (!ReadMarker(_PasteEnd, wait: true))
             {
                 return true;
@@ -774,11 +604,6 @@ public sealed partial class LineEditor
         return false;
     }
 
-    /// <summary>
-    ///     Adds one pasted key to the block: <c>\r</c>, <c>\n</c> and <c>\r\n</c> (<paramref name="afterReturn" />: the
-    ///     key before was a <c>\r</c>) each one <c>\n</c>, a tab or a printable character as it is; any other control
-    ///     character is dropped.
-    /// </summary>
     private void AppendPasted(ConsoleKeyInfo key, bool afterReturn)
     {
         var c = key.KeyChar;
@@ -800,7 +625,6 @@ public sealed partial class LineEditor
         }
     }
 
-    /// <summary>Clears the line (Ctrl+C) and leaves history navigation, so the next ↑ shows the newest entry.</summary>
     private void Clear()
     {
         Text = string.Empty;
@@ -810,11 +634,6 @@ public sealed partial class LineEditor
         _draft = string.Empty;
     }
 
-    /// <summary>
-    ///     Moves one history entry older (<paramref name="step" /> -1) or newer (1), the draft being the newest. Shows the
-    ///     entry with the cursor at its end; the first move away from the draft saves it. False, with nothing changed,
-    ///     at the oldest entry or the draft.
-    /// </summary>
     private bool Recall(int step)
     {
         var index = _historyIndex + step;
@@ -837,13 +656,8 @@ public sealed partial class LineEditor
         return true;
     }
 
-    /// <summary>
-    ///     The UTF-16 length from the last grapheme cluster boundary of the whole line before <paramref name="index" /> to
-    ///     it; 0 at the start. The boundaries are the line's own, found by walking the line from its start.
-    ///     <see cref="Scroll" /> walks the displayed line instead, whose clusters can differ (a placeholder splits a cluster
-    ///     of the line: a private-use character and its mark show as two <c>_</c>); it already handles a cursor inside a
-    ///     displayed cluster.
-    /// </summary>
+    // Editing needs the original grapheme boundaries. A private-use character and its mark,
+    // for example, form one cluster but display as two placeholders.
     private int ClusterLengthBefore(int index)
     {
         if (index <= 0)
@@ -859,10 +673,6 @@ public sealed partial class LineEditor
         return index - start;
     }
 
-    /// <summary>
-    ///     The UTF-16 length from <paramref name="index" /> to the first grapheme cluster boundary of the whole line after
-    ///     it; 0 at the end.
-    /// </summary>
     private int ClusterLengthAt(int index)
     {
         if (index >= Text.Length)
@@ -889,7 +699,6 @@ public sealed partial class LineEditor
         return string.Equals(Token(list), item, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Replaces the token with the highlighted item (and a space, for commands and arguments).</summary>
     private void Accept(SuggestionList list)
     {
         var insert = list.Items[Highlight].Item + (list.AppendSpace ? " " : string.Empty);
@@ -898,7 +707,6 @@ public sealed partial class LineEditor
         _dismissedToken = null;
     }
 
-    /// <summary>Asks the source for the token at the cursor; keeps the highlight while the token stays the same.</summary>
     private void UpdateList()
     {
         List = null;
@@ -918,7 +726,6 @@ public sealed partial class LineEditor
         }
         catch (Exception)
         {
-            // A failing source only means no list.
             suggested = null;
         }
 
@@ -951,7 +758,6 @@ public sealed partial class LineEditor
         ScrollToHighlight();
     }
 
-    /// <summary>Moves the visible window of rows so that it holds the highlighted item.</summary>
     private void ScrollToHighlight()
     {
         if (List is not { } list)
@@ -972,7 +778,6 @@ public sealed partial class LineEditor
         Top = Math.Clamp(Top, 0, Math.Max(0, list.Items.Count - MaxRows));
     }
 
-    /// <summary>Erases the list, leaves the input row as it is and writes <paramref name="end" />.</summary>
     private void Finish(string end)
     {
         List = null;
@@ -994,7 +799,7 @@ public sealed partial class LineEditor
     // Keep the original text and cursor indices intact, including CRLF in history or external editor input.
     private string[] InputLines() => Text.Replace("\r\n", "\n").Split('\n');
 
-    /// <summary>Write the whole submitted block, even if the cursor was above its last row or the draft scrolled.</summary>
+    // Scrollback should include the entire submission, even when only part of the draft was visible.
     private void FinishSubmitted()
     {
         var style = string.IsNullOrWhiteSpace(Text) ? null : _styleSubmitted;
@@ -1028,11 +833,7 @@ public sealed partial class LineEditor
         _write(output.ToString());
     }
 
-    /// <summary>
-    ///     Redraws the prompt row (scrolled so the cursor is visible), the list under it, and puts the cursor back. No row
-    ///     takes more than <c>width - 1</c> columns; the cursor column is the width of the prompt plus the input shown
-    ///     before the cursor.
-    /// </summary>
+    // Leave the last column free to avoid terminal auto-wrap.
     private void Render()
     {
         var width = Math.Max(2, _width());
@@ -1113,41 +914,20 @@ public sealed partial class LineEditor
         _write(output.ToString());
     }
 
-    /// <summary>
-    ///     The text of one row: tabs and line breaks in suggestions become spaces, and as one <c>_</c> per UTF-16 unit
-    ///     every other Control character (an ESC from an accepted suggestion, for example), U+2028, U+2029, every Format
-    ///     character outside its joining context and every <see cref="Blank" /> character (<see cref="Hidden" />; a bidi
-    ///     control, for example), so the terminal gets none of them. A whole emoji tag sequence
-    ///     (<see cref="TagSequenceLength" />) shows as it is. A combining mark shows only when the row shows a base before
-    ///     it (a character that is not a mark nor Format) with only shown marks and shown joiners between; an
-    ///     <see cref="InvisibleMark" /> shows only directly after a shown base or visible mark, and only one per base. Every
-    ///     other mark is a <c>_</c> too. The result has the line's length, so indices into the line are indices into this.
-    ///     A line break is not a base.
-    /// </summary>
+    // Keep terminal escapes and bidi controls out of the display. One placeholder per UTF-16
+    // unit preserves cursor indices without changing the text submitted.
     private static string Displayed(string text)
     {
         return new DisplayedLine(text).Build();
     }
 
-    /// <summary>
-    ///     Whether <paramref name="scalar" /> is a combining mark that draws nothing: the combining grapheme joiner, the
-    ///     Khmer inherent vowels, the Mongolian free variation selectors and the variation selectors.
-    /// </summary>
+    // The grapheme joiner, Khmer inherent vowels and variation selectors are marks with no visible glyph.
     private static bool InvisibleMark(int scalar)
     {
         return scalar is 0x034F or 0x17B4 or 0x17B5 or >= 0x180B and <= 0x180D or 0x180F or >= 0xFE00 and <= 0xFE0F
             or >= 0xE0100 and <= 0xE01EF;
     }
 
-    /// <summary>
-    ///     Whether the row shows the character at <paramref name="index" /> as placeholders: a Control character (the
-    ///     caller handles <c>\n</c> and tab), U+2028, U+2029, a <see cref="Blank" /> character, and a Format character
-    ///     outside its joining context. ZWNJ and ZWJ show only between two <see cref="Joinable" /> characters, a Prepend
-    ///     number sign only before one, and the emoji tag characters only inside a whole tag sequence, which the caller
-    ///     copies before asking; every other Format character (a bidi control, for example) is hidden. Marks are the
-    ///     caller's (<see cref="Displayed" />). These candidates are the Format (Cf) characters with
-    ///     Grapheme_Cluster_Break Extend, ZWJ or Prepend in Unicode 16 (UAX #29 GraphemeBreakProperty).
-    /// </summary>
     private static bool Hidden(string text, int index)
     {
         var category = CharUnicodeInfo.GetUnicodeCategory(text, index);
@@ -1165,10 +945,8 @@ public sealed partial class LineEditor
         return category == UnicodeCategory.Format && OutOfJoiningContext(text, index);
     }
 
-    /// <summary>
-    ///     Whether the Format character at <paramref name="index" /> is outside its joining context: ZWNJ and ZWJ unless
-    ///     between two <see cref="Joinable" /> characters, a Prepend number sign unless before one, and every other one.
-    /// </summary>
+    // Joiners and Prepend signs can be part of a grapheme (Unicode 16, UAX #29).
+    // Outside that context they would hide input.
     private static bool OutOfJoiningContext(string text, int index)
     {
         var after = index + (char.IsSurrogatePair(text, index) ? 2 : 1);
@@ -1182,11 +960,6 @@ public sealed partial class LineEditor
         };
     }
 
-    /// <summary>
-    ///     Whether the scalar at <paramref name="index" /> is one a joiner or a Prepend sign can join: any but a Control,
-    ///     Format, space or line or paragraph separator character or a <see cref="Blank" /> one. The line's start and end
-    ///     are not.
-    /// </summary>
     private static bool Joinable(string text, int index)
     {
         return index >= 0 && index < text.Length && !Blank(text, index) && CharUnicodeInfo.GetUnicodeCategory(text, index) is not (
@@ -1194,12 +967,8 @@ public sealed partial class LineEditor
             or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator);
     }
 
-    /// <summary>
-    ///     Whether the row always shows the character at <paramref name="index" /> as placeholders, whatever surrounds it:
-    ///     a lone surrogate, a private-use or unassigned code point (a noncharacter included), and the Hangul filler
-    ///     letters U+115F, U+1160, U+3164 and U+FFA0. Unassigned means in the runtime's Unicode data
-    ///     (<see cref="CharUnicodeInfo" />), so a character from a later Unicode version is one too.
-    /// </summary>
+    // Hangul fillers can render blank despite being letters. The runtime also treats characters
+    // added after its Unicode version as unassigned.
     private static bool Blank(string text, int index)
     {
         return CharUnicodeInfo.GetUnicodeCategory(text, index) is UnicodeCategory.Surrogate or UnicodeCategory.PrivateUse
@@ -1207,10 +976,7 @@ public sealed partial class LineEditor
                || text[index] is '\u115F' or '\u1160' or '\u3164' or '\uFFA0';
     }
 
-    /// <summary>
-    ///     The UTF-16 length of the emoji tag sequence at <paramref name="index" /> (U+1F3F4, one or more tag characters
-    ///     U+E0020–U+E007E, then the cancel tag U+E007F, as in a subdivision flag), or 0 when none starts there.
-    /// </summary>
+    // Subdivision flags need their invisible tag characters, but only in a complete sequence.
     private static int TagSequenceLength(string text, int index)
     {
         if (ScalarAt(text, index) != 0x1F3F4)
@@ -1227,20 +993,13 @@ public sealed partial class LineEditor
         return end > index + 2 && ScalarAt(text, end) == 0xE007F ? end + 2 - index : 0;
     }
 
-    /// <summary>The scalar value at <paramref name="index" />, or -1 past the end or at a lone surrogate.</summary>
     private static int ScalarAt(string text, int index)
     {
         return index < text.Length && Rune.TryGetRuneAt(text, index, out var rune) ? rune.Value : -1;
     }
 
-    /// <summary>
-    ///     Moves <see cref="_scroll" />, the text index where the visible input starts, so that the cursor is within
-    ///     <paramref name="columns" /> columns of it. It always lands on a grapheme cluster boundary of
-    ///     <paramref name="text" />, the displayed line, and never leaves columns empty that text before it could fill.
-    /// </summary>
     private int Scroll(string text, int columns, int cursorIndex)
     {
-        // The start of every cluster, then the end of the text.
         var bounds = new List<int>();
         for (var i = 0; i < text.Length; i += DisplayWidth.ClusterLength(text.AsSpan(i)))
         {
@@ -1250,8 +1009,7 @@ public sealed partial class LineEditor
         bounds.Add(text.Length);
         var last = bounds.Count - 1;
 
-        // The cluster that starts at or holds an index: an edit that joins the characters around the cursor (typing, or
-        // deleting what separated them) can leave it inside one.
+        // An edit can join the characters around the cursor, leaving it inside a cluster.
         int ClusterOf(int index)
         {
             var found = bounds.BinarySearch(Math.Clamp(index, 0, text.Length));
@@ -1266,7 +1024,7 @@ public sealed partial class LineEditor
 
         var start = ClusterOf(_scroll);
 
-        // Not after the first boundary from which the rest of the text fits, so a shortened line refills the row.
+        // Backfill the row after a deletion so the old scroll offset doesn't leave it half empty.
         var fits = last;
         for (var used = 0; fits > 0 && (used += Columns(fits - 1)) <= columns; fits--)
         {
@@ -1280,7 +1038,6 @@ public sealed partial class LineEditor
             start = cursor;
         }
 
-        // Forward, a cluster at a time, until the text up to the cursor fits; a cluster holding the cursor counts whole.
         var end = cursorIndex > bounds[cursor] ? bounds[cursor + 1] : cursorIndex;
         var before = DisplayWidth.Of(text.AsSpan(bounds[start], end - bounds[start]));
         while (before > columns && start < cursor)
@@ -1294,24 +1051,12 @@ public sealed partial class LineEditor
         return _scroll;
     }
 
-    /// <summary>
-    ///     A suggestion item or description as its row shows it: the editor row's rule (<see cref="Displayed" />) with every
-    ///     line ending (<see cref="string.ReplaceLineEndings(string)" />: CR, LF, CRLF, FF, NEL, LS, PS) shown as one space,
-    ///     then <see cref="DisplayText.Safe" />, which turns each Format character the rule keeps (a joiner in context, a
-    ///     Prepend sign, an emoji tag sequence) into one <c>_</c> per scalar; a mark the rule keeps after such a joiner or
-    ///     tag sequence then follows that <c>_</c>. <see cref="ToolActivityRenderer.Fit" /> runs
-    ///     <see cref="DisplayText.Safe" /> again and changes nothing, so the row is measured on the text it draws.
-    /// </summary>
+    // Match ToolActivityRenderer.Fit's sanitization so the measured width matches the rendered row.
     private static string SuggestionText(string text)
     {
         return DisplayText.Safe(Displayed(text.ReplaceLineEndings("\n")));
     }
 
-    /// <summary>
-    ///     <c>&lt;item&gt;  &lt;description&gt;</c>, each field made safe on its own (<see cref="SuggestionText" />), the
-    ///     item padded to <paramref name="itemWidth" /> columns and the row cut to <paramref name="width" /> columns; inverse
-    ///     when highlighted.
-    /// </summary>
     private static string Row(Suggestion suggestion, int itemWidth, int width, bool highlighted)
     {
         var item = SuggestionText(suggestion.Item);
@@ -1332,38 +1077,22 @@ public sealed partial class LineEditor
         return split == line.Length ? line : line[..split] + _Dim + line[split..] + _Reset;
     }
 
-    /// <summary>What handling one key leaves to <see cref="ReadLine" />.</summary>
     private enum KeyEffect
     {
-        /// <summary>Nothing more: the key changed nothing, or already redrew what it changed.</summary>
         Handled,
-
-        /// <summary>The line, the cursor or the list's state changed: update the list and redraw.</summary>
         Edited,
-
-        /// <summary>The line is submitted.</summary>
         Submitted,
-
-        /// <summary>Ctrl+C on an empty line.</summary>
         Interrupted,
-
-        /// <summary>Ctrl+D on an empty line.</summary>
         EndOfInput,
-
-        /// <summary>Esc (or Ctrl+D/Ctrl+C on an empty line) canceled a cancelable read.</summary>
         Canceled
     }
 
-    /// <summary>
-    ///     Builds <see cref="Displayed" />'s text one character, or one whole emoji tag sequence, at a time, remembering
-    ///     what the row showed before it.
-    /// </summary>
     private sealed class DisplayedLine(string text)
     {
         private readonly StringBuilder _builder = new(text.Length);
 
-        // Whether the row shows a base before the next character with only shown marks and joiners after it, whether the
-        // last character it shows is a base or a visible mark, and whether it shows an invisible mark on that base.
+        // A visible mark can follow a joiner, but an invisible selector needs direct contact
+        // with a base or visible mark and is limited to one per base.
         private bool _based;
         private bool _direct;
         private bool _selected;
@@ -1378,7 +1107,6 @@ public sealed partial class LineEditor
             return _builder.ToString();
         }
 
-        /// <summary>Appends the character or tag sequence at <paramref name="index" /> as the row shows it; returns its UTF-16 length.</summary>
         private int Append(int index)
         {
             var sequence = TagSequenceLength(text, index);
@@ -1418,11 +1146,6 @@ public sealed partial class LineEditor
             return char.IsSurrogatePair(text, index) ? 2 : 1;
         }
 
-        /// <summary>
-        ///     Whether the row shows the character at <paramref name="index" />, which is not a line break, tab or tag
-        ///     sequence: not <see cref="Hidden" />, and a mark only after a base, an invisible one only directly after the
-        ///     base or a visible mark and once per base.
-        /// </summary>
         private bool Shows(int index, bool mark, bool invisible)
         {
             if (Hidden(text, index))
@@ -1438,7 +1161,6 @@ public sealed partial class LineEditor
             return invisible ? _direct && !_selected : _based;
         }
 
-        /// <summary>Remembers what the row showed: a base, a mark, a joiner, or a placeholder that ends the base.</summary>
         private void Track(char c, UnicodeCategory category, bool shown, bool invisible)
         {
             // A tag sequence starts with U+1F3F4, a symbol, so it is a base.

@@ -3,13 +3,6 @@ using CodeNinja.Decisions;
 
 namespace CodeNinja.Jev;
 
-/// <summary>
-///     The Jev request body, serialized directly from typed <see cref="DecisionState" /> and
-///     <see cref="DecisionQuestionWire" /> values with relaxed escaping. Enforces the
-///     <see cref="DecisionLimits.MaxStateDepth" /> (32-level) structured-state boundary directly so even direct
-///     <see cref="JevClient.AskAsync" /> callers send over-deep objects as JSON strings, while shallower structured
-///     objects stay objects without string round-tripping and explicit text states stay text.
-/// </summary>
 internal static class JevWire
 {
     internal static string Body(string model, DecisionState state, IReadOnlyList<DecisionQuestion> questions)
@@ -23,6 +16,7 @@ internal static class JevWire
             }
         }
 
+        // Direct JevClient callers can bypass the runner's depth check.
         var wireState = DecisionLimits.ApplyStateDepthBoundary(state);
 
         return JsonSerializer.Serialize(new JevRequest(model, wireState, map), JevJsonContext.Wire.JevRequest);

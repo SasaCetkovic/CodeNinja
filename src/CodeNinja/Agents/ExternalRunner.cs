@@ -5,41 +5,6 @@ using System.Text.Json;
 
 namespace CodeNinja.Agents;
 
-/// <summary>
-///     One run of an external agent CLI in print mode.
-/// </summary>
-/// <param name="Runner">
-///     <see cref="ExternalRunner.Claude" />, <see cref="ExternalRunner.Agy" />, <see cref="ExternalRunner.Codex" /> or
-///     <see cref="ExternalRunner.Opencode" />.
-/// </param>
-/// <param name="Executable">The resolved path of the runner's binary.</param>
-/// <param name="Prompt">The task, or a <c>SubagentStop</c> reason when <paramref name="ResumeId" /> is set.</param>
-/// <param name="FullAutonomy">
-///     True in edit mode: the CLI skips its permission prompts; otherwise it runs in its plan
-///     (read-only) mode.
-/// </param>
-/// <param name="Model">
-///     Passed verbatim as <c>--model</c> (<c>-m</c> for codex, and <c>--model=&lt;model&gt;</c> for opencode, where it is
-///     <c>provider/model</c>).
-/// </param>
-/// <param name="Effort">
-///     Passed verbatim as <c>--effort</c>; for codex as <c>-c model_reasoning_effort=&lt;effort&gt;</c>, and for opencode
-///     as the model's <c>#&lt;effort&gt;</c> variant, so only with a model.
-/// </param>
-/// <param name="SystemPrompt">The agent type's body.</param>
-/// <param name="ResumeId">The session (<c>claude</c>, <c>opencode</c>), conversation (<c>agy</c>) or thread (<c>codex</c>) to continue.</param>
-/// <param name="Tools">
-///     The agent type's <c>tools</c> allow-list, null for unrestricted; <c>claude</c> passes it as <c>--tools</c>, and the
-///     other runners ignore it.
-/// </param>
-/// <param name="SessionName">
-///     The name the CLI's session gets; <c>claude</c> passes it as <c>--name</c>, and the other runners ignore it.
-/// </param>
-/// <param name="AdditionalDirectories">
-///     Additional directories added to the parent session (<c>--add-dir</c>/<c>/add-dir</c>). <c>claude</c> passes each
-///     as <c>--add-dir</c> (in print and interactive modes), <c>codex</c> passes each as <c>--add-dir</c> on a new run
-///     (<c>codex exec resume</c> does not accept it), and <c>agy</c> and <c>opencode</c> ignore it.
-/// </param>
 public sealed record ExternalRunRequest(
     string Runner,
     string Executable,
@@ -54,16 +19,8 @@ public sealed record ExternalRunRequest(
     string? SessionName = null,
     IReadOnlyList<string>? AdditionalDirectories = null);
 
-/// <summary>
-///     How an external run ended. <see cref="Text" /> is the final answer when <see cref="Succeeded" />, otherwise the
-///     failure's first line.
-/// </summary>
 public sealed record ExternalRunResult(bool Succeeded, string Text, string? SessionId);
 
-/// <summary>
-///     Runs an agent CLI non-interactively and reads its tool calls and final answer: <c>claude -p</c> or <c>agy -p</c> with
-///     stream-json output, <c>codex exec --json</c>, or <c>opencode run --format json</c>.
-/// </summary>
 public static class ExternalRunner
 {
     public const string Claude = HarnessProviders.Claude;
@@ -73,10 +30,7 @@ public static class ExternalRunner
 
     private const int _StderrTailLines = 20;
 
-    /// <summary>
-    ///     The Claude Code tools every <c>claude</c> run denies: they leave work behind after the one-shot run (cron jobs,
-    ///     wakeups, remote routines) or move it out of the project root that the parent tracks (worktrees).
-    /// </summary>
+    // Scheduled tasks can outlive the child, and worktrees move changes outside the root the parent tracks.
     private const string _ClaudeDisallowedTools = "CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger,EnterWorktree,ExitWorktree";
 
     private const string _McpToolPrefix = "mcp__";
@@ -90,9 +44,6 @@ public static class ExternalRunner
         return runner is Claude or Agy or Codex or Opencode;
     }
 
-    /// <summary>
-    ///     The arguments after the executable.
-    /// </summary>
     private static IReadOnlyList<string> Arguments(ExternalRunRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -124,20 +75,6 @@ public static class ExternalRunner
         return args;
     }
 
-    /// <summary>
-    ///     The arguments after the executable of an interactive <c>claude</c> (a child in a tmux pane), the print-mode ones
-    ///     without <c>-p</c>, <c>--output-format</c>, <c>--verbose</c> or the prompt: <c>--session-id &lt;id&gt;</c>, or
-    ///     <c>--resume &lt;id&gt;</c> when <paramref name="resume" />, then the mode flags, <c>--append-system-prompt</c>,
-    ///     <c>--name</c>, <c>--tools</c>, <c>--disallowed-tools</c>, <c>--model</c> and <c>--effort</c> as in print mode, and
-    ///     <c>--settings &lt;settingsJson&gt;</c> (the hooks). A type's <c>tools</c> list that leaves out <c>Bash</c> gets it
-    ///     added, for the session chat's <c>codeninja-chat</c> command, which a hook then allows alone. In plan mode (no
-    ///     <see cref="ExternalRunRequest.FullAutonomy" />) the deny list adds <c>ExitPlanMode</c>: its approval question
-    ///     would hold the turn with no <c>Stop</c>, and approving it would let the child edit.
-    /// </summary>
-    /// <param name="request">The run; its <see cref="ExternalRunRequest.Prompt" /> and <see cref="ExternalRunRequest.ResumeId" /> are not used.</param>
-    /// <param name="claudeSessionId">The Claude Code session the child runs in, a UUID.</param>
-    /// <param name="resume">Whether the session exists already, so it is resumed rather than created.</param>
-    /// <param name="settingsJson">The <c>--settings</c> value: a JSON object, which the caller builds.</param>
     public static IReadOnlyList<string> InteractiveClaudeArguments(ExternalRunRequest request, string claudeSessionId, bool resume, string settingsJson)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -156,7 +93,6 @@ public static class ExternalRunner
         return args;
     }
 
-    /// <summary>Whether the type's <c>tools</c> list (null for none) leaves out <c>Bash</c>, so an interactive child gets it for the chat alone.</summary>
     public static bool LeavesOutBash(IReadOnlyList<string>? tools)
     {
         return tools is not null && !tools.Contains(_BashTool, StringComparer.Ordinal);
@@ -175,10 +111,6 @@ public static class ExternalRunner
         }
     }
 
-    /// <summary>
-    ///     <c>exec [resume &lt;thread&gt;] --json --skip-git-repo-check [-m M] [-c model_reasoning_effort=E]</c>, the sandbox
-    ///     (read-only, or none in edit mode), then the prompt.
-    /// </summary>
     private static List<string> CodexArguments(ExternalRunRequest request)
     {
         var args = new List<string> { "exec" };
@@ -198,7 +130,7 @@ public static class ExternalRunner
             args.AddRange(["-c", "model_reasoning_effort=" + request.Effort]);
         }
 
-        // codex exec resume accepts neither --sandbox nor --add-dir, so --add-dir is passed on fresh runs only.
+        // codex exec resume doesn't accept --add-dir.
         if (request.ResumeId is null && request.AdditionalDirectories is { Count: > 0 } dirs)
         {
             foreach (var dir in dirs)
@@ -214,10 +146,6 @@ public static class ExternalRunner
         return args;
     }
 
-    /// <summary>
-    ///     <c>run --format json [--session S] [--model=M[#E]]</c>, the agent (<c>plan</c>, or <c>--auto</c> in edit mode), then the
-    ///     prompt.
-    /// </summary>
     private static List<string> OpencodeArguments(ExternalRunRequest request)
     {
         var args = new List<string> { "run", "--format", "json" };
@@ -239,10 +167,6 @@ public static class ExternalRunner
         return args;
     }
 
-    /// <summary>
-    ///     The prompt argument: for a new <c>agy</c> conversation or a new <c>codex</c> or <c>opencode</c> run, the agent
-    ///     type's body comes first.
-    /// </summary>
     private static string Prompt(ExternalRunRequest request)
     {
         var prompt = request.Runner is Agy or Codex or Opencode && request.ResumeId is null && !string.IsNullOrWhiteSpace(request.SystemPrompt)
@@ -268,11 +192,6 @@ public static class ExternalRunner
         }
     }
 
-    /// <summary>
-    ///     The <c>claude</c> flags print mode and an interactive child share: the mode, the agent type's body, the session
-    ///     name, the tools allow-list (for an <paramref name="interactive" /> child with <c>Bash</c> added when the list
-    ///     leaves it out) and the deny list (for an interactive child in plan mode with <c>ExitPlanMode</c> added).
-    /// </summary>
     private static void AddClaudeFlags(ExternalRunRequest request, List<string> args, bool interactive)
     {
         if (request.FullAutonomy)
@@ -294,12 +213,10 @@ public static class ExternalRunner
             args.AddRange(["--name", request.SessionName]);
         }
 
-        // --tools limits only Claude Code's built-in tools, and its deny list beats it, so the CLI cannot keep one MCP
-        // tool alone: a list that names an MCP tool keeps all of the CLI's own MCP tools, and a list that names none
-        // denies all of them.
         var disallowed = _ClaudeDisallowedTools;
         if (interactive && !request.FullAutonomy)
         {
+            // ExitPlanMode waits for approval without firing Stop. Approval would let the child edit.
             disallowed += "," + _ExitPlanModeTool;
         }
 
@@ -308,10 +225,12 @@ public static class ExternalRunner
             var passed = tools.Where(IsPassableClaudeTool).ToList();
             if (interactive && LeavesOutBash(tools))
             {
+                // Session chat needs Bash. A hook limits it to codeninja-chat.
                 passed.Add(_BashTool);
             }
 
             args.AddRange(["--tools", string.Join(',', passed)]);
+            // --tools only limits built-ins. The deny list takes precedence, so MCP tools are all or nothing.
             if (!tools.Any(IsMcpTool))
             {
                 disallowed += "," + _McpToolPrefix + "*";
@@ -329,10 +248,7 @@ public static class ExternalRunner
         args.AddRange(["--disallowed-tools", disallowed]);
     }
 
-    /// <summary>
-    ///     Whether <c>--tools</c> can carry <paramref name="name" />: not an MCP tool, and nothing that would split it, a
-    ///     <c>,</c> or whitespace.
-    /// </summary>
+    // Claude splits --tools on commas and whitespace, so a single name could grant multiple tools.
     private static bool IsPassableClaudeTool(string name)
     {
         return !IsMcpTool(name) && !name.Contains(',') && !name.Any(char.IsWhiteSpace);
@@ -360,10 +276,6 @@ public static class ExternalRunner
         }
     }
 
-    /// <summary>
-    ///     Runs the CLI to completion. <paramref name="toolCall" /> is called once per tool call the stream reports.
-    ///     Cancellation kills the process tree and throws <see cref="OperationCanceledException" />.
-    /// </summary>
     public static async Task<ExternalRunResult> RunAsync(ExternalRunRequest request, Action toolCall, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -388,8 +300,7 @@ public static class ExternalRunner
             startInfo.Environment.Remove(variable);
         }
 
-        // The prompt is an argument; an empty stdin keeps the CLI from waiting for more input. Stdout is parsed line by
-        // line as it arrives; only the last stderr lines are kept, for a failure without a result.
+        // The prompt is an argument; an empty stdin keeps the CLI from waiting for more input.
         var output = new RunOutput(new StreamParser(request.Runner), toolCall);
         ProcessRunResult run;
         try
@@ -418,17 +329,12 @@ public static class ExternalRunner
             output.Parser.SessionId);
     }
 
-    /// <summary>
-    ///     One run's output callbacks: each stdout line goes to the parser, and every tool call it reports to the caller's
-    ///     callback; the last stderr lines are kept.
-    /// </summary>
     private sealed class RunOutput(StreamParser parser, Action toolCall)
     {
         private readonly Queue<string> _stderr = new();
 
         public StreamParser Parser { get; } = parser;
 
-        /// <summary>Whether a stdout callback threw, so the failure the runner reports is no start failure.</summary>
         public bool CallbackFailed { get; private set; }
 
         public ValueTask OnStdoutLine(string line)
@@ -443,7 +349,7 @@ public static class ExternalRunner
             }
             catch
             {
-                // The runner kills the CLI and rethrows this once it is gone; it is no start failure.
+                // ProcessRunner rethrows callback errors, which RunAsync must not mistake for startup failures.
                 CallbackFailed = true;
 
                 throw;
@@ -471,7 +377,6 @@ public static class ExternalRunner
             return ValueTask.CompletedTask;
         }
 
-        /// <summary>The last nonblank stderr line; null when there was none.</summary>
         public string? LastError()
         {
             lock (_stderr)
@@ -481,19 +386,14 @@ public static class ExternalRunner
         }
     }
 
-    /// <summary>
-    ///     Reads one runner's JSON lines: tool calls as they happen, then the final result. <c>claude</c>, <c>agy</c> and
-    ///     <c>codex</c> report the result in the stream; <c>opencode</c> has no result event, so its answer is taken at exit.
-    /// </summary>
     internal sealed class StreamParser(string runner)
     {
-        /// <summary>codex: the last <c>agent_message</c>'s text, the answer once the turn completes.</summary>
         private string? _lastMessage;
 
-        /// <summary>codex: the message of an <c>error</c> event, the failure unless the turn still completes.</summary>
+        // Codex can still complete the turn after an error event.
         private string? _pendingError;
 
-        /// <summary>opencode: the text parts of each message, by part id in arrival order; and the last message with text.</summary>
+        // OpenCode has no result event, so we need the last message's parts at exit.
         private readonly Dictionary<string, List<KeyValuePair<string, string>>> _messageTexts = new(StringComparer.Ordinal);
 
         private string? _lastTextMessage;
@@ -501,11 +401,6 @@ public static class ExternalRunner
         public ExternalRunResult? Result { get; private set; }
         public string? SessionId { get; private set; }
 
-        /// <summary>
-        ///     The run's result once the CLI has exited with <paramref name="exitCode" /> (null when it was killed): what the
-        ///     stream reported, else, for codex, an <c>error</c> event's message, and for opencode, the answer at exit code 0.
-        ///     Null when the stream tells nothing, so the exit code and the last stderr line describe the failure.
-        /// </summary>
         public ExternalRunResult? Finish(int? exitCode)
         {
             if (Result is not null)
@@ -531,9 +426,6 @@ public static class ExternalRunner
             return new ExternalRunResult(Succeeded: true, string.Concat(_messageTexts[_lastTextMessage].Select(part => part.Value)), SessionId);
         }
 
-        /// <summary>
-        ///     Reads one line; returns how many tool calls it reports. A line that is not a JSON object is ignored.
-        /// </summary>
         public int Read(string line)
         {
             JsonElement root;
@@ -561,11 +453,6 @@ public static class ExternalRunner
             };
         }
 
-        /// <summary>
-        ///     A codex line: <c>thread.started</c> names the thread, each finished item other than a message, reasoning, a
-        ///     to-do list or a warning (<c>error</c>) is one tool call, <c>turn.completed</c> ends with the last message, and
-        ///     <c>turn.failed</c> or an <c>error</c> event is a failure.
-        /// </summary>
         private int ReadCodex(JsonElement root)
         {
             switch (StringProperty(root, "type"))
@@ -615,10 +502,6 @@ public static class ExternalRunner
             }
         }
 
-        /// <summary>
-        ///     An opencode line: every event names the session, a finished <c>tool_use</c> (completed or failed) is one tool
-        ///     call, each <c>text</c> part is kept by its message, and an <c>error</c> event is a failure.
-        /// </summary>
         private int ReadOpencode(JsonElement root)
         {
             if (StringProperty(root, "sessionID") is { } session)
@@ -659,7 +542,7 @@ public static class ExternalRunner
                 _messageTexts[message] = parts = [];
             }
 
-            // A part reported again replaces its earlier text in place.
+            // OpenCode can repeat a part ID with updated text. Appending it would duplicate the answer.
             var id = StringProperty(part, "id") ?? parts.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var index = parts.FindIndex(p => p.Key == id);
             if (index >= 0)
@@ -677,7 +560,6 @@ public static class ExternalRunner
             }
         }
 
-        /// <summary>An opencode <c>error</c> event's message: <c>error.message</c>, else <c>error.data.message</c>, else its name.</summary>
         private static string OpencodeError(JsonElement root)
         {
             if (!root.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object)
@@ -715,7 +597,6 @@ public static class ExternalRunner
             }
         }
 
-        /// <summary>The <c>tool_use</c> blocks in an <c>assistant</c> line's message content.</summary>
         private static int ToolUseCount(JsonElement root)
         {
             return root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object &&
@@ -754,7 +635,6 @@ public static class ExternalRunner
             }
         }
 
-        /// <summary>Reads a <c>step_update</c> event; a finished step other than user input or the agent's answer is a tool call.</summary>
         private int ReadAgyStep(JsonElement root)
         {
             if (!root.TryGetProperty("step_update", out var step) || step.ValueKind != JsonValueKind.Object)
@@ -803,7 +683,6 @@ public static class ExternalRunner
             return new ExternalRunResult(Succeeded: false, message, SessionId);
         }
 
-        /// <summary>The string value of <paramref name="element" />'s property <paramref name="name" />; null when it has none.</summary>
         private static string? StringProperty(JsonElement element, string name)
         {
             return element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) &&

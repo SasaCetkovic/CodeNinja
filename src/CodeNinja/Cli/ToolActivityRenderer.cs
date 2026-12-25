@@ -7,46 +7,24 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     Shows the main session's tool calls as they run: one line per call,
-///     <c>
-///         &lt;tool name&gt; &lt;main
-///         argument&gt;
-///     </c>
-///     , written when the call is about to run; a two-space-indented outcome line for a failure or a block;
-///     and a capped unified diff for a successful <c>Write</c>, <c>Edit</c> or <c>Delete</c>. Display-only: nothing it writes reaches the
-///     transcript.
-/// </summary>
-/// <remarks>
-///     Every write is one whole block under one lock that stderr status lines written while calls run (<see cref="WriteStatus" />:
-///     sub-agent status lines, a <c>Skill</c> warning; <see cref="WriteProgress" />: a runner pane's tool-call count)
-///     also take, so concurrent calls and children never mix mid-line. When another line was written after a call's line, the call's line
-///     is written again before its outcome or diff, so each sits under its own call. Call and outcome lines pass through
-///     <see cref="DisplayText.Safe" /> and are cut to <see cref="ITerminal.Width" /> columns (<see cref="DisplayWidth" />: a
-///     wide character counts two, a combining mark none); diff lines are not cut. A change over the
-///     <see cref="UnifiedDiff" /> budget (<see cref="UnifiedDiff._MaxInputLines" />, <see cref="UnifiedDiff._MaxInputChars" />)
-///     prints no diff and no note, the same as a change that could not be read, so a started call without an outcome line
-///     writes nothing more.
-/// </remarks>
 public sealed class ToolActivityRenderer
 {
-    /// <summary>The most diff lines shown for one call; the rest are counted in a <c>… N more lines</c> line.</summary>
     private const int _MaxDiffLines = 16;
 
     private const string _Indent = "  ";
 
+    // Status lines and tool output share a lock so concurrent calls and sub-agents can't interleave a block.
     private readonly Lock _lock = new();
     private readonly string _projectRoot;
 
     private readonly ITerminal _terminal;
 
-    // The call whose line is the last line written; null after any other line.
+    // An intervening write invalidates both keys: otherwise an outcome could appear under the wrong call
+    // or a progress update could overwrite another agent's line.
     private object? _lastCall;
 
-    // The key of the progress line (WriteProgress) that is the last line written; null after any other line.
     private object? _lastProgress;
 
-    /// <param name="projectRoot">The root that <c>Read</c>/<c>Write</c>/<c>Edit</c>/<c>Delete</c>/<c>Symbols</c> paths are shown relative to.</param>
     public ToolActivityRenderer(ITerminal terminal, string projectRoot)
     {
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
@@ -54,9 +32,6 @@ public sealed class ToolActivityRenderer
         _projectRoot = Path.GetFullPath(projectRoot);
     }
 
-    /// <summary>
-    ///     Writes the line of a call that is about to run.
-    /// </summary>
     public void Started(ToolCallStarted call)
     {
         ArgumentNullException.ThrowIfNull(call);
@@ -69,9 +44,6 @@ public sealed class ToolActivityRenderer
         }
     }
 
-    /// <summary>
-    ///     Writes a finished call's outcome and diff, if any, under its line; a call that never started gets its line here.
-    /// </summary>
     public void Completed(ToolCallCompleted call)
     {
         ArgumentNullException.ThrowIfNull(call);
@@ -105,16 +77,6 @@ public sealed class ToolActivityRenderer
         }
     }
 
-    /// <summary>
-    ///     Writes one whole line to stderr under the same lock, for any line that can be written while calls run (a sub-agent
-    ///     <c>Agent &lt;n&gt;:</c> status line, a <c>Skill</c> warning); the next outcome or diff repeats its call's line. The
-    ///     text is written as given, and a write exception propagates to the caller.
-    /// </summary>
-    /// <param name="progressKey">
-    ///     For the line that ends a progress line's run (a runner pane's finish line): when that
-    ///     key's <see cref="WriteProgress" /> line is the last line written and the terminal can rewrite it, this line
-    ///     replaces it. On a terminal that can rewrite lines, a line with a key is cut to the terminal width.
-    /// </param>
     public void WriteStatus(string line, object? progressKey = null)
     {
         if (progressKey != null && _terminal.CanReplaceErrorLine)
@@ -143,13 +105,7 @@ public sealed class ToolActivityRenderer
         }
     }
 
-    /// <summary>
-    ///     Writes a line that the next progress line with the same <paramref name="key" /> rewrites in place (a runner
-    ///     sub-agent's tool-call count in its tmux pane), under the same lock as <see cref="WriteStatus" />. The line is rewritten only while it is
-    ///     the last line written; after any other line the next one is a new line. On a terminal that cannot rewrite a line
-    ///     (<see cref="ITerminal.CanReplaceErrorLine" /> false) nothing is written. The line is cut to the terminal width, so
-    ///     a rewrite never wraps; a write exception propagates to the caller.
-    /// </summary>
+    // A wrapped progress line would leave stale rows when replaced.
     public void WriteProgress(object key, string line)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -183,10 +139,7 @@ public sealed class ToolActivityRenderer
         }
     }
 
-    /// <summary>
-    ///     Sanitizes and column-fits the call line first, then colors the tool name orange when <see cref="ITerminal.UseColor" />
-    ///     is true so ANSI escapes never affect column width or allow injection from untrusted tool names.
-    /// </summary>
+    // Strip untrusted escapes before adding color so tool names can't inject ANSI or distort the measured width.
     private string FormatCallLine(string name, AIFunctionArguments arguments, int width)
     {
         var fitted = Fit(CallLine(name, arguments), width);
@@ -218,10 +171,6 @@ public sealed class ToolActivityRenderer
             : TerminalStyle.Wrap(fitted, code);
     }
 
-    /// <summary>
-    ///     <c>&lt;tool name&gt; &lt;main argument&gt;</c>, or the tool name alone when there is no main argument; not yet
-    ///     made safe or cut.
-    /// </summary>
     private string CallLine(string name, AIFunctionArguments arguments)
     {
         var main = MainArgument(name, arguments);
@@ -247,15 +196,10 @@ public sealed class ToolActivityRenderer
             ChatTools.ReadName => "after_id " + (ToolArgs.GetInt(arguments, "after_id") ?? 0).ToString(CultureInfo.InvariantCulture),
             RequestInputTool.Name => FirstLine(ToolArgs.GetString(arguments, "question")?.TrimStart()),
 
-            // MCP tools (mcp__…) and any other tool, such as InvalidToolCall.
             _ => FirstArgument(arguments)
         };
     }
 
-    /// <summary>
-    ///     A <c>ChatPost</c>'s mentions, each with its <c>@</c>, then the first line of its text, for example
-    ///     <c>@main @agent-2 Parser.cs:88 drops the BOM</c>.
-    /// </summary>
     private static string? ChatPostArgument(AIFunctionArguments arguments)
     {
         var mentions = new List<string>();
@@ -270,7 +214,6 @@ public sealed class ToolActivityRenderer
         return string.Join(' ', mentions).Trim();
     }
 
-    /// <summary><c>&lt;operation&gt; &lt;relative path&gt;[:&lt;line&gt;]</c>, for example <c>findReferences src/greet.go:4</c>.</summary>
     private string LspArgument(AIFunctionArguments arguments)
     {
         var line = ToolArgs.GetInt(arguments, "line");
@@ -279,10 +222,6 @@ public sealed class ToolActivityRenderer
         return $"{ToolArgs.GetString(arguments, "operation")} {path}{(line is { } l ? $":{l}" : "")}".Trim();
     }
 
-    /// <summary>
-    ///     The path relative to the project root with <c>/</c> separators; as given when it is outside the root or cannot
-    ///     be resolved.
-    /// </summary>
     private string? RelativePath(string? path)
     {
         if (string.IsNullOrEmpty(path))
@@ -315,9 +254,6 @@ public sealed class ToolActivityRenderer
         }
     }
 
-    /// <summary>
-    ///     The first argument in the order the model sent them: a string as its text, any other value as compact JSON.
-    /// </summary>
     private static string? FirstArgument(AIFunctionArguments arguments)
     {
         foreach (var (_, value) in arguments)
@@ -379,12 +315,7 @@ public sealed class ToolActivityRenderer
         return end < 0 ? text : text[..end];
     }
 
-    /// <summary>
-    ///     Makes a line safe to show and cuts it to <paramref name="width" /> terminal columns, as
-    ///     <see cref="DisplayWidth" /> counts them (a wide character takes two, a combining mark none): a wider line keeps
-    ///     the whole grapheme clusters that fit in <c>width - 1</c> columns and ends with <c>…</c>. A cluster that
-    ///     does not fit is left out, so the result can be narrower than <paramref name="width" />.
-    /// </summary>
+    // A wide grapheme may leave a column unused. Splitting it would corrupt the displayed text.
     internal static string Fit(string line, int width)
     {
         var safe = DisplayText.Safe(line);

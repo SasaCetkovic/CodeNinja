@@ -2,7 +2,7 @@ namespace CodeNinja.Decisions;
 
 public static class DecisionPointIdExtensions
 {
-    /// <summary>The dotted point name, which is also its settings path under <c>jev.</c>.</summary>
+    // Keep these names in sync with the settings paths under jev.
     public static string Name(this DecisionPointId point)
     {
         return point switch
@@ -18,19 +18,16 @@ public static class DecisionPointIdExtensions
         };
     }
 
-    /// <summary>The configured <c>jev.&lt;point&gt;.threshold</c>, or null when unset.</summary>
     public static double? ConfiguredThreshold(this DecisionPointId point, JevSettings? settings)
     {
         return point.PointSettings(settings)?.Threshold;
     }
 
-    /// <summary>The configured <c>jev.&lt;point&gt;.enabled</c>, or null when unset (which means enabled).</summary>
     public static bool? ConfiguredEnabled(this DecisionPointId point, JevSettings? settings)
     {
         return point.PointSettings(settings)?.Enabled;
     }
 
-    /// <summary>The <c>jev.&lt;point&gt;</c> settings object, or null when unset.</summary>
     private static JevDecisionPointSettings? PointSettings(this DecisionPointId point, JevSettings? settings)
     {
         return point switch

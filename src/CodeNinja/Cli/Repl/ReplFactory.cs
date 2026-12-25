@@ -10,14 +10,7 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     Builds a <see cref="Repl" /> with the process's services: the provider-client factory, the ChatGPT sign-in
-///     factory, the runner lookup, the repository map source, the services and factories of everything that logs (hook
-///     runners, tool invokers, decision runners, provider decorators, skill activations, agent and skill discovery), the MCP
-///     connector, and the REPL's own logger. A REPL is built asynchronously and owns
-///     disposables, so it is never resolved from the container: the caller owns the result and disposes it with
-///     <c>await using</c>. A <see cref="ReplOptions" /> member that is set wins over the service it stands for.
-/// </summary>
+// REPL creation is asynchronous and the caller owns disposal, so the container provides a factory.
 internal sealed class ReplFactory(
     IChatClientFactory clientFactory,
     ChatGptSignInFactory signInFactory,
@@ -46,22 +39,8 @@ internal sealed class ReplFactory(
         skillDiscovery,
         agentDiscovery);
 
-    /// <summary>
-    ///     Creates a <see cref="Repl" />, the only way to build one: connects the MCP servers (unless
-    ///     <see cref="ReplOptions.McpConnections" /> are given, or the start loads in the background, whose REPL connects
-    ///     them in that load), builds the repository map and captures the new session's <c>/diff</c> baseline (unless the
-    ///     start defers the map or loads it in the background), all without blocking, then composes the tools and the
-    ///     session. For example, null <see cref="ReplOptions.Prompts" /> means the
-    ///     shipped prompt text only. The caller disposes the REPL with <c>await using</c>. It all runs in the log scope of the
-    ///     REPL's root <see cref="SessionLogContext" /> (<see cref="ReplOptions.LogContext" />, or a new one), which the MCP
-    ///     servers' stderr readers and the background load keep. A context made here is the REPL's, which disposes it; a
-    ///     given one stays its owner's.
-    /// </summary>
-    /// <param name="options">The optional parts; <see cref="ReplOptions.Default" /> when null.</param>
-    /// <param name="cancellationToken">
-    ///     Cancels the startup; the REPL's session-lifetime token stays linked to it, so cancelling it later also stops the
-    ///     background load and the file listing.
-    /// </param>
+    // The session stays linked to cancellationToken after startup. Canceling it also stops
+    // background loading and file listing.
     public async Task<Repl> CreateAsync(
         string projectRoot,
         Settings settings,
@@ -81,8 +60,7 @@ internal sealed class ReplFactory(
         var logContext = options.LogContext ?? new SessionLogContext();
         using var logScope = logger.BeginScope(logContext);
 
-        // The REPL owns, and releases, only the connections made here, or by itself: an interactive new session with servers
-        // connects them in the background, so its prompt does not wait for them.
+        // Don't make the interactive prompt wait for MCP servers.
         var ownsConnections = options.McpConnections is null;
         Func<Action<string>, CancellationToken, Task<McpConnections>>? connectLater =
             ownsConnections && options.BackgroundLoad && settings.Mcp?.Servers is { Count: > 0 }
@@ -114,8 +92,8 @@ internal sealed class ReplFactory(
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            // A new session's /diff baseline, before anything can create its file. A deferred start has none yet: a
-            // resume adopts the resumed session's, and a background load captures it before adoption.
+            // Capture the /diff baseline before the session file can appear in it. A resume reuses
+            // the original baseline, and a background load captures its own.
             var baselineTree = options.DeferRepoMap || options.BackgroundLoad
                 ? null
                 : await Repl.CaptureBaselineAsync(projectRoot, sessionFolder, terminal, cancellationToken);
@@ -140,7 +118,7 @@ internal sealed class ReplFactory(
                 await Repl.ReleaseConnectionsAfterFailureAsync(connections, ex, cancellationToken);
             }
 
-            // A context made here belongs to the REPL that was not made; a given one stays its owner's.
+            // A supplied log context still belongs to the caller.
             if (options.LogContext is null)
             {
                 logContext.Dispose();
@@ -149,7 +127,7 @@ internal sealed class ReplFactory(
             throw;
         }
 
-        // Canceled while the REPL was being composed: its lifetime is over before it began, so it is no session to run.
+        // Cancellation during construction leaves the REPL's linked lifetime token canceled.
         if (!cancellationToken.IsCancellationRequested)
         {
             return repl;
@@ -162,7 +140,6 @@ internal sealed class ReplFactory(
     }
 }
 
-/// <summary>The process's services a <see cref="Repl" /> is built with (<see cref="ReplFactory" />).</summary>
 internal sealed record ReplServices(
     IChatClientFactory ClientFactory,
     ChatGptSignInFactory SignInFactory,

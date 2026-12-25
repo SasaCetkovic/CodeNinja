@@ -2,9 +2,6 @@ using System.Text.Json.Serialization;
 
 namespace CodeNinja.Config;
 
-/// <summary>
-///     Hook settings following Claude Code shape.
-/// </summary>
 public record HookSettings(
     [property: JsonPropertyName("askDefault")]
     string? AskDefault = "allow",
@@ -23,12 +20,6 @@ public record HookSettings(
     [property: JsonPropertyName("subagentStop")]
     List<HookMatcherEntry>? SubagentStop = null);
 
-/// <summary>
-///     Hook matcher entry.
-/// </summary>
 public record HookMatcherEntry([property: JsonPropertyName("matcher")] string? Matcher = null, [property: JsonPropertyName("hooks")] List<HookCommandEntry>? Hooks = null);
 
-/// <summary>
-///     Hook command execution entry.
-/// </summary>
 public record HookCommandEntry([property: JsonPropertyName("type")] string? Type = "command", [property: JsonPropertyName("command")] string? Command = null, [property: JsonPropertyName("timeout")] int? Timeout = null);

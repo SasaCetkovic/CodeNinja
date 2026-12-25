@@ -2,14 +2,9 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Skills;
 
-/// <summary>
-///     Discovers the skill catalog (<see cref="SkillCatalog.Discover" />) and logs each discovery warning as a
-///     <c>skill-warning</c> event, never on the terminal: at once, or later through <see cref="Log" /> when the caller
-///     collects them first (a resume logs them only once it succeeds, to the resumed session).
-/// </summary>
 public sealed class SkillDiscovery(ILogger<SkillDiscovery> logger)
 {
-    /// <param name="deferred">Collects the warnings instead of logging them; null logs them now.</param>
+    // Defer warnings until resume succeeds so they go to the resumed session's log.
     public SkillCatalog Discover(
         string projectRoot,
         Settings? settings = null,
@@ -24,7 +19,6 @@ public sealed class SkillDiscovery(ILogger<SkillDiscovery> logger)
         return catalog;
     }
 
-    /// <summary>Logs warnings collected earlier, in their order.</summary>
     public void Log(IEnumerable<string> warnings)
     {
         foreach (var warning in warnings)

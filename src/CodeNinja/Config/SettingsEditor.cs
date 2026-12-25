@@ -5,37 +5,19 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace CodeNinja.Config;
 
-/// <summary>
-///     One key <c>/config</c> can show and change. <c>Live</c> keys apply to the running session at once; the others from
-///     the next start, among them <c>context.handoffPercent</c> and <c>context.maxHandoffs</c>, which only one-shot runs
-///     read. <c>Default</c> is the built-in value as shown (<c>(none)</c> when there is none). <c>Joined</c> lists
-///     (<c>search.sensitiveFiles</c>) join across layers, so no layer overrides another's.
-/// </summary>
 public sealed record SettingsKey(string Name, bool Live, string Default, bool Joined = false)
 {
     internal string[] Path { get; } = Name.Split('.');
 }
 
-/// <summary>A key's effective value as shown, and the highest layer that sets it.</summary>
 public sealed record SettingsValue(SettingsKey Key, string Value, SettingsLayer Source);
 
-/// <summary>
-///     A key's value in one settings file. <c>Ignored</c> marks a project layer's <c>jev.*enabled: true</c> and
-///     <c>logging.*</c>, which the loader drops because only user settings can turn Jev on or set the operator log.
-/// </summary>
 public sealed record SettingsLayerValue(SettingsLayer Layer, string Path, string Value, bool Ignored);
 
-/// <summary>A key and its value as shown, already merged over the defaults.</summary>
 public sealed record SettingsKeyValue(SettingsKey Key, string Value);
 
-/// <summary>A key's value in each file that sets it, lowest layer first, and its effective value.</summary>
 public sealed record SettingsKeyLayers(IReadOnlyList<SettingsLayerValue> Layers, SettingsValue Effective);
 
-/// <summary>
-///     A saved <c>/config</c> change: the file, the value written (null for an unset), the path of a higher layer whose value
-///     still applies, and the settings now in effect (defaults, user, project and local merged), or null when another layer
-///     cannot be read.
-/// </summary>
 public sealed record SettingsChange(
     SettingsKey Key,
     string Path,
@@ -43,17 +25,6 @@ public sealed record SettingsChange(
     string? OverriddenBy,
     Settings? Effective);
 
-/// <summary>
-///     Reads and changes the keys of <see cref="Catalog" /> in the CodeNinja settings files (<c>/config</c>): the user file
-///     (<see cref="SettingsLoader.ResolveUserConfigPath" />) and the project and local files. Each layer prefers
-///     <c>.jsonc</c> over <c>.json</c>. A change keeps every other key and matches names ignoring case as the loader does.
-///     Commented files are patched in place; otherwise the editor writes indented JSON with a trailing newline. The new content must pass
-///     <see cref="SettingsLoader.LoadAndValidateSettingsFile" /> before a temporary file in the target folder is renamed over
-///     the target, so a failure leaves the file as it was. A target that already fails validation is never written.
-///     <c>profiles</c>, <c>providers</c>, <c>mcp.servers</c>, the hook event lists and <c>jev.apiKey</c> are not in the catalog, and
-///     <c>.claude</c> files are never written. <c>mcp.servers</c> entries are listed, added and removed whole, under the same
-///     file rules, by the members in <c>SettingsEditorMcp.cs</c> (<c>codeninja mcp</c> and <c>/mcp</c>).
-/// </summary>
 public sealed partial class SettingsEditor
 {
     private const string _None = "(none)";
@@ -78,16 +49,13 @@ public sealed partial class SettingsEditor
         _userHomeOverride = userHomeOverride;
     }
 
-    /// <summary>The configurable keys, in display order.</summary>
     public static IReadOnlyList<SettingsKey> Catalog { get; } = BuildCatalog();
 
-    /// <summary>The catalog key named <paramref name="name" />, ignoring case; null when there is none.</summary>
     public static SettingsKey? Find(string name)
     {
         return Catalog.FirstOrDefault(key => string.Equals(key.Name, name, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>The settings file of <paramref name="layer" />; there is none for <see cref="SettingsLayer.Default" />.</summary>
     private string PathOf(SettingsLayer layer)
     {
         return layer switch
@@ -99,15 +67,11 @@ public sealed partial class SettingsEditor
         };
     }
 
-    /// <summary>The defaults with the user, project and local files merged over them, as the next start loads them.</summary>
-    /// <exception cref="SettingsEditException">A file cannot be read or fails validation.</exception>
     public Settings Effective()
     {
         return Merge(ReadLayers());
     }
 
-    /// <summary>Every catalog key with its effective value and source.</summary>
-    /// <exception cref="SettingsEditException">A file cannot be read or fails validation.</exception>
     public IReadOnlyList<SettingsValue> List()
     {
         var layers = ReadLayers();
@@ -116,7 +80,6 @@ public sealed partial class SettingsEditor
         return Catalog.Select(key => new SettingsValue(key, EffectiveText(merged, key), Source(layers, key))).ToArray();
     }
 
-    /// <summary>The value of every catalog key in <paramref name="settings" />, already merged over the defaults.</summary>
     public static IReadOnlyList<SettingsKeyValue> Values(Settings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -125,8 +88,6 @@ public sealed partial class SettingsEditor
         return Catalog.Select(key => new SettingsKeyValue(key, EffectiveText(merged, key))).ToArray();
     }
 
-    /// <summary>The value of <paramref name="key" /> in each file that sets it, lowest layer first, and its effective value.</summary>
-    /// <exception cref="SettingsEditException">A file cannot be read or fails validation.</exception>
     public SettingsKeyLayers Show(SettingsKey key)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -145,14 +106,6 @@ public sealed partial class SettingsEditor
         return new SettingsKeyLayers(values, effective);
     }
 
-    /// <summary>
-    ///     Sets <paramref name="name" /> to <paramref name="valueText" /> in the file of <paramref name="target" />, creating the
-    ///     file and its folder when missing. The text is read as a JSON literal; text that is not valid JSON is a string.
-    /// </summary>
-    /// <exception cref="SettingsEditException">
-    ///     The key is unknown, the value is refused or invalid, or the file cannot be
-    ///     read or written; the file is unchanged.
-    /// </exception>
     public SettingsChange Set(SettingsLayer target, string name, string valueText)
     {
         ArgumentNullException.ThrowIfNull(valueText);
@@ -183,14 +136,6 @@ public sealed partial class SettingsEditor
         return Changed(target, key, path, value is null ? "null" : Text(value));
     }
 
-    /// <summary>
-    ///     Removes <paramref name="name" /> from the file of <paramref name="target" />, and every parent object it leaves
-    ///     empty, so the lower layer or the default applies again.
-    /// </summary>
-    /// <exception cref="SettingsEditException">
-    ///     The key is unknown or not set in that file, or the file cannot be read or
-    ///     written; the file is unchanged.
-    /// </exception>
     public SettingsChange Unset(SettingsLayer target, string name)
     {
         var key = Require(name);
@@ -214,11 +159,7 @@ public sealed partial class SettingsEditor
         return Changed(target, key, path, null);
     }
 
-    /// <summary>
-    ///     The file of <paramref name="target" />. A user path that is not fully qualified (no home or XDG folder to resolve
-    ///     against) is refused, as <see cref="UserSettingsFile.Seed" /> skips it, so nothing is written under the working
-    ///     folder. <paramref name="subject" />, display-safe, names what is changed in messages.
-    /// </summary>
+    // A missing home directory must not redirect user settings into the working directory.
     private string TargetPath(string verb, string subject, SettingsLayer target)
     {
         var path = PathOf(target);
@@ -233,8 +174,6 @@ public sealed partial class SettingsEditor
         return new SettingsEditException($"cannot unset {key.Name}: not set in '{DisplayText.Safe(path)}'");
     }
 
-    /// <summary>The catalog key named <paramref name="name" />, ignoring case.</summary>
-    /// <exception cref="SettingsEditException">There is no such key.</exception>
     public static SettingsKey Require(string name)
     {
         return Find(name) ?? throw new SettingsEditException($"unknown setting '{DisplayText.Safe(name)}'; type /config to list the settings");
@@ -252,10 +191,6 @@ public sealed partial class SettingsEditor
         }
     }
 
-    /// <summary>
-    ///     The new text of the target: its current content, checked with the loader first, with <paramref name="change" />
-    ///     applied. A missing file starts empty. <paramref name="subject" />, display-safe, names what is changed in messages.
-    /// </summary>
     private static string Edit(string verb, string subject, string path, string[] keyPath, Action<JsonObject> change)
     {
         string? current = null;
@@ -263,7 +198,6 @@ public sealed partial class SettingsEditor
         {
             try
             {
-                // One read: the change applies to exactly the text that was validated.
                 current = SettingsLoader.LoadSettingsFile(path).Text;
             }
             catch (SettingsValidationException ex)
@@ -292,7 +226,6 @@ public sealed partial class SettingsEditor
         }
     }
 
-    /// <summary>Puts <paramref name="value" /> at the key, creating parents, in place of any same-named key ignoring case.</summary>
     private static void SetValue(JsonObject root, SettingsKey key, JsonNode? value)
     {
         var current = root;
@@ -327,7 +260,6 @@ public sealed partial class SettingsEditor
         current.SetAt(current.IndexOf(last), leaf, value);
     }
 
-    /// <summary>Removes the key and then each parent left empty; false when the key is not there.</summary>
     private static bool RemoveValue(JsonObject root, string[] path)
     {
         var chain = new List<(JsonObject Parent, string Name)>();
@@ -383,12 +315,7 @@ public sealed partial class SettingsEditor
         return Matches(node, name).LastOrDefault();
     }
 
-    /// <summary>
-    ///     Writes <paramref name="text" /> to a temporary file beside the target (the link's final target when it is a
-    ///     symbolic link), validates it with the loader and runs <paramref name="check" />, then renames it over the target,
-    ///     keeping the target's file mode. On any failure the temporary file, and a folder this call created, are removed.
-    ///     <paramref name="subject" />, display-safe, names what is changed in messages.
-    /// </summary>
+    // Validate a temporary file beside the target so a failed edit leaves the original intact.
     private static void Write(
         string verb,
         string subject,
@@ -460,10 +387,7 @@ public sealed partial class SettingsEditor
         }
     }
 
-    /// <summary>
-    ///     <c>defaultProfile</c> must name, ignoring case, a <c>main</c> profile defined in the target file or a layer below
-    ///     it, so a user setting never depends on one project's profiles.
-    /// </summary>
+    // A user-wide default must not depend on one project's profiles.
     private void CheckKnownProfile(SettingsLayer target, SettingsKey key, Settings written)
     {
         var name = written.DefaultProfile!;
@@ -483,7 +407,7 @@ public sealed partial class SettingsEditor
         }
     }
 
-    /// <summary>Check only profiles known at this layer. A higher layer may supply the default or all the profiles.</summary>
+    // A higher layer may supply the default or all the profiles.
     private void CheckEffort(SettingsLayer target, string level)
     {
         var known = Merge(ReadLayers(target));
@@ -503,10 +427,7 @@ public sealed partial class SettingsEditor
         }
     }
 
-    /// <summary>
-    ///     The change as saved, with the highest layer above the target that still overrides the key and the settings now in
-    ///     effect. Both are left out when a file cannot be read: the change itself is saved by then.
-    /// </summary>
+    // The change is already saved. An unreadable layer must not turn it into a failed edit.
     private SettingsChange Changed(SettingsLayer target, SettingsKey key, string path, string? value)
     {
         try
@@ -527,7 +448,6 @@ public sealed partial class SettingsEditor
         }
     }
 
-    /// <summary>The files that exist up to and including <paramref name="through" />, validated, lowest first.</summary>
     private List<Layer> ReadLayers(SettingsLayer through = SettingsLayer.Local)
     {
         var layers = new List<Layer>();
@@ -563,10 +483,6 @@ public sealed partial class SettingsEditor
         return layers;
     }
 
-    /// <summary>
-    ///     The loader's merge of the layers over the defaults, with project layers kept from turning Jev on and from setting
-    ///     the operator log.
-    /// </summary>
     private static Settings Merge(IEnumerable<Layer> layers)
     {
         var merged = DefaultSettings.Get();
@@ -587,7 +503,6 @@ public sealed partial class SettingsEditor
         return merged;
     }
 
-    /// <summary>The settings as JSON with their camelCase names, without the profiles.</summary>
     private static JsonElement Merged(Settings settings)
     {
         return JsonSerializer.SerializeToElement(settings with { Profiles = null }, SettingsJsonContext.Default.Settings);
@@ -601,7 +516,6 @@ public sealed partial class SettingsEditor
             : key.Default;
     }
 
-    /// <summary>The highest layer that sets the key in a way the loader keeps; the defaults when none does.</summary>
     private static SettingsLayer Source(IEnumerable<Layer> layers, SettingsKey key)
     {
         return layers.LastOrDefault(layer => SetsValue(layer, key))?.Kind ?? SettingsLayer.Default;
@@ -624,13 +538,11 @@ public sealed partial class SettingsEditor
         return key.Name.StartsWith("jev.", StringComparison.Ordinal) && key.Name.EndsWith(".enabled", StringComparison.Ordinal);
     }
 
-    /// <summary>A key the loader reads from user settings only, whatever a project layer sets it to: the <c>logging</c> section.</summary>
     private static bool IsUserOnly(SettingsKey key)
     {
         return key.Name.StartsWith("logging.", StringComparison.Ordinal);
     }
 
-    /// <summary>What only user settings can do with a user-only key, as the loader's warning words it.</summary>
     private static string UserOnlyAction(SettingsKey key)
     {
         return key.Name == "logging.file" ? "set the log file" : "set the operator log";
@@ -641,7 +553,6 @@ public sealed partial class SettingsEditor
         return layer != SettingsLayer.User && (IsJevSwitch(key) && value.ValueKind == JsonValueKind.True || IsUserOnly(key));
     }
 
-    /// <summary>The value at <paramref name="path" />, names matched ignoring case and the last of repeated names winning.</summary>
     private static JsonElement? Navigate(JsonElement element, string[] path)
     {
         var current = element;
@@ -751,7 +662,6 @@ public sealed partial class SettingsEditor
         return keys;
     }
 
-    // One overload per default type, each naming a compile-time generated metadata property on CommonJsonContext.Relaxed.
     private static string Json(int value)
     {
         return JsonSerializer.Serialize(value, CommonJsonContext.Relaxed.Int32);

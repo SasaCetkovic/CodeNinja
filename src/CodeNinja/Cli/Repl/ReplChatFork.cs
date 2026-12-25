@@ -4,20 +4,9 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     <c>main</c>'s ephemeral side replies to operator chat messages (<c>@main</c> or messages with no <c>@mention</c>):
-///     each runs on a fork of <c>main</c>'s stable prefix and committed history (<see cref="ForkHistory" />) with
-///     <c>tool_choice: none</c>, serialized one at a time with sub-agent question forks (<see cref="_questionForks" />).
-///     Nothing of it runs hooks or tools, writes to <c>main</c>'s terminal, commits to <c>main</c>'s transcript or session
-///     file, or moves <c>main</c>'s context meter. The reply is posted directly to the session chat as <c>main</c>.
-/// </summary>
 public partial class Repl
 {
-    /// <summary>
-    ///     Answers one operator chat <paramref name="message" /> on <paramref name="state" /> via an ephemeral fork of
-    ///     <c>main</c>, posting the reply to the session chat as <c>main</c>. A failed or empty reply writes a notice line to
-    ///     the chat pane and logs a <c>forkReply</c> diagnostic.
-    /// </summary>
+    // Operator chat replies must not run tools or hooks, change main's transcript or count toward its context meter.
     private async Task AnswerOperatorInChatAsync(ChatState state, SessionChatMessage message, CancellationToken cancellationToken)
     {
         string? reply = null;
@@ -98,12 +87,7 @@ public partial class Repl
         WriteFeedLine(state, ChatFork.NoReplyLine(StripErrorPrefix(posted.Error)));
     }
 
-    /// <summary>
-    ///     Sends a chat side-fork request with <c>main</c>'s tools and <c>tool_choice: none</c>, through the
-    ///     provider-diagnostics decorator over <c>main</c>'s raw provider, logged in <c>main</c>'s session log and with
-    ///     jsonl <c>usage</c> attributed to <c>main</c> (<c>agentId: null</c>). Not disposed: disposing it would dispose
-    ///     <c>main</c>'s provider.
-    /// </summary>
+    // Disposing the diagnostics wrapper would also dispose main's provider.
     private async Task<string> SendMainChatForkAsync(List<ChatMessage> messages, JsonLinesOutput? jsonLines, CancellationToken cancellationToken)
     {
         using var scope = _logger.BeginScope(_logContext);

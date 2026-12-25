@@ -2,23 +2,14 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
 
-/// <summary>
-///     Represents a committed exchange unit in the session transcript.
-///     An exchange unit is either:
-///     1. Exactly one user message.
-///     2. Exactly one assistant message, plus a result for each of its function calls.
-/// </summary>
 public abstract record ExchangeUnit
 {
     public abstract IReadOnlyList<ChatMessage> Messages { get; }
 }
 
-/// <summary>
-///     A user message exchange unit.
-/// </summary>
 public sealed record UserExchangeUnit : ExchangeUnit
 {
-    // Built once, like AssistantExchangeUnit's list; equality below stays the message's alone.
+    // The cached array's identity must not affect record equality.
     private readonly ChatMessage[] _messages;
 
     public UserExchangeUnit(ChatMessage userMessage)
@@ -49,9 +40,6 @@ public sealed record UserExchangeUnit : ExchangeUnit
     }
 }
 
-/// <summary>
-///     An assistant exchange unit comprising an assistant message and any accompanying tool results.
-/// </summary>
 public sealed record AssistantExchangeUnit : ExchangeUnit
 {
     private readonly List<ChatMessage> _messages;

@@ -5,10 +5,6 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The session action: the prerequisite check, then a one-shot, interactive or resumed session for the request the
-///     root command parsed. It runs on the action's scope, so its <see cref="SessionSignIn" /> is the invocation's own.
-/// </summary>
 internal sealed class SessionCommand(
     IStandardStreams streams,
     EnvironmentChecker environmentChecker,
@@ -17,16 +13,8 @@ internal sealed class SessionCommand(
     SessionSignIn sessionSignIn,
     ILogger<SessionCommand> logger)
 {
-    /// <summary>The interactive exit hint, if any, for the root action to write after teardown.</summary>
     internal string? ExitHint { get; private set; }
 
-    /// <summary>
-    /// The ChatGPT sign-in of a new session, and its start check: a profile whose provider has <c>auth: "chatgpt"</c>
-    /// and no sign-in to try is a prerequisite error like an unset <c>${VAR}</c> key, so the caller exits 2 before any
-    /// MCP server starts and before any request. The check reads the credential files only. <paramref name="signIn"/>
-    /// is the one object the REPL then uses; it stays null for a profile that needs no sign-in.
-    /// </summary>
-    /// <returns>False when the profile cannot be used; the one <c>Cannot use profile</c> line is already on stderr.</returns>
     private bool TryGetSignIn(Profile profile, string profileName, out ChatGptSignIn? signIn)
     {
         ChatGptSignIn? used = null;
@@ -41,14 +29,7 @@ internal sealed class SessionCommand(
         return false;
     }
 
-    /// <summary>
-    /// The profile a new session starts with. A chosen one (<c>--profile</c> or <c>defaultProfile</c>) resolves as it
-    /// always has, so an unset <c>${VAR}</c> still throws, and a <c>sub</c> one is refused with one stderr line.
-    /// Otherwise <see cref="StartProfileChooser"/> picks the first usable <c>main</c> profile; its note stays off the
-    /// terminal and is logged as a <c>startup-note</c> record in the session action's log scope, whose context the REPL
-    /// drains into the new session's diagnostics log. When none is usable, its one line goes to stderr.
-    /// </summary>
-    /// <returns>False when the chosen profile is a <c>sub</c> one or no profile is usable; the caller exits 2.</returns>
+    // A named profile is an explicit choice. Don't silently fall back if its credentials are missing.
     private bool TryGetStartProfile(CliRequest request, Settings settings, ref string profileName, out Profile profile)
     {
         if (request.ProfileName != null || settings.DefaultProfile != null)
@@ -82,14 +63,6 @@ internal sealed class SessionCommand(
         return true;
     }
 
-    /// <summary>
-    /// The session action: one-shot, interactive or resumed. Everything runs under one session token, linked to the
-    /// action's token (the shutdown token as System.CommandLine hands it on), and that token is canceled in a
-    /// <c>finally</c> before the action returns: the prerequisite probes and anything else still holding it see the
-    /// cancellation. Each path builds the REPL with a startup token linked to the session token, which a Ctrl+C during
-    /// startup cancels and which the REPL's lifetime token is linked to, and disposes the REPL on every way out;
-    /// that disposal cancels the REPL's lifetime token first.
-    /// </summary>
     public async Task<int> RunAsync(CliRequest request, CancellationToken actionToken)
     {
         using var session = CancellationTokenSource.CreateLinkedTokenSource(actionToken);
@@ -100,19 +73,15 @@ internal sealed class SessionCommand(
         }
         catch (Exception ex) when (ex is OperationCanceledException or SessionInterruptedException)
         {
-            // A cancellation, or Ctrl+C on an empty line once `await using` has disposed the REPL: exit 1, no message.
             return Program.ExitFor(ex)!.Code;
         }
         finally
         {
+            // Prerequisite probes may still be running even when the action returns normally.
             await session.CancelAsync();
         }
     }
 
-    /// <summary>
-    ///     The prerequisite check, the prompt library and the profile name, then the one-shot prompt (<c>--prompt</c> or a
-    ///     redirected stdin), and the path that fits: one-shot, interactive or resumed.
-    /// </summary>
     private async Task<int> RunSessionAsync(CliRequest request, CancellationToken cancellationToken)
     {
         // Only session commands need the runtime tools; help, version and profile listing never reach here.
@@ -123,14 +92,11 @@ internal sealed class SessionCommand(
             return checkResult.ExitCode;
         }
 
-        // Seeding writes missing or outdated unedited user copies; it only ever warns. The library is read fresh at
-        // every prefix build of this session: startup, /profile, resume and fresh children.
         var prompts = PromptCommand.Open(request.ProjectRoot, streams.Error);
 
         var settings = request.Settings;
-        // Use the settings name, so a differently cased defaultProfile is named as configured in errors.
-        // With no profile chosen, a resume holds the first main profile's name as a placeholder until it binds the
-        // session's own, and a new session picks one in TryGetStartProfile.
+        // Resume can't identify the saved profile until it binds the session. Use the spelling
+        // from settings so errors preserve the configured name.
         var placeholder = settings.Profiles?.FirstOrDefault(p => !p.IsSub)?.Name ?? string.Empty;
         var profileName = ProfileResolver.CanonicalProfileName(settings, request.ProfileName ?? settings.DefaultProfile ?? placeholder);
         var start = new SessionStart(request, prompts, profileName);
@@ -148,7 +114,7 @@ internal sealed class SessionCommand(
             prompt = stdinContent.TrimEnd('\r', '\n');
         }
 
-        // The event stream belongs to one-shot runs only; nothing reaches stdout before this usage error.
+        // Reject invalid JSONL requests before writing anything to stdout.
         if (request.OutputFormat == OutputFormat.Jsonl && prompt == null)
         {
             await streams.Error.WriteLineAsync("--output-format jsonl needs a one-shot prompt: pass --prompt or pipe it on stdin.", cancellationToken);
@@ -165,7 +131,6 @@ internal sealed class SessionCommand(
             : await StartInteractiveAsync(start, cancellationToken);
     }
 
-    /// <summary>A one-shot run, of a new or a resumed session.</summary>
     private async Task<int> RunOneShotAsync(SessionStart start, string prompt, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(prompt))
@@ -174,7 +139,7 @@ internal sealed class SessionCommand(
             return 2;
         }
 
-        // One-shot runs always use --mode or its default ask, also when resuming.
+        // A one-shot resume must not inherit the saved session's permissions.
         var mode = start.Request.Mode ?? AgentMode.Ask;
 
         return start.Request.Resume
@@ -258,7 +223,6 @@ internal sealed class SessionCommand(
 
     private async Task<int> StartInteractiveAsync(SessionStart start, CancellationToken cancellationToken)
     {
-        // In non-interactive environments (such as unit tests redirecting stdout), do not start REPL
         if (!terminals.CanRunInteractive)
         {
             return 0;
@@ -277,7 +241,7 @@ internal sealed class SessionCommand(
         Repl repl;
         using (terminal.RegisterTurnCancellation(startupCts))
         {
-            // The prompt shows before the repository map and catalogs exist; the first turn waits for them.
+            // Only the first turn needs the map and catalogs, so loading needn't delay the prompt.
             var options = new ReplOptions
             {
                 ProfileName = chosen.Name,
@@ -303,8 +267,7 @@ internal sealed class SessionCommand(
     {
         var (request, prompts, profileName) = start;
 
-        // Resume validation runs before the REPL (and even without one) so that its errors exit 2.
-        // Until the resumed session is bound, the REPL holds a placeholder profile; Resume picks the real one.
+        // Validate even without an interactive terminal so invalid resumes still exit 2.
         var initialProfile = request.Profile
                              ?? ProfileResolver.Find(request.Settings, profileName)
                              ?? new Profile();
@@ -331,7 +294,6 @@ internal sealed class SessionCommand(
         {
             using (resumeTerminal.RegisterTurnCancellation(resumeCts))
             {
-                // An explicit --mode wins; otherwise the latest recorded mode is restored.
                 if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, request.AdditionalDirectories, resumeCts.Token, interactive))
                 {
                     return 2;
@@ -360,10 +322,6 @@ internal sealed class SessionCommand(
         }
     }
 
-    /// <summary>
-    ///     The profile a new session starts with (<see cref="TryGetStartProfile" />), its prompt variant resolved and its
-    ///     sign-in checked (<see cref="TryGetSignIn" />). False when the caller exits 2; the line is already on stderr.
-    /// </summary>
     private bool TryGetNewSessionProfile(SessionStart start, [NotNullWhen(true)] out NewSessionProfile? chosen)
     {
         chosen = null;
@@ -379,7 +337,7 @@ internal sealed class SessionCommand(
             return false;
         }
 
-        // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
+        // A bad prompt variant or missing sign-in is a configuration error. Fail before starting any MCP server.
         start.Prompts.Resolve(profile.PromptVariant);
         if (!TryGetSignIn(profile, profileName, out var signIn))
         {
@@ -391,15 +349,12 @@ internal sealed class SessionCommand(
         return true;
     }
 
-    /// <summary>The event stream of a one-shot run with <c>--output-format jsonl</c>; null otherwise.</summary>
     private JsonLinesOutput? JsonLinesFor(CliRequest request)
     {
         return request.OutputFormat == OutputFormat.Jsonl ? new JsonLinesOutput(streams.Out) : null;
     }
 
-    /// <summary>What every session path starts from: the request, the prompt library and the profile name.</summary>
     private sealed record SessionStart(CliRequest Request, PromptLibrary Prompts, string ProfileName);
 
-    /// <summary>The profile a new session starts with, its name and its ChatGPT sign-in (null when it needs none).</summary>
     private sealed record NewSessionProfile(string Name, Profile Profile, ChatGptSignIn? SignIn);
 }

@@ -4,25 +4,12 @@ using CodeNinja.Decisions;
 
 namespace CodeNinja.Agents;
 
-/// <summary>
-///     The <c>claude.dialog</c> input: the text of the screen an interactive <c>claude</c> child shows before it starts
-///     (a dialog such as the workspace trust question), its option labels in screen order, the description of the child's
-///     task and its mode (<c>ask</c>, <c>plan</c> or <c>edit</c>).
-/// </summary>
 public sealed record ClaudeDialogInput(string Screen, IReadOnlyList<string> Options, string Task, string Mode);
 
-/// <summary>
-///     The <c>claude.dialog</c> decision point: one request holding an <c>option</c> choice over the dialog's option
-///     labels, with the state <c>{dialog, task, mode}</c>, the screen cut to <see cref="MaxDialogBytes" /> UTF-8 bytes and
-///     the task to <see cref="MaxTaskBytes" />. A confident pick is the chosen label; every other outcome is null, which
-///     leaves the dialog to the user.
-/// </summary>
 public sealed class ClaudeDialogPoint : DecisionPoint<ClaudeDialogInput, string?>
 {
-    /// <summary>The most UTF-8 bytes of the screen the state carries.</summary>
     public const int MaxDialogBytes = 8_000;
 
-    /// <summary>The most UTF-8 bytes of the task description the state carries.</summary>
     public const int MaxTaskBytes = 2_000;
 
     public const string Ellipsis = "…";
@@ -45,7 +32,6 @@ public sealed class ClaudeDialogPoint : DecisionPoint<ClaudeDialogInput, string?
         return value is null ? null : JsonValues.FromString(value);
     }
 
-    /// <summary>The labels the question offers: screen order, distinct, at most <see cref="DecisionLimits.MaxChoiceOptions" />.</summary>
     public static IReadOnlyList<string> Choices(IReadOnlyList<string> options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -76,6 +62,7 @@ public sealed class ClaudeDialogPoint : DecisionPoint<ClaudeDialogInput, string?
 
     public override string? Fallback(ClaudeDialogInput input)
     {
+        // Leave the dialog to the user if the decision is uncertain.
         return null;
     }
 
@@ -96,7 +83,6 @@ public sealed class ClaudeDialogPoint : DecisionPoint<ClaudeDialogInput, string?
         return new DecisionInterpretation<string?>(choice, confidence);
     }
 
-    /// <summary><paramref name="text" /> when it fits <paramref name="maxBytes" /> UTF-8 bytes, else cut rune-safe with an ellipsis.</summary>
     private static string Cut(string text, int maxBytes)
     {
         return DecisionText.FitsUtf8(text, maxBytes)

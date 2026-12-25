@@ -5,36 +5,23 @@ using System.Text.RegularExpressions;
 
 namespace CodeNinja.Decisions;
 
-/// <summary>
-///     Deterministic request limits, enforced before anything is sent.
-/// </summary>
 public static partial class DecisionLimits
 {
     public const int MaxChoiceOptions = 255;
     private const int _MinScoreLevels = 2;
     private const int _MaxScoreLevels = 10;
 
-    /// <summary>
-    ///     Budget for the state plus the longest serialized question, in UTF-8 bytes. Bytes are a conservative upper bound
-    ///     for tokens, so this keeps well inside Jev's 32k-token limit. This hard request limit deliberately counts bytes, a
-    ///     stricter bound than <c>TokenEstimator</c>.
-    /// </summary>
+    // Unlike a token estimate, UTF-8 bytes give a conservative upper bound for Jev's 32k-token limit.
     public const int MaxStateAndQuestionBytes = 32_000;
 
-    /// <summary>Deepest structured state object sent as an object; a deeper one goes as text.</summary>
     public const int MaxStateDepth = 32;
 
-    /// <summary>The end of a state cut to the byte budget.</summary>
     public const string TruncationMarker = "…[truncated]";
 
     [GeneratedRegex(@"\b(how\s+many|count|calculate|compute|sum|total|average)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CountOrComputeGuard();
 
-    /// <summary>
-    ///     Validates <paramref name="request" /> and returns it with its state truncated to the byte budget.
-    ///     Throws <see cref="DecisionRequestException" /> when a limit is broken.
-    /// </summary>
     public static DecisionRequest Enforce(DecisionRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -78,10 +65,6 @@ public static partial class DecisionLimits
         return ReferenceEquals(truncated, state) && request.State.Value is string ? request : request with { State = truncated };
     }
 
-    /// <summary>
-    ///     Checks one question: present, with a non-empty id not in <paramref name="ids" /> (which it is added to),
-    ///     instructions that do not ask the engine to count or compute, and a valid option or level count.
-    /// </summary>
     private static void Validate(DecisionQuestion question, HashSet<string> ids)
     {
         if (question == null)
@@ -113,10 +96,6 @@ public static partial class DecisionLimits
         ValidateAnswerRange(question);
     }
 
-    /// <summary>
-    ///     A choice needs 1 to <see cref="MaxChoiceOptions" /> options, and a score <see cref="_MinScoreLevels" /> to
-    ///     <see cref="_MaxScoreLevels" /> levels.
-    /// </summary>
     private static void ValidateAnswerRange(DecisionQuestion question)
     {
         switch (question)
@@ -144,18 +123,11 @@ public static partial class DecisionLimits
         }
     }
 
-    /// <summary>UTF-8 size of the question's serialized <c>"id":{...}</c> member as sent on the wire.</summary>
     public static int QuestionBytes(DecisionQuestion question)
     {
         return DecisionJson.QuestionMemberBytes(question);
     }
 
-    /// <summary>
-    ///     Applies the <see cref="MaxStateDepth" /> structured-state boundary without round-tripping normal objects or
-    ///     re-parsing explicit text: a <see cref="JsonObject" /> deeper than <see cref="MaxStateDepth" /> becomes its
-    ///     relaxed JSON text, a shallower <see cref="JsonObject" /> stays an object, and an explicit <see cref="string" />
-    ///     stays text.
-    /// </summary>
     internal static DecisionState ApplyStateDepthBoundary(DecisionState state)
     {
         if (state.Value is JsonObject obj && ExceedsMaxStateDepth(obj))
@@ -166,7 +138,6 @@ public static partial class DecisionLimits
         return state;
     }
 
-    /// <summary>Whether <paramref name="obj" /> exceeds <see cref="MaxStateDepth" /> container levels (objects/arrays).</summary>
     internal static bool ExceedsMaxStateDepth(JsonObject obj)
     {
         return ExceedsDepth(obj, 0, MaxStateDepth);

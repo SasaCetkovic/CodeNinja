@@ -2,7 +2,6 @@ using System.Reflection;
 
 namespace CodeNinja.CodeIntel;
 
-/// <summary>A language registration is data, including the assembly containing its embedded query and optional supplement.</summary>
 public sealed class LanguageDefinition
 {
     private readonly Lazy<string> _tagsQuery;
@@ -40,7 +39,7 @@ public sealed class LanguageDefinition
         SupplementQueryResourceName = supplementQueryResourceName;
         QueryAssembly = queryAssembly ?? typeof(LanguageDefinition).Assembly;
 
-        // Read once; a failed read is not cached, so every call reports it again.
+        // PublicationOnly lets the next call retry a failed read.
         _tagsQuery = new Lazy<string>(ReadTagsQuery, LazyThreadSafetyMode.PublicationOnly);
     }
 
@@ -51,10 +50,6 @@ public sealed class LanguageDefinition
     private string? SupplementQueryResourceName { get; }
     public Assembly QueryAssembly { get; }
 
-    /// <summary>
-    ///     The embedded tags query text, read from the assembly on first use, with the optional CodeNinja supplement
-    ///     appended after a newline when configured.
-    /// </summary>
     public string LoadTagsQuery()
     {
         return _tagsQuery.Value;

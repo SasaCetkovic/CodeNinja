@@ -4,18 +4,11 @@ using TreeSitter;
 
 namespace CodeNinja.CodeIntel;
 
-/// <summary>
-///     Executes the same native parse and tags-query pipeline for every registration. Instances are safe for concurrent
-///     use: each call rents a native grammar, parser and compiled tags query from a per-language pool, so none is ever
-///     used by two threads at once, and returns them after a successful call; a call that fails discards what it rented.
-///     The stages a <see cref="CodeParserException" /> names, and their order, are those of a fresh build.
-/// </summary>
 public sealed class CodeParser
 {
     // Keyed by registration, so a test's throwaway definitions take their pool with them.
     private static readonly ConditionalWeakTable<LanguageDefinition, NativePool> _pools = new();
 
-    /// <summary>Parse syntax independently of embedded tags queries and query capture limits.</summary>
     public IReadOnlyList<SyntaxDiagnostic> ParseSyntax(LanguageDefinition language, string source)
     {
         ArgumentNullException.ThrowIfNull(language);
@@ -87,7 +80,6 @@ public sealed class CodeParser
         }
     }
 
-    /// <summary>A pooled grammar with its parser, or a new one (which can fail: the grammar loading stage).</summary>
     private static NativeGrammar Rent(LanguageDefinition language)
     {
         return _pools.GetValue(language, static _ => new NativePool()).TryTake(out var native)
@@ -95,10 +87,7 @@ public sealed class CodeParser
             : new NativeGrammar(language.GrammarName);
     }
 
-    /// <summary>
-    ///     Gives a rented grammar back to the pool once the call's tree and cursor are gone, or disposes it after a failure,
-    ///     whose native state is not trusted again.
-    /// </summary>
+    // A failed parse may leave native state unsafe to reuse.
     private static void Release(LanguageDefinition language, NativeGrammar? native, bool succeeded)
     {
         if (native is null)
@@ -116,9 +105,6 @@ public sealed class CodeParser
         }
     }
 
-    /// <summary>
-    ///     The definition and reference captures of every match, each with the names it contains.
-    /// </summary>
     private static List<TagCapture> Captures(QueryCursor cursor, LineIndex lines)
     {
         var captures = new List<TagCapture>();
@@ -132,8 +118,7 @@ public sealed class CodeParser
 
     private static void AddCaptures(List<TagCapture> captures, QueryMatch match, LineIndex lines)
     {
-        // The binding handles built-in predicates and retains unknown directives as metadata.
-        // The parser intentionally does not execute strip!, select-adjacent! or user directives.
+        // The binding treats unknown directives such as strip! and select-adjacent! as metadata.
         var names = match.Captures.Where(c => c.Name == "name").ToArray();
         foreach (var tag in match.Captures.Where(c => c.Name.StartsWith("definition.", StringComparison.Ordinal)
                                                       || c.Name.StartsWith("reference.", StringComparison.Ordinal)))
@@ -164,7 +149,7 @@ public sealed class CodeParser
         {
             AddDiagnostics(diagnostics, node, lines);
 
-            // Include anonymous children and continue below errors: every native error node is reported.
+            // Errors can be anonymous or nested inside another error.
             foreach (var child in node.Children.Reverse())
             {
                 if (child.HasError || child.IsError || child.IsMissing)
@@ -177,7 +162,6 @@ public sealed class CodeParser
         return Array.AsReadOnly(diagnostics.ToArray());
     }
 
-    /// <summary>The ERROR and MISSING diagnostics of one node.</summary>
     private static void AddDiagnostics(List<SyntaxDiagnostic> diagnostics, Node node, LineIndex lines)
     {
         if (node.IsError)
@@ -191,9 +175,6 @@ public sealed class CodeParser
         }
     }
 
-    /// <summary>
-    ///     The line starts of a source text, for the zero-based line and column of its offsets.
-    /// </summary>
     private sealed class LineIndex
     {
         private readonly List<int> _lineStarts = [0];
@@ -226,13 +207,10 @@ public sealed class CodeParser
         }
     }
 
-    /// <summary>Idle native grammars of one language; each is used by one call at a time.</summary>
+    // Concurrent parses must never share a native parser or query.
     private sealed class NativePool : ConcurrentBag<NativeGrammar>;
 
-    /// <summary>
-    ///     One native grammar and, once used, the parser bound to it and the compiled tags query. They are used together,
-    ///     by one call at a time; the parser and the query are created in the stages a fresh build would create them.
-    /// </summary>
+    // Lazy initialization keeps failures attributed to the same stage as a fresh parse.
     private sealed class NativeGrammar(string grammarName) : IDisposable
     {
         private Parser? _parser;

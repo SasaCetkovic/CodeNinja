@@ -2,21 +2,14 @@ using System.Collections.Frozen;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     A typed slash command: the line as typed (leading and trailing whitespace trimmed), its whitespace-separated words,
-///     and its command word in lower case.
-/// </summary>
 internal readonly record struct CommandInput(string Input, string[] Words, string Command)
 {
-    /// <summary>The text after the command word, trimmed; empty when there is none. A name in it may contain spaces.</summary>
+    // Names may contain spaces, so Words[1] isn't enough.
     public string Argument => Input.Length > Command.Length ? Input.Substring(Command.Length).Trim() : string.Empty;
 }
 
-/// <summary>
-///     One built-in slash command: its name and alias, the description its suggestion shows, its <c>/help</c> lines,
-///     whether it runs while a background start is still loading (it reads nothing that load builds), the argument list
-///     the editor offers, and its handler, which returns whether the session ends.
-/// </summary>
+// RunsBeforeLoad handlers must not depend on state built during background startup.
+// Returning true from RunAsync ends the session.
 internal sealed record SlashCommand(
     string Name,
     string Description,
@@ -28,15 +21,11 @@ internal sealed record SlashCommand(
 
 public partial class Repl
 {
-    // Between /reasoning and /help in /help: skills are commands too, but no row of the table.
     private const string _SkillCommandHelp = "  /<skill-name> [text]  Run a skill (Tab after / lists them)";
 
     private static readonly Task<bool> _continue = Task.FromResult(false);
 
-    /// <summary>
-    ///     The built-in commands, in <c>/help</c> and suggestion order: the one table that the suggestions, the built-in
-    ///     check, the commands that run before the load, the dispatch and <c>/help</c> read.
-    /// </summary>
+    // Order matters: /help and suggestions both follow this list.
     internal static IReadOnlyList<SlashCommand> SlashCommands { get; } =
     [
         new(
@@ -175,38 +164,30 @@ public partial class Repl
             "/quit")
     ];
 
-    // Exact lower-case names and aliases, as the dispatch has always compared them (after ToLowerInvariant).
+    // Dispatch already lowercases the input. Skills and suggestions check unnormalized words.
     private static readonly FrozenDictionary<string, SlashCommand> _slashCommandsByWord = SlashCommands
         .SelectMany(command => (command.Alias is null ? [command.Name] : new[] { command.Name, command.Alias })
             .Select(word => KeyValuePair.Create(word, command)))
         .ToFrozenDictionary(StringComparer.Ordinal);
 
-    // Names and aliases ignoring case, for the built-in check that skills and suggestions use.
     private static readonly FrozenSet<string> _builtInWords =
         _slashCommandsByWord.Keys.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The built-in command named by <paramref name="word" /> in lower case (a name or alias); null when none is.</summary>
     internal static SlashCommand? FindSlashCommand(string word)
     {
         return _slashCommandsByWord.GetValueOrDefault(word);
     }
 
-    /// <summary>Whether <paramref name="word" /> names a built-in command or alias, ignoring case.</summary>
     internal static bool IsBuiltInSlashCommand(string word)
     {
         return _builtInWords.Contains(word);
     }
 
-    /// <summary>
-    ///     Whether <paramref name="input" /> is a built-in command that reads nothing the background load builds (no prefix,
-    ///     map, catalog, tools or baseline), so it runs at once while the load is still in progress.
-    /// </summary>
     private static bool RunsBeforeLoad(string input)
     {
         return FindSlashCommand(CommandWord(input).ToLowerInvariant())?.RunsBeforeLoad == true;
     }
 
-    /// <summary>Runs a built-in command, or reports an unknown one; true when the session ends.</summary>
     private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken = default)
     {
         var words = CommandWords(input);
@@ -217,7 +198,6 @@ public partial class Repl
             return await builtIn.RunAsync(this, command, cancellationToken);
         }
 
-        // Unknown command prints /help's list without sending anything to the model
         _terminal.WriteLine($"Unknown command: {DisplayText.Safe(words[0])}");
         PrintHelp();
 

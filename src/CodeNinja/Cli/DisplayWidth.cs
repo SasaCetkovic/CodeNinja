@@ -4,25 +4,11 @@ using System.Text;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The one rule for how many terminal columns text takes, used wherever text is measured or cut against the terminal
-///     width (the <see cref="LineEditor" /> row and suggestion rows, and <see cref="ToolActivityRenderer.Fit" />).
-/// </summary>
-/// <remarks>
-///     The width of a string is the sum of the widths of its Unicode scalar values (wcwidth-style). A scalar takes 0
-///     columns when it is a nonspacing or enclosing mark, a control or format character (the soft hyphen U+00AD takes 1),
-///     a line or paragraph separator, or a Hangul medial or final jamo (U+1160–U+11FF, U+D7B0–U+D7FF); 2 columns when it
-///     is East Asian Wide or Fullwidth (Unicode 16 <c>EastAsianWidth.txt</c>, which covers emoji with default emoji
-///     presentation); and 1 column otherwise, including a lone surrogate. Terminals disagree on emoji sequences: the sum
-///     over-counts ZWJ and skin-tone sequences on terminals that join them, and under-counts U+FE0F emoji presentation
-///     sequences and keycap sequences by one column on terminals that draw them wide. Text that went through
-///     <c>DisplayText.Safe</c> has no control or format characters left, so those zero-width rules matter for the editor's
-///     input and prompt. A cut keeps whole grapheme clusters (<see cref="StringInfo" /> text elements).
-/// </remarks>
+// Terminals disagree on emoji widths. Summing scalar widths can overcount joined ZWJ and skin-tone
+// sequences and undercount U+FE0F and keycap sequences on terminals that draw them wide.
 public static class DisplayWidth
 {
-    // Every W and F range of Unicode 16 EastAsianWidth.txt, adjacent ranges merged: first, last, first, last, …
-    // A span over constant data: no array is allocated.
+    // Unicode 16 EastAsianWidth.txt, W and F ranges merged into inclusive pairs.
     private static ReadOnlySpan<int> Wide =>
     [
         0x1100, 0x115F, 0x231A, 0x231B, 0x2329, 0x232A, 0x23E9, 0x23EC,
@@ -58,10 +44,6 @@ public static class DisplayWidth
         0x20000, 0x2FFFD, 0x30000, 0x3FFFD
     ];
 
-    /// <summary>
-    ///     The columns of one Unicode scalar value (0, 1 or 2); a surrogate code point, which only a lone surrogate
-    ///     gives, takes 1.
-    /// </summary>
     public static int Of(int scalar)
     {
         if (scalar is >= 0x20 and < 0x7F)
@@ -90,13 +72,11 @@ public static class DisplayWidth
         return IsWide(scalar) ? 2 : 1;
     }
 
-    /// <summary>The columns of <paramref name="text" />: the sum over its scalars, a lone surrogate counting 1.</summary>
     public static int Of(ReadOnlySpan<char> text)
     {
         var columns = 0;
         for (var i = 0; i < text.Length;)
         {
-            // A run of printable ASCII takes one column per character.
             var run = text[i..].IndexOfAnyExceptInRange(' ', '~');
             if (run < 0)
             {
@@ -120,20 +100,11 @@ public static class DisplayWidth
         return columns;
     }
 
-    /// <summary>
-    ///     The length in UTF-16 code units of the grapheme cluster at the start of <paramref name="text" />; 0 for empty
-    ///     text.
-    /// </summary>
     public static int ClusterLength(ReadOnlySpan<char> text)
     {
         return text.IsEmpty ? 0 : Math.Max(1, StringInfo.GetNextTextElementLength(text));
     }
 
-    /// <summary>
-    ///     The length in UTF-16 code units of the longest prefix of <paramref name="text" /> that is made of whole grapheme
-    ///     clusters and takes at most <paramref name="columns" /> columns. It stops at the first cluster that does not fit,
-    ///     so a wide character at the edge is left out even though a column stays empty.
-    /// </summary>
     public static int PrefixLength(ReadOnlySpan<char> text, int columns)
     {
         var length = 0;

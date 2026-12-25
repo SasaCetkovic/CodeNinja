@@ -3,18 +3,11 @@ using CodeNinja.Search;
 
 namespace CodeNinja.Cli;
 
-/// <summary>A repository map as <c>BuildOrFallbackAsync</c> gives it: the map built, or the empty map and the failure that replaced it.</summary>
 public sealed record RepoMapResult(RepoMapSnapshot Snapshot, Exception? Failure);
 
-/// <summary>
-///     Encapsulates repository map discovery, construction, and error fallback.
-/// </summary>
 public static class RepoMapHelper
 {
-    /// <summary>
-    ///     CLI composition keeps the ignore-respecting walker outside CodeIntel and Session. Unrelated traversal
-    ///     errors and unreadable files are skipped; a hard failure (e.g. a missing root) throws.
-    /// </summary>
+    // Discover files here so CodeIntel and Session don't depend on the Search walker.
     public static async Task<RepoMapSnapshot> BuildAsync(
         string projectRoot,
         int tokenBudget,
@@ -46,10 +39,7 @@ public static class RepoMapHelper
         return await new RepoMapBuilder().BuildAsync(root, files, tokenBudget, cancellationToken, sensitiveFiles, excluded);
     }
 
-    /// <summary>
-    ///     Runs the map factory; any non-cancellation failure prints one warning and yields an empty map.
-    ///     The failure is returned so the caller can log it once a diagnostics log exists.
-    /// </summary>
+    // The failure is returned so the caller can log it once a diagnostics log exists.
     public static async Task<RepoMapResult> BuildOrFallbackAsync(
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory,
         string projectRoot,

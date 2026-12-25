@@ -5,10 +5,6 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     Type-aware navigation through the user's language servers: the nine read-only operations of Claude Code's
-///     <c>LSP</c> tool, with results as <c>path:line:col</c> lines that carry the source text.
-/// </summary>
 public sealed class LspTool
 {
     public const string Name = "LSP";
@@ -47,7 +43,6 @@ public sealed class LspTool
                                    }
                                    """;
 
-    /// <summary>The operations, each with the server capability it needs and whether it takes a position.</summary>
     private static readonly Dictionary<string, Operation> _operations = new(StringComparer.Ordinal)
     {
         ["goToDefinition"] = new Operation("definitionProvider", TakesPosition: true),
@@ -61,7 +56,7 @@ public sealed class LspTool
         ["outgoingCalls"] = new Operation("callHierarchyProvider", TakesPosition: true)
     };
 
-    /// <summary>LSP <c>SymbolKind</c> names in lower case, indexed by kind number minus one.</summary>
+    // Keep LSP SymbolKind order: the wire values start at 1.
     private static readonly string[] _kinds =
     [
         "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum", "interface",
@@ -137,10 +132,6 @@ public sealed class LspTool
             cancellationToken);
     }
 
-    /// <summary>
-    ///     The call's absolute <c>file_path</c>, normalized, and the language server for it; false with the <c>error:</c>
-    ///     line when the path is not absolute, no server supports it, or it names no existing file.
-    /// </summary>
     private bool TryFindServer(AIFunctionArguments args, [NotNullWhen(true)] out ServedFile? file, [NotNullWhen(false)] out string? error)
     {
         file = null;
@@ -169,10 +160,6 @@ public sealed class LspTool
         return true;
     }
 
-    /// <summary>
-    ///     The 0-based position <c>line</c> and <c>character</c> or <c>symbol</c> name, checked against the file's current
-    ///     text; or the <c>error:</c> line for the argument that is missing or out of range.
-    /// </summary>
     private static async Task<PositionResult> ResolvePositionAsync(AIFunctionArguments args, string operation, string path, CancellationToken cancellationToken)
     {
         var line = ToolArgs.GetInt(args, "line");
@@ -215,7 +202,6 @@ public sealed class LspTool
             : SymbolPosition(args, line.Value, lineText, path);
     }
 
-    /// <summary>The position of the 1-based <c>character</c> on the 1-based <paramref name="line" />.</summary>
     private static PositionResult CharacterPosition(AIFunctionArguments args, int line, string lineText, string path)
     {
         var character = ToolArgs.GetInt(args, "character");
@@ -232,7 +218,6 @@ public sealed class LspTool
         return PositionResult.Resolved(new Position(line - 1, character.Value - 1));
     }
 
-    /// <summary>The position of the <c>symbol</c> name on the 1-based <paramref name="line" /> (see <see cref="FindSymbol" />).</summary>
     private static PositionResult SymbolPosition(AIFunctionArguments args, int line, string lineText, string path)
     {
         var symbol = ToolArgs.GetString(args, "symbol");
@@ -304,7 +289,7 @@ public sealed class LspTool
             return Limit(items.EnumerateArray().Select(ItemLine).Distinct().ToList());
         }
 
-        // The first item is the one the position names; it is sent back as the server returned it (with its data).
+        // The server may need the item's opaque data to resolve calls at this position.
         var item = new LspCallHierarchyItemParams(items[0]);
         if (operation == "incomingCalls")
         {
@@ -325,10 +310,6 @@ public sealed class LspTool
         }
     }
 
-    /// <summary>
-    ///     <c>Location</c>, <c>Location[]</c> or <c>LocationLink[]</c> as sorted, deduplicated <c>path:line:col: source</c>
-    ///     lines; null when there are none.
-    /// </summary>
     private static string? LocationLines(JsonElement result, SourceLines sources)
     {
         var locations = new List<Location>();
@@ -387,7 +368,6 @@ public sealed class LspTool
         return text.Length == 0 ? null : text;
     }
 
-    /// <summary><c>MarkupContent</c> gives its value; a <c>MarkedString</c> its text, or a fenced block for a language.</summary>
     private static void AddHover(List<string> parts, JsonElement contents)
     {
         switch (contents.ValueKind)
@@ -412,10 +392,6 @@ public sealed class LspTool
         }
     }
 
-    /// <summary>
-    ///     <c>DocumentSymbol[]</c> as <c>path:start-end: kind name</c> lines, children indented two spaces per level, or
-    ///     <c>SymbolInformation[]</c> as flat lines; siblings in source order. Null when there are none.
-    /// </summary>
     private static string? DocumentSymbolLines(JsonElement result, string path)
     {
         if (result.ValueKind != JsonValueKind.Array || result.GetArrayLength() == 0)
@@ -429,10 +405,6 @@ public sealed class LspTool
         return lines.Count == 0 ? null : Limit(lines);
     }
 
-    /// <summary>
-    ///     Adds a line for each symbol in source order, indented two spaces per <paramref name="depth" />, each followed by
-    ///     its children's lines; a symbol without a location is in <paramref name="path" />.
-    /// </summary>
     private static void AddSymbolLines(List<string> lines, JsonElement symbols, int depth, string path)
     {
         foreach (var symbol in symbols.EnumerateArray().Where(s => s.ValueKind == JsonValueKind.Object)
@@ -448,7 +420,6 @@ public sealed class LspTool
         }
     }
 
-    /// <summary><c>SymbolInformation[]</c> or <c>WorkspaceSymbol[]</c> in the server's order; null when there are none.</summary>
     private static string? WorkspaceSymbolLines(JsonElement result)
     {
         if (result.ValueKind != JsonValueKind.Array)
@@ -470,7 +441,6 @@ public sealed class LspTool
         return lines.Count == 0 ? null : Limit(lines.Distinct().ToList());
     }
 
-    /// <summary>A call hierarchy item at its selection range: <c>path:line:col: kind name (in detail)</c>.</summary>
     private static string ItemLine(JsonElement item)
     {
         var start = Start(Property(item, "selectionRange"));
@@ -478,7 +448,6 @@ public sealed class LspTool
         return $"{Target(StringProperty(item, "uri"))}:{start.Line + 1}:{start.Character + 1}: {Kind(item)} {SymbolName(item)}{Container(StringProperty(item, "detail"))}";
     }
 
-    /// <summary>One line per call site: <c>path:line:col: kind caller: source</c>, sorted; null when there are none.</summary>
     private static string? IncomingCallLines(JsonElement result, SourceLines sources)
     {
         if (result.ValueKind != JsonValueKind.Array)
@@ -502,7 +471,6 @@ public sealed class LspTool
             c => IncomingCallLine(c, sources));
     }
 
-    /// <summary>A <c>CallHierarchyIncomingCall</c>'s sites: each of its <c>fromRanges</c>, else the caller's selection range.</summary>
     private static void AddIncomingCalls(List<IncomingCall> calls, JsonElement call)
     {
         var from = Property(call, "from");
@@ -529,7 +497,6 @@ public sealed class LspTool
         return string.IsNullOrEmpty(source) ? line : $"{line}: {source}";
     }
 
-    /// <summary>The callees' definitions: <c>path:line:col: kind name</c>, sorted and deduplicated; null when there are none.</summary>
     private static string? OutgoingCallLines(JsonElement result)
     {
         if (result.ValueKind != JsonValueKind.Array)
@@ -563,16 +530,11 @@ public sealed class LspTool
         return $"{location.Target}:{location.Line + 1}:{location.Character + 1}";
     }
 
-    /// <summary>The first <see cref="_MaxLines" /> lines, then <c>… &lt;n&gt; more</c> for the rest.</summary>
     private static string Limit(List<string> lines)
     {
         return Limit(lines, line => line);
     }
 
-    /// <summary>
-    ///     The first <see cref="_MaxLines" /> items, each formatted by <paramref name="format" />, then
-    ///     <c>… &lt;n&gt; more</c> for the rest, which are never formatted.
-    /// </summary>
     private static string Limit<T>(List<T> items, Func<T, string> format)
     {
         var shown = string.Join('\n', items.Take(_MaxLines).Select(format));
@@ -588,7 +550,6 @@ public sealed class LspTool
         return new Location(path ?? uri ?? "", path is not null, start.Line, start.Character);
     }
 
-    /// <summary>A URI's local path; any URI that is not a <c>file:</c> URI as it is.</summary>
     private static string Target(string? uri)
     {
         return LspUri.ToPath(uri) ?? uri ?? "";
@@ -604,7 +565,7 @@ public sealed class LspTool
         return PositionOf(Property(range, "start"));
     }
 
-    /// <summary>The 1-based last line of a range; an end at the start of a line ends on the line before.</summary>
+    // LSP range ends are exclusive, so column zero excludes the final line of a multiline range.
     private static int EndLine(JsonElement range)
     {
         var start = Start(range);
@@ -659,10 +620,6 @@ public sealed class LspTool
         return args.TryGetValue(name, out var value) && value is not null and not JsonElement { ValueKind: JsonValueKind.Null };
     }
 
-    /// <summary>
-    ///     The column of <paramref name="symbol" /> on <paramref name="line" />: its first whole-word occurrence, else its
-    ///     first occurrence; -1 when it does not occur.
-    /// </summary>
     internal static int FindSymbol(string line, string symbol)
     {
         var first = -1;
@@ -688,9 +645,6 @@ public sealed class LspTool
         }
     }
 
-    /// <summary>
-    ///     The file's lines, split at LSP's line breaks (CR LF, CR and LF); a final line break does not start another line.
-    /// </summary>
     private static List<string> SplitLines(string text)
     {
         var lines = text.Split(["\r\n", "\r", "\n"], StringSplitOptions.None).ToList();
@@ -705,10 +659,8 @@ public sealed class LspTool
     /// <summary>A 0-based LSP position (UTF-16 columns).</summary>
     private readonly record struct Position(int Line, int Character);
 
-    /// <summary>An operation's server capability, and whether it takes a position.</summary>
     private sealed record Operation(string Capability, bool TakesPosition);
 
-    /// <summary>A position checked against the file's text, or the <c>error:</c> line for the argument that is wrong.</summary>
     private sealed record PositionResult
     {
         private PositionResult(bool succeeded, Position position, string? error)
@@ -736,19 +688,12 @@ public sealed class LspTool
         }
     }
 
-    /// <summary>A location: a local path (<see cref="IsFile" />) or another URI, and a 0-based position.</summary>
     private readonly record struct Location(string Target, bool IsFile, int Line, int Character);
 
-    /// <summary>A call site of an incoming call, and the caller as <c>kind name</c>.</summary>
     private readonly record struct IncomingCall(Location Site, string Caller);
 
-    /// <summary>An existing file's full path and the language server for it.</summary>
     private sealed record ServedFile(string Path, LspServerDefinition Server);
 
-    /// <summary>
-    ///     Source lines for result locations, each file read once per call; trimmed and cut at 200 characters. A canceled
-    ///     call reads no further file.
-    /// </summary>
     private sealed class SourceLines(CancellationToken cancellationToken)
     {
         private readonly Dictionary<string, List<string>?> _files = new(ProjectPaths.Comparer);

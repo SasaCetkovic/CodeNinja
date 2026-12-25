@@ -1,15 +1,12 @@
 namespace CodeNinja.CodeIntel;
 
-/// <summary>A binding-free seam for checking the completed file mutation.</summary>
 public interface ISyntaxChecker
 {
     bool SupportsPath(string filePath);
 
-    /// <summary>The syntax errors of the file at <paramref name="filePath" />; empty for a language it does not know.</summary>
     Task<IReadOnlyList<SyntaxDiagnostic>> CheckAsync(string filePath, CancellationToken cancellationToken = default);
 }
 
-/// <summary>Reads disk content and selects the grammar through the shared language registry.</summary>
 public sealed class SyntaxChecker : ISyntaxChecker
 {
     private readonly CodeParser _parser = new();

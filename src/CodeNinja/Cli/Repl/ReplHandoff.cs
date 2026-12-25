@@ -8,13 +8,6 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     <c>/handoff</c>: writes <c>.agents/handoffs/&lt;timestamp&gt;-&lt;slug&gt;.md</c> with the harness's facts and the
-///     model's notes, then offers to continue in a fresh session that carries the file in its first user message. History
-///     is never summarized or replaced: the current session stays as it was, plus the notes request and its answer.
-///     A one-shot run hands off the same way by itself, with <c>reviewed: false</c> and no offer, and
-///     <c>/handoff review &lt;file&gt;</c> marks such a file reviewed after the user has read it in the editor.
-/// </summary>
 public partial class Repl
 {
     private const string _HandoffQuestion = "Start a fresh session from it?";
@@ -38,7 +31,7 @@ public partial class Repl
 
         _terminal.WriteLine($"Handoff written to {DisplayText.Safe(relative)}");
 
-        // The offer is never preempted: a child's wake run ends before it is asked.
+        // Don't let a child's wake run interrupt the handoff question.
         await WaitForChildWakeRunsAsync();
         var fileText = OfferFreshSession(path, relative);
         if (fileText != null)
@@ -50,12 +43,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     The handoff writer <c>/handoff</c> and the automatic handoff share: the facts, the files changed, the model's
-    ///     notes (or, with <paramref name="skipNotes" />, <see cref="Handoff.NotesTooFull" /> without a request), then a new
-    ///     file under <see cref="Handoff.Folder" />. A Ctrl+C cancels it before anything is written.
-    /// </summary>
-    /// <param name="reviewed">The front matter's <c>reviewed</c> value: false for an automatic handoff.</param>
     private async Task<HandoffWritten> WriteHandoffAsync(bool reviewed, bool skipNotes, CancellationToken cancellationToken)
     {
         // The facts describe the session before the notes request joins it.
@@ -102,13 +89,6 @@ public partial class Repl
         return Path.GetRelativePath(_projectRoot, path).Replace(Path.DirectorySeparatorChar, '/');
     }
 
-    /// <summary>
-    ///     A one-shot run's automatic handoff: writes the file with <c>reviewed: false</c> through the shared writer,
-    ///     then switches to a fresh session exactly as <c>/handoff</c>'s <c>Y</c> does, with the file as written and no
-    ///     offer. The switch is announced on stderr in text mode, and as the <c>handoff</c> event in jsonl mode once both
-    ///     session files hold the link. A failure has printed its reason; a Ctrl+C leaves no fresh session.
-    /// </summary>
-    /// <param name="skipNotes">True when the context is too full for the notes request (see <see cref="WriteHandoffAsync" />).</param>
     private async Task<AutoHandoffOutcome> AutoHandoffAsync(bool skipNotes, JsonLinesOutput? jsonLines, CancellationToken cancellationToken)
     {
         var written = await WriteHandoffAsync(reviewed: false, skipNotes, cancellationToken);
@@ -142,11 +122,6 @@ public partial class Repl
         return new AutoHandoffOutcome(failure == null, failure, Canceled: false);
     }
 
-    /// <summary>
-    ///     The files-changed fact as shown in the file: one <c>- &lt;status&gt; &lt;path&gt;</c> line per file that differs
-    ///     between the session's <c>/diff</c> baseline and the working tree, <c>None.</c>, or <c>Not available: …</c>.
-    ///     Null after a Ctrl+C, which cancels the handoff.
-    /// </summary>
     private async Task<string?> FilesChangedFactAsync(CancellationToken cancellationToken)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -180,10 +155,7 @@ public partial class Repl
         };
     }
 
-    /// <summary>
-    ///     A truncated shell result's spill file, read only when it is inside this project's session folder; null when
-    ///     it is not or cannot be read.
-    /// </summary>
+    // A path embedded in shell output must not let the handoff read arbitrary files.
     private string? ReadSpill(string path)
     {
         try
@@ -199,13 +171,7 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     The model's notes: one request with the stable prefix, the transcript and <see cref="Handoff.NotesPrompt" />, sent
-    ///     with the session's tools and <c>tool_choice: none</c> through the provider-diagnostics decorator only, so no
-    ///     tool runs (a call the model makes anyway is committed as <c>error: not executed</c>), no hook runs and nothing is
-    ///     repaired. The request and its answer are committed like a turn. A failure gives the missing-notes reason
-    ///     (<see cref="Handoff.NotesTooFull" /> for a too-long rejection); a Ctrl+C cancels the handoff.
-    /// </summary>
+    // Bypass tool execution and hooks even if the model ignores tool_choice: none.
     private async Task<HandoffNotes> RequestHandoffNotesAsync(CancellationToken cancellationToken)
     {
         var client = new ChatClientBuilder(_providerPipelines.Diagnostics(_provider, RecordRootProviderCall))
@@ -226,7 +192,6 @@ public partial class Repl
             // Text a failed response streamed was never committed, so it gets no assistant event.
             JsonLines?.ResponseDiscarded();
 
-            // The same transcript plus a prompt was too long: the notes cannot fit.
             var missingReason = ContextOverflow.IsContextTooLong(result.Error)
                 ? Handoff.NotesTooFull
                 : result.Error?.Message ?? "the request failed";
@@ -241,13 +206,6 @@ public partial class Repl
             : new HandoffNotes(text, null, Canceled: false);
     }
 
-    /// <summary>
-    ///     Asks <see cref="_HandoffOffer" /> until it gets an answer. Returns the file's text, as read once the answer is
-    ///     complete, for <c>Y</c>, <c>y</c>, <c>yes</c> or Enter, and for <c>e</c>/<c>edit</c> after the file was edited in
-    ///     the editor <c>editor.variable</c> chooses; null, keeping the current session, for <c>n</c>, <c>no</c>, end of
-    ///     input, a Ctrl+C in the editor or a file that cannot be read. No editor, or one that fails, prints one line and
-    ///     asks again, as does any other answer.
-    /// </summary>
     private string? OfferFreshSession(string path, string relative)
     {
         while (true)
@@ -273,11 +231,7 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     The <c>e</c> answer: edits the handoff in the editor <c>editor.variable</c> chooses. False to ask again, after no
-    ///     editor or one that failed; otherwise <paramref name="fileText" /> is the file's text, or null after a Ctrl+C in
-    ///     the editor or for a file that cannot be read.
-    /// </summary>
+    // False repeats the offer. Return true with null text on cancellation to keep the current session.
     private bool TryEditHandoff(string path, string relative, out string? fileText)
     {
         fileText = null;
@@ -329,29 +283,8 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     Binds a fresh session in this REPL, for a handoff or for <c>/clear</c>: a new UUIDv7 id with the same profile,
-    ///     mode, tools and prefix (no rebuild), the current repository map, its own <c>/diff</c> baseline, call-id set, hook
-    ///     runner, tool invoker, client and diagnostics log. For a handoff, its file is created at once with a
-    ///     <c>handoff</c> event after the header and baseline, followed by the active goal's set event (the goal carries
-    ///     over, counters kept); then the current session's file gets the same <c>handoff</c> event. Only after both writes
-    ///     does the REPL switch over and release the old store. A failure before that keeps the current session, and the
-    ///     new file is deleted. The handoff block rides on the fresh session's first user message, after its <c>mode</c>
-    ///     block, and <c>SessionStart</c> runs with source <c>startup</c>. For <c>/clear</c>, nothing is written to either
-    ///     file (the fresh one is created by its first prompt, as a new session's is, with a header built then), the fresh
-    ///     session starts without a goal, and <c>SessionStart</c> runs with source <c>clear</c>. Either way the old session's
-    ///     wake runs end, its chat closes and its children are released (they are not members of the next chat), and, in the
-    ///     REPL with tmux panes on, a new chat pane opens. For a handoff, the fresh session's chat continues the closed one
-    ///     (<see cref="CarryChat" />: the same messages and ids, saved at once to its own file, the old file untouched), and
-    ///     its first user message carries <c>main</c>'s join block when that chat holds messages; for <c>/clear</c>, it starts
-    ///     empty.
-    /// </summary>
-    /// <param name="handoff">The handoff file the fresh session carries; null for <c>/clear</c>.</param>
-    /// <param name="announce">
-    ///     Called with the fresh session's id right after the switch, before <c>SessionStart</c>
-    ///     runs, to print its status line (a one-shot terminal's stdout lines are suppressed, so it picks its own output).
-    /// </param>
-    /// <returns>Null once switched; otherwise the reason it printed, and the current session stays.</returns>
+    // Keep the current session usable until both files record the handoff. A failed write must
+    // leave the caller in the original session, without a partial replacement.
     private async Task<string?> StartFreshSessionAsync(HandoffFile? handoff, Action<string> announce, CancellationToken cancellationToken)
     {
         var baselineTree = await CaptureBaselineAsync(cancellationToken);
@@ -362,8 +295,7 @@ public partial class Repl
         var profileName = CurrentProfileName;
         var hashes = CurrentPrefixHashes();
 
-        // A cleared session's file is created by its first prompt, so, like the startup session's, its header describes
-        // the state then (a /profile switch before it records nothing else).
+        // After /clear the user can switch profiles before the first prompt creates the file.
         Func<SessionHeader> header = handoff != null
             ? () => new SessionHeader(sessionId, _projectRoot, profileName, hashes)
             : () =>
@@ -398,13 +330,10 @@ public partial class Repl
                 }
             }
 
-            // Switch over: end the old chat's wake runs, bind the fresh session, then release what it replaced.
             var handoffContext = handoff is null ? null : Handoff.ContextBlock(handoff.Text);
             await StopChatWakeRunsAsync();
             SwitchSession(store, session, callIds, hashes, bound, ref committed, () =>
             {
-                // Its first prompt announces the mode, then carries the handoff and the carried chat's join block; a
-                // cleared session has none of them, nor a goal or additional directories.
                 _announcedMode = null;
                 _pendingHandoffContext = handoffContext;
                 _pendingChatJoin = handoff is null ? 0 : _chat.Room.Chat.Messages.Count;
@@ -441,11 +370,7 @@ public partial class Repl
         return null;
     }
 
-    /// <summary>
-    ///     The <c>handoff</c> event that links the fresh session to the current one, first in the fresh file (followed by the
-    ///     carried goal), then in the current one. Null once both are written; otherwise the reason it printed, with
-    ///     <paramref name="freshFileInUse" /> when a file of the fresh session's name already existed.
-    /// </summary>
+    // Write the new file first so a failure can't leave the old file pointing at a missing session.
     private string? WriteHandoffEvents(SessionStore store, string previousId, string relative, out bool freshFileInUse)
     {
         freshFileInUse = false;
@@ -474,7 +399,6 @@ public partial class Repl
         return null;
     }
 
-    /// <summary>Prints why no fresh session started, and returns it as printed.</summary>
     private string FailFreshSession(string reason)
     {
         reason = DisplayText.Safe(reason);
@@ -491,20 +415,10 @@ public partial class Repl
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Best effort: a stray file holds only a header, a baseline and the handoff event.
+            // A cleanup error must not mask the original handoff failure.
         }
     }
 
-    /// <summary>
-    ///     The unreviewed handoffs: one stdout line
-    ///     <c>
-    ///         Unreviewed handoff: &lt;relative path&gt; (/handoff review
-    ///         &lt;file name&gt;)
-    ///     </c>
-    ///     for each <c>*.md</c> file directly in <see cref="Handoff.Folder" /> whose front matter has
-    ///     <c>reviewed: false</c>, sorted by file name. Unreadable files are skipped. Display-only: nothing reaches the
-    ///     transcript.
-    /// </summary>
     private void ShowUnreviewedHandoffs()
     {
         var folder = Path.Combine(_projectRoot, Handoff.Folder);
@@ -546,13 +460,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     <c>/handoff review &lt;file&gt;</c>: opens a handoff file in the editor <c>editor.variable</c> chooses
-    ///     (<see cref="ExternalEditor.Resolve" />), and after a saved edit sets its front matter to <c>reviewed: true</c>.
-    ///     <paramref name="name" /> is a file name inside <see cref="Handoff.Folder" />, or a project-relative or absolute path
-    ///     to a <c>.md</c> file directly in it. Without an editor, or when the editor fails or is canceled, the file is not
-    ///     marked.
-    /// </summary>
     private void ReviewHandoff(string name)
     {
         if (ResolveHandoffFile(name) is not { } path)
@@ -607,11 +514,6 @@ public partial class Repl
         _terminal.WriteLine($"Marked {DisplayText.Safe(relative)} reviewed.");
     }
 
-    /// <summary>
-    ///     The full path of the existing <c>.md</c> file <paramref name="name" /> names directly in
-    ///     <see cref="Handoff.Folder" />: a bare file name is looked up there, any other path is taken relative to the
-    ///     project root (or as it is, when absolute). Null for anything else.
-    /// </summary>
     private string? ResolveHandoffFile(string name)
     {
         try
@@ -634,10 +536,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     What <see cref="WriteHandoffAsync" /> did: the file's path, project-relative path and text once written; otherwise
-    ///     the reason it printed, or <see cref="Canceled" /> after a Ctrl+C.
-    /// </summary>
     private sealed record HandoffWritten(
         string? Path,
         string? Relative,
@@ -648,10 +546,8 @@ public partial class Repl
         public static readonly HandoffWritten WasCanceled = new(Path: null, Relative: null, Content: null, Failure: null, Canceled: true);
     }
 
-    /// <summary>The handoff a fresh session carries: the file's project-relative path and its text as read.</summary>
     private sealed record HandoffFile(string Relative, string Text);
 
-    /// <summary>How an automatic handoff ended: <see cref="Continued" /> in a fresh session, or not, with the reason.</summary>
     private sealed record AutoHandoffOutcome(bool Continued, string? Failure, bool Canceled);
 
     private sealed record HandoffNotes(string? Text, string? MissingReason, bool Canceled);

@@ -3,16 +3,8 @@ using System.Security;
 
 namespace CodeNinja.Config;
 
-/// <summary>
-///     Path resolution, validation and comparison for additional working directories (<c>--add-dir</c> and <c>/add-dir</c>).
-/// </summary>
 public static class AdditionalDirectoryPaths
 {
-    /// <summary>
-    ///     Resolves <paramref name="rawPath" /> against <paramref name="baseDirectory" />, expanding a leading <c>~</c> or
-    ///     <c>~/</c> (<c>~\</c> on Windows) against <paramref name="userHome" /> (or the process user profile when null),
-    ///     without requiring the directory to exist on disk.
-    /// </summary>
     public static bool TryResolve(
         string? rawPath,
         string baseDirectory,
@@ -45,10 +37,6 @@ public static class AdditionalDirectoryPaths
         }
     }
 
-    /// <summary>
-    ///     Resolves <paramref name="rawPath" /> like <see cref="TryResolve" /> and verifies that it names an existing
-    ///     directory (not a file and not missing).
-    /// </summary>
     public static bool TryResolveExisting(
         string? rawPath,
         string baseDirectory,
@@ -80,7 +68,6 @@ public static class AdditionalDirectoryPaths
         return true;
     }
 
-    /// <summary>Canonical form of an already-resolved directory path: full path with trailing separator trimmed.</summary>
     public static string Normalize(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -88,10 +75,6 @@ public static class AdditionalDirectoryPaths
         return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
     }
 
-    /// <summary>
-    ///     Normalizes and deduplicates <paramref name="directories" /> in order (using <see cref="ProjectPaths.Comparer" />),
-    ///     omitting any entry equal to <paramref name="excludeProjectRoot" />.
-    /// </summary>
     public static List<string> Deduplicate(IEnumerable<string> directories, string? excludeProjectRoot = null)
     {
         ArgumentNullException.ThrowIfNull(directories);
@@ -120,7 +103,6 @@ public static class AdditionalDirectoryPaths
         return result;
     }
 
-    /// <summary>Whether two directory lists contain the same paths in the same order under <see cref="ProjectPaths.Comparer" />.</summary>
     public static bool SequenceEqual(IReadOnlyList<string> left, IReadOnlyList<string> right)
     {
         ArgumentNullException.ThrowIfNull(left);

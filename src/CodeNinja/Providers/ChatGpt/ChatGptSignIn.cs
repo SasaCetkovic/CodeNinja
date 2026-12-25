@@ -1,9 +1,5 @@
 namespace CodeNinja.Providers.ChatGpt;
 
-/// <summary>
-///     A network-free snapshot of the sign-in for <c>codeninja login status</c>. <see cref="Source" /> is null when there is
-///     no usable sign-in; <see cref="Codex" /> then says why a Codex file could not be used (keyring or unusable).
-/// </summary>
 public sealed record ChatGptSignInStatus(
     ChatGptSource? Source,
     string? Path,
@@ -12,24 +8,15 @@ public sealed record ChatGptSignInStatus(
     bool Expired,
     CodexAuthStatus Codex);
 
-/// <summary>
-///     The one source of ChatGPT credentials. <see cref="GetAccessAsync" /> returns CodeNinja's own sign-in
-///     when there is one, refreshing it shortly before it expires, and otherwise a usable Codex CLI sign-in, which it only
-///     ever reads: on expiry it reads the Codex file again in case Codex refreshed it. <see cref="ResponsesClient" /> signs
-///     every request of a profile whose provider has <c>auth: "chatgpt"</c> with it.
-/// </summary>
 public sealed class ChatGptSignIn
 {
     internal const string LoginHint = "run codeninja login chatgpt";
     internal const string CodexHint = "run codeninja login chatgpt or refresh the sign-in through the Codex CLI";
 
-    /// <summary>A token that expires within this window is refreshed (own) or re-read (Codex).</summary>
     private static readonly TimeSpan _refreshWindow = TimeSpan.FromMinutes(5);
 
-    /// <summary>An own sign-in without a known expiry is refreshed once its last refresh is older than this.</summary>
     private static readonly TimeSpan _unknownExpiryRefreshAge = TimeSpan.FromDays(8);
 
-    /// <summary>How long a refresh waits for another process that holds the refresh lock.</summary>
     public static readonly TimeSpan LockTimeout = TimeSpan.FromMinutes(2);
 
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -42,11 +29,6 @@ public sealed class ChatGptSignIn
 
     private ChatGptCredentials? _own;
 
-    /// <param name="store">CodeNinja's own credentials file.</param>
-    /// <param name="codexHome">The Codex CLI folder (see <c>AuthPaths.CodexHome</c>).</param>
-    /// <param name="oauth">The OAuth client refreshes go through.</param>
-    /// <param name="time">The clock; <see cref="TimeProvider.System" /> by default.</param>
-    /// <param name="warn">Receives each one-line <c>warning:</c> once, such as a corrupt credentials file.</param>
     public ChatGptSignIn(
         ChatGptCredentialStore store,
         string codexHome,
@@ -68,20 +50,12 @@ public sealed class ChatGptSignIn
 
     public string CodexHome { get; }
 
-    /// <summary>
-    ///     The token to sign a request with. CodeNinja's own sign-in wins; otherwise a usable Codex sign-in is used.
-    /// </summary>
-    /// <exception cref="ChatGptSignInException">
-    ///     There is no usable sign-in, its refresh failed for good, or a transient
-    ///     refresh failure left only an expired token.
-    /// </exception>
     public async Task<ChatGptAccess> GetAccessAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            // A Codex token in hand that is not close to expiry is used as it is; once it is, the whole order is
-            // checked again, so a sign-in made meanwhile with codeninja login chatgpt takes over.
+            // Recheck both sources near expiry so a new CodeNinja sign-in takes precedence.
             if (_own is null && _codex is { State: CodexAuthState.Usable, ExpiresAt: { } codexExpiry, AccessToken: { } codexToken }
                              && codexExpiry - _time.GetUtcNow() > _refreshWindow)
             {
@@ -101,11 +75,6 @@ public sealed class ChatGptSignIn
         }
     }
 
-    /// <summary>
-    ///     CodeNinja's own sign-in, refreshed first when it expires within five minutes (or, without a known expiry, when
-    ///     its last refresh is more than eight days old); null when there is none.
-    /// </summary>
-    /// <exception cref="ChatGptSignInException">The refresh failed for good, or failed while the token has expired.</exception>
     public async Task<ChatGptCredentials?> GetOwnAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -119,10 +88,7 @@ public sealed class ChatGptSignIn
         }
     }
 
-    /// <summary>
-    ///     What <c>codeninja login status</c> prints: the source, path, email and expiry of the sign-in
-    ///     <see cref="GetAccessAsync" /> would use, read from the files with no network and no refresh.
-    /// </summary>
+    // `login status` must work offline without refreshing credentials.
     public ChatGptSignInStatus Describe()
     {
         var now = _time.GetUtcNow();
@@ -154,11 +120,8 @@ public sealed class ChatGptSignIn
     }
 
     /// <summary>
-    ///     Whether a sign-in can be tried, read from the files with no network, no refresh and no write: null when
-    ///     CodeNinja's own credentials exist (even expired, since the first request refreshes them) or a Codex CLI sign-in
-    ///     is usable and unexpired, and otherwise the exception <see cref="GetAccessAsync" /> would throw now. Its message
-    ///     names paths and what to run, never token text. Session start, resume, <c>/profile</c>, child resolution and the
-    ///     sub-agent route candidates use it to treat a missing sign-in like an unset API-key variable.
+    ///     Profile selection must work offline. Expired CodeNinja credentials are still candidates because the first
+    ///     request can refresh them. Only Codex can refresh its own sign-in.
     /// </summary>
     public ChatGptSignInException? FindProblem()
     {
@@ -170,7 +133,6 @@ public sealed class ChatGptSignIn
         return CodexProblem(CodexAuthReader.Read(CodexHome), _time.GetUtcNow());
     }
 
-    /// <summary>Whether CodeNinja's own sign-in needs a refresh at <paramref name="now" />.</summary>
     private static bool NeedsRefresh(ChatGptCredentials credentials, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(credentials);
@@ -202,10 +164,7 @@ public sealed class ChatGptSignIn
         return _own;
     }
 
-    /// <summary>
-    ///     Refreshes under the exclusive lock: re-read the file (another process may have refreshed it already), refresh,
-    ///     then write. Returns null when the file is gone (signed out meanwhile).
-    /// </summary>
+    // Re-read under the lock: another process may have refreshed the token or signed out while we waited.
     private async Task<ChatGptCredentials?> RefreshAsync(ChatGptCredentials held, CancellationToken cancellationToken)
     {
         IDisposable fileLock;
@@ -275,7 +234,6 @@ public sealed class ChatGptSignIn
         }
     }
 
-    /// <summary>A transient refresh failure keeps the old token while it is unexpired, and otherwise fails.</summary>
     private ChatGptCredentials KeepOrThrow(ChatGptCredentials held, string reason, Exception inner)
     {
         if (held.ExpiresAt is not { } expiresAt || expiresAt > _time.GetUtcNow())
@@ -293,9 +251,7 @@ public sealed class ChatGptSignIn
     {
         var now = _time.GetUtcNow();
 
-        // A token read earlier that now expires within the window is never refreshed (a rotated token would sign the
-        // Codex CLI out): the file is read again instead, in case Codex refreshed it meanwhile. A token read just now
-        // is used while it is unexpired.
+        // Refreshing here would rotate Codex's token and sign the CLI out. Codex may have refreshed it meanwhile.
         var codex = _codex is { State: CodexAuthState.Usable } held && held.ExpiresAt!.Value - now > _refreshWindow
             ? held
             : CodexAuthReader.Read(CodexHome);
@@ -310,11 +266,7 @@ public sealed class ChatGptSignIn
         return new ChatGptAccess(codex.AccessToken!, codex.AccountId, ChatGptSource.Codex);
     }
 
-    /// <summary>
-    ///     Why the Codex CLI sign-in read as <paramref name="codex" /> cannot sign a request at <paramref name="now" />; null
-    ///     when it is usable and unexpired. The one place these messages are written, so <see cref="GetAccessAsync" /> and
-    ///     <see cref="FindProblem" /> cannot drift apart.
-    /// </summary>
+    // Profile selection and actual requests must agree on which Codex credentials are usable.
     private static ChatGptSignInException? CodexProblem(CodexAuthStatus codex, DateTimeOffset now)
     {
         return codex.State switch

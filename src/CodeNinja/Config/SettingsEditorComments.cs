@@ -6,8 +6,7 @@ namespace CodeNinja.Config;
 
 public sealed partial class SettingsEditor
 {
-    // JsonNode drops comments when serialized. For a commented file, splice just the changed member into the
-    // validated source instead. The edited tree still determines the value and which empty parents disappeared.
+    // Patch the source because serializing a JsonNode drops comments.
     private static string? EditCommentedSettings(string text, JsonObject updated, string[] keyPath)
     {
         if (!text.Contains('/'))
@@ -38,8 +37,7 @@ public sealed partial class SettingsEditor
             var index = members.FindLastIndex(m => string.Equals(m.Name, key, StringComparison.OrdinalIgnoreCase));
             if (index < 0)
             {
-                // The first missing parent (or the leaf itself) contains the entire addition. Insert before any
-                // leading comments so they remain attached to their original member.
+                // Insert before leading comments so they stay with their original member.
                 var indent = new string(' ', (depth + 1) * 2);
                 var value = updated[key]?.ToJsonString(_writeOptions).ReplaceLineEndings(newline + indent) ?? "null";
                 var entry = $"{newline}{indent}{JsonText.Quote(key)}: {value}" + (members.Count > 0 ? "," : "");
@@ -58,8 +56,7 @@ public sealed partial class SettingsEditor
         }
     }
 
-    // A set can also normalize the spelling of the leaf and drop earlier case-insensitive duplicates. An unset
-    // can remove several members. Keep a comma before each surviving member except the first, never a comment's comma.
+    // Even a single set can remove several members if keys differ only in case.
     private static string PatchMembers(byte[] source, List<Member> members, JsonObject updated, string? leaf, int index)
     {
         var result = new StringBuilder();
@@ -104,7 +101,7 @@ public sealed partial class SettingsEditor
 
     private readonly record struct Member(string Name, int Comma, int Start, int NameEnd, int ValueStart, int End);
 
-    // Record byte offsets only at this object level. Separators occur between tokens, not inside strings or comments.
+    // Look for separators between tokens to avoid commas inside strings or comments.
     private static List<Member> Members(byte[] source, int offset, out int open)
     {
         var reader = new Utf8JsonReader(source.AsSpan(offset), new JsonReaderOptions { CommentHandling = JsonCommentHandling.Allow });

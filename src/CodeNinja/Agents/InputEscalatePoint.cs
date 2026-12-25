@@ -4,39 +4,16 @@ using CodeNinja.Decisions;
 
 namespace CodeNinja.Agents;
 
-/// <summary>
-///     The <c>input.escalate</c> input: the description of the asking sub-agent's <c>Agent</c> call, its mode
-///     (<c>ask</c>, <c>plan</c> or <c>edit</c>), the question the fork of main wants the user to answer, its options in
-///     order and the text of the option the fork recommends.
-/// </summary>
 public sealed record InputEscalateInput(string Task, string Mode, string Question, IReadOnlyList<string> Options, string Recommended);
 
-/// <summary>
-///     The <c>input.escalate</c> decision point: one <c>needsUser</c> noul over the state
-///     <c>{task, mode, question, options, recommended}</c>, each text cut rune-safe with <c>…</c> (the task, whitespace
-///     collapsed, to <see cref="MaxTaskBytes" />, the question to <see cref="MaxQuestionBytes" />, at most
-///     <see cref="MaxOptions" /> options and the recommended option to <see cref="MaxOptionBytes" /> each). A confident
-///     "no" is <see cref="KeepDefault" />: the recommended option stands and the user is not asked; every other outcome
-///     is <see cref="AskUser" />, the fork's verdict.
-/// </summary>
 public sealed class InputEscalatePoint : DecisionPoint<InputEscalateInput, string>
 {
-    /// <summary>The value that asks the user, as the fork wanted: the fallback.</summary>
     public const string AskUser = "askUser";
-
-    /// <summary>The value that keeps the recommended option without asking the user.</summary>
     public const string KeepDefault = "keepDefault";
 
-    /// <summary>The most UTF-8 bytes of the task description the state carries.</summary>
     public const int MaxTaskBytes = 2_000;
-
-    /// <summary>The most UTF-8 bytes of the question the state carries.</summary>
     public const int MaxQuestionBytes = 4_000;
-
-    /// <summary>The most options the state carries.</summary>
     public const int MaxOptions = 20;
-
-    /// <summary>The most UTF-8 bytes of each option, and of the recommended one, the state carries.</summary>
     public const int MaxOptionBytes = 1_000;
 
     private const string _NeedsUserQuestionId = "needsUser";
@@ -84,13 +61,10 @@ public sealed class InputEscalatePoint : DecisionPoint<InputEscalateInput, strin
 
     public override string Fallback(InputEscalateInput input)
     {
+        // The fork already requested user input. An uncertain decision shouldn't override it.
         return AskUser;
     }
 
-    /// <summary>
-    ///     The <c>needsUser</c> probability <c>p</c>: at <c>p &gt;= 0.5</c> <see cref="AskUser" /> with confidence
-    ///     <c>p</c>, else <see cref="KeepDefault" /> with <c>1 - p</c>; null without a usable probability.
-    /// </summary>
     public override DecisionInterpretation<string>? Interpret(InputEscalateInput input, DecisionResult result, double threshold)
     {
         ArgumentNullException.ThrowIfNull(result);

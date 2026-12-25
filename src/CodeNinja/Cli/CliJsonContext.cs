@@ -3,8 +3,6 @@ using System.Text.Json.Serialization;
 
 namespace CodeNinja.Cli;
 
-// ---- --output-format jsonl events (docs/jsonl-output.md) ----
-
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
 [JsonDerivedType(typeof(JsonLineStartEvent), "start")]
 [JsonDerivedType(typeof(JsonLineToolCallEvent), "toolCall")]
@@ -93,8 +91,6 @@ internal sealed record JsonLineErrorEvent(
     [property: JsonPropertyName("message")] string Message,
     [property: JsonPropertyName("canceled")] bool Canceled) : JsonLineEvent;
 
-// ---- Claude relay & hook settings ----
-
 internal sealed record ClaudeRelayRequestDto(
     [property: JsonPropertyName("token")] string Token,
     [property: JsonPropertyName("hook")] JsonElement Hook);
@@ -133,8 +129,6 @@ internal sealed record ClaudeHookMatcherDto(
 internal sealed record ClaudeSettingsPayloadDto(
     [property: JsonPropertyName("hooks")] Dictionary<string, ClaudeHookMatcherDto[]> Hooks);
 
-// ---- Question fork context payloads ----
-
 internal sealed record QuestionForkResolvedDto(
     [property: JsonPropertyName("id")] long Id,
     [property: JsonPropertyName("agent")] string Agent,
@@ -153,14 +147,11 @@ internal sealed record QuestionForkPayloadDto(
 internal sealed record QuestionFollowUpPayloadDto(
     [property: JsonPropertyName("line")] string Line);
 
-// ---- Context usage tool estimate ----
-
 internal sealed record ToolEstimateDto(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("description")] string Description,
     [property: JsonPropertyName("parameters")] JsonElement Parameters);
 
-/// <summary>Source-generated serialization metadata for CLI wire formats.</summary>
 [JsonSerializable(typeof(JsonLineEvent))]
 [JsonSerializable(typeof(ClaudeRelayRequestDto))]
 [JsonSerializable(typeof(ClaudeRelayReplyDto))]
@@ -173,6 +164,5 @@ internal sealed record ToolEstimateDto(
 [JsonSerializable(typeof(ToolEstimateDto))]
 internal sealed partial class CliJsonContext : JsonSerializerContext
 {
-    /// <summary>Relaxed escaping for jsonl stdout, Claude relay/hooks, and model-facing context blocks.</summary>
     public static CliJsonContext Relaxed { get; } = new(JsonText.CreateRelaxedOptions());
 }

@@ -5,10 +5,6 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     <c>Edit</c>: exact (ordinal) string replacement in an existing file (Claude Code shape, <c>editFormat</c> <c>searchReplace</c>).
-///     A failed edit leaves the file byte-for-byte unchanged; a leading UTF-8 BOM is preserved.
-/// </summary>
 public static class EditTool
 {
     public const string Name = "Edit";
@@ -88,9 +84,8 @@ public static class EditTool
         var body = _utf8Strict.GetBytes(updated);
         var output = hasBom ? [.. _bom, .. body] : body;
 
-        // The token only decides whether the write starts: a cancel mid-write could leave the file truncated, so a
-        // started write is never cut short by cancellation. It runs off the caller's thread, so the invoker's timeout and
-        // a Ctrl+C still release the call while a slow write finishes.
+        // Canceling mid-write could truncate the file. Run off-thread so Ctrl+C or a timeout can
+        // release the caller without interrupting a write already in progress.
         await Task.Run(() => File.WriteAllBytes(filePath, output), cancellationToken);
 
         var noun = count == 1 ? "replacement" : "replacements";
@@ -98,7 +93,6 @@ public static class EditTool
         return $"The file {filePath} has been updated ({count.ToString(CultureInfo.InvariantCulture)} {noun}).";
     }
 
-    /// <summary>The result for an empty <c>old_string</c> or one equal to <c>new_string</c>; null when they are usable.</summary>
     private static string? StringsError(string oldString, string newString)
     {
         if (oldString.Length == 0)
@@ -114,7 +108,6 @@ public static class EditTool
         return null;
     }
 
-    /// <summary>The file's text after a leading BOM, strictly decoded; false when it is not valid UTF-8.</summary>
     private static bool TryDecode(byte[] bytes, bool hasBom, [NotNullWhen(true)] out string? text)
     {
         try

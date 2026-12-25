@@ -7,7 +7,6 @@ using ModelContextProtocol.Protocol;
 
 namespace CodeNinja.Mcp;
 
-/// <summary>A frozen, raw MCP tool identity and invocation route. CLI/Tools owns schema composition.</summary>
 public sealed record McpToolDescriptor(
     string Server,
     string RawName,
@@ -17,15 +16,11 @@ public sealed record McpToolDescriptor(
     ToolAccess Access,
     Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<string>> Invoke);
 
-/// <summary>
-///     Records that a stdio server wrote to stderr. The payload is never captured because it may hold secrets.
-///     <see cref="Server" /> is the server's display label (see <c>DisplayText</c>), not its stored name.
-/// </summary>
+// Log only the server's display label. Its stderr may contain secrets.
 public sealed record McpStderrDiagnostic(string Server) : IOncePerLogFields
 {
     public string Reason => "server-stderr";
 
-    /// <summary>A session log records a server's stderr once.</summary>
     string IOncePerLogFields.OncePerLogKey => Server;
 
     public JsonObject ToJsonObject()
@@ -34,7 +29,6 @@ public sealed record McpStderrDiagnostic(string Server) : IOncePerLogFields
     }
 }
 
-/// <summary>Owns startup connections for exactly one frozen catalog lifetime.</summary>
 public sealed partial class McpConnections : IAsyncDisposable
 {
     internal static readonly TimeSpan ShutdownGrace = TimeSpan.FromMilliseconds(250);
@@ -68,10 +62,6 @@ public sealed partial class McpConnections : IAsyncDisposable
             (arguments, ct) => InvokeAsync(connection, tool, arguments, ct));
     }
 
-    /// <summary>
-    ///     Calls <paramref name="tool" /> for a descriptor's <see cref="McpToolDescriptor.Invoke" />: a disposed catalog throws,
-    ///     and a server marked unavailable answers without a call.
-    /// </summary>
     private async Task<string> InvokeAsync(Connected connection, McpClientTool tool, IReadOnlyDictionary<string, object?> arguments, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -85,7 +75,6 @@ public sealed partial class McpConnections : IAsyncDisposable
         return await CallToolAsync(connection, tool, arguments, ct);
     }
 
-    /// <summary>Calls the tool on its server; every failure but the caller's cancellation is an <c>error:</c> result.</summary>
     private static async Task<string> CallToolAsync(Connected connection, McpClientTool tool, IReadOnlyDictionary<string, object?> arguments, CancellationToken ct)
     {
         try
@@ -118,16 +107,13 @@ public sealed partial class McpConnections : IAsyncDisposable
         catch (Exception ex) when (ex is ClientTransportClosedException or IOException or HttpRequestException { StatusCode: null } ||
                                    connection.Client.Completion.IsCompleted)
         {
-            // Only transport-level failures (closed transport, I/O, connection-level HTTP failure)
-            // or a completed client mark the server unavailable for the catalog lifetime.
             Interlocked.Exchange(ref connection.Unavailable, 1);
 
             return "error: server unavailable";
         }
         catch (Exception)
         {
-            // Any other SDK or runtime failure (for example a POST that completed without a reply)
-            // is reported with fixed text and does not disable an otherwise healthy server.
+            // A single call can fail (e.g. a POST without a reply) on a healthy transport.
             return "error: MCP call failed";
         }
     }
@@ -143,7 +129,6 @@ public sealed partial class McpConnections : IAsyncDisposable
         };
     }
 
-    /// <summary>The transport type a server's settings define: <c>stdio</c> without a URL, else <c>http</c>, unless set.</summary>
     internal static string TransportType(McpServerSettings settings)
     {
         return settings.Type ?? (settings.Url is null ? "stdio" : "http");
@@ -182,7 +167,6 @@ public sealed partial class McpConnections : IAsyncDisposable
         };
     }
 
-    /// <summary>The server's tools that <c>tools.allow</c> and <c>tools.deny</c> keep, with unique names and valid schemas.</summary>
     internal static async Task<McpClientTool[]> DiscoverToolsAsync(McpClient client, McpServerSettings settings, CancellationToken cancellationToken)
     {
         var tools = await client.ListToolsAsync(cancellationToken: cancellationToken);
@@ -204,10 +188,6 @@ public sealed partial class McpConnections : IAsyncDisposable
         return filtered;
     }
 
-    /// <summary>
-    ///     The first variable that a <c>${NAME}</c> reference names, in the values the server's transport expands, and that is
-    ///     unset; null when there is none.
-    /// </summary>
     internal static string? UnsetVariable(McpServerSettings settings)
     {
         string?[] values = TransportType(settings) switch
@@ -221,7 +201,7 @@ public sealed partial class McpConnections : IAsyncDisposable
             .FirstOrDefault(name => Environment.GetEnvironmentVariable(name) is null);
     }
 
-    /// <summary>Replaces each <c>${NAME}</c> reference with the variable's value; <see cref="UnsetVariable" /> has found every one set.</summary>
+    // Call UnsetVariable first or missing values will silently expand to empty strings.
     internal static string Expand(string value)
     {
         return EnvironmentReference().Replace(value, match => Environment.GetEnvironmentVariable(match.Groups[1].Value) ?? "");
@@ -256,7 +236,6 @@ public sealed partial class McpConnections : IAsyncDisposable
         }
     }
 
-    /// <summary>Aborts HTTP requests before session cleanup when the owning startup is canceled.</summary>
     public ValueTask AbortAsync()
     {
         return ReleaseOwnedAsync(abort: true);

@@ -13,27 +13,7 @@ using Microsoft.Extensions.Logging;
 namespace CodeNinja.Tools;
 
 /// <summary>
-///     The tool-call choke point, installed as FICC's <c>FunctionInvoker</c>.
-///     Order: sequence write/exec calls → stop a call the model already made <c>loopLimit</c> times in a row
-///     (<see cref="SetLoopLimit" />), which returns a <c>tool call blocked:</c> notice and writes a <c>loop</c> diagnostics
-///     line, skipping validation, the gate, the hooks and the tool (its <see cref="ToolFunction.InvocationCompleted" /> and
-///     <see cref="CallCompleted" /> still run, as on every path) → validate arguments against the tool's JSON Schema →
-///     mode gate → PreToolUse hooks → re-validate/re-gate if updatedInput → report the call as it runs
-///     (<see cref="CallStarted" />) and, with a <see cref="CallCompleted" /> observer, read a Write/Edit target's text within
-///     the invoker's <see cref="DisplayReadBudget" />
-///     → invoke (with timeout) → read that target again after a non-<c>error:</c> result → check successful Write/Edit syntax →
-///     truncate/spill ordinary output → append syntax feedback → PostToolUse hooks →
-///     report a successful plan-mode write inside the plan scope (<see cref="PlanWritten" />) only if PostToolUse did not block →
-///     append block reason and additionalContext → the tool's <see cref="ToolFunction.InvocationCompleted" /> → report the
-///     final result (<see cref="CallCompleted" />), on every path. With a <see cref="ResultSuffix" />, its text (the agent's
-///     unread session-chat messages) is appended to every result, on every path, after truncation and before
-///     <see cref="CallCompleted" />.
-///     Every failure becomes a result string starting with <c>error:</c>, while gate blocks, PreToolUse hook blocks and
-///     stopped repeats return <c>tool call blocked:</c>; nothing throws into FICC and
-///     <see cref="FunctionInvocationContext.Terminate" /> is never set.
-///     The call reports are display-only: an observer's exception is swallowed, and a file read that fails, is over the
-///     budget's limits or is not started because too many are still running only drops the
-///     <see cref="ToolCallCompleted.Change" />, so observing never changes a call or its result.
+///     A failed or blocked call must return a result to the model without throwing into FICC or terminating the turn.
 /// </summary>
 public sealed class ToolInvoker
 {
@@ -84,64 +64,39 @@ public sealed class ToolInvoker
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
-    /// <summary>
-    ///     The write sequencer ordering non-read calls; never null.
-    /// </summary>
     private WriteSequencer Sequencer { get; }
 
-    /// <summary>
-    ///     The mode gate consulted after validation; null means every call is allowed.
-    /// </summary>
+    /// <summary>A null gate disables mode and write-scope checks.</summary>
     public ModeGate? Gate { get; }
 
-    /// <summary>
-    ///     The hook runner consulted for PreToolUse and PostToolUse hooks; null means no hooks are run.
-    /// </summary>
     public HookRunner? HookRunner { get; }
 
-    /// <summary>
-    ///     Sub-agent hook identity used for PreToolUse/PostToolUse; null for a root session, whose tool hooks carry
-    ///     its own <c>session_id</c>/<c>transcript_path</c> and no <c>agent_*</c> fields.
-    /// </summary>
     private HookAgentIdentity? AgentIdentity { get; }
 
-    /// <summary>
-    ///     Folder that receives full outputs of truncated results.
-    /// </summary>
     private string SpillFolder => Path.Combine(_sessionFolder, _sessionId + ".spill");
 
     private int TimeoutSeconds => _settings.EffectiveTimeoutSeconds;
 
-    /// <summary>
-    ///     Sets the loop limit and the profile name its <c>loop</c> diagnostics lines carry: once the model has made
-    ///     the same call (same tool, same arguments) <paramref name="limit" /> times in a row, each further identical call is
-    ///     not run. Null means no call is stopped.
-    /// </summary>
     public void SetLoopLimit(int? limit, string? profileName)
     {
         _repeats.SetLimit(limit, profileName);
     }
 
-    /// <summary>
-    ///     Starts a new count of identical consecutive calls; the turn loop calls it at the start of every turn.
-    /// </summary>
+    /// <summary>Reset between turns so the previous turn's calls don't count toward the new turn's limit.</summary>
     public void ResetRepeats()
     {
         _repeats.Reset();
     }
 
     /// <summary>
-    ///     Called once as each call's result is final, on every path (success, error, a gate or hook block, a stopped repeat,
-    ///     a timeout, a cancellation): text to append to the result on a line of its own (the agent's unread session-chat
-    ///     messages as a context block), or null to add nothing. It is appended after truncation and before
-    ///     <see cref="CallCompleted" />, so observers see it. Concurrent calls ask it concurrently; an exception adds nothing.
+    ///     Append unread chat after truncation so neither the model nor observers miss messages.
+    ///     The callback must tolerate concurrent calls.
     /// </summary>
     public Func<string?>? ResultSuffix { get; set; }
 
-    /// <summary>Root's suffix, with the original editor submissions kept apart from model-facing text.</summary>
     internal Func<(string? Text, long Order, string[]? Steers)>? ResultSuffixWithSteers { get; set; }
 
-    /// <summary>Consumes local metadata for committed results, in delivery order rather than parallel call order.</summary>
+    // Parallel calls can finish in a different order than the editor submissions they deliver.
     internal string[] TakeResultSteers(IEnumerable<string> callIds)
     {
         if (_resultSteers.IsEmpty)
@@ -161,7 +116,6 @@ public sealed class ToolInvoker
         return batches.OrderBy(batch => batch.Order).SelectMany(batch => batch.Inputs).ToArray();
     }
 
-    /// <summary>Discards suffixes that were not part of a committed round.</summary>
     internal void ClearUncommittedResultSteers()
     {
         if (!_resultSteers.IsEmpty)
@@ -170,27 +124,13 @@ public sealed class ToolInvoker
         }
     }
 
-    /// <summary>
-    ///     Raised with the plan's full path after a plan-mode <c>write</c> call inside <see cref="ModeGate.PlanScope" /> ran and its
-    ///     result does not start with <c>error:</c>. Write calls are sequenced, so raises are serial.
-    /// </summary>
+    /// <summary>Write calls are sequenced, so plan notifications are serial.</summary>
     public event Action<string>? PlanWritten;
 
-    /// <summary>
-    ///     Raised for each call just before its tool is invoked: after validation, the mode gate and <c>PreToolUse</c>, so
-    ///     it carries the arguments the tool runs with, including a hook's <c>updatedInput</c>. A call that never
-    ///     starts (a stopped repeat, invalid arguments, a gate or <c>PreToolUse</c> block, conflicting <c>updatedInput</c>,
-    ///     canceled while waiting for its turn) is not reported here. Concurrent calls raise it concurrently; exceptions
-    ///     are swallowed.
-    /// </summary>
+    /// <summary>Handlers can run concurrently and receive the arguments after any hook rewrites.</summary>
     public event Action<ToolCallStarted>? CallStarted;
 
-    /// <summary>
-    ///     Raised once per call with its final result, after the tool's <see cref="ToolFunction.InvocationCompleted" />, on
-    ///     every path including cancellation. Only while this event has an observer is a <c>Write</c>/<c>Edit</c>
-    ///     target's text read before and after the tool runs, within the <see cref="DisplayReadBudget" /> given to the
-    ///     constructor. Concurrent calls raise it concurrently; exceptions are swallowed.
-    /// </summary>
+    /// <summary>Subscribing enables file reads for diffs. Handlers must tolerate concurrent calls and cancellations.</summary>
     public event Action<ToolCallCompleted>? CallCompleted;
 
     public async ValueTask<object?> InvokeAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
@@ -232,10 +172,6 @@ public sealed class ToolInvoker
         return result;
     }
 
-    /// <summary>
-    ///     The result with <see cref="ResultSuffix" />'s text on a line of its own after it; the result as it is when there
-    ///     is no suffix, or asking for it fails.
-    /// </summary>
     private object? AppendSuffix(FunctionInvocationContext context, object? result)
     {
         (string? Text, long Order, string[]? Steers) suffix;
@@ -245,7 +181,7 @@ public sealed class ToolInvoker
         }
         catch
         {
-            // The suffix never changes a call.
+            // A chat delivery failure must not discard the tool result.
             return result;
         }
 
@@ -263,10 +199,6 @@ public sealed class ToolInvoker
         return text.Length == 0 ? suffix.Text : text.EndsWith('\n') ? text + suffix.Text : text + "\n" + suffix.Text;
     }
 
-    /// <summary>
-    ///     The call's result text and outcome, computed once for the <see cref="CallCompleted" /> observers and the
-    ///     <c>Debug</c> event alike. Neither display nor logging ever changes a call: a failure here is swallowed.
-    /// </summary>
     private void Finish(FunctionInvocationContext context, CallReport report, object? result, bool finished, bool debug, long started)
     {
         try
@@ -285,7 +217,6 @@ public sealed class ToolInvoker
         }
     }
 
-    /// <summary>The call's <c>Debug</c> event: its tool, outcome and duration, never its arguments or result.</summary>
     private void LogFinished(FunctionInvocationContext context, ToolCallOutcome outcome, long started)
     {
         var name = outcome switch
@@ -301,10 +232,6 @@ public sealed class ToolInvoker
         _logger.ToolCallFinished(context.Function.Name, name, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
     }
 
-    /// <summary>
-    ///     The outcome a finished call decided earlier (a block or a stopped repeat); otherwise failed for an <c>error:</c>
-    ///     result and succeeded for any other.
-    /// </summary>
     private static ToolCallOutcome CompletedOutcome(CallReport report, string text, bool finished)
     {
         // When InvocationCompleted throws, its error replaces the result, so a block decided earlier no longer applies.
@@ -316,7 +243,6 @@ public sealed class ToolInvoker
         return text.StartsWith("error:", StringComparison.Ordinal) ? ToolCallOutcome.Failed : ToolCallOutcome.Succeeded;
     }
 
-    /// <summary>Raises <see cref="CallCompleted" /> with the text and outcome <see cref="Finish" /> computed.</summary>
     private void ReportCompleted(FunctionInvocationContext context, CallReport report, string text, ToolCallOutcome outcome)
     {
         var observers = CallCompleted;
@@ -362,9 +288,6 @@ public sealed class ToolInvoker
         }
     }
 
-    /// <summary>
-    ///     Records that the gate, a hook or the loop limit blocked the call, with the reason <see cref="CallCompleted" /> reports.
-    /// </summary>
     private static void MarkBlocked(CallReport? report, ToolCallOutcome outcome, string reason)
     {
         if (report != null)
@@ -374,9 +297,6 @@ public sealed class ToolInvoker
         }
     }
 
-    /// <summary>
-    ///     The gate's reason: its result without the <c>tool call blocked: </c> or <c>error: </c> prefix.
-    /// </summary>
     private static string GateReason(string blocked)
     {
         const string blockedPrefix = "tool call blocked: ";
@@ -390,9 +310,6 @@ public sealed class ToolInvoker
         return blocked.StartsWith(errorPrefix, StringComparison.Ordinal) ? blocked[errorPrefix.Length..] : blocked;
     }
 
-    /// <summary>
-    ///     The full path of a <c>Write</c>/<c>Edit</c>/<c>Delete</c> call's absolute <c>file_path</c>; null for any other call.
-    /// </summary>
     private static string? EditTarget(AIFunction function, AIFunctionArguments arguments)
     {
         if (function is not ToolFunction || function.Name is not (WriteTool.Name or EditTool.Name or DeleteTool.Name) ||
@@ -430,10 +347,7 @@ public sealed class ToolInvoker
         }
     }
 
-    /// <summary>
-    ///     Builds the PreToolUse/PostToolUse hook context. With a sub-agent identity the context carries the same five
-    ///     identity values as that child's SubagentStop; without one it carries this session's id and transcript.
-    /// </summary>
+    // A child's tool hooks must use the same session and agent identity as its SubagentStop hook.
     private HookContext ToolHookContext(string toolName, AIFunctionArguments arguments)
     {
         return new HookContext(
@@ -453,7 +367,6 @@ public sealed class ToolInvoker
         IDisposable? turn = null;
         try
         {
-            // 0. Write/exec calls of one assistant message run one at a time, in call order; read calls pass straight through.
             turn = await Sequencer.EnterAsync(context, cancellationToken);
 
             return await RunPipelineAsync(new PipelineCall(context, report, cancellationToken));
@@ -476,39 +389,30 @@ public sealed class ToolInvoker
         }
     }
 
-    /// <summary>
-    ///     The pipeline once the call has its turn: each step either ends the call with its result or passes it on.
-    /// </summary>
     private async Task<string> RunPipelineAsync(PipelineCall call)
     {
-        // 0a. A call the model already made loopLimit times in a row runs nothing below.
         if (StopRepeatedCall(call) is { } stopped)
         {
             return stopped;
         }
 
-        // 1. Validate arguments against the tool's JSON Schema. 2. Mode gate.
         if (CheckArguments(call) is { } rejected)
         {
             return rejected;
         }
 
-        // 3. PreToolUse hook execution.
         if (await RunPreToolUseAsync(call) is { } blocked)
         {
             return blocked;
         }
 
-        // 3a. Report the call with the input that runs, and keep a Write/Edit/Delete target's text for its diff.
         await ReportStartedAsync(call);
 
-        // 4. Invoke with timeout. 5. Check a written file's syntax and truncate/spill the output.
         var output = await RunToolAsync(call);
 
-        // 6. PostToolUse hook execution.
         var postResult = await RunPostToolUseAsync(call, output.Text);
 
-        // 6a. Report a completed plan write to the turn loop only if PostToolUse did not block.
+        // A post-hook can still reject a plan after the write succeeds.
         ReportPlanWrite(call, output, postResult);
 
         if (postResult?.IsBlocked == true)
@@ -516,14 +420,9 @@ public sealed class ToolInvoker
             MarkBlocked(call.Report, ToolCallOutcome.BlockedByHook, BlockReason(postResult));
         }
 
-        // 7. Result composition.
         return ComposeResult(output, call.PreToolUse, postResult);
     }
 
-    /// <summary>
-    ///     Stops a call the model already made <c>loopLimit</c> times in a row, with a <c>loop</c> diagnostics line: the
-    ///     <c>tool call blocked:</c> notice it returns, or null when the call runs.
-    /// </summary>
     private string? StopRepeatedCall(PipelineCall call)
     {
         if (_repeats.Decide(call.Context) is not { Stopped: true } repeat)
@@ -538,10 +437,6 @@ public sealed class ToolInvoker
         return RepeatedCallGuard.BlockText(repeat.Limit);
     }
 
-    /// <summary>
-    ///     Validates the call's arguments against the tool's JSON Schema, then asks the mode gate, whose block returns
-    ///     <c>tool call blocked:</c>, never a turn failure. Null when the call may run.
-    /// </summary>
     private string? CheckArguments(PipelineCall call)
     {
         var schemaError = Validate(call.Function, call.Arguments);
@@ -562,10 +457,7 @@ public sealed class ToolInvoker
         return null;
     }
 
-    /// <summary>
-    ///     Runs the PreToolUse hooks: a block or conflicting <c>updatedInput</c> ends the call, and an <c>updatedInput</c>
-    ///     replaces the arguments, which are validated and gated again. Null when the call may run.
-    /// </summary>
+    // A hook can change the target path or command, so the original validation and gate decision no longer suffice.
     private async Task<string?> RunPreToolUseAsync(PipelineCall call)
     {
         if (HookRunner == null)
@@ -601,10 +493,6 @@ public sealed class ToolInvoker
         return CheckArguments(call);
     }
 
-    /// <summary>
-    ///     Reports the call as it runs and, while <see cref="CallCompleted" /> has an observer, keeps a Write/Edit/Delete
-    ///     target's text for its diff.
-    /// </summary>
     private async Task ReportStartedAsync(PipelineCall call)
     {
         if (call.Report is not { } report)
@@ -628,10 +516,6 @@ public sealed class ToolInvoker
         }
     }
 
-    /// <summary>
-    ///     Invokes the tool with its timeout. After a non-<c>error:</c> result the target is read again for its diff and a
-    ///     written file's syntax is checked; the feedback is appended to the output.
-    /// </summary>
     private async Task<ToolOutput> RunToolAsync(PipelineCall call)
     {
         var output = await InvokeWithTimeoutAsync(call.Function, call.Arguments, call.CancellationToken);
@@ -645,8 +529,7 @@ public sealed class ToolInvoker
             ? await CheckSyntaxAsync(call.Function, call.Arguments, call.CancellationToken)
             : string.Empty;
 
-        // Only ordinary output is truncated/spilled; syntax feedback stays complete for hooks and the model. A tool that
-        // keeps this call's output whole bounds it itself.
+        // Truncate before adding syntax feedback so hooks and the model get every diagnostic.
         var preserve = succeeded && call.Function is ToolFunction { PreserveSuccessfulResult: true };
         var whole = succeeded && call.Function is ToolFunction tool && tool.KeepsWholeOutput(call.Arguments);
         if (!preserve && !whole)
@@ -663,9 +546,6 @@ public sealed class ToolInvoker
         return new ToolOutput(output, succeeded, preserve);
     }
 
-    /// <summary>
-    ///     Reads the target kept by <see cref="ReportStartedAsync" /> again, so the report carries the file's change.
-    /// </summary>
     private async Task ReadChangeAsync(PipelineCall call)
     {
         var report = call.Report;
@@ -674,7 +554,6 @@ public sealed class ToolInvoker
             return;
         }
 
-        // A deleted file reads as missing and diffs as all of its lines removed.
         var deleted = call.Function.Name == DeleteTool.Name;
         var after = await _displayReads.ReadTextAsync(changed, deleted, call.CancellationToken);
 
@@ -684,9 +563,6 @@ public sealed class ToolInvoker
         }
     }
 
-    /// <summary>
-    ///     Runs the PostToolUse hooks on the output; null without hooks or when they fail unexpectedly.
-    /// </summary>
     private async Task<MergedHookResult?> RunPostToolUseAsync(PipelineCall call, string output)
     {
         if (HookRunner == null)
@@ -711,10 +587,6 @@ public sealed class ToolInvoker
         }
     }
 
-    /// <summary>
-    ///     Raises <see cref="PlanWritten" /> for a successful plan-mode write inside the plan scope that PostToolUse did not
-    ///     block.
-    /// </summary>
     private void ReportPlanWrite(PipelineCall call, ToolOutput output, MergedHookResult? postResult)
     {
         if (Gate != null && postResult?.IsBlocked != true &&
@@ -725,10 +597,6 @@ public sealed class ToolInvoker
         }
     }
 
-    /// <summary>
-    ///     The result the model sees: the output, then a PostToolUse block reason and each hook's <c>additionalContext</c>,
-    ///     one per line; the output alone when there is nothing to add.
-    /// </summary>
     private static string ComposeResult(ToolOutput output, MergedHookResult? preResult, MergedHookResult? postResult)
     {
         var hasAdditions = postResult?.IsBlocked == true ||
@@ -768,17 +636,11 @@ public sealed class ToolInvoker
         return output.Preserved && postResult?.IsBlocked == true ? "tool call blocked: " + composed : composed;
     }
 
-    /// <summary>
-    ///     A blocking hook's reason, or a generic one when it gave none.
-    /// </summary>
     private static string BlockReason(MergedHookResult result)
     {
         return !string.IsNullOrWhiteSpace(result.Reason) ? result.Reason : "Hook execution blocked";
     }
 
-    /// <summary>
-    ///     A hook's <c>updatedInput</c> object as the arguments the tool runs with.
-    /// </summary>
     private static AIFunctionArguments ToArguments(JsonElement updatedInput)
     {
         var arguments = new AIFunctionArguments();
@@ -843,7 +705,6 @@ public sealed class ToolInvoker
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // The turn was canceled; the call reports that, as for any later step.
             throw;
         }
         catch (Exception ex)
@@ -925,7 +786,6 @@ public sealed class ToolInvoker
         return DisplayText.OneLine(FirstError(results) ?? "arguments do not match the schema");
     }
 
-    /// <summary>The schema error for the first argument that has no JSON form, naming its type.</summary>
     private static string NoJsonForm(AIFunctionArguments arguments)
     {
         foreach (var (name, value) in arguments)
@@ -945,10 +805,7 @@ public sealed class ToolInvoker
 
     private static string? FirstError(EvaluationResults results)
     {
-        // Only error-carrying nodes of subschemas that decided the failure are candidates (see Decides); when none is
-        // left, every error-carrying node is. Applicators (e.g. "properties") report a generic summary at a shallower
-        // location than the keyword that actually failed, so the deepest instance location picks the node; its message
-        // prefers an enum (see EnumError) and falls back to the node's first error.
+        // Prefer the deepest relevant error: parent keywords such as "properties" give only a generic summary.
         var all = Flatten(results).ToList();
         var entries = all
             .Select(node => new SchemaNode(node, node.EvaluationPath.ToString(), node.InstanceLocation.ToString()))
@@ -971,18 +828,10 @@ public sealed class ToolInvoker
         return string.IsNullOrEmpty(best.Location) || best.Location == "#" ? message : $"{best.Location}: {message}";
     }
 
-    /// <summary>
-    ///     False when an ancestor of the node at <paramref name="path" />/<paramref name="location" /> reached it through
-    ///     <c>not</c>, <c>if</c>, <c>then</c>, <c>else</c> or <c>contains</c>, or through an <c>anyOf</c>/<c>oneOf</c> with a
-    ///     valid branch at the ancestor's location.
-    /// </summary>
     private static bool Decides(string path, string location, IReadOnlyList<SchemaNode> all)
     {
-        // The list output keeps errors of subschemas that did not decide the result, and their deeper location would
-        // otherwise win: not, if and a failing branch of a passing anyOf/oneOf did not decide the failure (a not
-        // subschema's errors would even suggest the forbidden value). then/else and contains are dropped as well, even
-        // when they decided, so their owner's summary is reported (then/else complete the EnumError never-searched set).
-        // Ancestors match by path and location, because items/contains repeat a path per item.
+        // List output includes failures from branches that didn't cause the error. Reporting one under
+        // "not" could even suggest the forbidden value. For then/else and contains, prefer the parent's summary.
         foreach (var ancestor in all)
         {
             if (!IsAncestor(ancestor, path, location))
@@ -1007,36 +856,23 @@ public sealed class ToolInvoker
         return true;
     }
 
-    /// <summary>
-    ///     Whether <paramref name="ancestor" /> lies above the node at <paramref name="path" />, at or above its
-    ///     <paramref name="location" />.
-    /// </summary>
+    // Match both path and location because items and contains reuse the same schema path for each item.
     private static bool IsAncestor(SchemaNode ancestor, string path, string location)
     {
         return path.StartsWith(ancestor.Path + "/", StringComparison.Ordinal) &&
                (location == ancestor.Location || location.StartsWith(ancestor.Location + "/", StringComparison.Ordinal));
     }
 
-    /// <summary>
-    ///     Whether the <c>anyOf</c>/<c>oneOf</c> (<paramref name="keyword" />) at <paramref name="ancestor" /> has a valid
-    ///     branch at the ancestor's location.
-    /// </summary>
     private static bool HasValidBranch(SchemaNode ancestor, string keyword, IReadOnlyList<SchemaNode> all)
     {
         return all.Any(sibling => sibling.Node.IsValid && sibling.Location == ancestor.Location &&
                                   ChildEdge(ancestor.Path, sibling.Path) == keyword);
     }
 
-    /// <summary>
-    ///     Finds the <c>enum</c> error of <paramref name="node" />, or of a subschema whose failure made it fail, at the same
-    ///     instance location; null when there is none.
-    /// </summary>
     private static string? EnumError(EvaluationResults node, IReadOnlyList<EvaluationResults> all)
     {
-        // The enum message names the allowed values, so it beats a sibling keyword's message ("type") or an
-        // applicator summary ("anyOf"). The list output also keeps errors of subschemas that did not decide the result
-        // (a failing branch of a passing anyOf, a not/if subschema), so only edges where a failing child always fails
-        // the parent are followed: $ref, allOf/<i>, and anyOf/<i> or oneOf/<i> when every branch failed.
+        // An enum error names the allowed values, but those values can mislead if the parent
+        // accepted another branch at the same location.
         if (node.Errors != null && node.Errors.TryGetValue("enum", out var own))
         {
             return own;
@@ -1067,10 +903,6 @@ public sealed class ToolInvoker
         return null;
     }
 
-    /// <summary>
-    ///     Returns the keyword of a direct <c>$ref</c>, <c>allOf/&lt;i&gt;</c>, <c>anyOf/&lt;i&gt;</c> or <c>oneOf/&lt;i&gt;</c>
-    ///     child path of <paramref name="parentPath" />, or null for any other path.
-    /// </summary>
     private static string? ChildEdge(string parentPath, string childPath)
     {
         // "~1" escaping keeps a "/" inside a property name from looking like a path separator.
@@ -1111,13 +943,7 @@ public sealed class ToolInvoker
         }
     }
 
-    /// <summary>
-    ///     Truncates output to <c>tools.maxResultChars</c>, saving the full text to <c>&lt;sessionId&gt;.spill/&lt;callId&gt;.txt</c>.
-    ///     <see cref="ToolTruncation.Head" /> keeps the first <c>max</c> characters; <see cref="ToolTruncation.HeadAndTail" />
-    ///     (used by shell tools) keeps a leading slice (20%, extended to hold an <c>error:</c> first line when it fits in half
-    ///     the budget) and the trailing slice (the rest of <c>max</c>), with the truncation marker in between so errors, test
-    ///     summaries and the trailing <c>exit code: &lt;n&gt;</c> line stay visible.
-    /// </summary>
+    // Shell errors can appear on the first line, while test summaries and the exit code come last.
     private string Truncate(string output, string? callId, ToolTruncation truncation)
     {
         var max = _settings.EffectiveMaxResultChars;
@@ -1193,10 +1019,7 @@ public sealed class ToolInvoker
             : $"{kept}\n[output truncated: showing {shown} of {total} characters; full output could not be saved: {spillError}]";
     }
 
-    /// <summary>
-    ///     Writes <c>&lt;callId&gt;.txt</c>, or <c>&lt;callId&gt;-&lt;guid&gt;.txt</c> when that name is taken: call ids are only
-    ///     unique per protocol client, and an earlier transcript message may still point at the existing file.
-    /// </summary>
+    // Call IDs are unique only per protocol client. An earlier transcript message may still point at the existing file.
     private string WriteSpillFile(string baseName, string output)
     {
         var path = Path.GetFullPath(Path.Combine(SpillFolder, baseName + ".txt"));
@@ -1248,12 +1071,8 @@ public sealed class ToolInvoker
         };
     }
 
-    /// <summary>A node of a schema evaluation, with its evaluation path and instance location as text.</summary>
     private readonly record struct SchemaNode(EvaluationResults Node, string Path, string Location);
 
-    /// <summary>
-    ///     One observed call's state through the pipeline; only created while a call event has an observer.
-    /// </summary>
     private sealed class CallReport
     {
         public AIFunctionArguments? Arguments;
@@ -1265,10 +1084,6 @@ public sealed class ToolInvoker
         public string? TargetPath;
     }
 
-    /// <summary>
-    ///     One call on its way through the pipeline: the arguments it runs with, which a hook's <c>updatedInput</c> replaces,
-    ///     and the PreToolUse result whose <c>additionalContext</c> its result carries.
-    /// </summary>
     private sealed class PipelineCall
     {
         public PipelineCall(FunctionInvocationContext context, CallReport? report, CancellationToken cancellationToken)
@@ -1296,9 +1111,6 @@ public sealed class ToolInvoker
 
         public MergedHookResult? PreToolUse { get; set; }
 
-        /// <summary>
-        ///     Runs the call with a hook's <c>updatedInput</c> from here on, and reports it with those arguments.
-        /// </summary>
         public void ReplaceArguments(AIFunctionArguments arguments)
         {
             Arguments = arguments;
@@ -1310,8 +1122,5 @@ public sealed class ToolInvoker
         }
     }
 
-    /// <summary>
-    ///     The tool's output as hooks and the model see it, whether the tool succeeded, and whether the output was kept whole.
-    /// </summary>
     private sealed record ToolOutput(string Text, bool Succeeded, bool Preserved);
 }

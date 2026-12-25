@@ -17,7 +17,6 @@ namespace CodeNinja.Cli;
 
 public partial class Repl
 {
-    /// <summary>The most UTF-8 bytes a profile's description takes in the <c>Agent</c> tool's description.</summary>
     private const int _ProfileDescriptionBytes = 200;
 
     private const string _DefaultSubagentPrompt = "You are a fresh sub-agent working on an independent delegated task. " +
@@ -31,10 +30,6 @@ public partial class Repl
     private readonly Dictionary<string, long> _childNumbers = new(StringComparer.Ordinal);
     private readonly HashSet<string> _childNumbersToRefresh = new(StringComparer.Ordinal);
 
-    /// <summary>
-    ///     The <c>Agent</c> tool, its description ending with the agent types of <paramref name="catalog" /> and the profiles
-    ///     a call may name with <c>model</c> (<see cref="ProfileCatalogText" />).
-    /// </summary>
     private ToolFunction CreateAgentTool(AgentTypeCatalog catalog)
     {
         return new ToolFunction(
@@ -57,15 +52,8 @@ public partial class Repl
             managesOwnTimeout: true);
     }
 
-    /// <summary>
-    ///     The profiles a sub-agent may name with <c>model</c>, as the route would offer them to a plain fresh call: in
-    ///     settings order, of either type, without a denied or unresolvable one, or a harness whose CLI is not on PATH. The
-    ///     ChatGPT sign-in is not checked here: the tool is built at every start and resume, and a session that never uses a
-    ///     <c>chatgpt</c> profile reads no credential files; a call naming one without a sign-in gets its <c>error:</c>
-    ///     result. Each line is the quoted name and the route's option text (<see cref="ProfileOptionText" />), its
-    ///     description cut to <see cref="_ProfileDescriptionBytes" /> bytes, then one sentence on what a harness profile
-    ///     cannot serve. Empty, so the section is left out, when no profile qualifies.
-    /// </summary>
+    // The catalog is built on every start and resume. Defer sign-in checks so sessions that never
+    // use a ChatGPT profile don't read credential files.
     private string ProfileCatalogText()
     {
         var candidates = SubagentRoutePoint.Candidates(
@@ -83,11 +71,7 @@ public partial class Repl
                "writeScope in edit mode, and only a claude one serves a type that sets tools.";
     }
 
-    /// <summary>
-    ///     Consults the router as advisory input only: a router fault other than cancellation of this call, a routed model
-    ///     naming no configured profile, or one the call may not run on (<see cref="IsEligibleRoutePick" />), is logged to the
-    ///     parent diagnostics and treated as no opinion, so the parent fallback applies.
-    /// </summary>
+    // Routing is advisory. A failed or unusable recommendation must still allow the parent fallback.
     private async Task<ChildRouteOpinion> RouteChildAsync(ChildRouteRequest request, CancellationToken cancellationToken)
     {
         ChildRouteOpinion route;
@@ -124,12 +108,7 @@ public partial class Repl
         return route;
     }
 
-    /// <summary>
-    ///     Whether a routed <paramref name="profile" /> is one the call may run on, as <c>subagent.route</c>'s candidates
-    ///     are: its provider is not denied, it suits the call (a harness neither forks nor enforces a write scope in edit
-    ///     mode, and only a <c>claude</c> one serves a type that sets <c>tools</c>), it resolves and it is usable
-    ///     (<see cref="IsUsableChildProfile" />).
-    /// </summary>
+    // A harness runs in its own CLI, so it cannot inherit history or enforce an edit scope.
     private bool IsEligibleRoutePick(Profile profile, ChildRouteRequest request)
     {
         if (RoutingSettings.IsDenied(_settings, profile.Provider) || (profile.IsHarness && request.RulesOutHarness(profile.Provider)))
@@ -147,20 +126,11 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     Whether a resolved profile can run a child right now: its ChatGPT sign-in, if it needs one, can be tried, and a
-    ///     harness profile's CLI is on PATH. It reads credential files and PATH only.
-    /// </summary>
     private bool IsUsableChildProfile(Profile profile)
     {
         return profile.IsHarness ? _resolveExecutable(profile.Provider!) is not null : SignInProblem(profile) is null;
     }
 
-    /// <summary>
-    ///     The <c>Agent</c> tool: checks the call, hands a type with a <c>runner</c> to its external CLI, and otherwise
-    ///     resolves the child's profile: a harness profile runs in its CLI, any other with its write scope as a CodeNinja
-    ///     child. A rejected call's result is an <c>error:</c> line, and so is a profile the routing restrictions forbid.
-    /// </summary>
     private async Task<string> RunChildAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         if (!TryReadChildCall(arguments, out var call, out var error))
@@ -168,7 +138,7 @@ public partial class Repl
             return error;
         }
 
-        // agents.runners "*" also sends a call without a type to a CLI, as an unnamed type with no defaults.
+        // The agents.runners "*" rule also applies to calls without a named type.
         var runnerType = call.Type ?? (_agentCatalog.DefaultRunner is { } defaultRunner
             ? new AgentTypeDefinition("", "", "", Runner: defaultRunner)
             : null);
@@ -192,13 +162,11 @@ public partial class Repl
             return "error: " + ex.Message;
         }
 
-        // A harness profile's child runs in its CLI, with the runner checks of an agent type's runner.
         if (resolution.Profile.IsHarness)
         {
             return await RunHarnessChildAsync(resolution, arguments, call, cancellationToken);
         }
 
-        // A profile without its ChatGPT sign-in is refused like one whose ${VAR} is unset: no child starts.
         if (SignInProblem(resolution.Profile) is { } signInProblem)
         {
             return "error: " + signInProblem.Message;
@@ -214,10 +182,6 @@ public partial class Repl
         return await RunCodeNinjaChildAsync(PlanChild(call, parent, resolution, scope), cancellationToken);
     }
 
-    /// <summary>
-    ///     Reads and checks an <c>Agent</c> call's arguments: its named type, context, description, prompt, model and
-    ///     effort. False with <paramref name="error" />, the call's result, for the first that is invalid.
-    /// </summary>
     private bool TryReadChildCall(AIFunctionArguments arguments, [NotNullWhen(true)] out ChildCall? call, [NotNullWhen(false)] out string? error)
     {
         call = null;
@@ -263,7 +227,6 @@ public partial class Repl
         return true;
     }
 
-    /// <summary>The call's <c>effort</c>: null when it is absent; false when it is not a nonempty string.</summary>
     private static bool TryReadEffort(AIFunctionArguments arguments, out string? effort)
     {
         effort = null;
@@ -288,10 +251,6 @@ public partial class Repl
         return true;
     }
 
-    /// <summary>
-    ///     The child's write scope: the call's <c>writeScope</c>, else its type's. Null when it is usable, else the call's
-    ///     <c>error:</c> result: the call's value is not an array of strings, or it holds a blank glob.
-    /// </summary>
     internal static string? ReadWriteScope(AIFunctionArguments arguments, AgentTypeDefinition? type, out string[]? scope)
     {
         scope = type?.WriteScope?.ToArray();
@@ -308,7 +267,6 @@ public partial class Repl
         return scope.Any(string.IsNullOrWhiteSpace) ? "error: Agent writeScope globs must be nonempty" : null;
     }
 
-    /// <summary>The parent's state a CodeNinja child starts from, captured before the call first yields.</summary>
     private ChildParent CaptureChildParent(ChildCall call)
     {
         var parent = Session;
@@ -324,12 +282,7 @@ public partial class Repl
             CurrentProfile);
     }
 
-    /// <summary>
-    ///     The child's profile and effort from the call, its type, the router and the parent. A call- or type-fixed model
-    ///     makes the resolver ignore the route, so the router is not asked then. <paramref name="scopedEdit" /> (a write
-    ///     scope in edit mode) and a fork keep harness profiles out of the route's candidates, and a type's <c>tools</c> list
-    ///     keeps out every one but <c>claude</c> ones.
-    /// </summary>
+    // The resolver ignores routing when the call or agent type already specifies a model.
     private async Task<ChildProfileResolution> ResolveChildProfileAsync(ChildCall call, ChildParent parent, bool scopedEdit, CancellationToken cancellationToken)
     {
         var route = (call.Model ?? call.Type?.Model) is null
@@ -341,10 +294,6 @@ public partial class Repl
         return ChildProfileResolver.Resolve(_settings, parent.ProfileName, parent.Profile, call.Model, call.Effort, call.Type, route);
     }
 
-    /// <summary>
-    ///     The child's mode, gate and prefix parts. The default child's mode is edit; taking the minimum with the parent's
-    ///     preserves every parent restriction. A fork keeps the parent's prefix parts.
-    /// </summary>
     private ChildPlan PlanChild(ChildCall call, ChildParent parent, ChildProfileResolution resolution, string[]? scope)
     {
         var mode = ChildMode(call.Type);
@@ -362,7 +311,6 @@ public partial class Repl
             ? parent.Parts
             : parent.Parts with
             {
-                // Read fresh, like every prefix build; an unknown or unreadable prompt becomes this call's error: result.
                 Variant = PromptAssembler.ResolveVariant(resolution.Profile, _prompts, _shellTool),
                 TypePrompt = call.Type?.Body ?? _DefaultSubagentPrompt,
                 Catalog = parent.Catalog.Text
@@ -371,7 +319,7 @@ public partial class Repl
         return new ChildPlan(call, parent, resolution, scope, gate, parts);
     }
 
-    /// <summary>A child's mode: its type's (edit by default), capped by the parent's current one.</summary>
+    // Delegation must never grant a child more permissions than its parent.
     private AgentMode ChildMode(AgentTypeDefinition? type)
     {
         var typeMode = AgentModes.TryParse(type?.Mode, out var parsedMode) ? parsedMode : AgentMode.Edit;
@@ -379,12 +327,6 @@ public partial class Repl
         return (AgentMode)Math.Min((int)Gate.Mode, (int)typeMode);
     }
 
-    /// <summary>
-    ///     Starts the planned CodeNinja child (its file, events, log and hook runner), builds its invoker, tools and client,
-    ///     makes it a member of the session chat (<c>agent-&lt;n&gt;</c>), and runs its turns between its status lines. The
-    ///     child then stays alive, idle, until its session ends, so a mention can wake it; one that could not join is
-    ///     released at once.
-    /// </summary>
     private async Task<string> RunCodeNinjaChildAsync(ChildPlan plan, CancellationToken cancellationToken)
     {
         var parent = plan.Parent;
@@ -428,7 +370,7 @@ public partial class Repl
         }
         finally
         {
-            // The first run's log closes in the flow that began it; the child itself lives on as a chat member.
+            // Close the log in the flow that opened it, but keep chat members alive for later mentions.
             childScope.CloseLog();
             if (live is null)
             {
@@ -442,12 +384,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     The started child's invoker (behind its own gate, counting repeats against its own profile's limit, which it logs
-    ///     in the child's scope, reporting its calls to the child's tmux pane, and ending each result with the chat messages
-    ///     <paramref name="agent" /> has not read), its tools and its client pipeline, whose calls are counted on its status
-    ///     line.
-    /// </summary>
     private ChildRun BuildChildRun(ChildPlan plan, ChildScope childScope, string agent, ChatRoom room)
     {
         var child = childScope.Child;
@@ -457,7 +393,6 @@ public partial class Repl
         invoker.SetLoopLimit(profile.LoopLimit, plan.Resolution.ProfileName);
         invoker.ResultSuffix = () => room.TakeDeliveryBlock(agent);
 
-        // In a jsonl one-shot run, the child's calls and requests are events tagged with its id; its text is not.
         var jsonLines = JsonLines;
         if (jsonLines != null)
         {
@@ -484,17 +419,11 @@ public partial class Repl
         return new ChildRun(plan, childScope, invoker, tools, client, agent, room);
     }
 
-    /// <summary>
-    ///     The child's tools: the same schemas and shared MCP handles are retained; only the stateful Skill delegate (over
-    ///     the <paramref name="plan" />'s catalog) and the chat tools and <c>RequestInput</c>, bound to <paramref name="agent" />
-    ///     (<c>RequestInput</c> also to the child's session and its <c>Agent</c> call), are replaced. The Search tool's ranker
-    ///     logs in the scope it runs in, the child's.
-    /// </summary>
+    // The skill, chat and input delegates capture session state. Rebind them without replacing shared MCP handles.
     private IReadOnlyList<AITool> CreateChildTools(ChildPlan plan, ChildScope childScope, string agent, ChatRoom room)
     {
         var catalog = plan.Parent.Catalog;
         var child = childScope.Child;
-        // A child's body-size warning is logged (in its scope), never printed.
         var skillTool = SkillToolFactory.Create(
             _skillActivations.Create(() => catalog, () => _toolSettings.EffectiveMaxResultChars),
             () => child.Transcript,
@@ -513,11 +442,6 @@ public partial class Repl
         }));
     }
 
-    /// <summary>
-    ///     The child's first run, its <c>Agent</c> run: its task and its <c>SubagentStop</c> continuations: its answer, or an
-    ///     <c>error:</c> result when it failed, was canceled or reached the tool-iteration limit. The task message carries a
-    ///     chat block when the chat already held messages as it joined.
-    /// </summary>
     private async Task<string> RunChildTurnsAsync(ChildRun run, LiveChild live, CancellationToken cancellationToken)
     {
         var blocks = await ChildContextBlocksAsync(run.Plan, cancellationToken);
@@ -526,17 +450,12 @@ public partial class Repl
             blocks.Add(SessionChat.JoinBlock(run.AgentId, run.Room.RosterLine(run.AgentId), live.EarlierMessages));
         }
 
-        // Escape only the model-facing prompt; routing above keeps the original text.
+        // Routing needs the original text, but the model must not mistake prompt text for context tags.
         var result = await RunChildLoopAsync(run, HookModels.EscapeContextTags(run.Plan.Call.Prompt), blocks, cancellationToken);
 
         return ChildAnswer(run.Scope, result, cancellationToken);
     }
 
-    /// <summary>
-    ///     One turn of a CodeNinja child, its first or a wake turn, on the child's own session, client, tools, gate and
-    ///     prefix, then its <c>SubagentStop</c> continuations. Each user message ends with the chat messages the child has
-    ///     not read.
-    /// </summary>
     private async Task<TurnResult> RunChildLoopAsync(ChildRun run, string prompt, List<string> blocks, CancellationToken cancellationToken)
     {
         var plan = run.Plan;
@@ -554,7 +473,7 @@ public partial class Repl
                                  ReachedIterationLimit(current),
             ContinueAsync = async (_, stopResult) =>
             {
-                // Rebuild effective mode and intersected scopes on every continuation; the prefix stays frozen.
+                // The frozen prefix cannot reflect changes to the gate's mode or scopes.
                 var continuationBlocks = new List<string> { ForkModeContext(plan.Gate) };
                 if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
                 {
@@ -570,10 +489,6 @@ public partial class Repl
         return await RunStopHookLoopAsync(result, stopHooks, cancellationToken);
     }
 
-    /// <summary>
-    ///     The child's first context blocks: a fork's mode block with its effective scopes; a fresh child's mode block, the
-    ///     git status and its own write scope.
-    /// </summary>
     private async Task<List<string>> ChildContextBlocksAsync(ChildPlan plan, CancellationToken cancellationToken)
     {
         var blocks = new List<string> { plan.Call.Fork ? ForkModeContext(plan.Gate) : plan.Gate.Mode.ContextBlock(_shellTool) };
@@ -596,11 +511,6 @@ public partial class Repl
         return blocks;
     }
 
-    /// <summary>
-    ///     The parent's tool result for the child's last turn, recording how the child ended in
-    ///     <see cref="ChildScope.Outcome" />: its answer, or an <c>error:</c> line when it was canceled, failed or reached
-    ///     the tool-iteration limit.
-    /// </summary>
     private static string ChildAnswer(ChildScope scope, TurnResult result, CancellationToken cancellationToken)
     {
         if (result.IsCanceled)
@@ -628,7 +538,7 @@ public partial class Repl
         return result.AssistantMessage?.Text ?? string.Empty;
     }
 
-    /// <summary>Whether a child's last answer still calls tools: the tool-iteration limit cut it off.</summary>
+    // Tool calls in the last message mean the loop stopped before the child could give a final answer.
     private static bool ReachedIterationLimit(TurnResult result)
     {
         return result.AssistantMessage?.Contents.OfType<FunctionCallContent>().Any() == true;
@@ -692,7 +602,7 @@ public partial class Repl
                         ? number
                         : 0).DefaultIfEmpty().Max();
 
-                // A chat a handoff carried names earlier agents whose files belong to the old session: never reuse them.
+                // Chat can retain agent numbers from a handoff even though the files belong to the old session.
                 var chatHighest = _chat?.Room.Chat is { } chat && chat.SessionId == parentId ? chat.HighestAgentNumber : 0;
                 _childNumbers[parentId] = highest = Math.Max(highest, Math.Max(diskHighest, chatHighest));
                 _childNumbersToRefresh.Remove(parentId);
@@ -701,7 +611,6 @@ public partial class Repl
             var hashes = PrefixHashes.Compute(Tools, parts);
             while (true)
             {
-                // Advance under the reservation lock, even if another process owns the candidate.
                 _childNumbers[parentId] = highest = checked(highest + 1);
                 var id = parentId + "." + highest.ToString(CultureInfo.InvariantCulture);
                 var store = SessionStore.Create(_sessionFolder, id, () => new SessionHeader(id, _projectRoot, profileName, hashes, parentId, spawnCallId, claudeSessionId));
@@ -728,27 +637,18 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     Writes one whole <c>Agent &lt;n&gt;:</c> status line (<see cref="ChildLabel" />) to stderr under the tool activity
-    ///     lock, so it never mixes with a tool line; a write exception propagates.
-    /// </summary>
+    // Use the tool activity lock so status lines can't interleave with tool output.
     private void ChildStatus(string id, string message)
     {
         _toolActivity.WriteStatus($"Agent {ChildLabel(id)}: {message}");
     }
 
-    /// <summary>
-    ///     How the terminal and the panes name the child <paramref name="childId" />, <c>&lt;parentId&gt;.&lt;n&gt;</c>: its
-    ///     <c>&lt;n&gt;</c>, the text after the first <c>.</c> (a root id, a UUID, has none), made safe to show. The ids of
-    ///     one session's children differ only there, and it matches the chat's <c>agent-&lt;n&gt;</c>; the jsonl
-    ///     <c>agentId</c>, the file names, the hooks' <c>agent_id</c> and the logs keep the full id.
-    /// </summary>
+    // Only the suffix varies among siblings, and it matches the chat's agent number.
     internal static string ChildLabel(string childId)
     {
         return DisplayText.Safe(childId[(childId.IndexOf('.') + 1)..]);
     }
 
-    /// <summary><c>1 tool call</c>, otherwise <c>N tool calls</c>.</summary>
     private static string ToolCalls(int count)
     {
         return count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " tool call" : " tool calls");
@@ -760,7 +660,7 @@ public partial class Repl
         string snapshot;
         try
         {
-            // Inside the try: a git that is not on PATH leaves the status unavailable, like one that cannot start.
+            // Missing git on PATH should only make status unavailable, not prevent a child from starting.
             var start = new ProcessStartInfo(ExecutablePaths.Require(ExecutablePaths.Git))
             {
                 WorkingDirectory = _projectRoot,
@@ -778,7 +678,6 @@ public partial class Repl
         return "<cn-context kind=\"git\">\n" + HookModels.EscapeContextTags(snapshot.TrimEnd()) + "\n</cn-context>";
     }
 
-    /// <summary>The git status a finished <paramref name="run" /> printed, marked when cut at the cap, or why there is none.</summary>
     private static string GitStatusText(ProcessRunResult run)
     {
         const string truncated = "\n[git status truncated]";
@@ -791,10 +690,6 @@ public partial class Repl
         };
     }
 
-    /// <summary>
-    ///     An <c>Agent</c> call's arguments once read and checked: the named type, the context (<c>fresh</c>, <c>fork</c> or
-    ///     the default), the description and prompt, and the model and effort the call fixes.
-    /// </summary>
     private sealed record ChildCall(
         AgentTypeDefinition? Type,
         string? Context,
@@ -803,14 +698,9 @@ public partial class Repl
         string? Model,
         string? Effort)
     {
-        /// <summary>Whether the child inherits the parent's committed history.</summary>
         public bool Fork => Context == "fork";
     }
 
-    /// <summary>
-    ///     The parent's state a CodeNinja child starts from: its session and store, the skill catalog the child sees, the
-    ///     committed history a fork inherits, its prefix parts and prefix, and its profile with its settings key.
-    /// </summary>
     private sealed record ChildParent(
         Session.Session Session,
         SessionStore Store,
@@ -821,7 +711,6 @@ public partial class Repl
         string ProfileName,
         Profile Profile);
 
-    /// <summary>A CodeNinja child about to start: its call and parent, its resolved profile, write scope and gate, and its prefix parts.</summary>
     private sealed record ChildPlan(
         ChildCall Call,
         ChildParent Parent,
@@ -830,10 +719,6 @@ public partial class Repl
         ModeGate Gate,
         PrefixParts Parts);
 
-    /// <summary>
-    ///     A started CodeNinja child: its plan and scope, its invoker and tools, its client pipeline, and its roster id in the
-    ///     session chat <see cref="Room" />.
-    /// </summary>
     private sealed record ChildRun(
         ChildPlan Plan,
         ChildScope Scope,
@@ -843,10 +728,6 @@ public partial class Repl
         string AgentId,
         ChatRoom Room);
 
-    /// <summary>
-    ///     The child's output goes to its tmux pane, when present. Only the tool round warning also goes to the main
-    ///     terminal. Cancellation reaches the child through the parent's token.
-    /// </summary>
     private sealed class ChildTerminal(Repl repl, string childId, ITurnTerminal? view) : ITurnTerminal, IDisposable
     {
         public void Dispose()
@@ -897,6 +778,7 @@ public partial class Repl
 
         public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)
         {
+            // The parent's token already carries cancellation to the child.
             return this;
         }
     }

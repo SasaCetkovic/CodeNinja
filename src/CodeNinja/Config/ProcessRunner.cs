@@ -4,24 +4,7 @@ using System.Text;
 
 namespace CodeNinja.Config;
 
-/// <summary>
-///     How <see cref="ProcessRunner.RunAsync" /> runs one process.
-/// </summary>
-/// <param name="Timeout">How long the process may run before its tree is killed; null runs it until it exits.</param>
-/// <param name="MaxCapturedChars">
-///     How many characters each captured stream keeps (the merged stream keeps this many in all); further output is still
-///     read, so the process never blocks on a full pipe, but discarded.
-/// </param>
-/// <param name="MergeOutput">
-///     Stdout and stderr are captured together, in arrival order, into <see cref="ProcessRunResult.StandardOutput" />.
-/// </param>
-/// <param name="StandardInput">Bytes written to stdin before it is closed; null closes stdin at once.</param>
-/// <param name="OnStdoutLine">Called for each stdout line (without its line break) as it arrives.</param>
-/// <param name="OnStderrLine">Called for each stderr line (without its line break) as it arrives.</param>
-/// <param name="KillWhenCapped">
-///     The process tree is killed as soon as the stdout capture reaches its cap. Stderr reaching its cap never kills
-///     the process: its further output is drained and discarded as without this option.
-/// </param>
+// Unless the process is killed, keep draining output past the capture limit so a full pipe cannot block it.
 public sealed record ProcessRunOptions(
     TimeSpan? Timeout = null,
     int MaxCapturedChars = ProcessRunner.DefaultMaxCapturedChars,
@@ -31,11 +14,6 @@ public sealed record ProcessRunOptions(
     Func<string, ValueTask>? OnStderrLine = null,
     bool KillWhenCapped = false);
 
-/// <summary>
-///     The outcome of one run. <see cref="ExitCode" /> is null when the run timed out. With
-///     <see cref="ProcessRunOptions.MergeOutput" /> the merged text is in <see cref="StandardOutput" />,
-///     <see cref="StandardError" /> is empty and both capped flags tell whether the merged text was cut.
-/// </summary>
 public sealed record ProcessRunResult(
     int? ExitCode,
     string StandardOutput,
@@ -44,34 +22,15 @@ public sealed record ProcessRunResult(
     bool StdoutCapped,
     bool StderrCapped);
 
-/// <summary>
-///     The one process runner: every stream redirected as UTF-8, output captured up to a cap while the rest is
-///     drained, an optional timeout, optional stdin bytes and per-line callbacks, and the whole process tree killed on
-///     timeout or cancellation. After the process exits (or is killed) the readers get <see cref="ReaderGrace" /> to finish,
-///     since a backgrounded grandchild may hold a pipe open forever; readers and the input writer still running then are
-///     abandoned: the run's abandon token, which they read and write with, is canceled, so they stop at their next read or
-///     write instead of leaking. Whatever they captured by then is the result.
-/// </summary>
 public static class ProcessRunner
 {
-    /// <summary>The default capture limit per stream.</summary>
     public const int DefaultMaxCapturedChars = 1_000_000;
 
-    /// <summary>How long the output readers may run on after the process exits or is killed.</summary>
+    // A background grandchild can hold a pipe open indefinitely after the child exits.
     public static readonly TimeSpan ReaderGrace = TimeSpan.FromSeconds(1);
 
-    /// <summary>UTF-8 without a byte order mark, the encoding of every redirected stream.</summary>
     public static readonly UTF8Encoding Utf8NoBom = new(false);
 
-    /// <summary>
-    ///     Starts <paramref name="startInfo" /> (its redirection and shell-execute settings are overwritten; encodings not
-    ///     set become UTF-8) and waits for it as <paramref name="options" /> say.
-    /// </summary>
-    /// <exception cref="System.ComponentModel.Win32Exception">The process cannot start.</exception>
-    /// <exception cref="OperationCanceledException">
-    ///     <paramref name="cancellationToken" /> was canceled; the process tree was killed (synchronously, inside
-    ///     <see cref="CancellationTokenSource.Cancel()" />) before this is thrown.
-    /// </exception>
     public static async Task<ProcessRunResult> RunAsync(ProcessStartInfo startInfo, ProcessRunOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(startInfo);
@@ -86,9 +45,7 @@ public static class ProcessRunner
         startInfo.StandardOutputEncoding ??= Utf8NoBom;
         startInfo.StandardErrorEncoding ??= Utf8NoBom;
 
-        // Armed before the start, so a timeout CancelAfter rejects never leaves a started child behind. It is linked to the
-        // caller's token only after the kill registration below: callbacks run last-registered first, so a cancellation
-        // ends the wait before the kill, and the wait reports it as a cancellation, not as an exit.
+        // CancelAfter can reject the timeout. Check it before starting a child we would then leave running.
         using var timer = new CancellationTokenSource();
         if (options.Timeout is { } timeout)
         {
@@ -98,8 +55,7 @@ public static class ProcessRunner
         using var process = new Process { StartInfo = startInfo };
         process.Start();
 
-        // Canceled when DrainAsync gives up on the readers and the input writer, so an abandoned one stops at its next read
-        // or write. Disposed only after it is canceled or every reader and the writer finished (see DrainAsync).
+        // DrainAsync owns disposal because pipe operations can outlive this call.
         var abandon = new CancellationTokenSource();
         var run = new Run(process);
         var stdout = new Capture(options.MaxCapturedChars);
@@ -110,6 +66,7 @@ public static class ProcessRunner
             WriteInputAsync(process, options.StandardInput, abandon.Token));
 
         // Kill synchronously inside Cancel() so the tree is gone before the caller reports the cancellation.
+        // Callbacks run in reverse order: link the wait last so it sees cancellation before the kill looks like an exit.
         using var cancelRegistration = cancellationToken.Register(static state => KillTree((Process)state!), process);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
 
@@ -142,7 +99,6 @@ public static class ProcessRunner
             stderr.Capped);
     }
 
-    /// <summary>Kills <paramref name="process" /> and all its descendants; never throws.</summary>
     private static void KillTree(Process process)
     {
         try
@@ -155,7 +111,6 @@ public static class ProcessRunner
         }
     }
 
-    /// <param name="abandon">Canceled when the run stops waiting for this writer.</param>
     private static async Task WriteInputAsync(Process process, ReadOnlyMemory<byte>? input, CancellationToken abandon)
     {
         try
@@ -169,8 +124,7 @@ public static class ProcessRunner
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
         {
-            // The process may exit (or be killed) before or while its input is written, or the run may have abandoned the
-            // write; its output still tells the story.
+            // A child can exit before consuming stdin. Its output is still useful.
         }
         finally
         {
@@ -185,10 +139,6 @@ public static class ProcessRunner
         }
     }
 
-    /// <summary>
-    ///     Waits for the readers and the input writer at most <see cref="ReaderGrace" />; whatever still runs is abandoned:
-    ///     <paramref name="abandon" /> is canceled, so it stops at its next read or write, and is disposed once it has.
-    /// </summary>
     private static async Task DrainAsync(Task pending, CancellationTokenSource abandon)
     {
         try
@@ -211,18 +161,16 @@ public static class ProcessRunner
         }
         catch (Exception)
         {
-            // A reader failing (e.g. the stream closed under it) only loses output it could not read.
+            // A pipe can close during shutdown. Preserve whatever output the readers captured.
         }
 
         abandon.Dispose();
     }
 
-    /// <summary>The state the readers of one run share: the process and the first failure of a line callback.</summary>
     private sealed class Run(Process process)
     {
         public ExceptionDispatchInfo? CallbackFailure { get; private set; }
 
-        /// <param name="abandon">Canceled when the run stops waiting for this reader; it then ends quietly.</param>
         public async Task PumpAsync(
             StreamReader reader,
             Capture capture,
@@ -236,7 +184,7 @@ public static class ProcessRunner
             }
             catch (OperationCanceledException) when (abandon.IsCancellationRequested)
             {
-                // Abandoned after the reader grace, like a pipe closed under it: what was read is kept.
+                // Expiry of the drain grace period must not discard output already captured.
             }
         }
 
@@ -297,7 +245,6 @@ public static class ProcessRunner
 
         public bool Capped { get; private set; }
 
-        /// <summary>Keeps what fits under the cap; true when this call reached the cap for the first time.</summary>
         public bool Append(ReadOnlySpan<char> text, bool isLine)
         {
             lock (_lock)

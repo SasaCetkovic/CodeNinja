@@ -1,6 +1,3 @@
-# Analyzer settings for the product code under src/.
-
 [*.cs]
-# CA2016: forward the CancellationToken in scope to every method that takes one (the application's shutdown token must
-# reach all async work).
+# Shutdown must reach all async work.
 dotnet_diagnostic.CA2016.severity = error

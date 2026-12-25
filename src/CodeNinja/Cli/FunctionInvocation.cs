@@ -3,12 +3,9 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     Configures the FunctionInvokingChatClient layer of the pipeline: turn loop → FICC → repair decorator → protocol client.
-/// </summary>
 public static class FunctionInvocation
 {
-    /// <param name="additionalTools">Tools FICC may invoke that are never sent in the <c>tools</c> parameter (e.g. <c>InvalidToolCall</c>).</param>
+    // Internal tools such as InvalidToolCall must be callable without advertising them to the model.
     public static FunctionInvokingChatClient Wrap(IChatClient inner, ToolSettings settings, ToolInvoker invoker, IEnumerable<AITool>? additionalTools = null)
     {
         ArgumentNullException.ThrowIfNull(inner);

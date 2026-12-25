@@ -6,11 +6,6 @@ using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The outcome of a <see cref="WorkingTreeSnapshots" /> operation. <see cref="Text" /> holds the operation's result when
-///     <see cref="Status" /> is <see cref="SnapshotStatus.Ok" /> (empty for the check, a tree id for a capture, git's diff text
-///     for a diff), the first line of the reason when it is <see cref="SnapshotStatus.Failed" />, and is empty otherwise.
-/// </summary>
 public sealed record SnapshotResult(SnapshotStatus Status, string Text)
 {
     public static SnapshotResult NotGit { get; } = new(SnapshotStatus.NotGit, string.Empty);
@@ -26,48 +21,19 @@ public sealed record SnapshotResult(SnapshotStatus Status, string Text)
     }
 }
 
-/// <summary>
-///     Working tree snapshots for <c>/diff</c>: the one place that runs git for the session baseline. A snapshot is
-///     a git tree object of the working tree, untracked files included and ignored files left out, written to a
-///     CodeNinja-owned object store, <c>&lt;session folder&gt;/baseline-objects</c>, never to the repository.
-/// </summary>
-/// <remarks>
-///     Each snapshot runs <c>git add -A --ignore-errors</c>, then <c>git write-tree</c>, with <c>GIT_INDEX_FILE</c> set to a
-///     temporary copy of the repository's index (no file, which git reads as an empty index, when the repository has none),
-///     <c>GIT_OBJECT_DIRECTORY</c> set to the store and <c>GIT_ALTERNATE_OBJECT_DIRECTORIES</c> set to the repository's
-///     object directory, double-quoted C-style, so only new or changed content is copied into the store and git itself
-///     writes nothing under <c>.git</c>: no objects, index, refs or lock files. Both commands also run with
-///     <c>core.splitIndex=false</c>, so no shared index file is written next to the repository's index,
-///     <c>core.fsmonitor=false</c>, so no file system monitor daemon is started in the repository, and
-///     <c>core.hooksPath=/dev/null</c>, so the repository's hooks do not run. Clean filters the repository configures, such
-///     as Git LFS's, still run on new and changed files and may write their own data under <c>.git</c>. A path git cannot
-///     index (an unreadable file, a nested repository without a commit) makes <c>git add</c> exit with 1; it is left out of
-///     the snapshot, and any other non-zero exit fails the snapshot. The temporary index is deleted afterwards. A diff runs
-///     <c>git --no-pager diff --no-color --no-ext-diff --no-textconv --submodule=short</c> between two snapshot trees with
-///     the same environment, so neither external diff tools nor textconv drivers from git config run: a file with a
-///     textconv driver diffs on its stored content, or as git's <c>Binary files … differ</c> line when git treats it as
-///     binary (binary content, or <c>diff.&lt;driver&gt;.binary</c>), and a caching driver
-///     (<c>diff.&lt;driver&gt;.cachetextconv</c>) writes no notes ref or reflog under <c>.git</c>. A submodule is always
-///     shown as <c>Subproject commit</c> lines, whatever <c>diff.submodule</c> says, and no diff runs inside it. Git runs
-///     in the project root with an argument list; stdout and stderr are read concurrently, and each process has a timeout
-///     (<see cref="_gitTimeout" />) and the caller's cancellation token. A timeout or cancellation kills the
-///     process tree; a timeout is a failure and a cancellation throws.
-/// </remarks>
 public static class WorkingTreeSnapshots
 {
-    /// <summary>The folder name of the object store inside the session folder.</summary>
     private const string _ObjectStoreName = "baseline-objects";
 
-    /// <summary>How long one git process may run.</summary>
     private static readonly TimeSpan _gitTimeout = TimeSpan.FromSeconds(30);
 
     private static readonly UTF8Encoding _utf8 = new(false);
 
-    // Keep a snapshot's index operations out of the repository's .git directory, and its hooks from running (see the remarks).
+    // Even with a temporary index, Git could write a shared index under .git, start fsmonitor or run hooks.
+    // Clean filters such as Git LFS can still write their own data under .git.
     private static readonly string[] _snapshotConfig =
         ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
 
-    /// <summary>The object store snapshots of a project with this session folder are written to.</summary>
     private static string ObjectStorePath(string sessionFolder)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
@@ -75,11 +41,6 @@ public static class WorkingTreeSnapshots
         return Path.GetFullPath(Path.Combine(sessionFolder, _ObjectStoreName));
     }
 
-    /// <summary>
-    ///     Whether <paramref name="projectRoot" /> is inside a git work tree (<c>git rev-parse --is-inside-work-tree</c>):
-    ///     <see cref="SnapshotStatus.Ok" /> with empty text, <see cref="SnapshotStatus.NotGit" />, or a failure when git
-    ///     cannot be run or times out.
-    /// </summary>
     public static async Task<SnapshotResult> CheckAsync(string projectRoot, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -88,11 +49,6 @@ public static class WorkingTreeSnapshots
         return status.Status == SnapshotStatus.Ok ? SnapshotResult.Ok(string.Empty) : status;
     }
 
-    /// <summary>
-    ///     Snapshots the working tree of <paramref name="projectRoot" /> into the object store of
-    ///     <paramref name="sessionFolder" />: <see cref="SnapshotStatus.Ok" /> with the tree id (40 or 64 lowercase hex
-    ///     characters), <see cref="SnapshotStatus.NotGit" />, or a failure with the first line of its reason.
-    /// </summary>
     public static async Task<SnapshotResult> CaptureAsync(string projectRoot, string sessionFolder, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -114,20 +70,8 @@ public static class WorkingTreeSnapshots
             cancellationToken);
     }
 
-    /// <summary>
-    ///     Snapshots the working tree as <see cref="CaptureAsync" /> does and returns the output of
-    ///     <c>
-    ///         git --no-pager diff --no-color --no-ext-diff --no-textconv --submodule=short &lt;baseline&gt;
-    ///         &lt;current&gt;
-    ///     </c>
-    ///     , run with the same environment: <see cref="SnapshotStatus.Ok" /> with git's diff text (empty
-    ///     when nothing changed), <see cref="SnapshotStatus.NotGit" />, or a failure with the first line of its reason (for
-    ///     example git's message when the baseline tree is no longer in the store). No external diff tool or textconv driver
-    ///     runs, and no textconv cache is written: a file with a textconv driver diffs on its stored content, or as git's
-    ///     <c>Binary files … differ</c> line when git treats it as binary (binary content, or
-    ///     <c>diff.&lt;driver&gt;.binary</c>). A submodule is always shown as <c>Subproject commit</c> lines, and no diff runs
-    ///     inside it.
-    /// </summary>
+    // Avoid running configured diff drivers or recursing into submodules. A caching textconv driver can
+    // write notes and reflogs under .git even when snapshot objects live elsewhere.
     public static async Task<SnapshotResult> DiffAsync(string projectRoot, string sessionFolder, string baselineTree, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -164,18 +108,6 @@ public static class WorkingTreeSnapshots
             cancellationToken);
     }
 
-    /// <summary>
-    ///     Snapshots the working tree as <see cref="CaptureAsync" /> does and lists the files that differ from
-    ///     <paramref name="baselineTree" />, from
-    ///     <c>
-    ///         git --no-pager diff --name-status --no-renames -z &lt;baseline&gt;
-    ///         &lt;current&gt;
-    ///     </c>
-    ///     run with the same environment: <see cref="SnapshotStatus.Ok" /> with one line per file,
-    ///     <c>&lt;status letter&gt; &lt;path&gt;</c> joined by <c>\n</c> (empty when nothing changed), the path relative to the
-    ///     repository root and C-quoted as git quotes paths when it holds a control character, <c>"</c> or <c>\</c>;
-    ///     <see cref="SnapshotStatus.NotGit" />, or a failure with the first line of its reason.
-    /// </summary>
     public static async Task<SnapshotResult> ChangedFilesAsync(string projectRoot, string sessionFolder, string baselineTree, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -208,7 +140,7 @@ public static class WorkingTreeSnapshots
                     return FailureOf(run, "diff");
                 }
 
-                // -z: a status field, then its path, each ended by NUL.
+                // -z protects paths containing newlines; --no-renames keeps each record to one status and one path.
                 var fields = run.Stdout.Split('\0');
                 var lines = new List<string>();
                 for (var i = 0; i + 1 < fields.Length; i += 2)
@@ -227,17 +159,11 @@ public static class WorkingTreeSnapshots
             cancellationToken);
     }
 
-    /// <summary>A path as shown in a file list: as it is, or C-quoted when it holds a control character, <c>"</c> or <c>\</c>.</summary>
     private static string DisplayPath(string path)
     {
         return path.Any(c => c < ' ' || c is '\u007f' or '"' or '\\') ? QuoteC(path) : path;
     }
 
-    /// <summary>
-    ///     The lines of git's diff text as shown: each line whole, without its line break and a trailing <c>\r</c>, and with
-    ///     every other Control, Format, line separator or paragraph separator character except tab replaced by <c>_</c>
-    ///     (the <see cref="UnifiedDiff" /> line rule). Lines are never cut.
-    /// </summary>
     public static IReadOnlyList<string> DisplayLines(string diffText)
     {
         ArgumentNullException.ThrowIfNull(diffText);
@@ -248,7 +174,7 @@ public static class WorkingTreeSnapshots
             var newline = diffText.IndexOf('\n', start);
             var line = newline < 0 ? diffText.AsSpan(start) : diffText.AsSpan(start, newline - start);
 
-            // As with its '\n' back: a trailing '\r' is part of the line break the line rule leaves out.
+            // Otherwise a CRLF line ending would show up as a sanitized control character.
             if (line.EndsWith('\r'))
             {
                 line = line[..^1];
@@ -267,11 +193,6 @@ public static class WorkingTreeSnapshots
         return lines;
     }
 
-    /// <summary>
-    ///     <c>git rev-parse --is-inside-work-tree --git-path index --git-path objects</c> in the project root: the
-    ///     repository's index and object paths (resolved against the project root) inside a work tree, otherwise the status.
-    ///     A git that exits with an error, or answers <c>false</c>, means the project is not in a git work tree.
-    /// </summary>
     private static async Task<GitLocation> LocateAsync(string projectRoot, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var run = await RunGitAsync(
@@ -309,10 +230,8 @@ public static class WorkingTreeSnapshots
         return new GitLocation(SnapshotResult.Ok(string.Empty), repository);
     }
 
-    /// <summary>
-    ///     Writes a snapshot tree with a temporary index, then hands the snapshot environment and the tree id to
-    ///     <paramref name="then" />; the temporary index (and any lock git left beside it) is deleted afterwards.
-    /// </summary>
+    // A private index protects staged changes. Using the repository as an alternate object store lets
+    // Git reuse existing objects while writing new ones only to the session folder.
     private static async Task<SnapshotResult> WithSnapshotAsync(
         string projectRoot,
         string store,
@@ -376,10 +295,7 @@ public static class WorkingTreeSnapshots
         }
     }
 
-    /// <summary>
-    ///     A path double-quoted C-style, as git reads an entry of <c>GIT_ALTERNATE_OBJECT_DIRECTORIES</c> that starts with a
-    ///     quote, so a path separator in it does not split it.
-    /// </summary>
+    // Git honors C quotes in GIT_ALTERNATE_OBJECT_DIRECTORIES, so a path separator can't split an entry.
     private static string QuoteC(string path)
     {
         var builder = new StringBuilder(path.Length + 2).Append('"');
@@ -413,7 +329,6 @@ public static class WorkingTreeSnapshots
         return builder.Append('"').ToString();
     }
 
-    /// <summary>A failed run's reason: why git did not run, else git's first stderr line, else its exit code.</summary>
     private static SnapshotResult FailureOf(GitRun run, string command)
     {
         return SnapshotResult.Failed(run.Failure
@@ -422,13 +337,11 @@ public static class WorkingTreeSnapshots
                                          : $"git {command} exited with code {run.ExitCode.ToString(CultureInfo.InvariantCulture)}"));
     }
 
-    /// <summary>The first line of <paramref name="text" /> that is not blank, trimmed; empty when there is none.</summary>
     private static string FirstLine(string text)
     {
         return text.Split('\n').Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) ?? string.Empty;
     }
 
-    /// <param name="command">The git command the arguments run, named in a timeout reason.</param>
     private static async Task<GitRun> RunGitAsync(
         string projectRoot,
         string command,
@@ -439,7 +352,7 @@ public static class WorkingTreeSnapshots
     {
         try
         {
-            // Inside the try: a git that is not on PATH did not run, like one that cannot start.
+            // Resolve Git inside the try so a missing executable counts as a startup failure.
             var start = new ProcessStartInfo(ExecutablePaths.Require(ExecutablePaths.Git))
             {
                 WorkingDirectory = projectRoot,
@@ -485,11 +398,9 @@ public static class WorkingTreeSnapshots
         }
     }
 
-    // Failure is set when git could not be started or timed out.
     private sealed record GitRun(int ExitCode, string Stdout, string Stderr, string? Failure = null);
 
     private sealed record Repository(string IndexPath, string ObjectsPath);
 
-    /// <summary>What <see cref="LocateAsync" /> found: the status, and the repository inside a work tree.</summary>
     private sealed record GitLocation(SnapshotResult Status, Repository? Repository);
 }

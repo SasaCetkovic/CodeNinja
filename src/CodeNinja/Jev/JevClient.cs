@@ -5,10 +5,6 @@ using CodeNinja.Decisions;
 
 namespace CodeNinja.Jev;
 
-/// <summary>
-///     The Jev engine: one batched <c>POST /v1/systemone</c> per call, no retries, over <see cref="HttpClient" /> and
-///     System.Text.Json. The key goes only on each request's Authorization header, never on the shared client.
-/// </summary>
 public sealed class JevClient : IDecisionEngine
 {
     public static readonly Uri DefaultEndpoint = new("https://api.typesafe.ai/v1/systemone");
@@ -18,7 +14,6 @@ public sealed class JevClient : IDecisionEngine
     private readonly HttpClient _http;
     private readonly TimeProvider _time;
 
-    /// <param name="time">The clock a <c>Retry-After</c> date is measured on; <see cref="TimeProvider.System" /> by default.</param>
     public JevClient(HttpClient http, string apiKey, string model, Uri? endpoint = null, TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(http);
@@ -31,7 +26,6 @@ public sealed class JevClient : IDecisionEngine
         _time = time ?? TimeProvider.System;
     }
 
-    /// <summary>The requested model id (e.g. <c>jev-latest</c>); the response names the model that answered.</summary>
     public string Model { get; }
 
     public async Task<DecisionResult> AskAsync(DecisionState state, IReadOnlyList<DecisionQuestion> questions, CancellationToken cancellationToken)
@@ -44,6 +38,7 @@ public sealed class JevClient : IDecisionEngine
             Content = new StringContent(body, Encoding.UTF8, "application/json")
         };
 
+        // The shared client may also send requests that must not receive the Jev key.
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
@@ -61,7 +56,6 @@ public sealed class JevClient : IDecisionEngine
         return Parse(text, questions);
     }
 
-    /// <summary>The response's <c>Retry-After</c>: its delay, or its date minus now (never negative); null without one.</summary>
     private TimeSpan? RetryAfter(HttpResponseMessage response)
     {
         var retryAfter = response.Headers.RetryAfter;
@@ -228,10 +222,6 @@ public sealed class JevClient : IDecisionEngine
         return map;
     }
 
-    /// <summary>
-    ///     A map of strings, such as a score's <c>legend</c>; a value that is not a string (an object, an array, a number) is
-    ///     kept as its raw JSON text.
-    /// </summary>
     private static IReadOnlyDictionary<string, string>? OptionalStringMap(JsonElement element, string name, string id)
     {
         if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)

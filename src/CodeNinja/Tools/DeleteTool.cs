@@ -2,10 +2,6 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     <c>Delete</c>: removes one file by absolute path. A symbolic link is removed itself, never its target; directories
-///     are refused.
-/// </summary>
 public static class DeleteTool
 {
     public const string Name = "Delete";

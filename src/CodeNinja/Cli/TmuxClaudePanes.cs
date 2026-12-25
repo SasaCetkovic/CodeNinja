@@ -1,19 +1,8 @@
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The panes of interactive claude children (<c>agents.claude.interactive</c>): <c>claude</c> runs in the pane itself,
-///     placed like a feed pane, and CodeNinja drives it with <c>load-buffer</c> and <c>paste-buffer</c> (a prompt pasted
-///     whole, then <c>Enter</c>), <c>send-keys</c>, <c>capture-pane</c> (to read a dialog) and <c>display-message</c> (whether
-///     the pane's process still runs); <c>set-option -p allow-set-title off</c> keeps its title. Neither the finished-pane sweep nor <see cref="CloseAllAsync" /> closes such a pane.
-/// </summary>
 internal sealed partial class TmuxPanes
 {
-    /// <summary>
-    ///     Opens a claude child's pane: closes every finished feed pane, places the pane as the layout places a feed pane,
-    ///     splits it with <paramref name="request" />'s command started in its folder (<c>-c</c>), keeps the command from
-    ///     retitling it (<c>set-option -p allow-set-title off</c>) and titles it. A split that fails opens no pane; a failed
-    ///     option or title keeps it. Never throws: a cancellation opens no pane.
-    /// </summary>
+    // Claude runs in the pane itself, so feed cleanup must not close it.
     public async Task<TmuxClaudeOpening> OpenClaudeAsync(TmuxClaudeRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -56,7 +45,7 @@ internal sealed partial class TmuxPanes
             var pane = new TmuxClaudePane(id);
             _panes.Add(pane);
 
-            // Claude Code titles its terminal after its session; the pane keeps CodeNinja's title, as every sub-agent pane.
+            // Otherwise Claude Code overwrites the pane title with its session name.
             var keep = await RunAsync(["set-option", "-p", "-t", id, "allow-set-title", "off"], cancellationToken);
             if (keep is { Succeeded: false })
             {
@@ -77,11 +66,7 @@ internal sealed partial class TmuxPanes
         }
     }
 
-    /// <summary>
-    ///     Pastes <paramref name="text" /> into <paramref name="pane" /> as one bracketed paste and submits it:
-    ///     <c>load-buffer -b &lt;buffer&gt; -</c> with the text on stdin, <c>paste-buffer -p -d</c> (the buffer deleted after),
-    ///     then <c>send-keys Enter</c>. The first command that fails (or <c>canceled</c>) is returned; null when all succeeded.
-    /// </summary>
+    // A bracketed paste keeps embedded newlines from submitting a partial prompt.
     public async Task<TmuxFailure?> PasteAsync(TmuxClaudePane pane, string buffer, string text, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
@@ -92,7 +77,6 @@ internal sealed partial class TmuxPanes
                ?? await SendAsync("send-keys", ["send-keys", "-t", pane.Id, "Enter"], null, cancellationToken);
     }
 
-    /// <summary>Sends <paramref name="keys" /> (tmux key names, such as <c>Down</c> or <c>Escape</c>) to <paramref name="pane" />; the failure, or null.</summary>
     public Task<TmuxFailure?> SendKeysAsync(TmuxClaudePane pane, IReadOnlyList<string> keys, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
@@ -101,7 +85,6 @@ internal sealed partial class TmuxPanes
         return SendAsync("send-keys", ["send-keys", "-t", pane.Id, .. keys], null, cancellationToken);
     }
 
-    /// <summary>Types <paramref name="text" /> into <paramref name="pane" /> as literal keys (<c>send-keys -l</c>), then <c>Enter</c>; the failure, or null.</summary>
     public async Task<TmuxFailure?> TypeAsync(TmuxClaudePane pane, string text, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
@@ -111,7 +94,6 @@ internal sealed partial class TmuxPanes
                ?? await SendAsync("send-keys", ["send-keys", "-t", pane.Id, "Enter"], null, cancellationToken);
     }
 
-    /// <summary>The text <paramref name="pane" /> shows (<c>capture-pane -p</c>); null when the capture failed or was canceled.</summary>
     public async Task<string?> CaptureAsync(TmuxClaudePane pane, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
@@ -119,10 +101,7 @@ internal sealed partial class TmuxPanes
         return await RunAsync(["capture-pane", "-p", "-t", pane.Id], cancellationToken) is { Succeeded: true } result ? result.Output : null;
     }
 
-    /// <summary>
-    ///     Whether <paramref name="pane" />'s process still runs (<c>display-message -p '#{pane_dead}'</c>): dead when tmux
-    ///     says so, gone when the command failed (the pane closed with its process); null when it was canceled.
-    /// </summary>
+    // tmux may close the pane with its process, leaving no pane to report pane_dead.
     public async Task<TmuxPaneState?> PaneStateAsync(TmuxClaudePane pane, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
@@ -136,10 +115,6 @@ internal sealed partial class TmuxPanes
         };
     }
 
-    /// <summary>
-    ///     Takes <paramref name="pane" /> out of the layout, with <c>kill-pane</c> first when <paramref name="kill" />;
-    ///     the kill's failure, if any. Never throws: a cancellation leaves the pane in place.
-    /// </summary>
     public async Task<IReadOnlyList<TmuxFailure>> CloseClaudeAsync(TmuxClaudePane pane, bool kill, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
@@ -179,7 +154,6 @@ internal sealed partial class TmuxPanes
         }
     }
 
-    /// <summary>Runs one sender command, with <paramref name="input" /> on its stdin when set; its failure, or null.</summary>
     private async Task<TmuxFailure?> SendAsync(string command, IReadOnlyList<string> arguments, string? input, CancellationToken cancellationToken)
     {
         TmuxResult result;

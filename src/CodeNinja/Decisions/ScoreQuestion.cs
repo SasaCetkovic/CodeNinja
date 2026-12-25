@@ -1,8 +1,6 @@
 namespace CodeNinja.Decisions;
 
-/// <summary>
-///     An ordered-scale question over 2–10 levels, lowest first.
-/// </summary>
+// Jev expects levels in ascending order.
 public sealed record ScoreQuestion(string Id, string Instructions, IReadOnlyList<string> Levels)
     : DecisionQuestion(Id, Instructions)
 {

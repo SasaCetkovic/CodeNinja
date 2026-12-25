@@ -1,11 +1,5 @@
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     Transient liveness indicator drawn while CodeNinja is working and no output is streaming: up to
-///     <see cref="MaxDashes" /> (12) gray dashes loading one by one each second, wrapping back to one dash after 12
-///     seconds (5 full cycles per minute). Any terminal output clears the indicator line first and resets the quiet
-///     countdown so dashes never collide with streamed text, tool lines, errors or prompts.
-/// </summary>
 internal sealed class ActivityIndicator : IDisposable
 {
     public const int MaxDashes = 12;
@@ -50,10 +44,6 @@ internal sealed class ActivityIndicator : IDisposable
         _interval = interval ?? DefaultInterval;
     }
 
-    /// <summary>
-    ///     Starts the indicator (nesting is ref-counted). Disposing the returned handle ends this scope and clears any
-    ///     visible dashes when the outermost scope closes.
-    /// </summary>
     public IDisposable Begin()
     {
         lock (_writeLock)
@@ -73,10 +63,6 @@ internal sealed class ActivityIndicator : IDisposable
         return new Scope(End);
     }
 
-    /// <summary>
-    ///     Temporarily pauses and clears the indicator (for example while reading a line or running an external editor).
-    ///     Disposing the returned handle resumes it if an activity scope is still open.
-    /// </summary>
     public IDisposable Pause()
     {
         lock (_writeLock)
@@ -96,9 +82,7 @@ internal sealed class ActivityIndicator : IDisposable
         return new Scope(Resume);
     }
 
-    /// <summary>
-    ///     Clears any visible dashes and restarts the 1-second quiet countdown. Caller holds <see cref="_writeLock" />.
-    /// </summary>
+    /// <summary>Hold <see cref="_writeLock" /> through the write so a tick cannot redraw over the output.</summary>
     public void BeforeOutputLocked()
     {
         ClearLocked();
@@ -109,10 +93,7 @@ internal sealed class ActivityIndicator : IDisposable
         }
     }
 
-    /// <summary>
-    ///     Restarts the 1-second quiet countdown without clearing (for example when mid-turn composing finishes). Caller
-    ///     holds <see cref="_writeLock" />.
-    /// </summary>
+    /// <summary>Caller holds <see cref="_writeLock" />.</summary>
     public void ResetQuietTimerLocked()
     {
         _dashes = 0;
@@ -143,7 +124,6 @@ internal sealed class ActivityIndicator : IDisposable
         timer?.Dispose();
     }
 
-    /// <summary>Returns the precomputed frame for <paramref name="count" /> dashes (1..12).</summary>
     internal static string Frame(int count, bool colored)
     {
         var index = Math.Clamp(count, 1, MaxDashes) - 1;

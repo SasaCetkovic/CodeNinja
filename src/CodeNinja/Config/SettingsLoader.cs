@@ -5,31 +5,18 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Config;
 
-/// <summary>A settings file as one read gave it: its validated settings, its text and its root element.</summary>
-/// <param name="Raw">The root object; the default element when the reader did not keep it.</param>
 public sealed record SettingsFile(Settings Settings, string Text, JsonElement Raw);
 
-/// <summary>
-///     The MCP settings with the project's <c>.mcp.json</c> applied (see <see cref="SettingsLoader.ApplyProjectMcpFile" />),
-///     the names of the file's valid servers, the names it skips for an unknown key, and those keys, in file order.
-/// </summary>
 internal sealed record ProjectMcpSettings(
     McpSettings? Mcp,
     IReadOnlySet<string> Native,
     IReadOnlySet<string> Skipped,
     IReadOnlyList<McpUnknownKey> UnknownKeys);
 
-/// <summary>A <c>.mcp.json</c> server skipped for a key CodeNinja does not read: the names as they are shown.</summary>
 internal sealed record McpUnknownKey(string Server, string Key, string File);
 
-/// <summary>
-///     Loads and merges layered settings files with XDG path resolution, strict validation, and the merge rules of <see cref="MergeSettings" />.
-///     <see cref="Load" /> logs what it ignores (<c>settings-warning</c>, <c>mcp</c>, <c>hook</c>) and, at <c>Debug</c>,
-///     each file it reads; its static members read, validate and merge files without logging.
-/// </summary>
 public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 {
-    /// <summary>The <c>reason</c> of a <c>settings-warning</c> record for a key only user settings may set.</summary>
     private const string _UserSettingsOnlyReason = "user-settings-only";
 
     private static readonly FrozenSet<string> _mcpServerKeys = new[]
@@ -37,14 +24,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         "command", "url", "type", "access", "args", "env", "headers", "readOnlyHint", "tools"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>
-    ///     Loads the resolved settings for a project repository.
-    ///     Precedence: CLI flags > project local > project > user XDG > defaults.
-    ///     Concatenates hooks in precedence order, positioning each .claude layer directly below its CodeNinja counterpart.
-    ///     Project layers may only turn Jev off: their <c>jev.enabled: true</c>, <c>jev.&lt;point&gt;.enabled: true</c> and
-    ///     non-empty <c>jev.apiKey</c> are ignored with a stderr warning and a <c>settings-warning</c> diagnostics record, and
-    ///     so is their whole <c>logging</c> section, which only user settings may set.
-    /// </summary>
     public Settings Load(
         string projectRoot,
         Settings? cliOverrides = null,
@@ -52,10 +31,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         string? userHomeOverride = null,
         TextWriter? stderr = null)
     {
-        // 1. Built-in defaults
         var settings = DefaultSettings.Get();
 
-        // 2. Discover CodeNinja layers
         var userConfigPath = ResolveUserConfigPath(xdgConfigHomeOverride, userHomeOverride);
         var userSettings = LoadIfExists(userConfigPath);
         var projectConfigPath = ResolveProjectConfigPath(projectRoot);
@@ -63,7 +40,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         var localConfigPath = ResolveProjectConfigPath(projectRoot, local: true);
         var localSettings = LoadIfExists(localConfigPath);
 
-        // Project layers may only lower Jev's enablement, never raise it or supply its key, and never set the operator log.
         var jevHintShown = false;
         if (projectSettings != null)
         {
@@ -75,7 +51,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             localSettings = WithProjectRules(localSettings, localConfigPath, userConfigPath, ref jevHintShown, stderr);
         }
 
-        // Determine effective claude.hooks toggle across CodeNinja tiers & CLI: the highest tier that sets it wins.
         var claudeHooksEnabled = cliOverrides?.Claude?.Hooks ??
                                  localSettings?.Claude?.Hooks ??
                                  projectSettings?.Claude?.Hooks ??
@@ -83,32 +58,16 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                                  settings.Claude?.Hooks ??
                                  true;
 
-        // Claude hook paths across tiers
         var home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-        // Merge in ascending precedence order (lowest to highest):
-        // Each higher layer's hooks are prepended to the merged list.
+        // Each layer prepends its hooks, so add Claude first to give CodeNinja precedence at the same scope.
         var layers = new LayerMerge(this, settings, claudeHooksEnabled, stderr);
-
-        // Tier 6: User Claude (~/.claude/settings.json)
         layers.AddClaudeHooks(Path.Combine(home, ".claude", "settings.json"));
-
-        // Tier 5: User XDG ($XDG_CONFIG_HOME/codeninja/settings.json)
         layers.Add(userSettings);
-
-        // Tier 4: Project Claude (.claude/settings.json)
         layers.AddClaudeHooks(Path.Combine(projectRoot, ".claude", "settings.json"));
-
-        // Tier 3: Project (.codeninja/settings.json)
         layers.Add(projectSettings);
-
-        // Tier 2: Project local Claude (.claude/settings.local.json)
         layers.AddClaudeHooks(Path.Combine(projectRoot, ".claude", "settings.local.json"));
-
-        // Tier 1: Project local (.codeninja/settings.local.json)
         layers.Add(localSettings);
-
-        // Tier 0: CLI flags on top
         layers.Add(cliOverrides);
 
         var current = layers.Merged;
@@ -133,13 +92,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return current;
     }
 
-    /// <summary>
-    ///     Checks, once the layers are merged, that every merged profile's <c>provider</c> is a harness or names a provider
-    ///     definition of the merged <c>providers</c> map (the shipped ones or any layer's). An unknown one fails as a settings
-    ///     error naming the file and <c>profiles[&lt;i&gt;].provider</c> of the profile, taken from <paramref name="files" />
-    ///     (each layer's path and settings), and listing the defined names.
-    /// </summary>
-    /// <exception cref="SettingsValidationException">A merged profile names no defined provider.</exception>
+    // Validate after merging because a different layer may define the profile's provider.
     private static void CheckProfileProviders(Settings merged, IEnumerable<(string Path, Settings? Settings)> files)
     {
         var origins = new Dictionary<Profile, (string Path, int Index)>(ReferenceEqualityComparer.Instance);
@@ -170,7 +123,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>The validated settings file at <paramref name="path" />, or null when there is no file.</summary>
     private Settings? LoadIfExists(string path)
     {
         if (!File.Exists(path))
@@ -184,10 +136,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return settings;
     }
 
-    /// <summary>
-    ///     A project layer without the keys only user settings may set (<see cref="WithProjectJevBraked" />,
-    ///     <see cref="WithoutProjectLogging" />), each logged as a <c>settings-warning</c> record.
-    /// </summary>
     private Settings WithProjectRules(Settings settings, string filePath, string userConfigPath, ref bool jevHintShown, TextWriter? stderr)
     {
         var ignored = new List<string>();
@@ -201,23 +149,17 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             }
             catch
             {
-                // Defensive: logging failures must never break non-fatal loading
+                // A failed warning must not prevent startup.
             }
         }
 
         return settings;
     }
 
-    /// <summary>
-    ///     The merge of <see cref="Load" />: settings layers and the hooks of Claude settings files, added in ascending
-    ///     precedence order over the built-in defaults.
-    /// </summary>
     private sealed class LayerMerge(SettingsLoader loader, Settings defaults, bool claudeHooksEnabled, TextWriter? stderr)
     {
-        /// <summary>The defaults and every layer added so far, merged.</summary>
         public Settings Merged { get; private set; } = defaults;
 
-        /// <summary>Merges a CodeNinja settings layer over the merged settings, when there is one.</summary>
         public void Add(Settings? layer)
         {
             if (layer != null)
@@ -226,10 +168,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             }
         }
 
-        /// <summary>
-        ///     Merges the hooks of the Claude settings file at <paramref name="path" />, when <c>claude.hooks</c> is on and the
-        ///     file exists. A file that cannot be read is reported and adds nothing.
-        /// </summary>
         public void AddClaudeHooks(string path)
         {
             if (!claudeHooksEnabled || !File.Exists(path))
@@ -244,19 +182,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>
-    ///     Applies the project's native <c>.mcp.json</c> over <paramref name="mcp" />, the MCP settings of every ordinary
-    ///     layer (user, project, project local and CLI) merged. Native definitions replace complete same-name servers,
-    ///     names matched ignoring case and the lower layer's spelling kept. A native server skipped for an unknown key also
-    ///     removes same-name lower-layer servers, so it is absent rather than silently replaced by a fallback. Both
-    ///     <see cref="Load" /> and the <c>mcp</c> listing use this one precedence rule.
-    /// </summary>
-    /// <returns>
-    ///     <paramref name="mcp" /> itself when there is no <c>.mcp.json</c>; the names of the file's valid servers;
-    ///     and the names it skips for an unknown key, so no server of that name is configured, with those keys. Both sets
-    ///     ignore case, have no name in common, and are empty without the file.
-    /// </returns>
-    /// <exception cref="SettingsValidationException">The file is invalid.</exception>
+    // A skipped .mcp.json entry must still mask lower layers, or a different server could run under that name.
     internal static ProjectMcpSettings ApplyProjectMcpFile(McpSettings? mcp, string projectRoot, TextWriter? stderr)
     {
         var mcpPath = Path.Combine(projectRoot, ".mcp.json");
@@ -274,16 +200,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return new ProjectMcpSettings(MergeMcp(RemoveMcpServers(mcp, skipped), native), names, skipped, unknownKeys);
     }
 
-    /// <summary>
-    ///     The brake-only rule for a project layer (<c>.codeninja/settings.json</c> or <c>.codeninja/settings.local.json</c>):
-    ///     removes <c>jev.enabled: true</c>, every <c>jev.&lt;point&gt;.enabled: true</c> and a non-empty <c>jev.apiKey</c>,
-    ///     so only user settings and the built-in defaults can turn Jev or a point on or supply the key. Each file is
-    ///     normalized by presence, so a set value here means this file set it. Each removed key gets one stderr warning and one
-    ///     <c>settings-warning</c> record (the key added to <paramref name="ignoredKeys" />), in the order
-    ///     <c>jev.enabled</c>, <c>jev.apiKey</c>, then the points; the first ignored <c>jev.enabled: true</c> of a load also
-    ///     prints a hint naming the user settings file. Disabling values (<c>false</c>, <c>"apiKey": ""</c>) pass through.
-    ///     The key's value is never shown.
-    /// </summary>
+    // A project may disable Jev or clear its key, but only the user can opt in. Never log the key's value.
     internal static Settings WithProjectJevBraked(
         Settings settings,
         string filePath,
@@ -317,8 +234,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             WarnIgnoredJevKey(filePath, "jev.apiKey", "set the Jev key", stderr, ignoredKeys);
         }
 
-        // Points in DecisionPointId order: search.rerank, subagent.route, skill.hint, hook.askBrake, claude.dialog,
-        // input.escalate, input.reply.
+        // Keep warnings in DecisionPointId order.
         if (jev.Search?.Rerank?.Enabled == true)
         {
             jev = jev with { Search = jev.Search with { Rerank = jev.Search.Rerank with { Enabled = null } } };
@@ -376,12 +292,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         ignoredKeys?.Add(key);
     }
 
-    /// <summary>
-    ///     A project layer's <c>logging</c> section is removed, whatever its values, because only user settings choose where
-    ///     the operator log goes and what it takes: one stderr warning per key set (<c>logging.file</c>, then
-    ///     <c>logging.logLevel</c>), as for <see cref="WithProjectJevBraked" />, and each key added to
-    ///     <paramref name="ignoredKeys" /> for its <c>settings-warning</c> record. The values are never shown.
-    /// </summary>
+    // A project must not control where the operator log is written or what it contains.
     internal static Settings WithoutProjectLogging(Settings settings, string filePath, TextWriter? stderr, ICollection<string>? ignoredKeys)
     {
         if (settings.Logging is null)
@@ -410,19 +321,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
         catch
         {
-            // Defensive: logging failures must never break non-fatal loading
+            // A failed warning must not prevent startup.
         }
     }
 
-    /// <summary>A loaded <c>.mcp.json</c>: its valid servers, and the names of the servers it skips for an unknown key.</summary>
     private sealed record NativeMcpFile(McpSettings Settings, HashSet<string> Skipped);
 
-    /// <summary>
-    ///     Loads native <c>.mcp.json</c>. Syntax and type errors are strict, as are server names in one
-    ///     <c>mcpServers</c> object that differ only in letter case; a server definition with a key CodeNinja does
-    ///     not understand (e.g. written for another tool) is skipped with a warning. Also returns the names of the servers
-    ///     skipped for an unknown key (excluding names later redefined validly in the same document).
-    /// </summary>
     private static NativeMcpFile LoadProjectMcpFileCore(string filePath, TextWriter? stderr, List<McpUnknownKey> unknownKeys)
     {
         JsonDocument document;
@@ -456,7 +360,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>The servers of one <c>mcpServers</c> object, and the names it skips for an unknown key.</summary>
     private static NativeMcpFile ReadMcpServers(string filePath, JsonElement mcpServers, TextWriter? stderr, List<McpUnknownKey> unknownKeys)
     {
         var servers = new Dictionary<string, McpServerSettings>();
@@ -483,7 +386,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             var key = $"mcpServers.{DisplayText.Safe(server.Name)}";
             CheckValueKind(filePath, key, server.Value, JsonValueKind.Object);
 
-            // Lazy: names after the first unknown key of a skipped server are never read.
+            // Other clients share .mcp.json, so an unsupported key should only disqualify that server.
             var unknown = Properties(filePath, key, server.Value).Select(p => p.Name)
                 .FirstOrDefault(name => !_mcpServerKeys.Contains(name));
 
@@ -507,7 +410,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return new NativeMcpFile(new McpSettings(servers), skipped);
     }
 
-    /// <summary>One validated server definition of a <c>.mcp.json</c>; <paramref name="key" /> is its error path.</summary>
     private static McpServerSettings ReadMcpServer(string filePath, string key, JsonElement server)
     {
         ValidateObject(filePath, key, server, _mcpServerRules, safeNames: true);
@@ -521,19 +423,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>
-    ///     Records the spelling of <paramref name="name" /> in <paramref name="spellings" /> (keyed ignoring case) and returns
-    ///     the earlier spelling when the name was already seen spelled differently; otherwise null.
-    /// </summary>
     private static string? OtherSpelling(Dictionary<string, string> spellings, string name)
     {
         return !spellings.TryAdd(name, name) && spellings[name] != name ? spellings[name] : null;
     }
 
-    /// <summary>
-    ///     Removes servers whose names match <paramref name="names" /> case-insensitively, the same rule the
-    ///     merged server map uses. Does not rely on the lower map's comparer, which may be ordinal.
-    /// </summary>
+    // MCP names ignore case even when the lower layer's dictionary uses ordinal comparisons.
     private static McpSettings? RemoveMcpServers(McpSettings? mcp, IReadOnlyCollection<string> names)
     {
         if (mcp?.Servers is null || names.Count == 0)
@@ -560,12 +455,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return mcp with { Servers = servers };
     }
 
-    /// <summary>
-    ///     Resolves the user XDG configuration path. An XDG config home, from the override or from <c>XDG_CONFIG_HOME</c>,
-    ///     is used only when it is nonblank and fully qualified; a relative one is ignored like an unset one, and the path
-    ///     falls back to <c>~/.config</c>. A nonblank override stands in for the environment variable, and so does a
-    ///     <paramref name="userHomeOverride" />.
-    /// </summary>
+    // XDG requires absolute paths. A relative path would put user settings in the working directory.
     public static string ResolveUserConfigPath(string? xdgConfigHomeOverride = null, string? userHomeOverride = null)
     {
         var xdgConfigHome = XdgConfigHome(xdgConfigHomeOverride, userHomeOverride);
@@ -584,7 +474,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return SettingsPath(Path.Combine(projectRoot, ".codeninja"), local);
     }
 
-    // One file per layer. Prefer an explicit JSONC file over a previously seeded JSON file; create JSON by default.
+    // A seeded JSON file must not shadow the user's JSONC file.
     private static string SettingsPath(string directory, bool local = false)
     {
         var name = local ? "settings.local" : "settings";
@@ -592,10 +482,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return File.Exists(jsonc) ? jsonc : Path.Combine(directory, name + ".json");
     }
 
-    /// <summary>
-    ///     The XDG config home to try: a nonblank override, else <c>XDG_CONFIG_HOME</c> unless a nonblank
-    ///     <paramref name="userHomeOverride" /> stands in for the environment; otherwise null.
-    /// </summary>
+    // A home override must isolate the caller from the process's XDG_CONFIG_HOME.
     private static string? XdgConfigHome(string? xdgConfigHomeOverride, string? userHomeOverride)
     {
         if (!string.IsNullOrWhiteSpace(xdgConfigHomeOverride))
@@ -606,19 +493,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return string.IsNullOrWhiteSpace(userHomeOverride) ? Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") : null;
     }
 
-    /// <summary>
-    ///     Loads a settings file and strictly validates that it contains no unknown keys or invalid value types.
-    /// </summary>
     public static Settings LoadAndValidateSettingsFile(string filePath)
     {
         return ReadSettingsFile(filePath, keepRaw: false).Settings;
     }
 
-    /// <summary>
-    ///     Reads a settings file once and validates it as <see cref="LoadAndValidateSettingsFile" /> does, keeping the text
-    ///     and the root element that were validated, so a change can apply to exactly that text.
-    /// </summary>
-    /// <exception cref="SettingsValidationException">The file is not valid settings.</exception>
+    // The editor needs the exact text that passed validation.
     public static SettingsFile LoadSettingsFile(string filePath)
     {
         return ReadSettingsFile(filePath, keepRaw: true);
@@ -629,11 +509,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return ParseSettingsText(filePath, File.ReadAllText(filePath), keepRaw);
     }
 
-    /// <summary>
-    ///     Validates and reads settings text as <see cref="LoadAndValidateSettingsFile" /> does a file's;
-    ///     <paramref name="label" /> names the text in errors as a file path does.
-    /// </summary>
-    /// <exception cref="SettingsValidationException">The text is not valid settings.</exception>
     internal static Settings ParseSettingsText(string label, string jsonText)
     {
         return ParseSettingsText(label, jsonText, keepRaw: false).Settings;
@@ -682,12 +557,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>
-    ///     Record defaults would make a file that sets one key of a section override the section's other keys with their
-    ///     defaults. Keys the file does not set become null, so lower layers (ultimately the built-in defaults) win. Jev point
-    ///     groups and decision points deserialize to null when absent; their inner keys are merged by presence in
-    ///     <c>MergeJev</c>.
-    /// </summary>
+    // Otherwise record defaults would override lower layers even for keys this file never set.
     private static Settings WithUnsetKeysNormalized(Settings settings, JsonElement root)
     {
         if (settings.Hooks is { } hooks && PresentKeys(root, "hooks") is { } hookKeys)
@@ -718,7 +588,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return settings;
     }
 
-    /// <summary><paramref name="hooks" /> with its record-defaulted keys null unless <paramref name="set" /> names them.</summary>
     private static HookSettings OnlySetKeys(HookSettings hooks, HashSet<string> set)
     {
         return hooks with
@@ -728,7 +597,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         };
     }
 
-    /// <summary><paramref name="claude" /> with its keys null unless <paramref name="set" /> names them.</summary>
     private static ClaudeSettings OnlySetKeys(ClaudeSettings claude, HashSet<string> set)
     {
         return new ClaudeSettings(
@@ -737,7 +605,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             set.Contains("agents") ? claude.Agents : null);
     }
 
-    /// <summary><paramref name="jev" /> with its record-defaulted keys null unless <paramref name="set" /> names them.</summary>
     private static JevSettings OnlySetKeys(JevSettings jev, HashSet<string> set)
     {
         return jev with
@@ -749,23 +616,16 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         };
     }
 
-    /// <summary><paramref name="search" /> with <c>respectIgnore</c> null unless <paramref name="set" /> names it.</summary>
     private static SearchSettings OnlySetKeys(SearchSettings search, HashSet<string> set)
     {
         return search with { RespectIgnore = set.Contains("respectIgnore") ? search.RespectIgnore : null };
     }
 
-    /// <summary><paramref name="codeIntel" /> with <c>repoMapTokens</c> null unless <paramref name="set" /> names it.</summary>
     private static CodeIntelSettings OnlySetKeys(CodeIntelSettings codeIntel, HashSet<string> set)
     {
         return new CodeIntelSettings(set.Contains("repoMapTokens") ? codeIntel.RepoMapTokens : null);
     }
 
-    /// <summary>
-    ///     The key names, ignoring case, that <paramref name="root" /> sets in its <paramref name="section" /> object (the
-    ///     section name matched ignoring case too); null when the file has no such object. When the name appears more than
-    ///     once, the names of every such object count, or with <paramref name="lastOnly" /> those of the last one.
-    /// </summary>
     private static HashSet<string>? PresentKeys(JsonElement root, string section, bool lastOnly = false)
     {
         HashSet<string>? present = null;
@@ -788,14 +648,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return present;
     }
 
-    // ----- Validation -----
-    //
-    // Each object is checked against a rule table: a key's rule is found by its name in lowercase (invariant), its error
-    // path is "<parent>.<name>" (the name as written; MCP names as DisplayText.Safe shows them), and any other name fails as
-    // "Unknown key '<name>'". Root sections use their canonical spelling as the parent, nested objects the path as written.
-    // Tables are declared leaf first, since a static field is initialized in textual order.
-
-    /// <summary>Checks the value of one key; <c>key</c> is its path as error messages show it.</summary>
+    // Declare leaf rules first because static fields initialize in declaration order.
     private delegate void Rule(string filePath, string key, JsonElement value);
 
     private static readonly Rule _stringValue = (f, k, v) => CheckValueKind(f, k, v, JsonValueKind.String);
@@ -908,15 +761,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     });
 
-    /// <summary>
-    ///     <c>agents.runners</c>: an object whose values are each one of <see cref="AgentsSettings.RunnerValues" />, matched
-    ///     exactly; an entry's key is <c>agents.runners.&lt;name&gt;</c>. Names are not checked here, since agent types are
-    ///     discovered later.
-    /// </summary>
-    /// <summary>
-    ///     <c>agents.routing</c>: <c>policy</c>, one of <see cref="RoutingSettings.Policies" /> matched exactly, and
-    ///     <c>deniedProviders</c>, provider names. A denied name need not be a known provider, since a custom one is any name.
-    /// </summary>
+    // A denied provider may be a custom one, so its name need not be known here.
     private static readonly FrozenDictionary<string, Rule> _routingRules = Rules(new()
     {
         {
@@ -931,18 +776,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "deniedproviders", _nonEmptyStrings }
     });
 
-    /// <summary>
-    ///     <c>agents.claude</c>: <c>interactive</c>, a boolean, and <c>idleMinutes</c>, a positive integer.
-    /// </summary>
     private static readonly FrozenDictionary<string, Rule> _claudeRunnerRules = Rules(new()
     {
         { "interactive", _booleanValue },
         { "idleminutes", PositiveInt("") }
     });
 
-    /// <summary>
-    ///     <c>agents.questions</c>: <c>timeoutMinutes</c>, a positive integer, and <c>maxPerWindow</c>, an integer from 0 to 1000.
-    /// </summary>
     private static readonly FrozenDictionary<string, Rule> _questionRules = Rules(new()
     {
         { "timeoutminutes", PositiveInt("") },
@@ -957,6 +796,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         {
             "runners", (f, k, v) =>
             {
+                // Agent types are discovered later, so we cannot validate their names here.
                 CheckValueKind(f, k, v, JsonValueKind.Object);
                 foreach (var entry in Properties(f, k, v))
                 {
@@ -1155,11 +995,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "topk", _numberValue }
     });
 
-    /// <summary>
-    ///     The keys of one <c>profiles</c> element. The keys of the old object form fail with a hint: <c>modelId</c>,
-    ///     <c>reasoningEffort</c> and an object <c>provider</c>, and so do <c>endpoint</c>, <c>apiKey</c> and <c>protocol</c>,
-    ///     which belong to the provider definition now. The rules that span keys are <see cref="CheckProfileElement" />'s.
-    /// </summary>
+    // Recognize obsolete keys so users get migration advice instead of an unknown-key error.
     private static readonly FrozenDictionary<string, Rule> _profileRules = Rules(new()
     {
         { "name", _stringValue },
@@ -1228,19 +1064,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "reasoningeffort", Renamed("reasoningEffort", "effort") }
     });
 
-    /// <summary>
-    ///     The keys of a profile that configure the API request, which a harness profile never makes: it may set only its
-    ///     name, type, provider, model, effort, cost and description. In lowercase, as the rule tables are keyed.
-    /// </summary>
+    // Harness profiles run an external CLI, so API request options cannot apply.
     private static readonly FrozenSet<string> _requestKeys = new[]
     {
         "sampling", "promptvariant", "editformat", "extras", "contextwindow", "looplimit"
     }.ToFrozenSet(StringComparer.Ordinal);
 
-    /// <summary>
-    ///     The keys of one provider definition (<see cref="ProviderDefinition" />), at <c>providers.&lt;name&gt;</c>. The rules
-    ///     that span keys are <see cref="CheckProviderDefinition" />'s.
-    /// </summary>
     private static readonly FrozenDictionary<string, Rule> _providerRules = Rules(new()
     {
         { "endpoint", _stringValue },
@@ -1251,8 +1080,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 CheckValueKind(f, k, v, JsonValueKind.String);
                 var protocol = ReadString(f, k, v);
 
-                // Blank means chat-completions (ProtocolClientSupport.ProtocolOf), or responses with the ChatGPT sign-in; any
-                // other value is one of the list as written, apart from case.
+                // Leave blanks for protocol selection: ChatGPT sign-in uses Responses instead of Chat Completions.
                 if (!string.IsNullOrWhiteSpace(protocol) && !Profile.Protocols.Contains(protocol, StringComparer.OrdinalIgnoreCase))
                 {
                     throw new SettingsValidationException(f, k, $"'{protocol}' is not supported; protocol must be {QuotedChoices(Profile.Protocols)}");
@@ -1262,11 +1090,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "auth", OneOf([ProviderDefinition.ChatGptAuth]) }
     });
 
-    /// <summary>
-    ///     <c>logging.logLevel</c>: an object whose values are each one of <see cref="LoggingSettings.Levels" />, matched
-    ///     ignoring case; an entry's key is <c>logging.logLevel.&lt;category&gt;</c>. Any name is a category prefix, with at
-    ///     most one <c>*</c> wildcard (.NET's filter rules reject more).
-    /// </summary>
+    // .NET logging filters reject category patterns with more than one wildcard.
     private static readonly FrozenDictionary<string, Rule> _loggingRules = Rules(new()
     {
         {
@@ -1330,11 +1154,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "herdr", Section("herdr", _herdrRules) }
     });
 
-    /// <summary>
-    ///     Checks every key of the object <paramref name="element" /> against <paramref name="rules" />, in document order;
-    ///     a key without a rule is unknown. <paramref name="parentKey" /> is null for the root, whose keys are their own path.
-    ///     <paramref name="safeNames" /> shows key names through <see cref="DisplayText.Safe" /> in paths and messages.
-    /// </summary>
     private static void ValidateObject(
         string filePath,
         string? parentKey,
@@ -1356,13 +1175,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>A rule table; names are given in lowercase.</summary>
+    // Rule names must be lowercase because ValidateObject normalizes keys before lookup.
     private static FrozenDictionary<string, Rule> Rules(Dictionary<string, Rule> rules)
     {
         return rules.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
-    /// <summary>A root section: an object whose keys' paths start with its canonical <paramref name="name" />.</summary>
     private static Rule Section(string name, FrozenDictionary<string, Rule> rules, bool safeNames = false)
     {
         return (f, k, v) =>
@@ -1372,7 +1190,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         };
     }
 
-    /// <summary>A nested object, its keys' paths starting with its own path as written.</summary>
     private static Rule Object(FrozenDictionary<string, Rule> rules, bool safeNames = false)
     {
         return (f, k, v) =>
@@ -1382,7 +1199,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         };
     }
 
-    /// <summary>An array of objects, each checked against <paramref name="rules" /> at <c>&lt;key&gt;[&lt;index&gt;]</c>.</summary>
     private static Rule Entries(FrozenDictionary<string, Rule> rules)
     {
         return (f, k, v) =>
@@ -1399,10 +1215,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         };
     }
 
-    /// <summary>
-    ///     A Jev point group (<c>jev.search</c>, ...): an object whose only keys are <paramref name="points" />, matched
-    ///     ignoring case, each holding that point's settings.
-    /// </summary>
     private static Rule JevGroup(params string[] points)
     {
         return (f, k, v) =>
@@ -1422,7 +1234,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         };
     }
 
-    /// <summary>A positive 32-bit integer; <paramref name="unit" /> (such as <c> (seconds)</c>) names its unit in the message.</summary>
     private static Rule PositiveInt(string unit)
     {
         return (f, k, v) =>
@@ -1434,7 +1245,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         };
     }
 
-    /// <summary>A 32-bit integer from <paramref name="min" /> to <paramref name="max" />.</summary>
     private static Rule IntRange(int min, int max)
     {
         return (f, k, v) =>
@@ -1455,15 +1265,10 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>
-    ///     <c>lsp.servers</c>: an object keyed by one of <see cref="LspSettings.ServerIds" />, matched ignoring case, each
-    ///     entry a complete server definition with a <c>command</c>.
-    /// </summary>
     private static void CheckLspServers(string filePath, string key, JsonElement value)
     {
         CheckValueKind(filePath, key, value, JsonValueKind.Object);
 
-        // Case-only id clashes within one servers object are rejected, as for mcp.servers.
         var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var server in Properties(filePath, key, value))
         {
@@ -1495,11 +1300,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>
-    ///     <c>profiles</c>: an array of profile objects (<see cref="Profile" />), each checked at <c>profiles[&lt;i&gt;]</c>
-    ///     against <see cref="_profileRules" />, then <see cref="CheckProfileElement" />. Names are unique ignoring case within
-    ///     one file; across files a same-named profile is an override. The old object form fails with a pointer to the README.
-    /// </summary>
+    // Only check for duplicate names within a file. Across layers, the same name is an override.
     private static void ValidateProfilesArray(string filePath, string key, JsonElement profiles)
     {
         if (profiles.ValueKind == JsonValueKind.Object)
@@ -1533,15 +1334,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>
-    ///     The rules of one profile element that span its keys, checked once each key is valid; like the deserializer, the
-    ///     last of several same-named keys (ignoring case) is the one that counts. <c>name</c>, <c>type</c> and
-    ///     <c>provider</c> are required and non-blank, and so is <c>model</c> unless the provider is a harness. Whether a
-    ///     non-harness provider is defined is checked once the layers are merged (<see cref="CheckProfileProviders" />). A
-    ///     harness profile is <c>sub</c>, sets none of <see cref="_requestKeys" />, has no blank <c>model</c> or <c>effort</c>,
-    ///     and for opencode has a <c>model</c> when it has an <c>effort</c>.
-    /// </summary>
-    /// <returns>The profile's name.</returns>
+    // Match the deserializer: the last occurrence of a key wins, ignoring case.
     private static string CheckProfileElement(string filePath, string key, JsonElement element)
     {
         var fields = new Dictionary<string, JsonProperty>(StringComparer.Ordinal);
@@ -1616,12 +1409,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return profileName;
     }
 
-    /// <summary>
-    ///     <c>providers</c>: a map of provider definitions (<see cref="ProviderDefinition" />) by name, matched exactly, each
-    ///     checked at <c>providers.&lt;name&gt;</c> against <see cref="_providerRules" />, then
-    ///     <see cref="CheckProviderDefinition" />. A harness name is refused, since the harnesses are built in, and the old
-    ///     <c>providers.maxRepairs</c> number fails naming its new key.
-    /// </summary>
     private static void ValidateProvidersMap(string filePath, string key, JsonElement providers)
     {
         CheckValueKind(filePath, key, providers, JsonValueKind.Object);
@@ -1653,12 +1440,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>
-    ///     The rules of one provider definition that span its keys, the last of several same-named keys (ignoring case)
-    ///     counting: <c>auth: "chatgpt"</c> needs protocol <c>responses</c> (a blank or missing one means it) and replaces the
-    ///     key, so it sets no <c>apiKey</c>; and a definition without a non-blank <c>endpoint</c> needs a client with a
-    ///     default one, protocol <c>anthropic</c> or <c>auth: "chatgpt"</c>, since there is no implicit endpoint.
-    /// </summary>
     private static void CheckProviderDefinition(string filePath, string key, JsonElement element)
     {
         var fields = new Dictionary<string, JsonProperty>(StringComparer.Ordinal);
@@ -1704,7 +1485,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>A profile key that moved to the provider definition: it fails, saying where it went.</summary>
     private static Rule NoLongerAProfileKey(string name)
     {
         return (f, k, _) => throw new SettingsValidationException(
@@ -1713,7 +1493,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             $"'{name}' is no longer a profile key; define the provider under providers.<name>");
     }
 
-    /// <summary>A rule for an enumerated string: one of <paramref name="values" />, matched exactly.</summary>
     private static Rule OneOf(IReadOnlyList<string> values)
     {
         return (f, k, v) =>
@@ -1725,7 +1504,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         };
     }
 
-    /// <summary>A key of the old profile form: it fails, naming the key that replaced it.</summary>
     private static Rule Renamed(string oldName, string newName)
     {
         return (f, k, _) => throw new SettingsValidationException(f, k, $"'{oldName}' is now '{newName}'");
@@ -1747,12 +1525,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>
-    ///     Enumerates the properties of <paramref name="element" />, an object, reading each name before yielding it. A
-    ///     name with an unpaired UTF-16 surrogate escape cannot be read as a string, so it fails here, where the loop
-    ///     first reads it, as a settings error naming <paramref name="key" />, the object's own validator key. Lazy like
-    ///     <see cref="JsonElement.EnumerateObject" />: names after the point where the caller stops are never read.
-    /// </summary>
+    // Reading Name can fail on an unpaired surrogate. Report the enclosing object since the key is unreadable.
     private static IEnumerable<JsonProperty> Properties(string filePath, string key, JsonElement element)
     {
         foreach (var property in element.EnumerateObject())
@@ -1770,10 +1543,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>
-    ///     Reads <paramref name="value" />, already checked to be a JSON string. A value with an unpaired UTF-16
-    ///     surrogate escape cannot be read as a string, so it fails as a settings error naming <paramref name="key" />.
-    /// </summary>
+    // Callers check ValueKind first, so an InvalidOperationException here indicates an invalid surrogate.
     private static string? ReadString(string filePath, string key, JsonElement value)
     {
         try
@@ -1786,7 +1556,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>The accepted values of an error message, quoted: <c>'a'</c>, <c>'a' or 'b'</c>, <c>'a', 'b' or 'c'</c>.</summary>
     private static string QuotedChoices(IReadOnlyList<string> values)
     {
         var quoted = values.Select(value => $"'{value}'").ToArray();
@@ -1794,14 +1563,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return quoted.Length == 1 ? quoted[0] : $"{string.Join(", ", quoted[..^1])} or {quoted[^1]}";
     }
 
-    /// <summary>
-    ///     Reads every key name and string value of a profile's free-form <c>extras</c> at any depth, in document order,
-    ///     so an unpaired UTF-16 surrogate escape there is a settings error at load rather than a failure at request time.
-    ///     An object's names go through <see cref="Properties" /> (the error names that object's key) and each child's key
-    ///     is <c>&lt;key&gt;.&lt;name&gt;</c>; an array item's key is <c>&lt;key&gt;[&lt;i&gt;]</c>; a string goes through
-    ///     <see cref="ReadString" /> (the error names the string's own key). Numbers, booleans and null are not read.
-    ///     Recursion depth is bounded by <see cref="JsonDocument" />'s maximum depth.
-    /// </summary>
+    // Decode free-form extras now so unpaired surrogates fail at load time, not during a request.
+    // JsonDocument's depth limit bounds the recursion.
     private static void CheckExtrasText(string filePath, string key, JsonElement element)
     {
         switch (element.ValueKind)
@@ -1828,22 +1591,11 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    /// <summary>
-    ///     Merges high-precedence settings over low-precedence settings.
-    ///     Objects merge key by key, lists replace, and a profile replaces as a whole by name, in its place (names match
-    ///     case-insensitively, and the merged profile is the higher tier's); profiles new to the higher tier are appended.
-    /// </summary>
     public static Settings MergeSettings(Settings lower, Settings higher)
     {
-        // Section by section, in the record's order. defaultProfile: higher wins if non-null.
         return new Settings(
             higher.DefaultProfile ?? lower.DefaultProfile,
-
-            // Profiles: a profile replaces as a whole by name, in place; new names are appended
             MergeProfiles(lower.Profiles, higher.Profiles),
-
-            // Every other section is an object that merges key by key, a non-null higher value winning, except where noted.
-            // Providers: a definition replaces the lower one of the same name whole, names matched exactly
             MergeDictionary(lower.Providers, higher.Providers, StringComparer.Ordinal),
             MergeObjects(lower.Tools, higher.Tools, (l, h) => new ToolSettings(
                 Set(h.MaxResultChars) ?? l.MaxResultChars,
@@ -1855,7 +1607,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 h.MaxRepairs ?? l.MaxRepairs,
                 MergeObjects(l.Read, h.Read, (lr, hr) => new ReadToolSettings(hr.MaxFullChars ?? lr.MaxFullChars)))),
 
-            // Hooks: lists concatenate in precedence order (higher first, then lower)
             MergeHooksInternal(lower.Hooks, higher.Hooks),
             MergeJev(lower.Jev, higher.Jev),
             MergeMcp(lower.Mcp, higher.Mcp),
@@ -1872,12 +1623,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 h.HandoffPercent ?? l.HandoffPercent,
                 h.MaxHandoffs ?? l.MaxHandoffs)),
 
-            // Handoff: testCommands is a list, so a higher layer's replaces the lower one
             MergeObjects(lower.Handoff, higher.Handoff, (l, h) => new HandoffSettings(h.TestCommands ?? l.TestCommands)),
 
-            // Agents: runners merge entry by entry, names matched ordinally, a higher layer's entry winning; routing's policy
-            // is a scalar, and its deniedProviders lists are joined like search.sensitiveFiles, so no layer removes an entry;
-            // claude's and questions' keys are scalars
             MergeObjects(lower.Agents, higher.Agents, (l, h) => new AgentsSettings(
                 MergeRunners(l.Runners, h.Runners),
                 MergeObjects(l.Routing, h.Routing, (lr, hr) => new RoutingSettings(
@@ -1890,32 +1637,20 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                     hq.TimeoutMinutes ?? lq.TimeoutMinutes,
                     hq.MaxPerWindow ?? lq.MaxPerWindow)))),
 
-            // Lsp: a server entry replaces the lower entry for the same id (ids matched ignoring case), as for MCP servers
             MergeObjects(lower.Lsp, higher.Lsp, (l, h) => new LspSettings(MergeDictionary(l.Servers, h.Servers), h.Timeout ?? l.Timeout)),
-
-            // Logging: logLevel merges entry by entry (categories matched ignoring case), a higher layer's entry winning
             MergeObjects(lower.Logging, higher.Logging, (l, h) => new LoggingSettings(MergeDictionary(l.LogLevel, h.LogLevel), h.File ?? l.File)),
-
-            // Editor: variable is a scalar, so a higher layer's replaces the lower one
             MergeObjects(lower.Editor, higher.Editor, (l, h) => new EditorSettings(h.Variable ?? l.Variable)),
-
-            // Tmux: enabled and statusPane are scalars, so a higher layer's replaces the lower one
             MergeObjects(lower.Tmux, higher.Tmux, (l, h) => new TmuxSettings(h.Enabled ?? l.Enabled, h.StatusPane ?? l.StatusPane)),
-
-            // Chat: every key is a scalar, so a higher layer's replaces the lower one
             MergeObjects(lower.Chat, higher.Chat, (l, h) => new ChatSettings(
                 h.MaxMessageChars ?? l.MaxMessageChars,
                 h.MaxMessages ?? l.MaxMessages,
                 h.MaxDeliveryMessages ?? l.MaxDeliveryMessages,
                 h.MaxWakeRuns ?? l.MaxWakeRuns)),
-
-            // Herdr: enabled is a scalar, so a higher layer's replaces the lower one
             MergeObjects(lower.Herdr, higher.Herdr, (l, h) => new HerdrSettings(h.Enabled ?? l.Enabled)),
             higher.Effort ?? lower.Effort
         );
     }
 
-    /// <summary><c>agents.runners</c> merged entry by entry, names matched ordinally, a higher layer's entry winning.</summary>
     private static Dictionary<string, string>? MergeRunners(Dictionary<string, string>? lower, Dictionary<string, string>? higher)
     {
         if (lower == null || higher == null)
@@ -1932,7 +1667,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return runners;
     }
 
-    /// <summary>The higher layer's object over the lower one: either alone as it is, both through <paramref name="merge" />.</summary>
     private static T? MergeObjects<T>(T? lower, T? higher, Func<T, T, T> merge) where T : class
     {
         if (lower == null)
@@ -1948,17 +1682,13 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return merge(lower, higher);
     }
 
-    /// <summary><c>tools.bash</c> and <c>tools.powershell</c>, which have the same keys.</summary>
     private static T? MergeShellTool<T>(T? lower, T? higher, Func<int?, IReadOnlyList<string>?, T> create)
         where T : class, IShellToolSettings
     {
         return MergeObjects(lower, higher, (l, h) => create(h.Timeout ?? l.Timeout, h.ReadOnlyPrefixes ?? l.ReadOnlyPrefixes));
     }
 
-    /// <summary>
-    ///     The <c>profiles</c> lists merged by name, ignoring case: a higher layer's profile replaces the same-named lower one
-    ///     whole and in its place, and the names new to the higher layer follow in that layer's order.
-    /// </summary>
+    // Preserve positions on override because startup tries profiles in list order.
     private static List<Profile>? MergeProfiles(List<Profile>? lower, List<Profile>? higher)
     {
         if (lower == null || higher == null)
@@ -1983,10 +1713,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return result;
     }
 
-    /// <summary>
-    ///     A named map merged entry by entry, a higher layer's entry replacing the lower one of the same name whole; names
-    ///     match by <paramref name="comparer" />, ignoring case unless another is given.
-    /// </summary>
     private static Dictionary<string, T>? MergeDictionary<T>(Dictionary<string, T>? lower, Dictionary<string, T>? higher, StringComparer? comparer = null)
     {
         if (lower == null && higher == null)
@@ -2015,20 +1741,13 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return result;
     }
 
-    /// <summary>
-    ///     A tool number a layer sets: a <c>0</c> there (which <c>tools.maxIterations</c> and <c>tools.timeoutSeconds</c>
-    ///     allow) counts as unset, so the lower layer's value applies.
-    /// </summary>
+    // Zero inherits the lower layer's limit for maxIterations and timeoutSeconds, but disables maxRepairs.
     private static int? Set(int? value)
     {
         return value is 0 ? null : value;
     }
 
-    /// <summary>
-    ///     <c>search.sensitiveFiles</c> and <c>agents.routing.deniedProviders</c> are the exceptions to list replacement:
-    ///     layers merge by ordinal union, the lower layer's entries first and duplicates dropped, so no layer can remove a
-    ///     lower layer's entry.
-    /// </summary>
+    // A project must not be able to remove a user's sensitive file patterns or denied providers.
     private static IReadOnlyList<string>? UnionPatterns(IReadOnlyList<string>? lower, IReadOnlyList<string>? higher)
     {
         if (lower == null && higher == null)
@@ -2099,10 +1818,6 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return list;
     }
 
-    /// <summary>
-    ///     The hooks of the Claude settings file at <paramref name="claudeSettingsPath" />; null when there is no file or it
-    ///     has none. A file that cannot be read or parsed is reported and has none.
-    /// </summary>
     private HookSettings? LoadClaudeHooks(string claudeSettingsPath, TextWriter? stderr)
     {
         if (!File.Exists(claudeSettingsPath))
@@ -2125,11 +1840,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return null;
     }
 
-    /// <summary>
-    ///     The first <c>hooks</c> key of a Claude settings file, matched ignoring case, without the keys only CodeNinja
-    ///     settings set (<c>askDefault</c>, <c>maxStopContinuations</c>).
-    /// </summary>
-    /// <exception cref="JsonException">The root or <c>hooks</c> is not a JSON object, or the file is not valid JSON.</exception>
+    // Claude hooks must not override CodeNinja's ask policy or stop continuation limit.
     private static HookSettings? ReadClaudeHooks(string claudeSettingsPath)
     {
         var json = File.ReadAllText(claudeSettingsPath);
@@ -2174,7 +1885,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
         catch
         {
-            // Defensive: logging failures must never break non-fatal loading
+            // A failed warning must not prevent startup.
         }
     }
 

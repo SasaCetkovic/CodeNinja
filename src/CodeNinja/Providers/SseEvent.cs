@@ -4,11 +4,7 @@ using System.Text.Unicode;
 
 namespace CodeNinja.Providers;
 
-/// <summary>
-///     One SSE event's data, read from the UTF-8 stream once: a JSON object is parsed straight from its bytes, with
-///     no transcoding to a string and back; any other data (blank, <c>[DONE]</c>, an <c>error</c> event, malformed or
-///     invalid UTF-8 text) is decoded as the in-box string parser decodes it, so the clients treat it exactly as before.
-/// </summary>
+// Parsing JSON objects directly avoids transcoding each event to a string and back.
 internal sealed class SseEvent : IDisposable
 {
     private JsonDocument? _json;
@@ -22,13 +18,11 @@ internal sealed class SseEvent : IDisposable
 
     public string EventType { get; }
 
-    /// <summary>The data as text; null for a JSON object that was parsed from its bytes.</summary>
+    // Null means the payload was parsed as JSON, not that the event was blank.
     public string? Text { get; }
 
-    /// <summary>Whether the data is blank (null, empty or whitespace).</summary>
     public bool IsBlank => Text is not null && string.IsNullOrWhiteSpace(Text);
 
-    /// <summary>Whether the data is the <c>[DONE]</c> sentinel.</summary>
     public bool IsDone => Text is not null && string.Equals(Text.Trim(), "[DONE]", StringComparison.Ordinal);
 
     public void Dispose()
@@ -37,18 +31,15 @@ internal sealed class SseEvent : IDisposable
         _json = null;
     }
 
-    /// <summary>The data as a JSON document, parsed once and owned by this event.</summary>
-    /// <exception cref="JsonException">The data is not JSON.</exception>
+    /// <summary>The event owns the document. Clone any elements needed after disposal.</summary>
     public JsonDocument Json()
     {
         return _json ??= JsonDocument.Parse(Text ?? string.Empty);
     }
 
-    /// <summary>The <see cref="System.Net.ServerSentEvents.SseItemParser{T}" /> of every protocol client.</summary>
     public static SseEvent Parse(string eventType, ReadOnlySpan<byte> data)
     {
-        // A JSON object opens with '{' after JSON whitespace; anything else keeps the string path. An error event keeps its
-        // text, which the chat-completions client quotes.
+        // Chat Completions quotes the original error text, even when it's valid JSON.
         var start = data.IndexOfAnyExcept(" \t\r\n"u8);
         if (start >= 0 && data[start] == (byte)'{' && Utf8.IsValid(data) &&
             !string.Equals(eventType, "error", StringComparison.OrdinalIgnoreCase))

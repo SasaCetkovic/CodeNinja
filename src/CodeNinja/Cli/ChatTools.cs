@@ -5,17 +5,14 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     The session chat's two tools, <c>ChatPost</c> and <c>ChatRead</c>: fixed names, schemas and descriptions (no setting
-///     and no roster in them, so the <c>tools</c> part stays byte-stable), <c>read</c> access so every mode may use them,
-///     and each instance bound to one agent, which is the sender of its posts; no argument names a sender. An agent type
-///     whose <c>tools</c> list leaves them out has them blocked by its gate as usual.
+///     Keep settings and the roster out of tool definitions so the prompt prefix stays byte-stable.
+///     Bind the sender to the tool so an agent cannot post as another agent.
 /// </summary>
 internal static class ChatTools
 {
     public const string PostName = "ChatPost";
     public const string ReadName = "ChatRead";
 
-    /// <summary>The <c>ChatRead</c> page size when <c>limit</c> is not given.</summary>
     public const int DefaultReadLimit = 50;
 
     private const string _PostDescription =
@@ -46,16 +43,12 @@ internal static class ChatTools
                                        },"additionalProperties":false}
                                        """;
 
-    /// <summary>Whether <paramref name="name" /> is one of the chat tools.</summary>
     public static bool IsChatTool(string name)
     {
         return name is PostName or ReadName;
     }
 
-    /// <summary>
-    ///     <c>ChatPost</c> for <paramref name="agent" /> in the chat <paramref name="room" /> returns, read at each call; no
-    ///     room is a closed chat.
-    /// </summary>
+    // Posting must work even in read-only mode.
     public static ToolFunction Post(string agent, Func<ChatRoom?> room)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(agent);
@@ -77,7 +70,6 @@ internal static class ChatTools
             });
     }
 
-    /// <summary><c>ChatRead</c> for <paramref name="agent" /> in the chat <paramref name="room" /> returns, read at each call.</summary>
     public static ToolFunction Read(string agent, Func<ChatRoom?> room)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(agent);
@@ -102,7 +94,6 @@ internal static class ChatTools
             });
     }
 
-    /// <summary>The call's <c>mentions</c>: none when absent; the schema has checked it is an array of strings.</summary>
     private static List<string>? Mentions(AIFunctionArguments arguments)
     {
         return arguments.TryGetValue("mentions", out var value) && ToolArgs.TryGetStringArray(value, out var items)

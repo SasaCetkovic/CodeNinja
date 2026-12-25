@@ -6,10 +6,8 @@ using YamlDotNet.RepresentationModel;
 
 namespace CodeNinja.Skills;
 
-/// <summary>A discovered skill's metadata. Its file path is retained for later activation only.</summary>
 public sealed record SkillMetadata(string Name, string Description, string FilePath);
 
-/// <summary>An immutable, metadata-only snapshot of the available skills.</summary>
 public sealed partial class SkillCatalog
 {
     private static readonly UTF8Encoding _utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -29,7 +27,7 @@ public sealed partial class SkillCatalog
     public IReadOnlyList<SkillMetadata> Entries { get; }
     public string Text { get; }
 
-    /// <summary>Restrict metadata and activation paths together; null keeps all, empty keeps none.</summary>
+    // Hidden skills must also be unavailable for activation.
     public SkillCatalog Filter(IEnumerable<string>? names)
     {
         if (names is null)
@@ -91,7 +89,7 @@ public sealed partial class SkillCatalog
             throw new FormatException("empty skill metadata file");
         }
 
-        // Reads exactly through the closing delimiter, without decoding any skill body.
+        // A decoding error in the body shouldn't prevent discovery.
         var split = Frontmatter.ReadHeader(path, _utf8);
         var mapping = Frontmatter.Mapping(HeaderOf(split));
         var name = RequiredScalar(mapping, "name");
@@ -132,7 +130,6 @@ public sealed partial class SkillCatalog
     [GeneratedRegex("\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z", RegexOptions.CultureInvariant)]
     private static partial Regex NamePattern();
 
-    /// <summary>The header of a skill file's frontmatter, or the format error a missing or unclosed one is.</summary>
     internal static string HeaderOf(FrontmatterSplit split)
     {
         return split.Status switch

@@ -1,9 +1,6 @@
 namespace CodeNinja.Exceptions;
 
-/// <summary>
-///     A failed decision engine call. <see cref="StatusCode" /> is set for a non-2xx response and null for a malformed one;
-///     <see cref="RetryAfter" /> is the response's <c>Retry-After</c> delay, when it gave one. Messages never carry the API key.
-/// </summary>
+// Never include the API key in the message.
 public class DecisionEngineException : Exception
 {
     public DecisionEngineException(string message, int? statusCode = null, Exception? inner = null, TimeSpan? retryAfter = null)
@@ -13,6 +10,7 @@ public class DecisionEngineException : Exception
         RetryAfter = retryAfter;
     }
 
+    // Leave this null for malformed responses so DecisionRunner can distinguish them from HTTP errors.
     public int? StatusCode { get; }
 
     public TimeSpan? RetryAfter { get; }

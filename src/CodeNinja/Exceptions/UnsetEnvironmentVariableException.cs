@@ -1,10 +1,6 @@
 namespace CodeNinja.Exceptions;
 
-/// <summary>
-///     Thrown when a profile references an environment variable that is unset.
-///     The variable and profile names in <see cref="Exception.Message" /> go through <see cref="DisplayText.Safe" />;
-///     <see cref="VariableName" /> and <see cref="ProfileName" /> keep them raw.
-/// </summary>
+// Print Message instead of the raw names, which may contain terminal control characters.
 public class UnsetEnvironmentVariableException : Exception
 {
     public UnsetEnvironmentVariableException(string variableName, string? profileName = null)
@@ -14,9 +10,7 @@ public class UnsetEnvironmentVariableException : Exception
         ProfileName = profileName;
     }
 
-    /// <summary>The variable's name, unchanged. It identifies the variable and is never printed as is.</summary>
     public string VariableName { get; }
 
-    /// <summary>The profile's name, unchanged, or null when unknown. It is never printed as is.</summary>
     public string? ProfileName { get; }
 }

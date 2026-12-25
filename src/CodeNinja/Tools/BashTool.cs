@@ -2,12 +2,6 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>
-///     <c>Bash</c>: runs <c>bash -c &lt;command&gt;</c> (bash from <c>PATH</c>, <see cref="ExecutablePaths" />) in the
-///     project root (Claude Code shape) and returns the combined stdout+stderr followed by <c>exit code: &lt;n&gt;</c>. Owns
-///     its timeout (capped by <c>tools.bash.timeout</c>) and kills the whole process tree on timeout or cancellation
-///     (<see cref="ShellProcess" />).
-/// </summary>
 public sealed class BashTool
 {
     public const string Name = "Bash";
@@ -36,7 +30,6 @@ public sealed class BashTool
 
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
-        // A bash that is not on PATH throws as one that cannot start does.
         var startInfo = ShellProcess.StartInfo(ExecutablePaths.Require(ExecutablePaths.Bash), _projectRoot);
         startInfo.ArgumentList.Add("-c");
         startInfo.ArgumentList.Add(ToolArgs.GetString(args, "command") ?? string.Empty);

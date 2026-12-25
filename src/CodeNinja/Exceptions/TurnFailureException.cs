@@ -1,8 +1,5 @@
 namespace CodeNinja.Exceptions;
 
-/// <summary>
-///     Exception thrown when an SSE stream breaks after the first event has been emitted.
-/// </summary>
 public class TurnFailureException : Exception
 {
     public TurnFailureException()

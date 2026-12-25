@@ -4,10 +4,7 @@ using System.Text;
 
 namespace CodeNinja.Providers.ChatGpt;
 
-/// <summary>
-///     What the browser sent to <c>/auth/callback</c> with the right state: an authorization code, or the issuer's
-///     <c>error</c> and <c>error_description</c>. <see cref="ToString" /> never shows the code.
-/// </summary>
+// Keep the authorization code out of logs.
 public sealed record OAuthCallbackResult(string? Code, string? Error, string? ErrorDescription)
 {
     public override string ToString()
@@ -16,12 +13,7 @@ public sealed record OAuthCallbackResult(string? Code, string? Error, string? Er
     }
 }
 
-/// <summary>
-///     A minimal HTTP/1.1 listener for the browser sign-in's redirect, bound to 127.0.0.1 only, on the first free port of a
-///     list. <c>GET /auth/callback</c> with a wrong <c>state</c> gets 400 <c>State mismatch</c> and the listener keeps
-///     waiting; with the right state, an <c>error</c> parameter or a code ends the wait, and a code is answered with a small
-///     page that claims no outcome (the token exchange has not run yet) and says the tab can be closed. Every other path gets 404. It never contacts another process that holds a port.
-/// </summary>
+// Only a matching state can end the wait; unrelated requests must not abort sign-in.
 public sealed class OAuthCallbackListener : IAsyncDisposable
 {
     private const string _CallbackPath = "/auth/callback";
@@ -30,6 +22,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
 
     private const string _HtmlContentType = "text/html; charset=utf-8";
 
+    // The token exchange hasn't run yet, so the page can't promise a successful sign-in.
     private const string _SuccessPage =
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>CodeNinja</title></head>" +
         "<body style=\"font-family: sans-serif; margin: 3em;\"><h1>CodeNinja received your sign-in</h1>" +
@@ -56,7 +49,6 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         _acceptLoop = Task.Run(AcceptLoopAsync);
     }
 
-    /// <summary>The port the listener is bound to.</summary>
     public int Port { get; }
 
     public async ValueTask DisposeAsync()
@@ -81,10 +73,6 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         _stop.Dispose();
     }
 
-    /// <summary>
-    ///     Binds 127.0.0.1 on the first free port of <paramref name="ports" /> and starts answering requests.
-    /// </summary>
-    /// <exception cref="CallbackPortsBusyException">None of the ports is free.</exception>
     public static OAuthCallbackListener Start(IReadOnlyList<int> ports, string state)
     {
         ArgumentNullException.ThrowIfNull(ports);
@@ -115,7 +103,6 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         throw new CallbackPortsBusyException(ports, last);
     }
 
-    /// <summary>Waits for the callback that ends the sign-in: a code or an error, both with the right state.</summary>
     public Task<OAuthCallbackResult> WaitAsync(CancellationToken cancellationToken)
     {
         return _result.Task.WaitAsync(cancellationToken);
@@ -157,8 +144,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
 
     private async Task HandleAsync(TcpClient client)
     {
-        // Reading stops with the listener; an answer, once due, is written even while the listener shuts down, so the
-        // browser still gets its page after the sign-in has moved on.
+        // Sign-in can stop the listener before the browser gets its page, so writes need a separate timeout.
         using (client)
         using (var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))
         using (var writeTimeout = new CancellationTokenSource(_readTimeout))
@@ -173,15 +159,11 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
             catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException
                                            or ObjectDisposedException)
             {
-                // A connection that sends nothing (a browser's speculative one) or breaks is dropped.
+                // Browsers can open speculative connections that never send a request.
             }
         }
     }
 
-    /// <summary>
-    ///     The answer to a request for <paramref name="target" /> (null for a request that is not a <c>GET</c>). A callback
-    ///     with the right state and an error or a code ends the wait first.
-    /// </summary>
     private CallbackAnswer Answer(string? target)
     {
         if (target is null)
@@ -224,7 +206,6 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         return new CallbackAnswer(status, reason, "text/plain", body);
     }
 
-    /// <summary>The request target of a <c>GET</c> request line, or null for anything else.</summary>
     private static async Task<string?> ReadRequestTargetAsync(NetworkStream stream, CancellationToken cancellationToken)
     {
         var buffer = new byte[_MaxRequestBytes];
@@ -301,6 +282,5 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         await stream.FlushAsync(cancellationToken);
     }
 
-    /// <summary>One response the listener writes: its status line, content type and body.</summary>
     private sealed record CallbackAnswer(int Status, string Reason, string ContentType, string Body);
 }

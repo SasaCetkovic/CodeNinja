@@ -1,12 +1,5 @@
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     Mid-turn keyboard capture on an interactive <see cref="ConsoleTerminal" />: while a root turn runs, polling
-///     <c>_keyAvailable</c> lets the user start typing to compose a steer (<c>steer&gt; </c>) or press Tab to compose a
-///     follow-up (<c>queue&gt; </c>) without tmux. Incoming turn output buffers while the compose row is open and flushes
-///     in order as soon as the user submits (Enter), cancels (Esc / Ctrl+D), or the turn ends (preserving any half-typed
-///     text as the next prompt's draft).
-/// </summary>
 public partial class ConsoleTerminal
 {
     private const string _SteerPrompt = "steer> ";
@@ -87,10 +80,7 @@ public partial class ConsoleTerminal
         }
     }
 
-    /// <summary>
-    ///     Starts composing on any printable character (as a steer) or on Tab / Shift+Tab (as a follow-up). Navigation keys,
-    ///     bare Enter, Esc and control keys are ignored so accidental presses do not disturb streaming output.
-    /// </summary>
+    // Accidental presses of Enter or a navigation key shouldn't interrupt streaming output.
     private static bool TryStartMidTurnCompose(ConsoleKeyInfo key, out MidTurnInputKind kind, out string initialText)
     {
         if (key.Key == ConsoleKey.Tab || key.KeyChar == '\t')
@@ -122,7 +112,6 @@ public partial class ConsoleTerminal
         var currentKind = initialKind;
         static string PromptFor(MidTurnInputKind kind) => kind == MidTurnInputKind.Steer ? _SteerPrompt : _QueuePrompt;
 
-        // Enter compose mode: start on a clean row, draw the compose prompt, and buffer incoming turn output until done.
         lock (_writeLock)
         {
             _composingMidTurn = true;
@@ -200,7 +189,7 @@ public partial class ConsoleTerminal
 
         if (result.Outcome == LineEditorOutcome.Preempted && !string.IsNullOrEmpty(result.Line))
         {
-            // Turn finished while the user was still typing: keep the text as the next prompt's draft.
+            // The turn ended while the user was still typing.
             _draft = result.Line;
             _draftCursor = result.Cursor;
 
@@ -221,7 +210,7 @@ public partial class ConsoleTerminal
         }
     }
 
-    /// <summary>Replays output buffered while composing mid-turn input. Caller holds <see cref="_writeLock" />.</summary>
+    // Caller holds _writeLock so new output can't overtake buffered writes.
     private void FlushBufferedOutputLocked()
     {
         if (_bufferedOutput.Count == 0)

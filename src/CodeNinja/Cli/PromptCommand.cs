@@ -3,26 +3,11 @@ using CodeNinja.Prompts;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     <c>codeninja prompt list|show|edit|reset</c>: manages the prompt files of <see cref="PromptLibrary" />.
-///     The project root comes from <see cref="ProjectRootResolver" />. Only <c>edit</c> loads settings, for
-///     <c>editor.variable</c>: after its name is checked it seeds a missing user settings file
-///     (<see cref="UserSettingsFile.Seed" />) and loads the layers, as <c>profiles list</c> does; the others load none.
-///     Each one first opens the real library, which seeds the user copies. Output never enters a model context. Exit
-///     codes: 0 on success, 1 when a file cannot be read or written or the editor fails, 2 for usage errors (a missing or
-///     unknown subcommand, a missing argument, an invalid or unknown name, no editor) and an invalid settings file. Every
-///     stderr line goes through <see cref="DisplayText.Safe" />. Each action runs on an instance resolved from its own
-///     scope (<see cref="CommandScopes" />), with the standard streams, the project root resolver and the settings loader.
-/// </summary>
 internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolver projectRoots, SettingsLoader settingsLoader)
 {
     private const string _NoEditorMessage = "set $EDITOR or $VISUAL to edit prompts";
 
-    /// <summary>
-    ///     Builds the real prompt library for <paramref name="projectRoot" /> (the XDG user folder and the project's
-    ///     <c>.codeninja/prompts</c>), seeds it and prints each seeding warning to <paramref name="stderr" />, labelled.
-    ///     Seeding never fails: a folder that cannot be written or locked leaves the built-in text in use.
-    /// </summary>
+    // Seeding errors are warnings because the built-in prompts remain available.
     public static PromptLibrary Open(string projectRoot, TextWriter stderr)
     {
         ArgumentNullException.ThrowIfNull(stderr);
@@ -35,7 +20,6 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
         return library;
     }
 
-    /// <param name="scopes">Runs each action on a <see cref="PromptCommand" /> of its own scope.</param>
     public static Command Create(CommandScopes scopes)
     {
         ArgumentNullException.ThrowIfNull(scopes);
@@ -91,16 +75,11 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
         return streams.OpenStandardOutput();
     }
 
-    /// <summary>Resolves the project root, opens the library and runs <paramref name="subcommand" /> on the standard streams.</summary>
     private Task<int> RunAsync(Func<PromptLibrary, TextWriter, TextWriter, int> subcommand, CancellationToken cancellationToken)
     {
         return RunAsync((library, _, stdout, stderr) => subcommand(library, stdout, stderr), cancellationToken);
     }
 
-    /// <summary>
-    ///     Resolves the project root, opens the library and runs <paramref name="subcommand" /> with the project root on the
-    ///     standard streams.
-    /// </summary>
     private async Task<int> RunAsync(Func<PromptLibrary, string, TextWriter, TextWriter, int> subcommand, CancellationToken cancellationToken)
     {
         var stdout = streams.Out;
@@ -110,10 +89,6 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
         return subcommand(Open(projectRoot, stderr), projectRoot, stdout, stderr);
     }
 
-    /// <summary>
-    ///     A <c>prompt &lt;name&gt;</c> argument, trimmed and lowercased (invariant culture). Unlike a blank
-    ///     <c>promptVariant</c>, a blank argument does not mean the default prompt: it stays blank, which is invalid.
-    /// </summary>
     private static string NormalizeArgument(string? name)
     {
         return name?.Trim().ToLowerInvariant() ?? string.Empty;
@@ -169,7 +144,6 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
         };
     }
 
-    /// <summary>Writes the effective text's bytes to standard output unchanged, like <c>cat</c>.</summary>
     private static int Show(
         PromptLibrary library,
         string? argument,
@@ -180,7 +154,6 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
         var name = NormalizeArgument(argument);
         ResolvedPrompt resolved = null!;
 
-        // An invalid name (a blank one included) is unknown and reads no file.
         var failed = Attempt(
             () => resolved = PromptVariants.IsValidName(name)
                 ? library.Resolve(name)
@@ -212,7 +185,7 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
             return 2;
         }
 
-        // The editor follows editor.variable. A settings error's message is already safe to print.
+        // Only edit needs settings, to resolve editor.variable. Validation errors are already safe to print.
         string? variable = null;
         var invalid = CommandFailures.Run(
             () =>
@@ -283,10 +256,7 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
         return 0;
     }
 
-    /// <summary>
-    ///     Tells the user that their user copy is not in effect in this project, because a project copy overrides it. A
-    ///     project copy that may not be inspected is a <c>warning:</c> instead; the exit code is unchanged.
-    /// </summary>
+    // A failed override check shouldn't change the exit code: the user copy was already saved.
     private static void WriteOverrideNote(PromptLibrary library, string name, TextWriter stderr)
     {
         var overridden = false;
@@ -302,11 +272,6 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
         }
     }
 
-    /// <summary>
-    ///     Runs a prompt-file step. A <see cref="PromptException" /> becomes one labelled stderr line (a
-    ///     <c>warning:</c> one with <paramref name="warning" />) and exit code 1; an <see cref="UnknownPromptException" />
-    ///     takes <paramref name="unknownCode" />. Returns 0 when the step succeeds.
-    /// </summary>
     private static int Attempt(Action step, TextWriter stderr, int unknownCode = 1, bool warning = false)
     {
         return CommandFailures.Run(

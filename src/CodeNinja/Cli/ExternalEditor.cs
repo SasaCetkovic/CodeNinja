@@ -3,22 +3,10 @@ using System.Diagnostics;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The user's text editor, as <c>codeninja prompt edit</c> and the REPL's Ctrl+G and <c>/handoff</c> launch it: the
-///     variable <c>editor.variable</c> names (<c>$EDITOR</c> by default), else the other of <c>$EDITOR</c> and
-///     <c>$VISUAL</c>. <see cref="Edit" /> is the one launch and its reporting for every editor path.
-/// </summary>
 public static class ExternalEditor
 {
-    /// <summary>The shell that runs the editor command.</summary>
     private const string _ShellPath = "/bin/sh";
 
-    /// <summary>
-    ///     The value of <c>VISUAL</c> when <paramref name="variable" /> (<c>editor.variable</c>) is exactly
-    ///     <see cref="EditorSettings.Visual" />, else of <c>EDITOR</c> (any other value, null included, means
-    ///     <see cref="EditorSettings.DefaultVariable" />); then of the other one, whichever is first set and not whitespace;
-    ///     null when neither is.
-    /// </summary>
     public static string? Resolve(string? variable)
     {
         var first = variable == EditorSettings.Visual ? EditorSettings.Visual : EditorSettings.Editor;
@@ -29,14 +17,6 @@ public static class ExternalEditor
             .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
     }
 
-    /// <summary>
-    ///     Runs <paramref name="editor" /> on <paramref name="path" /> and waits for it. An editor that cannot start prints
-    ///     <c>cannot start editor '&lt;editor&gt;': &lt;message&gt;</c> to <paramref name="error" /> and is
-    ///     <see cref="EditorOutcome.Failed" />; otherwise, when <paramref name="canceled" /> was requested while it ran, it is
-    ///     <see cref="EditorOutcome.Canceled" /> with no exit-code line; a non-zero exit prints
-    ///     <c>editor '&lt;editor&gt;' exited with code &lt;n&gt;</c> and is <see cref="EditorOutcome.Failed" />. Each line
-    ///     goes through <see cref="DisplayText.Safe" />.
-    /// </summary>
     public static EditorOutcome Edit(string editor, string path, Action<string> error, CancellationToken canceled = default)
     {
         ArgumentNullException.ThrowIfNull(error);
@@ -67,12 +47,7 @@ public static class ExternalEditor
         return EditorOutcome.Saved;
     }
 
-    /// <summary>
-    ///     Runs <c>/bin/sh -c '&lt;editor&gt; "$@"' codeninja &lt;path&gt;</c> with inherited standard streams and waits for it,
-    ///     so an editor value with arguments (for example <c>code --wait</c>) works and the path is never re-split. Returns
-    ///     the editor's exit code; throws <see cref="Win32Exception" />, <see cref="InvalidOperationException" /> or
-    ///     <see cref="IOException" /> when it cannot start.
-    /// </summary>
+    // The shell must parse editor arguments (e.g. code --wait) but keep the path as one argument via "$@".
     private static int Run(string editor, string path)
     {
         Console.Out.Flush();

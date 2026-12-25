@@ -4,17 +4,10 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     Centralizes description, schema, and activation delegate setup for the "Skill" <see cref="ToolFunction" />.
-/// </summary>
 public static class SkillToolFactory
 {
     private const string _DefaultDescription = "Activate a skill from the available skills catalog. Returns its complete instructions and base directory. Read resources with Read and execute scripts with Bash when needed.";
 
-    /// <summary>
-    ///     The description for a session whose shell tool is <paramref name="shellTool" />: <see cref="_DefaultDescription" />
-    ///     for <c>Bash</c>, otherwise the same text naming that tool.
-    /// </summary>
     public static string Description(string shellTool)
     {
         return shellTool == BashTool.Name

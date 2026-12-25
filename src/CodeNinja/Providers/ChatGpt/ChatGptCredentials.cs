@@ -2,11 +2,7 @@ using System.Globalization;
 
 namespace CodeNinja.Providers.ChatGpt;
 
-/// <summary>
-///     CodeNinja's own ChatGPT sign-in, as stored in its <c>auth.json</c>. <see cref="ExpiresAt" /> is the stored value,
-///     which is authoritative; it was taken from the access token's <c>exp</c> when the tokens were saved, or is null.
-///     <see cref="ToString" /> never contains token text.
-/// </summary>
+/// <summary>The stored <see cref="ExpiresAt" /> is authoritative, even when null. Do not reparse the token on load.</summary>
 public sealed record ChatGptCredentials(
     string IdToken,
     string AccessToken,
@@ -15,13 +11,9 @@ public sealed record ChatGptCredentials(
     DateTimeOffset? ExpiresAt,
     DateTimeOffset? LastRefresh)
 {
-    /// <summary>The email and plan claims of <see cref="IdToken" />, read without verifying its signature.</summary>
+    /// <summary>These claims are unverified. Do not use them for authorization.</summary>
     public ChatGptIdentity Identity => ChatGptJwt.ReadIdentity(IdToken);
 
-    /// <summary>
-    ///     Builds credentials from a token response received at <paramref name="now" />: the expiry is the access token's
-    ///     <c>exp</c> (or null) and the account id is the id token's <c>chatgpt_account_id</c> claim.
-    /// </summary>
     public static ChatGptCredentials FromTokens(string idToken, string accessToken, string refreshToken, DateTimeOffset now)
     {
         return new ChatGptCredentials(
@@ -44,10 +36,7 @@ public sealed record ChatGptCredentials(
     }
 }
 
-/// <summary>
-///     What a request signed with a ChatGPT sign-in needs: the bearer token, the <c>chatgpt-account-id</c> (when known) and
-///     where the token came from. <see cref="ToString" /> never contains the token.
-/// </summary>
+// The default record ToString would expose the bearer token in logs.
 public sealed record ChatGptAccess(string AccessToken, string? AccountId, ChatGptSource Source)
 {
     public override string ToString()
@@ -56,5 +45,4 @@ public sealed record ChatGptAccess(string AccessToken, string? AccountId, ChatGp
     }
 }
 
-/// <summary>The account id, email and plan an id token names; each is null when the token does not carry it.</summary>
 public sealed record ChatGptIdentity(string? AccountId, string? Email, string? Plan);

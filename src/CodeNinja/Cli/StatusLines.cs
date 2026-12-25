@@ -3,27 +3,13 @@ using CodeNinja.Tools;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     What the status pane shows of the REPL at one moment, apart from the clock: the current profile's name, the
-///     requested mode, whether CodeNinja is working (anything but waiting for the user's input), the context fill, the
-///     user turns in the root session's transcript and the sub-agent runs in progress.
-/// </summary>
 internal sealed record StatusSnapshot(string Profile, AgentMode Mode, bool Working, ContextFill Context, int Turns, int Agents);
 
-/// <summary>
-///     The status pane's two lines (<c>tmux.statusPane</c>), each ending in <c>\n</c>, with the fields joined by
-///     <c>"  ·  "</c>:
-///     <code>
-///     Session 00:24:18  ·  Profile gpt-6.1-sol  ·  Mode edit  ·  Working
-///     Context 43,210 / 128,000 tokens (33%)  ·  Turns 12  ·  Agents 2
-///     </code>
-///     Display-only: never in a request, the transcript, the session file or a diagnostics record.
-/// </summary>
+// Keep pane updates out of model requests, transcripts and diagnostics.
 internal static class StatusLines
 {
     private const string _Separator = "  ·  ";
 
-    /// <summary>The two lines for <paramref name="snapshot" /> when the session has run for <paramref name="elapsed" />.</summary>
     public static string Format(StatusSnapshot snapshot, TimeSpan elapsed)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -43,10 +29,7 @@ internal static class StatusLines
         return first + "\n" + second + "\n";
     }
 
-    /// <summary>
-    ///     <paramref name="elapsed" /> as <c>&lt;h&gt;:&lt;mm&gt;:&lt;ss&gt;</c>, whole seconds, with at least two digits of
-    ///     hours: <c>00:24:18</c>, <c>123:04:05</c>. A negative span shows as <c>00:00:00</c>.
-    /// </summary>
+    // TimeSpan.Hours would wrap at 24 in long-running sessions.
     public static string Clock(TimeSpan elapsed)
     {
         if (elapsed < TimeSpan.Zero)
@@ -57,11 +40,6 @@ internal static class StatusLines
         return string.Create(CultureInfo.InvariantCulture, $"{(long)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}");
     }
 
-    /// <summary>
-    ///     The context fill, with the meter's semantics (<see cref="ContextFill" />) and the counts in full:
-    ///     <c>43,210 / 128,000 tokens (33%)</c> for a reported fill with a window, <c>~43,210 / 128,000 tokens (~33%)</c> for
-    ///     an estimated one, and <c>43,210 tokens</c> or <c>~43,210 tokens</c> without a window.
-    /// </summary>
     public static string Context(ContextFill fill)
     {
         ArgumentNullException.ThrowIfNull(fill);

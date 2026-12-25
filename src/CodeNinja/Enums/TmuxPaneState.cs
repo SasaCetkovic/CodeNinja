@@ -1,9 +1,6 @@
 namespace CodeNinja.Enums;
 
-/// <summary>
-///     Whether a tmux pane's process still runs: alive, dead (the process exited and the pane remains, with
-///     <c>remain-on-exit</c>) or gone (the pane closed with its process, or tmux could not tell).
-/// </summary>
+// With remain-on-exit, a dead pane still exists. Gone also covers a failed tmux lookup.
 public enum TmuxPaneState
 {
     Alive,

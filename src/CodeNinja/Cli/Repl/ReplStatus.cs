@@ -4,54 +4,25 @@ using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     The status pane (<c>tmux.statusPane</c>): with the setting on at startup and CodeNinja inside tmux, the interactive
-///     REPL opens a strip two rows high across the bottom of its tmux window, before the first prompt, and writes two status
-///     lines (<see cref="StatusLines" />) to <c>&lt;session folder&gt;/status-&lt;pid&gt;.pane</c>, which the pane's hidden
-///     <c>codeninja tmux-status</c> viewer draws in place. Each change rewrites the file at once: a prompt or offer read
-///     beginning or ending, a mode or profile change, a session switch, a root request reporting its tokens, a sub-agent run
-///     starting or finishing; a 1-second ticker advances the clock. The context fill is cached: it is estimated only when the
-///     pane opens, a prompt read begins, the session switches or the background load adopts its parts (while no root
-///     request has reported tokens), and otherwise follows the root requests' reported tokens, so the ticker and the
-///     provider callbacks never estimate it. Nothing of it reaches a request, the transcript or the session file.
-///     The pane stays open across session switches and closes only when the REPL is disposed. A failed tmux command logs one
-///     <c>tmux</c> diagnostic and opens no pane; the session runs on.
-/// </summary>
 public partial class Repl
 {
-    // How often the ticker redraws the clock.
     private static readonly TimeSpan _StatusTick = TimeSpan.FromSeconds(1);
 
     // Serializes rendering, so frames reach the file in order.
     private readonly Lock _statusLock = new();
-
-    // The sub-agent runs in progress (Interlocked).
     private int _statusAgents;
 
-    // The cached context fill, its window left to the view; null until the pane opens (Volatile).
+    // Cache the fill so neither the ticker nor provider callbacks have to estimate it.
     private ContextFill? _statusContext;
-
-    // Whether the REPL waits for the user's input (Volatile).
     private bool _statusIdle;
-
-    // The open status pane; null while none is open (Volatile).
     private TmuxStatusPane? _statusPane;
-
-    // When the current session started or was resumed in this process, a Stopwatch timestamp (Volatile).
     private long _statusStarted = Stopwatch.GetTimestamp();
-
-    // The ticker and what stops it; null while none runs.
     private Task? _statusTicker;
     private CancellationTokenSource? _statusTickerStop;
 
-    // The REPL's own fields as the status lines show them, published whole on the REPL's flow at each change (Volatile).
+    // Publish a single snapshot so the ticker can't mix fields from different sessions.
     private StatusView? _statusView;
 
-    /// <summary>
-    ///     The interactive REPL's status pane, with <c>tmux.statusPane</c> on: it opens the pane, writes the first frame and
-    ///     starts the ticker. A failed tmux command, or a session folder or status file that cannot be created, logs one
-    ///     <c>tmux</c> record in the root log and opens no pane.
-    /// </summary>
     private async Task OpenStatusPaneAsync(CancellationToken cancellationToken)
     {
         if (_statusTmux is null)
@@ -86,11 +57,6 @@ public partial class Repl
         StartStatusTicker();
     }
 
-    /// <summary>
-    ///     The REPL starts waiting for the user's input (its prompt, the plan offer or the handoff offer): the pane shows
-    ///     <c>Idle</c>; at the prompt (<paramref name="refreshContext" />) the context fill is taken again, estimated when no
-    ///     root request has reported its tokens.
-    /// </summary>
     private void BeginStatusIdle(bool refreshContext = false)
     {
         if (Volatile.Read(ref _statusPane) is null)
@@ -107,17 +73,12 @@ public partial class Repl
         RenderStatus();
     }
 
-    /// <summary>The REPL has its input and works again: the pane shows <c>Working</c>.</summary>
     private void EndStatusIdle()
     {
         Volatile.Write(ref _statusIdle, false);
         RenderStatus();
     }
 
-    /// <summary>
-    ///     An offer's answer (the plan offer, the handoff offer), read while the pane shows <c>Idle</c> and Herdr shows
-    ///     <c>blocked</c> with <paramref name="question" />.
-    /// </summary>
     private string? ReadOfferLine(string question)
     {
         ReportHerdr(HerdrState.Blocked, question);
@@ -133,7 +94,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>The requested mode or the profile changed: the pane shows the new one at once.</summary>
     private void RefreshStatusView()
     {
         if (Volatile.Read(ref _statusPane) is null)
@@ -145,11 +105,7 @@ public partial class Repl
         RenderStatus();
     }
 
-    /// <summary>
-    ///     A session switch (a resume, <c>/clear</c>, a handoff's fresh session) has committed and its fields are set: the
-    ///     clock restarts, and the pane shows the new session's profile, mode, turns and context fill (estimated, as the
-    ///     switch forgot the reported tokens).
-    /// </summary>
+    // The pane outlives the session, but the elapsed time and reported tokens belong to the old session.
     private void RestartStatusSession()
     {
         Volatile.Write(ref _statusStarted, Stopwatch.GetTimestamp());
@@ -163,10 +119,6 @@ public partial class Repl
         RenderStatus();
     }
 
-    /// <summary>
-    ///     A root request has reported: the context fill becomes its prompt tokens when it reported them (nothing is
-    ///     estimated on the provider's thread), and the turns are drawn again.
-    /// </summary>
     private void RecordStatusTokens()
     {
         if (Volatile.Read(ref _statusPane) is null)
@@ -182,10 +134,7 @@ public partial class Repl
         RenderStatus();
     }
 
-    /// <summary>
-    ///     The background load has adopted the parts the startup estimate lacked (the repo map, the catalogs, the tools):
-    ///     while no root request has reported its tokens, the fill is estimated again and drawn.
-    /// </summary>
+    // The startup estimate may predate the repo map, catalogs and tools loaded in the background.
     private void RefreshStatusEstimate()
     {
         if (Volatile.Read(ref _statusPane) is null || _promptTokens.Last is not null)
@@ -197,21 +146,18 @@ public partial class Repl
         RenderStatus();
     }
 
-    /// <summary>A sub-agent run starts: one more agent.</summary>
     private void BeginStatusAgent()
     {
         Interlocked.Increment(ref _statusAgents);
         RenderStatus();
     }
 
-    /// <summary>A sub-agent run has finished: one agent fewer.</summary>
     private void EndStatusAgent()
     {
         Interlocked.Decrement(ref _statusAgents);
         RenderStatus();
     }
 
-    /// <summary>Stops the ticker and waits until it has stopped; nothing redraws the clock from then on.</summary>
     private async Task StopStatusTickerAsync()
     {
         if (_statusTickerStop is not { } stop)
@@ -235,10 +181,6 @@ public partial class Repl
         stop.Dispose();
     }
 
-    /// <summary>
-    ///     Closes the status pane at the REPL's end, when one was opened: its writes stop, <c>kill-pane</c> runs and the status
-    ///     file and its temporary file are deleted; a failed command logs one <c>tmux</c> record.
-    /// </summary>
     private async Task CloseStatusPaneAsync(CancellationToken cancellationToken)
     {
         if (_statusTmux is null)
@@ -250,13 +192,11 @@ public partial class Repl
         LogTmuxFailures(await _statusTmux.CloseStatusAsync(cancellationToken));
     }
 
-    /// <summary>Publishes the profile, its window, the requested mode and the session, as they are now, for the ticker.</summary>
     private void PublishStatusView()
     {
         Volatile.Write(ref _statusView, new StatusView(CurrentProfileName, CurrentProfile.ContextWindow, Mode, Session));
     }
 
-    /// <summary>Writes the current frame to the pane, when one is open; serialized, and from any thread.</summary>
     private void RenderStatus()
     {
         lock (_statusLock)
@@ -279,7 +219,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>Starts the ticker on the thread pool, without the caller's flow, until the session's lifetime or disposal stops it.</summary>
     private void StartStatusTicker()
     {
         var stop = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -290,7 +229,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>Redraws the frame every second, which advances the clock.</summary>
     private async Task TickStatusAsync(CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(_StatusTick);
@@ -306,6 +244,5 @@ public partial class Repl
         }
     }
 
-    /// <summary>The REPL's fields the status lines show, as one immutable value the ticker reads.</summary>
     private sealed record StatusView(string Profile, int? Window, AgentMode Mode, Session.Session Root);
 }

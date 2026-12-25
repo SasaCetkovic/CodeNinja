@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Skills;
 
-/// <summary>Lazy activation against a frozen catalog. The transcript is the only durable loaded state.</summary>
+// On resume the transcript is the only record of which skills were loaded.
 public sealed class SkillActivation
 {
     public const string Name = "Skill";
@@ -23,8 +23,6 @@ public sealed class SkillActivation
     private readonly ConditionalWeakTable<FunctionCallContent, PendingCall> _pending = new();
     private readonly Action<string>? _print;
 
-    /// <param name="logger">Where the body-size warning's <c>skill-warning</c> event goes.</param>
-    /// <param name="print">Also shows the body-size warning, for the root session's terminal; never a log.</param>
     public SkillActivation(Func<SkillCatalog> catalog, ILogger<SkillActivation> logger, Func<int>? maxResultChars = null, Action<string>? print = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
@@ -33,7 +31,7 @@ public sealed class SkillActivation
         _print = print;
     }
 
-    /// <summary>Uses actual invocation history, which includes rounds not yet committed to the session.</summary>
+    // Invocation history includes rounds not yet committed to the session.
     public async Task<string> ActivateAsync(string name, FunctionInvocationContext? context, IEnumerable<ChatMessage> history, CancellationToken cancellationToken = default)
     {
         try
@@ -71,10 +69,6 @@ public sealed class SkillActivation
         }
     }
 
-    /// <summary>
-    ///     Waits for this name's turn among the calls of the same batch and records the call's identity; null when the call
-    ///     belongs to no batch. A call the invoker already completed releases the turn and is canceled.
-    /// </summary>
     private async Task<IdentityState?> EnterBatchGateAsync(string name, FunctionInvocationContext? context, CancellationToken cancellationToken)
     {
         if (BatchKey(context) is not { } key || context?.CallContent is not { } call)
@@ -103,7 +97,6 @@ public sealed class SkillActivation
         return identityState;
     }
 
-    /// <summary>Warns when the body exceeds <c>tools.maxResultChars</c>; the complete body is returned all the same.</summary>
     private void WarnIfOverLimit(string name, string body)
     {
         var max = _maxResultChars();
@@ -122,7 +115,7 @@ public sealed class SkillActivation
         }
     }
 
-    /// <summary>Release same-batch waiters only after validation, hooks and cancellation have finished.</summary>
+    // Waiters need the final result: validation, hooks or cancellation can still invalidate a successful read.
     public void Complete(FunctionInvocationContext context, object? result)
     {
         if (context.CallContent is not { } call)
@@ -177,7 +170,6 @@ public sealed class SkillActivation
         return loaded;
     }
 
-    /// <summary>The skill that a tool message's content reports loaded: a successful result of one of <paramref name="calls" />.</summary>
     private static string? LoadedIdentity(ChatMessage message, AIContent content, HashSet<string> calls)
     {
         return message.Role == ChatRole.Tool && content is FunctionResultContent result &&

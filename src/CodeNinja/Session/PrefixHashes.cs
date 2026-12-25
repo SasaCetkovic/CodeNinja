@@ -6,12 +6,6 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
 
-/// <summary>
-///     Hashes of the stable-prefix parts recorded in the session file. Each hash is the lowercase hex
-///     SHA-256 of the part's UTF-8 text; absent parts (type prompt, skill catalog, optional repo map) hash the empty text.
-///     <see cref="ProjectRoot" /> hashes the project-root line; a session file written before that part existed
-///     has no <c>projectRoot</c> key, which reads as <see cref="_emptyHash" />.
-/// </summary>
 public sealed record PrefixHashes(
     string Tools,
     string Variant,
@@ -23,9 +17,6 @@ public sealed record PrefixHashes(
 {
     private static readonly string _emptyHash = Hash(string.Empty);
 
-    /// <summary>
-    ///     Hashes every part of <paramref name="parts" />, so no part is dropped.
-    /// </summary>
     public static PrefixHashes Compute(IEnumerable<AITool> tools, PrefixParts parts)
     {
         ArgumentNullException.ThrowIfNull(parts);
@@ -41,10 +32,6 @@ public sealed record PrefixHashes(
             Hash(parts.RepoMap));
     }
 
-    /// <summary>
-    ///     Names of the parts whose hash differs from <paramref name="other" />, in the fixed order
-    ///     tools, variant, projectRoot, typePrompt, instructions, catalog, repoMap.
-    /// </summary>
     public IReadOnlyList<string> ChangedParts(PrefixHashes other)
     {
         ArgumentNullException.ThrowIfNull(other);
@@ -92,11 +79,7 @@ public sealed record PrefixHashes(
         return JsonSerializer.SerializeToNode(this, SessionJsonContext.Default.PrefixHashes)?.AsObject() ?? new JsonObject();
     }
 
-    /// <summary>
-    ///     Reads a recorded <c>prefix</c> object. Every part is required except <c>projectRoot</c>, which session files
-    ///     written before that part existed lack: a missing one reads as <see cref="_emptyHash" />, so it reports as changed
-    ///     on resume. A present part that is not a string throws <see cref="FormatException" />.
-    /// </summary>
+    /// <summary>Older sessions lack <c>projectRoot</c>. Use the empty hash so resume reports the new part as changed.</summary>
     public static PrefixHashes FromJson(JsonElement element)
     {
         string Get(string name)
@@ -126,9 +109,6 @@ public sealed record PrefixHashes(
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }
 
-    /// <summary>
-    ///     Canonical JSON of the tools sorted by name (ordinal): <c>[{name, description, schema}, …]</c>.
-    /// </summary>
     private static string CanonicalToolsJson(IEnumerable<AITool> tools)
     {
         var entries = new List<CanonicalToolEntry>();

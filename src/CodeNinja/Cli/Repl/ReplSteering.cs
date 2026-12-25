@@ -4,13 +4,6 @@ using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     Mid-run steering and follow-up queueing for the interactive REPL: while a root turn runs on an interactive
-///     terminal, typing submits either a steer message (delivered at the next tool-result boundary as a
-///     <c>&lt;cn-context kind="steer"&gt;</c> block, or as an immediate continuation turn if the turn has no further tool
-///     calls) or a follow-up message (queued to run as the next prompt once the current turn completes). Canceled or
-///     failed turns and session switches drop queued messages so stale instructions never run unexpectedly.
-/// </summary>
 public partial class Repl
 {
     private const int _MidTurnPreviewChars = 80;
@@ -19,14 +12,8 @@ public partial class Repl
     private readonly List<string> _pendingSteers = [];
     private readonly Queue<string> _pendingFollowUps = new();
     private long _steerDeliveryOrder;
-
-    // Enabled only during interactive Repl.RunAsync; one-shot runs never capture mid-turn keyboard input.
     private bool _midTurnEnabled;
 
-    /// <summary>
-    ///     Records one steer or follow-up message submitted while a root turn is running and prints a single-line
-    ///     confirmation on stderr.
-    /// </summary>
     private void EnqueueMidTurnInput(MidTurnInput input)
     {
         var text = input.Text;
@@ -51,10 +38,7 @@ public partial class Repl
         _toolActivity.WriteStatus($"{label}: {MidTurnPreview(text.Trim())}");
     }
 
-    /// <summary>
-    ///     A root tool result's suffix: pending steers as a context block, followed by unread session-chat messages.
-    ///     The original steers and delivery order stay separate for local history.
-    /// </summary>
+    // Local history needs the original steers and delivery order, before trimming and escaping.
     private (string? Text, long Order, string[]? Steers) RootToolResultSuffix()
     {
         var (steers, order) = TakeSteers();
@@ -70,7 +54,7 @@ public partial class Repl
         return (suffix, order, steers);
     }
 
-    /// <summary>Atomically drains steers, numbering batches in submission order even for parallel tool calls.</summary>
+    // Number batches under the lock because parallel tool calls can finish out of order.
     private (string[]? Steers, long Order) TakeSteers()
     {
         lock (_midTurnLock)
@@ -87,7 +71,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>Dequeues the next follow-up prompt queued during an earlier turn, or null when the queue is empty.</summary>
     private string? TakeFollowUp()
     {
         lock (_midTurnLock)
@@ -96,7 +79,7 @@ public partial class Repl
         }
     }
 
-    /// <summary>Drops all pending steer and follow-up messages and returns how many follow-ups were discarded.</summary>
+    // Queued instructions must not carry over after a failed turn or a session switch.
     private int ClearMidTurnQueues()
     {
         lock (_midTurnLock)
@@ -109,10 +92,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     Clears pending steers and follow-ups after a canceled or failed turn, printing one stderr note if any queued
-    ///     follow-ups were dropped.
-    /// </summary>
     private void DropMidTurnQueuesOnAbort()
     {
         var dropped = ClearMidTurnQueues();
@@ -123,11 +102,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     Runs one root turn through <see cref="TurnLoop" /> while listening for mid-turn steering and follow-up input in
-    ///     interactive sessions. Any steer arriving after the last tool call runs an immediate continuation turn before
-    ///     returning.
-    /// </summary>
     private async Task<TurnResult> RunRootTurnAsync(
         string prompt,
         IReadOnlyList<string>? contextBlocks,
@@ -163,6 +137,7 @@ public partial class Repl
                 break;
             }
 
+            // Steers that missed the last tool result need a continuation turn.
             nextPrompt = string.Join("\n\n", steers.Select(text => text.Trim()));
             nextBlocks = BeginTurn().ToList();
             nextLeading = null;
@@ -172,7 +147,6 @@ public partial class Repl
         return result with { PlanPath = planPath, ToolCalls = toolCalls };
     }
 
-    /// <summary>Formats one or more mid-turn steering instructions as a <c>&lt;cn-context kind="steer"&gt;</c> block.</summary>
     internal static string FormatSteerBlock(IReadOnlyList<string> messages)
     {
         var body = string.Join("\n\n", messages.Select(HookModels.EscapeContextTags));

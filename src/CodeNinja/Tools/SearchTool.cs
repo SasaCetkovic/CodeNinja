@@ -4,7 +4,6 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
-/// <summary>Unified text and symbol search, with ranking encapsulated by the search engine.</summary>
 public sealed class SearchTool
 {
     public const string Name = "Search";
@@ -33,10 +32,7 @@ public sealed class SearchTool
     private readonly SearchEngine _engine;
     private readonly bool _respectIgnoreDefault;
 
-    /// <param name="sensitiveFiles">
-    ///     The sensitive-file denylist for the engine this tool creates; null applies the
-    ///     defaults with this project root. Ignored when <paramref name="engine" /> is given.
-    /// </param>
+    /// <param name="sensitiveFiles">A supplied <paramref name="engine" /> uses its own denylist instead.</param>
     public SearchTool(
         string projectRoot,
         bool respectIgnoreDefault = false,
@@ -73,7 +69,6 @@ public sealed class SearchTool
                 ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault,
                 cancellationToken);
 
-            // The withheld line comes first, before "no relevant hits" and before "No matches found".
             var notice = ranking?.Withheld is > 0 ? SensitiveFiles.WithheldNotice(ranking.Withheld) + "\n" : string.Empty;
 
             if (ranking?.Hits is not { Count: > 0 } hits)

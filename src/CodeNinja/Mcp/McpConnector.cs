@@ -3,19 +3,8 @@ using ModelContextProtocol.Client;
 
 namespace CodeNinja.Mcp;
 
-/// <summary>
-///     Connects a session's MCP servers and logs what happens to them with its own logger: an omitted server's <c>mcp</c>
-///     event, a stdio server's stderr record (its presence, never its text), and at <c>Debug</c> each connected server.
-///     Each event goes to the session log of the scope the server is connected in, which its stderr reader keeps.
-/// </summary>
 public sealed class McpConnector(ILogger<McpConnector> logger)
 {
-    /// <summary>
-    ///     Connects every server of <paramref name="settings" /> and discovers its tools, each within
-    ///     <c>mcp.connectTimeout</c>; a server that fails is left out with a <paramref name="warning" /> and an <c>mcp</c>
-    ///     event, and only the caller's cancellation throws.
-    /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">The connect timeout is not positive.</exception>
     public async Task<McpConnections> ConnectAsync(
         string projectRoot,
         McpSettings? settings,
@@ -62,8 +51,6 @@ public sealed class McpConnector(ILogger<McpConnector> logger)
         }
     }
 
-    /// <summary><c>mcp.connectTimeout</c>, or its default, as the startup budget of each server.</summary>
-    /// <exception cref="ArgumentOutOfRangeException">The timeout is not positive.</exception>
     private static TimeSpan ConnectTimeout(McpSettings? settings)
     {
         var seconds = settings?.ConnectTimeout ?? McpSettings.DefaultConnectTimeout;
@@ -77,10 +64,6 @@ public sealed class McpConnector(ILogger<McpConnector> logger)
         return TimeSpan.FromMilliseconds(Math.Min(seconds * 1000L, uint.MaxValue - 1L));
     }
 
-    /// <summary>
-    ///     Connects one server and discovers its tools within the startup timeout; a failure is reported as a warning and a
-    ///     diagnostic and yields null, and only the caller's cancellation throws.
-    /// </summary>
     private async Task<McpConnections.Connected?> ConnectServerAsync(
         string server,
         McpServerSettings settings,
@@ -105,10 +88,8 @@ public sealed class McpConnector(ILogger<McpConnector> logger)
         {
             var transport = CreateTransport(server, settings, label, projectRoot, timeout);
 
-            // SDK session cleanup sends an uncancelable DELETE. Closing its owned HttpClient on
-            // startup cancellation also aborts cleanup, keeping failure/cancellation within budget.
-            // The callback can run on the CancelAfter timer thread: it starts the disposal without blocking that
-            // thread, and disposal failures never escape.
+            // SDK cleanup sends an uncancelable DELETE. Close its HttpClient to enforce the startup
+            // timeout, without blocking the CancelAfter timer thread on disposal.
             if (transport is HttpClientTransport httpTransport)
             {
                 abortHttp = budget.Token.UnsafeRegister(static state => _ = McpConnections.DisposeSafelyAsync((IAsyncDisposable)state!), httpTransport);
@@ -144,7 +125,6 @@ public sealed class McpConnector(ILogger<McpConnector> logger)
         }
     }
 
-    /// <summary>Reports why the server is left out of the catalog as a warning and a diagnostic, and yields no connection.</summary>
     private McpConnections.Connected? Omit(Action<string>? warning, string label, string reason)
     {
         warning?.Invoke($"warning: MCP server '{label}': {reason}; continuing without its tools");

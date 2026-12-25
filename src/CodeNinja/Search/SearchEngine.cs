@@ -4,9 +4,6 @@ using CodeNinja.CodeIntel;
 
 namespace CodeNinja.Search;
 
-/// <summary>
-///     Combines text matches and symbol definitions into a bounded shortlist before ranking.
-/// </summary>
 public sealed class SearchEngine
 {
     private const int _MaxShortlistEntries = 255;
@@ -19,7 +16,6 @@ public sealed class SearchEngine
     private readonly SensitiveFiles _sensitiveFiles;
     private readonly SymbolIndex _symbolIndex;
 
-    /// <param name="sensitiveFiles">The sensitive-file denylist; null applies the defaults with this project root.</param>
     public SearchEngine(
         string projectRoot,
         ISearchRanker? ranker = null,
@@ -35,11 +31,6 @@ public sealed class SearchEngine
         _sensitiveFiles = sensitiveFiles ?? new SensitiveFiles(_projectRoot);
     }
 
-    /// <summary>
-    ///     Retrieves and deduplicates candidates, drops those from sensitive files (counting them in
-    ///     <see cref="SearchRankingResult.Withheld" />), caps the rest in Grep order, then dispatches to the ranking seam, so
-    ///     the ranker never sees a withheld hit.
-    /// </summary>
     public async Task<SearchRankingResult> SearchAsync(string query, string? path = null, bool? respectIgnore = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -64,7 +55,7 @@ public sealed class SearchEngine
 
         var symbolHits = await SearchSymbolsAsync(query, eligibleFiles, cancellationToken);
 
-        // Text wins when a symbol and text match share the same normalized file and line.
+        // Prefer the full source line to a symbol's kind and name.
         var byFile = new Dictionary<string, Dictionary<int, SearchHit>>(ProjectPaths.Comparer);
         foreach (var hit in textHits.Concat(symbolHits))
         {
@@ -78,7 +69,7 @@ public sealed class SearchEngine
             byLine.TryAdd(hit.LineNumber, hit with { FilePath = filePath });
         }
 
-        // Withheld entries are counted before the cap and never reach the ranker.
+        // Sensitive hits must neither reach the ranker nor take up shortlist slots.
         var withheld = 0;
         var kept = new List<SearchHit>();
         foreach (var (filePath, byLine) in byFile)
@@ -127,8 +118,7 @@ public sealed class SearchEngine
             return hits;
         }
 
-        // Supplying an ignored path explicitly bypasses backend ignore filtering. Search only files
-        // already admitted by discovery, batching them to keep the command line bounded.
+        // rg bypasses ignore rules for explicit paths, so only pass files admitted by discovery.
         if (eligibleFiles.Count == 0)
         {
             await MatchNamesAsync(query, string.Empty, cancellationToken);
@@ -313,9 +303,6 @@ public sealed class SearchEngine
         return matches.Where(match => !binaryPaths.Contains(match.Path)).ToList();
     }
 
-    /// <summary>
-    ///     The path of an <c>end</c> record's file when the backend found it binary; null otherwise.
-    /// </summary>
     private static string? BinaryPath(JsonElement end)
     {
         return end.TryGetProperty("binary_offset", out var offset) && offset.ValueKind != JsonValueKind.Null
@@ -323,10 +310,6 @@ public sealed class SearchEngine
             : null;
     }
 
-    /// <summary>
-    ///     A <c>match</c> record's line without its line break, capped like the backend's preview; null without a line
-    ///     number.
-    /// </summary>
     private static MatchRecord? ReadMatch(JsonElement data)
     {
         var number = data.GetProperty("line_number").GetInt32();
@@ -352,9 +335,7 @@ public sealed class SearchEngine
         return new MatchRecord(Decode(data.GetProperty("path")), number, content);
     }
 
-    /// <summary>
-    ///     <c>rg --json</c> ignores <c>--max-columns</c>, so long lines are capped here, mirroring rg's preview.
-    /// </summary>
+    // rg --json ignores --max-columns.
     private static string TruncateLine(string content)
     {
         if (content.Length <= RipgrepRunner.MaxLineColumns)

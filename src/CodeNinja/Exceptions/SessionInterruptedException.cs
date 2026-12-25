@@ -1,9 +1,6 @@
 namespace CodeNinja.Exceptions;
 
-/// <summary>
-///     Ctrl+C pressed on an empty line at a prompt the line editor reads (the input prompt, the plan offer or the handoff offer): the user ends the session.
-///     It is deliberately not an <see cref="OperationCanceledException" />, so no turn or handoff catch mistakes it for a canceled turn.
-/// </summary>
+// Deriving from OperationCanceledException would let turn or handoff handlers mistake a session exit for a canceled turn.
 public sealed class SessionInterruptedException : Exception
 {
     public SessionInterruptedException()

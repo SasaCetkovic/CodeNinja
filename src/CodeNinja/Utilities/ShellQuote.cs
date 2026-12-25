@@ -1,12 +1,8 @@
 namespace CodeNinja.Utilities;
 
-/// <summary>POSIX shell quoting: a word a POSIX shell (<c>sh -c</c>) reads back as the same single word.</summary>
 public static class ShellQuote
 {
-    /// <summary>
-    ///     <paramref name="word" /> as it is when it is not empty and holds only letters, digits and <c>_ @ % + = : , . / -</c>;
-    ///     otherwise in single quotes, each <c>'</c> in it written as <c>'\''</c>.
-    /// </summary>
+    // POSIX shells can't escape a single quote inside single quotes, so each embedded quote needs to go outside.
     public static string Quote(string word)
     {
         ArgumentNullException.ThrowIfNull(word);
@@ -16,7 +12,6 @@ public static class ShellQuote
             : "'" + word.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
     }
 
-    /// <summary>The words of a command line, each quoted with <see cref="Quote" />, joined by one space.</summary>
     public static string Join(IEnumerable<string> words)
     {
         ArgumentNullException.ThrowIfNull(words);

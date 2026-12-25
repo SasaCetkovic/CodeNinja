@@ -2,35 +2,20 @@ using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
 
-/// <summary>
-///     <c>/add-dir</c> and <c>--add-dir</c>: session-scoped additional working directories. Adding a directory expands
-///     edit-mode write access (for the root session and unrestricted sub-agents), announces the directories and any
-///     newly added directory's <c>AGENTS.md</c>/<c>CLAUDE.md</c> to the model via <c>&lt;cn-context kind="dirs"&gt;</c>
-///     (keeping the system prompt prefix byte-stable), forwards them to <c>claude</c> and <c>codex</c> external
-///     sub-agents, and persists them in the session file as <c>dirs</c> events (restored on resume, carried on handoff,
-///     dropped on <c>/clear</c>).
-/// </summary>
 public partial class Repl
 {
     private const string _AddDirUsage = "Usage: /add-dir [<path>] | /add-dir remove <path>";
 
-    // Active additional directories in insertion order, canonicalized and excluding _projectRoot.
     private readonly List<string> _additionalDirectories = [];
-
-    // Directories whose AGENTS.md/CLAUDE.md have already been sent in this session's transcript.
     private readonly HashSet<string> _loadedInstructionDirs = new(ProjectPaths.Comparer);
 
-    // Snapshot of _additionalDirectories last announced to this session's model.
+    // A directory change can reach the session file before the model sees it on the next turn.
     private string[] _announcedDirs = [];
-
-    // Snapshot of _additionalDirectories last persisted to _store.
     private string[] _recordedDirs = [];
 
-    // Populated by RestoreAdditionalDirectories and displayed right after the "Resumed session ..." line.
     private List<string> _restoredDirs = [];
     private List<string> _missingRestoredDirs = [];
 
-    /// <summary>Seeds the startup additional directories before the gate is constructed.</summary>
     private IReadOnlyList<string> InitAdditionalDirectories(IReadOnlyList<string>? initial)
     {
         _additionalDirectories.Clear();
@@ -42,16 +27,11 @@ public partial class Repl
         return _additionalDirectories;
     }
 
-    /// <summary>Snapshot of the active additional directories for external runners, or null when there are none.</summary>
     private IReadOnlyList<string>? SnapshotAdditionalDirectories()
     {
         return _additionalDirectories.Count > 0 ? [.. _additionalDirectories] : null;
     }
 
-    /// <summary>
-    ///     <c>/add-dir</c>: lists additional directories with no argument, adds one with <c>/add-dir &lt;path&gt;</c>,
-    ///     or removes one with <c>/add-dir remove &lt;path&gt;</c>.
-    /// </summary>
     private Task<bool> AddDirCommand(CommandInput input)
     {
         var argument = input.Argument;
@@ -173,10 +153,7 @@ public partial class Repl
         _terminal.WriteLine($"Removed directory: {DisplayText.Safe(removed)}");
     }
 
-    /// <summary>
-    ///     Persists the current directory list when the session file already exists; before the first prompt, the event is
-    ///     written in <see cref="TakePendingDirsContextBlock" /> so exiting with no messages leaves no empty file.
-    /// </summary>
+    // Defer the first write until a prompt so exiting with no messages leaves no empty file.
     private void PersistDirsIfCreated()
     {
         if (!_store.IsCreated)
@@ -200,12 +177,7 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     Called from <see cref="BeginTurn" />: when the session's active additional directories differ from the ones last
-    ///     announced to the model, persists the <c>dirs</c> event if not already recorded and returns the
-    ///     <c>&lt;cn-context kind="dirs"&gt;</c> block (loading <c>AGENTS.md</c>/<c>CLAUDE.md</c> only for directories whose
-    ///     instructions have not yet been sent in this session). Returns null when nothing changed.
-    /// </summary>
+    // Send directory changes with the next user message to keep the system prompt prefix byte-stable.
     private string? TakePendingDirsContextBlock()
     {
         if (AdditionalDirectoryPaths.SequenceEqual(_announcedDirs, _additionalDirectories))
@@ -230,7 +202,6 @@ public partial class Repl
         return block;
     }
 
-    /// <summary>A fresh session started by a handoff carries the active additional directories in its file.</summary>
     private void AppendCarriedDirs(SessionStore store)
     {
         if (_additionalDirectories.Count > 0)
@@ -239,11 +210,7 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     Updates directory tracking when switching to a fresh session: handoff carries active directories (resetting
-    ///     announcement state so the fresh session's first user message receives them and their instructions), while
-    ///     <c>/clear</c> drops them.
-    /// </summary>
+    // Even when a handoff keeps the directories, the new transcript still needs their instructions.
     private void ResetDirsForFreshSession(bool carry)
     {
         _loadedInstructionDirs.Clear();
@@ -260,11 +227,6 @@ public partial class Repl
         }
     }
 
-    /// <summary>
-    ///     Restores additional directories on resume: keeps saved directories that still exist on disk (collecting missing
-    ///     ones to warn about), merges any <paramref name="extraDirectories" /> passed via <c>--resume --add-dir</c>, and
-    ///     sets the announcement state from <see cref="LoadedSession.DirsAnnounced" />.
-    /// </summary>
     private void RestoreAdditionalDirectories(LoadedSession loaded, IReadOnlyList<string>? extraDirectories)
     {
         var saved = loaded.AdditionalDirectories is { Count: > 0 }
@@ -309,7 +271,6 @@ public partial class Repl
         _missingRestoredDirs = missing;
     }
 
-    /// <summary>After <c>Resumed session …</c>: reports skipped missing directories and each restored directory.</summary>
     private void ShowRestoredDirs()
     {
         foreach (var missing in _missingRestoredDirs)
@@ -326,10 +287,7 @@ public partial class Repl
         _missingRestoredDirs = [];
     }
 
-    /// <summary>
-    ///     Strips one matching pair of surrounding single or double quotes from <paramref name="text" />, trimmed, so
-    ///     <c>/add-dir "/path/with spaces"</c> works alongside unquoted paths with spaces.
-    /// </summary>
+    // Paths with spaces are valid with or without quotes.
     private static string UnquoteDirectoryPath(string text)
     {
         var trimmed = text.Trim();

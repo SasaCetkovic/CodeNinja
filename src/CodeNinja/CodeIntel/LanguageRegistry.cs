@@ -1,6 +1,5 @@
 namespace CodeNinja.CodeIntel;
 
-/// <summary>Extension routing and grammar/query selection, without language-specific parser logic.</summary>
 public sealed class LanguageRegistry
 {
     private readonly Dictionary<string, LanguageDefinition> _extensions = new(StringComparer.OrdinalIgnoreCase);

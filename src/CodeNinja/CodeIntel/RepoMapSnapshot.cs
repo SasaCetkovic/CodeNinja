@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 
 namespace CodeNinja.CodeIntel;
 
-/// <summary>One immutable rendered directory line in a budgeted repository file tree.</summary>
 public sealed record RepoMapDirectory
 {
     public RepoMapDirectory(string relativePath, int totalFileCount, IEnumerable<string> listedFiles, bool isCollapsed)
@@ -22,12 +21,6 @@ public sealed record RepoMapDirectory
     public bool IsCollapsed { get; }
 }
 
-/// <summary>
-///     Immutable, shareable session repository map: a compact, directory-grouped file tree sized to a token budget.
-///     <see cref="Text" /> includes all map formatting, heading and any omission footer included. Its size is CodeNinja's
-///     model-independent estimate of the text alone (<see cref="TokenEstimator" />), not exact provider tokenization; the
-///     blank-line separator that joins it to the system message is not counted.
-/// </summary>
 public sealed class RepoMapSnapshot
 {
     internal RepoMapSnapshot(

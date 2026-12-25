@@ -1,8 +1,6 @@
 namespace CodeNinja.Enums;
 
-/// <summary>
-///     The fixed, named set of decision points. Adding a point means adding a member here, its name and its settings key.
-/// </summary>
+// Each new point also needs a name and a settings key.
 public enum DecisionPointId
 {
     SearchRerank,

@@ -5,22 +5,11 @@ using CodeNinja.Decisions;
 
 namespace CodeNinja.Search;
 
-/// <summary>
-///     The <c>search.rerank</c> input: the query and the shortlist, in Grep order. Hit <c>hN</c> is <c>Hits[N-1]</c>.
-/// </summary>
 public sealed record SearchRerankInput(string Query, IReadOnlyList<SearchHit> Hits);
 
-/// <summary>
-///     The <c>search.rerank</c> decision, and the compact value that gets logged: the hit order as ids plus the flag.
-///     Never carries hits or snippets.
-/// </summary>
+// This value is logged, so keep snippets out of it.
 public sealed record SearchRerankChoice(IReadOnlyList<string> Order, bool NoRelevantHits);
 
-/// <summary>
-///     The <c>search.rerank</c> decision point: one request holding a <c>rank</c> choice over the shortlist and a
-///     <c>relevant</c> noul ("is at least one hit what the developer is looking for?"). The hits are listed in the state,
-///     because a noul sees only the state, so the choice's options carry no descriptions.
-/// </summary>
 public sealed class SearchRerankPoint : DecisionPoint<SearchRerankInput, SearchRerankChoice>
 {
     private const string _RankQuestionId = "rank";
@@ -58,7 +47,6 @@ public sealed class SearchRerankPoint : DecisionPoint<SearchRerankInput, SearchR
         return JsonSerializer.SerializeToElement(value, SearchJsonContext.Diagnostics.SearchRerankChoice);
     }
 
-    /// <summary>The id of the hit at zero-based Grep-order <paramref name="index" />.</summary>
     private static string HitId(int index)
     {
         return "h" + (index + 1).ToString(CultureInfo.InvariantCulture);
@@ -67,7 +55,7 @@ public sealed class SearchRerankPoint : DecisionPoint<SearchRerankInput, SearchR
     public override DecisionRequest BuildRequest(SearchRerankInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        // The state lists each hit under its id, so the options need no description of their own.
+        // The relevance noul sees only the state, so put hit descriptions there instead of in the options.
         var options = new Dictionary<string, string?>(StringComparer.Ordinal);
         for (var i = 0; i < input.Hits.Count; i++)
         {
@@ -82,7 +70,7 @@ public sealed class SearchRerankPoint : DecisionPoint<SearchRerankInput, SearchR
 
         var questionBytes = questions.Max(DecisionLimits.QuestionBytes);
 
-        // Halve the snippet cap until state plus the longest question fits; DecisionLimits.Enforce truncates as a last resort.
+        // Shorten snippets first so DecisionLimits.Enforce doesn't cut off the last hits.
         var state = BuildState(input, _MaxSnippetChars);
         for (var cap = _MaxSnippetChars / 2;
              cap >= 0 && state.Utf8ByteCount() + questionBytes > DecisionLimits.MaxStateAndQuestionBytes;
@@ -124,8 +112,7 @@ public sealed class SearchRerankPoint : DecisionPoint<SearchRerankInput, SearchR
 
         var order = (first == null ? rest : rest.Prepend(first)).ToList();
 
-        // The gate is the relevant noul's top probability, max(p, 1 - p): the order is a ranking, not a claim, so an unsure
-        // pick over many hits still orders them by their probabilities. Only the flag depends on the noul's reading.
+        // Use relevance for confidence: many good hits can split the vote for first place.
         return new DecisionInterpretation<SearchRerankChoice>(new SearchRerankChoice(order, NoRelevantHits: p < 0.5), Math.Max(p, 1 - p));
     }
 
@@ -149,7 +136,6 @@ public sealed class SearchRerankPoint : DecisionPoint<SearchRerankInput, SearchR
         return at + ":" + hit.LineNumber.ToString(CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Collapses whitespace runs, trims, and caps at <paramref name="cap" /> chars with an ellipsis, never splitting a surrogate pair.</summary>
     private static string Snippet(string? text, int cap)
     {
         var collapsed = DecisionText.Collapse(text);
@@ -173,11 +159,6 @@ public sealed class SearchRerankPoint : DecisionPoint<SearchRerankInput, SearchR
     internal sealed record StateHit([property: JsonPropertyName("id")] string Id, [property: JsonPropertyName("at")] string At, [property: JsonPropertyName("text")] string Text);
 }
 
-/// <summary>
-///     <see cref="ISearchRanker" /> backed by the <c>search.rerank</c> decision. A confident answer reorders the
-///     shortlist into Jev's order and may set <see cref="SearchRankingResult.NoRelevantHits" />; every other outcome keeps
-///     Grep order with no flag. The result is always a permutation of the candidates.
-/// </summary>
 public sealed class DecisionSearchRanker : ISearchRanker
 {
     private readonly IDecisionRunner _decisions;
@@ -205,7 +186,7 @@ public sealed class DecisionSearchRanker : ISearchRanker
         return Map(hits, decision.Value);
     }
 
-    /// <summary>Maps ids back to hits; any id set that is not a permutation of the shortlist yields Grep order.</summary>
+    // A ranking must never drop or duplicate hits.
     private static SearchRankingResult Map(IReadOnlyList<SearchHit> hits, SearchRerankChoice? choice)
     {
         if (choice?.Order is { } order && order.Count == hits.Count)

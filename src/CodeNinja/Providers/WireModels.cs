@@ -3,8 +3,6 @@ using System.Text.Json.Serialization;
 
 namespace CodeNinja.Providers;
 
-// ---- Chat Completions wire models ----
-
 internal sealed class ChatCompletionsRequest
 {
     [JsonPropertyName("model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -52,7 +50,7 @@ internal sealed class ChatCompletionsRequest
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extras { get; set; }
 
-    /// <summary>Clears any declared property with the same JSON name as <paramref name="key" /> so <see cref="Extras" /> overrides it cleanly.</summary>
+    // JsonExtensionData would otherwise emit the key twice when Extras overrides a declared property.
     public void ClearDeclaredProperty(string key)
     {
         switch (key)
@@ -94,7 +92,7 @@ internal sealed record ChatCompletionsNamedToolChoice(
     [property: JsonPropertyName("type")] string Type,
     [property: JsonPropertyName("function")] ChatCompletionsNamedFunction Function);
 
-/// <summary>Chat Completions <c>tool_choice</c>: <c>"auto"</c>, <c>"none"</c>, <c>"required"</c> or a named function object.</summary>
+// Only "auto", "none" and "required" are valid strings; a named function requires an object.
 internal union ChatCompletionsToolChoice(string, ChatCompletionsNamedToolChoice);
 
 [JsonPolymorphic]
@@ -126,8 +124,6 @@ internal sealed record ChatCompletionsToolCall(
 internal sealed record ChatCompletionsToolCallFunction(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("arguments")] string Arguments);
-
-// ---- Anthropic Messages wire models ----
 
 internal sealed class AnthropicRequest
 {
@@ -173,7 +169,6 @@ internal sealed class AnthropicRequest
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extras { get; set; }
 
-    /// <summary>Clears any declared property with the same JSON name as <paramref name="key" /> so <see cref="Extras" /> replaces it cleanly.</summary>
     public void ClearDeclaredProperty(string key)
     {
         switch (key)
@@ -249,14 +244,13 @@ internal sealed record AnthropicToolResultBlock(
     public string Type => "tool_result";
 }
 
-/// <summary>An opaque wire block (such as Anthropic <c>thinking</c> or <c>redacted_thinking</c>), kept field for field.</summary>
+// Anthropic requires thinking and redacted_thinking blocks to survive replay unchanged.
 internal sealed record AnthropicRawBlock : AnthropicContentBlock
 {
     [JsonExtensionData]
     public Dictionary<string, JsonElement> Fields { get; set; } = new(StringComparer.Ordinal);
 }
 
-/// <summary>One entry in <see cref="Microsoft.Extensions.AI.TextReasoningContent.ProtectedData" /> for Anthropic replay.</summary>
 [JsonPolymorphic]
 [JsonDerivedType(typeof(AnthropicTextStub))]
 [JsonDerivedType(typeof(AnthropicToolUseStub))]
@@ -281,8 +275,6 @@ internal sealed record AnthropicRawRecordedBlock : AnthropicRecordedEntry
     [JsonExtensionData]
     public Dictionary<string, JsonElement> Fields { get; set; } = new(StringComparer.Ordinal);
 }
-
-// ---- Responses wire models ----
 
 internal sealed class ResponsesRequest
 {
@@ -331,7 +323,6 @@ internal sealed class ResponsesRequest
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extras { get; set; }
 
-    /// <summary>Clears any declared property with the same JSON name as <paramref name="key" /> so <see cref="Extras" /> replaces it cleanly.</summary>
     public void ClearDeclaredProperty(string key)
     {
         switch (key)
@@ -369,7 +360,6 @@ internal sealed record ResponsesNamedToolChoice(
     [property: JsonPropertyName("type")] string Type,
     [property: JsonPropertyName("name")] string Name);
 
-/// <summary>Responses <c>tool_choice</c>: <c>"auto"</c>, <c>"none"</c>, <c>"required"</c> or a named function object.</summary>
 internal union ResponsesToolChoice(string, ResponsesNamedToolChoice);
 
 [JsonPolymorphic]
@@ -408,7 +398,7 @@ internal sealed record ResponsesFunctionCallOutputItem(
     public string Type => "function_call_output";
 }
 
-/// <summary>An opaque Responses item (such as encrypted <c>reasoning</c>), kept field for field.</summary>
+// Encrypted reasoning must survive replay unchanged, including fields we don't interpret.
 internal sealed record ResponsesRawItem : ResponsesInputItem
 {
     [JsonExtensionData]
