@@ -35,6 +35,10 @@ The interactive banner and `/context` report project trust, the current mode and
 
 [Harness presets](model-profiles.md#harness-presets) can further reduce the tools listed below. They cannot confer trust, increase permissions or start Docker implicitly. The shell-only `minimal` preset requires a verified Docker worker **and** project trust; a local project remains ineligible even with a saved grant. Selecting fewer tools is not OS confinement.
 
+### Editor access
+
+[`codeninja acp`](acp.md) binds local stdio to the operator's physical project root. Put policy flags **after** `acp`. There is no interactive trust prompt or wire-level grant. The editor cannot supply a profile, mode, executable, additional directory, hook override or MCP server. All attached sessions use the operator's launch mode (default ask), even on load. The client can read session history and submit prompts within those permissions; use only trusted editor configurations. Do not let a project choose launch arguments, working directory or environment. ACP does not support Docker and rejects isolation options.
+
 ### Input and launch inventory
 
 | Source / launch path | Restricted policy |

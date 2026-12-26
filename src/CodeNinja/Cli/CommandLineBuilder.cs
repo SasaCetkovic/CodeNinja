@@ -75,6 +75,7 @@ internal sealed partial class CommandLineBuilder
         var options = new RootOptions();
         options.AddTo(rootCommand);
 
+        rootCommand.Add(BuildAcpCommand());
         rootCommand.Add(BuildTrustCommand());
         rootCommand.Add(BuildSessionCommand());
         rootCommand.Add(BuildProfilesCommand());
@@ -290,22 +291,23 @@ internal sealed partial class CommandLineBuilder
         return await session.RunAsync(request, cancellationToken);
     }
 
-    private Settings LoadSettings(string projectRoot, Settings? cliOverrides, bool trusted)
+    private Settings LoadSettings(string projectRoot, Settings? cliOverrides, bool trusted, TextWriter? diagnostics = null)
     {
         if (!trusted)
         {
             ProjectTrust.CheckRestrictedStorage(projectRoot);
         }
 
-        UserSettingsFile.Seed(_streams.Error);
+        diagnostics ??= _streams.Error;
+        UserSettingsFile.Seed(diagnostics);
         var settings = trusted ? _settingsLoader.Load(projectRoot, cliOverrides) : _settingsLoader.LoadRestricted(cliOverrides);
         if (_fileLog.Configure(settings.Logging, out var warning) is { } problem)
         {
-            _streams.Error.WriteLine(DisplayText.Safe($"warning: logging.file '{settings.Logging?.File}': {problem}; not writing a log file"));
+            diagnostics.WriteLine(DisplayText.Safe($"warning: logging.file '{settings.Logging?.File}': {problem}; not writing a log file"));
         }
         else if (warning is not null)
         {
-            _streams.Error.WriteLine(DisplayText.Safe($"warning: logging.file '{_fileLog.FilePath}': {warning}"));
+            diagnostics.WriteLine(DisplayText.Safe($"warning: logging.file '{_fileLog.FilePath}': {warning}"));
         }
 
         return settings;
@@ -385,7 +387,7 @@ internal sealed partial class CommandLineBuilder
         {
             if (parent.Command is RootCommand)
             {
-                return result.Command.Name is LoginCommand.LoginName or LoginCommand.LogoutName or "session";
+                return result.Command.Name is LoginCommand.LoginName or LoginCommand.LogoutName or "session" or "acp";
             }
         }
 

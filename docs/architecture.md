@@ -35,6 +35,8 @@ For a session, the CLI finds the Git root, falling back to the working directory
 
 [`SessionCommand`](../src/CodeNinja/Cli/SessionCommand.cs) uses the same [`Repl`](../src/CodeNinja/Cli/Repl/Repl.cs) for a one-shot prompt and an interactive conversation. `Repl` owns the MCP and language server connections. Replacing the current `Session` during `/resume`, `/clear` or a handoff leaves those connections open.
 
+[ACP](acp.md) is another front end to the same `SessionCommand`, `ReplFactory` and root turn pipeline. `AcpServer` reserves one active prompt per attached session and owns its `Repl` until disconnect. `AcpTerminal` maps committed response text and typed tool events directly to `session/update` notifications. It never parses rendered output. A single writer frames responses and notifications, independent of the input reader so cancellation can interrupt a pending request.
+
 ## What the model receives
 
 [`PromptAssembler`](../src/CodeNinja/Session/PromptAssembler.cs) builds a system message separately from the transcript. It starts with the profile's prompt variant and the absolute project root. To find the variant, `PromptLibrary` looks in the project first, then in the user's prompt directory, then in the defaults embedded in the executable.

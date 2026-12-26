@@ -1,0 +1,128 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using CodeNinja.Session;
+using CodeNinja.Tools;
+using Microsoft.Extensions.AI;
+
+namespace CodeNinja.Cli;
+
+// Only the typed callbacks below feed ACP. Terminal writes may contain diagnostics,
+// spinners, discarded responses or private thoughts and are deliberately not forwarded.
+internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerminal
+{
+    private string? _sessionId;
+
+    internal void Bind(string id) => _sessionId = id;
+    private void Emit(AcpUpdate update) => send(new(_sessionId!, update));
+
+    public int Width => 100;
+    public bool ReasoningVisible { get; set; }
+    public string? ReadLine() => null;
+    public void Write(string text) { }
+    public void WriteLine(string? line = null) { }
+    public void WriteReasoningDelta(string delta) { }
+    public void CollapseReasoning(TimeSpan duration) { }
+    public void WriteToolActivity(string lines) { }
+    public void WriteRetry(string reason) { }
+    public void WriteError(string error) { }
+    public IDisposable RegisterTurnCancellation(CancellationTokenSource cts) => NoOpDisposable.Instance;
+
+    public void ResponseCompleted(string text, string? reasoning) => Message(text, user: false);
+
+    private void Message(string text, bool user)
+    {
+        var clean = Clean(text);
+        for (var start = 0; start < clean.Length;)
+        {
+            var end = Math.Min(clean.Length, start + 16384);
+            if (end < clean.Length && char.IsHighSurrogate(clean[end - 1])) end--;
+            var block = new AcpText(clean[start..end]);
+            Emit(user ? new AcpUserMessage(block) : new AcpAgentMessage(block));
+            start = end;
+        }
+    }
+
+    internal void Started(ToolCallStarted call) => Start(call.Context.CallContent.CallId, call.Function.Name);
+
+    internal void Completed(ToolCallCompleted call)
+    {
+        var id = call.Context.CallContent.CallId;
+        if (!call.Started) Start(id, call.Function.Name);
+        Finish(id, call.Result, call.Outcome == ToolCallOutcome.Succeeded);
+    }
+
+    public void CallNotExecuted(FunctionCallContent call)
+    {
+        Start(call.CallId, call.Name);
+        Finish(call.CallId, TurnLoop.NotExecutedResult, false);
+    }
+
+    private void Start(string id, string name)
+    {
+        var kind = name switch
+        {
+            "Read" => "read",
+            "Write" or "Edit" => "edit",
+            "Delete" => "delete",
+            "Glob" or "Grep" or "Search" or "Symbols" => "search",
+            "Bash" or "PowerShell" => "execute",
+            _ => "other"
+        };
+        Emit(new AcpToolCall(WireId(id), DisplayText.Safe(name), kind));
+    }
+
+    private void Finish(string id, string result, bool success)
+    {
+        // Error strings can carry verbatim exception details or hook instructions.
+        var text = success ? Clean(result) : "Tool blocked, skipped or failed.";
+        if (text.Length > 16384) text = text[..16384] + "\n[truncated]";
+        Emit(new AcpToolUpdate(WireId(id), success ? "completed" : "failed", [new(new(text))]));
+    }
+
+    internal void Replay(IReadOnlyList<ChatMessage> transcript, CancellationToken cancellationToken)
+    {
+        foreach (var message in transcript)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (message.Role == ChatRole.User && PromptProvenance.TryGetEditorInput(message, out var input) && input != null)
+            {
+                Message(input, user: true);
+            }
+            else if (message.Role == ChatRole.Assistant)
+            {
+                foreach (var content in message.Contents)
+                {
+                    if (content is TextContent text) Message(text.Text, user: false);
+                    if (content is FunctionCallContent call) Start(call.CallId, call.Name);
+                }
+            }
+            else if (message.Role == ChatRole.Tool)
+            {
+                foreach (var result in message.Contents.OfType<FunctionResultContent>())
+                {
+                    var text = result.Result switch
+                    {
+                        string value => value,
+                        JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
+                        _ => null
+                    };
+                    Finish(result.CallId, text ?? "", text != null && !text.StartsWith("error:", StringComparison.OrdinalIgnoreCase));
+                }
+            }
+            if (message.Role == ChatRole.User || message.Role == ChatRole.Tool)
+            {
+                foreach (var steer in PromptProvenance.GetSteers(message)) Message(steer, user: true);
+            }
+        }
+    }
+
+    // Preserve normal call IDs verbatim. Escape control characters without collisions on replay.
+    private static string WireId(string id) => id.StartsWith('~') || id.Any(char.IsControl)
+        ? "~" + Convert.ToBase64String(Encoding.UTF8.GetBytes(id)) : id;
+
+    [GeneratedRegex(@"(?:\x1B\[|\x9B)[0-?]*[ -/]*[@-~]|[\x00-\x08\x0B-\x1F\x7F-\x9F]")]
+    private static partial Regex TerminalControls();
+
+    private static string Clean(string text) => TerminalControls().Replace(text.ReplaceLineEndings("\n"), "");
+}

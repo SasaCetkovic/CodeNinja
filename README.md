@@ -100,6 +100,12 @@ codeninja -p "Explain the last commit" --output-format jsonl | jq -c .type
 
 By default, stdout contains only the answer. Progress and errors go to stderr. Use [JSON Lines](docs/jsonl-output.md) for tool calls, results, usage and the final answer. Exit codes: `0` for success, `1` for failure or cancellation, `2` for usage, settings or prerequisite errors. A blocked tool call alone doesn't fail the run.
 
+### Editors (ACP)
+
+Use `codeninja acp --restricted` to connect an [ACP v1 editor](docs/acp.md) over local stdio. Launch in the exact workspace with a configured user profile. The adapter streams text and tool updates, supports cancellation and shares saved sessions with the CLI. Close the adapter before resuming the same session in a terminal.
+
+New and loaded sessions default to ask mode. The editor cannot grant trust, raise permissions or start its own MCP servers through the adapter. ACP does not support Docker isolation and rejects isolation requests rather than falling back to local execution.
+
 ## Sessions
 
 Run `codeninja --resume <id>` or type `/resume <id>` in the interactive prompt. Type `/resume ` to see recent sessions for this project. An interactive resume restores the last mode unless you pass `--mode`. Use `--profile` to resume with another model.

@@ -33,6 +33,11 @@ public partial class Repl
         }
 
         var request = new ResumeRequest(path, opened, profileOverride, modeOverride, additionalDirectories);
+        return await ResumeOpenedAsync(request, interactive, cancellationToken);
+    }
+
+    private async Task<bool> ResumeOpenedAsync(ResumeRequest request, bool interactive, CancellationToken cancellationToken)
+    {
         if (await AdoptResumedSessionAsync(request, cancellationToken) is not { } resumed)
         {
             return false;

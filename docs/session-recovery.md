@@ -12,6 +12,8 @@ Use the full root session ID, not a path or a child ID. Close any process using 
 2. Type `yes` in the terminal to create the copy. Enter, EOF, a different answer or redirected input/output cannot confirm. There is no unattended overwrite option.
 3. Run the printed `codeninja … --resume <new-id>` command when ready. Check the workspace first: actions in the omitted part may already have run. Recovery does not undo changes or rerun commands.
 
+[ACP `session/load`](acp.md) never repairs a tail. It validates the complete session, including the root ID, workspace and call/result pairs, under the exclusive lock before showing any history. Close the writer before previewing recovery or using ordinary `--resume`.
+
 ## What survives
 
 The reader stops at the first unreadable record. It never searches for plausible records after the damage. At least one user message and a complete assistant exchange are required. A complete tool round counts: each call must have exactly one matching result with a recorded payload. A broken round is omitted starting at its assistant message, even if some results are intact. An empty prompt or a second final reply without a prompt also ends the recoverable prefix. An intact user message before that round stays in history, not in an execution queue. The original still contains the omitted bytes.

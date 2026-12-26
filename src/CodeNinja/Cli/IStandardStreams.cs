@@ -13,6 +13,9 @@ internal interface IStandardStreams
 
     bool IsOutputRedirected { get; }
 
+    // ACP frames UTF-8 bytes independently of console encoding. The caller disposes both streams.
+    Stream OpenStandardInput();
+
     // `prompt show` needs the raw stream to preserve the original bytes. The caller disposes it.
     Stream OpenStandardOutput();
 }

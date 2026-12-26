@@ -13,6 +13,8 @@ internal sealed class ConsoleStreams : IStandardStreams
 
     public bool IsOutputRedirected => Console.IsOutputRedirected;
 
+    public Stream OpenStandardInput() => Console.OpenStandardInput();
+
     public Stream OpenStandardOutput()
     {
         return Console.OpenStandardOutput();

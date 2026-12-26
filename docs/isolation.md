@@ -2,6 +2,8 @@
 
 Use `codeninja isolated` when **the whole agent**, including its startup and child processes, must stay off the host. A normal invocation still runs locally. [Project trust](security.md) controls whose configuration and instructions are loaded; `--mode` controls tool permissions. Neither creates a container.
 
+The [ACP editor adapter](acp.md) is **local only**. Neither `isolated acp` nor `acp --isolation docker` is supported. If your workflow requires Docker, use the launcher below, not an ACP fallback.
+
 ## Setup
 
 1. Use a non-root account with access to a trusted local Linux Docker daemon at `/var/run/docker.sock`. The launcher looks for the CLI at `/usr/bin/docker`, `/usr/local/bin/docker`, then `/opt/homebrew/bin/docker`. It ignores Docker contexts, `DOCKER_HOST`, shell aliases and your Docker configuration. Access to the daemon is privileged; do not grant it to the project.

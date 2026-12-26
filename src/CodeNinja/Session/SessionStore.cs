@@ -169,6 +169,36 @@ public sealed partial class SessionStore : IDisposable
         }
     }
 
+    // Opening from an editor is not consent to repair. Verify identity and every tool pair
+    // before replay, and keep the same exclusive handle through adoption and later appends.
+    internal static OpenedSession OpenIntactRoot(string folder, string id, string project, CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(id, out var guid) || guid.ToString() != id) throw new ArgumentException("Expected a root session ID.", nameof(id));
+        var path = PathFor(folder, id);
+        if (new FileInfo(path).LinkTarget != null) throw new InvalidDataException("Linked session file.");
+        var stream = OpenExclusive(path, FileAccess.ReadWrite);
+        try
+        {
+            var bytes = ReadSnapshot(stream);
+            var reader = new SessionFileReader(path, bytes, validateCopy: true);
+            reader.ReadLines(cancellationToken);
+            var loaded = reader.ToLoadedSession();
+            if (reader.GoodEnd != bytes.Length || !loaded.Header.IsRoot || loaded.Header.SessionId != id ||
+                !Path.IsPathFullyQualified(loaded.Header.Cwd) || ProjectTrust.Canonical(loaded.Header.Cwd) != project ||
+                string.IsNullOrWhiteSpace(loaded.Header.Profile))
+            {
+                throw new InvalidDataException("Incomplete session or workspace mismatch.");
+            }
+
+            return BindLoaded(stream, loaded, resumed: true);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
     internal static FileStream OpenExclusive(string path, FileAccess access)
     {
         try
@@ -520,7 +550,7 @@ public sealed partial class SessionStore : IDisposable
     }
 
     /// <summary>Create the file before stamping the first unit so timestamps stay in file order.</summary>
-    private void EnsureCreated()
+    internal void EnsureCreated()
     {
         lock (_lock)
         {

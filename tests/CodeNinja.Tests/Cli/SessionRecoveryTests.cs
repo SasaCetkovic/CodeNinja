@@ -289,6 +289,7 @@ public sealed class SessionRecoveryTests : IDisposable
         public TextWriter Error => Console.Error;
         public bool IsInputRedirected => false;
         public bool IsOutputRedirected => false;
+        public Stream OpenStandardInput() => throw new NotSupportedException();
         public Stream OpenStandardOutput() => throw new NotSupportedException();
         public override ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
         {

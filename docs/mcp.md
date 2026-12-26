@@ -2,6 +2,8 @@
 
 CodeNinja connects to configured MCP servers at startup so the model can call their tools. It supports local `stdio` processes and remote Streamable HTTP endpoints. Interactive sessions connect in the background so your prompt appears right away (see [Startup](#startup)).
 
+In [ACP editor sessions](acp.md), only the trusted CLI configuration can start servers. Both `session/new` and `session/load` require `mcpServers: []`; the adapter rejects client-supplied stdio and remote servers. [Restricted startup](security.md) disables all MCP connections.
+
 ## Configuration
 
 Define servers under `mcp.servers` in any [CodeNinja settings file](../README.md#settings) (`~/.config/codeninja/settings.json`, `.codeninja/settings.json`, or `.codeninja/settings.local.json`, or their `.jsonc` equivalents). You can also manage them with `codeninja mcp` or `/mcp` (see [Adding and removing servers](#adding-and-removing-servers)).

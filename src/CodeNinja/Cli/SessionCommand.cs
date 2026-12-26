@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
-internal sealed class SessionCommand(
+internal sealed partial class SessionCommand(
     IStandardStreams streams,
     EnvironmentChecker environmentChecker,
     ITerminalFactory terminals,
@@ -14,6 +14,9 @@ internal sealed class SessionCommand(
     ILogger<SessionCommand> logger)
 {
     internal string? ExitHint { get; private set; }
+
+    private TextWriter? _profileDiagnostics;
+    private TextWriter ProfileError => _profileDiagnostics ?? streams.Error;
 
     private bool TryGetSignIn(Profile profile, string profileName, out ChatGptSignIn? signIn)
     {
@@ -25,19 +28,20 @@ internal sealed class SessionCommand(
             return true;
         }
 
-        streams.Error.WriteLine($"Cannot use profile '{DisplayText.Safe(profileName)}': {DisplayText.Safe(problem.Message)}");
+        ProfileError.WriteLine($"Cannot use profile '{DisplayText.Safe(profileName)}': {DisplayText.Safe(problem.Message)}");
         return false;
     }
 
     // A named profile is an explicit choice. Don't silently fall back if its credentials are missing.
-    private bool TryGetStartProfile(CliRequest request, Settings settings, ref string profileName, out Profile profile)
+    private bool TryGetStartProfile(CliRequest request, Settings settings, ref string profileName, out Profile profile, out bool missingCredentials)
     {
+        missingCredentials = false;
         if (request.ProfileName != null || settings.DefaultProfile != null)
         {
             // Checked before the profile resolves, so a sub profile is refused for that even when its ${VAR} is unset.
             if (ProfileResolver.Find(settings, profileName) is { IsSub: true })
             {
-                streams.Error.WriteLine(ProfileResolver.SubProfileRefusal(profileName));
+                ProfileError.WriteLine(ProfileResolver.SubProfileRefusal(profileName));
                 profile = new Profile();
                 return false;
             }
@@ -48,7 +52,9 @@ internal sealed class SessionCommand(
 
         if (!StartProfileChooser.TryChoose(settings, p => Repl.SignInProblem(p, sessionSignIn.Get) is null, out var choice, out var error))
         {
-            streams.Error.WriteLine(error);
+            // With a main candidate, offline selection fails only if credentials are unavailable.
+            missingCredentials = settings.Profiles?.Any(p => !p.IsSub) == true;
+            ProfileError.WriteLine(error);
             profile = new Profile();
             return false;
         }
@@ -191,7 +197,7 @@ internal sealed class SessionCommand(
 
     private async Task<int> StartOneShotAsync(SessionStart start, string prompt, AgentMode mode, CancellationToken cancellationToken)
     {
-        if (!TryGetNewSessionProfile(start, out var chosen))
+        if (!TryGetNewSessionProfile(start, out var chosen, out _))
         {
             return 2;
         }
@@ -231,7 +237,7 @@ internal sealed class SessionCommand(
             return 0;
         }
 
-        if (!TryGetNewSessionProfile(start, out var chosen))
+        if (!TryGetNewSessionProfile(start, out var chosen, out _))
         {
             return 2;
         }
@@ -325,18 +331,18 @@ internal sealed class SessionCommand(
         }
     }
 
-    private bool TryGetNewSessionProfile(SessionStart start, [NotNullWhen(true)] out NewSessionProfile? chosen)
+    private bool TryGetNewSessionProfile(SessionStart start, [NotNullWhen(true)] out NewSessionProfile? chosen, out bool missingCredentials)
     {
         chosen = null;
         var profileName = start.ProfileName;
-        if (!TryGetStartProfile(start.Request, start.Request.Settings, ref profileName, out var profile))
+        if (!TryGetStartProfile(start.Request, start.Request.Settings, ref profileName, out var profile, out missingCredentials))
         {
             return false;
         }
 
         if (start.Request.Settings.Effort is { } level && profile.MatchEffort(level) is null)
         {
-            streams.Error.WriteLine(profile.UnsupportedEffort(level));
+            ProfileError.WriteLine(profile.UnsupportedEffort(level));
             return false;
         }
 
@@ -344,6 +350,7 @@ internal sealed class SessionCommand(
         start.Prompts.Resolve(profile.PromptVariant);
         if (!TryGetSignIn(profile, profileName, out var signIn))
         {
+            missingCredentials = true;
             return false;
         }
 

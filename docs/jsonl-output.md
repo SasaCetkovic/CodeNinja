@@ -10,6 +10,8 @@ The flag accepts `text` or `jsonl` (case-insensitive). Passing another value, or
 
 Only stdout changes. Stderr, session files, and diagnostics logs keep their usual formats, and exit codes match text mode: `0` on success (or an achieved [goal](#goal)), `1` on a turn or provider failure, cancellation, or an impossible or paused goal, and `2` on usage, config, or prerequisite errors (including `-p "/goal"` without a valid condition or with a condition over 4,000 characters). Tool calls blocked by the mode gate or a hook do not fail the run.
 
+For bidirectional editor sessions use [`codeninja acp`](acp.md) instead. Its JSON-RPC messages are a separate protocol, with no JSONL event stream or raw reasoning.
+
 ## Stream format
 
 Each line on stdout is one compact UTF-8 JSON object ending in `\n`, with internal newlines escaped. Every object has a `type` field and camelCase keys. Lines are written atomically: concurrent tool calls and sub-agents can interleave across lines, but two objects never mix on one line.
