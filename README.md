@@ -80,7 +80,9 @@ At `Implement in edit mode?`, press Enter to accept, type instructions to accept
 
 #### Mid-run steering and follow-up queueing
 
-While the agent works, start typing to redirect the current turn (`steer>`), or press Tab to queue a prompt for later (`queue>`). Tab switches between the two, Enter sends and Esc discards the draft. Pending inputs are lost if the turn fails, you cancel it or you switch sessions.
+While the agent works, type to redirect the current turn at a tool-result boundary (`steer>`), or press Tab to queue a prompt for after the turn (`queue>`). Tab switches kinds, Enter submits and Esc discards the edit. **Ctrl+R** on an empty editor withdraws the newest undelivered message for editing.
+
+After cancellation or failure, undelivered messages become [unsent drafts](docs/interactive-input.md). At the next empty prompt, Ctrl+R edits the oldest draft and Ctrl+X discards it. Nothing runs until resubmitted. Drafts stay in memory and clear on session change or exit.
 
 ### Scripts and one-shot runs
 

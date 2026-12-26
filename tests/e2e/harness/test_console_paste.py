@@ -271,6 +271,50 @@ class RealConsolePasteTests(TempDirTestCase):
         session.send("/exit")
         self.assertEqual(self.wait_exit(session), 0, self.tail(session))
 
+    def test_mid_turn_recall_and_cancel_recover_drafts_without_running_a_stale_command(self):
+        session, provider = self.start_repl([
+            {"content": "Canceled.", "delay": SLOW_ANSWER_DELAY}, {"content": "Got the revision."}])
+
+        def wait_until(ready):
+            deadline = time.monotonic() + PASTE_ON_TIMEOUT
+            while not ready():
+                if session.eof or time.monotonic() >= deadline:
+                    self.fail(f"turn did not reach expected boundary; {self.tail(session)}{session.stderr_tail()}")
+                session._read(0.1)
+
+        session.send("hold")
+        wait_until(provider.bodies)
+        session.write(b"\t/edit\r")
+        wait_until(lambda: "follow-up queued (Ctrl+R to recall): /edit" in session.stderr_tail())
+        session.write(b"one\x0atwo\r")
+        wait_until(lambda: "steer queued (Ctrl+R to recall)" in session.stderr_tail())
+        session.write(b"\x12")  # Ctrl+R withdraws the steer, not the earlier follow-up.
+        wait_until(lambda: "steer> one" in session.since_mark() and "two" in session.since_mark())
+        session.send("!")
+        wait_until(lambda: "two!" in session.stderr_tail())
+        since = len(session.raw)
+        session.write(b"\x03")  # Ctrl+C during the outstanding provider request.
+        self.wait_paste_on(session, since)
+        self.assertIn("2 unsent drafts. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", session.stderr_tail())
+        self.assertIn("ask> ", scenario.strip_ansi(bytes(session.raw[since:]).decode()))
+        self.assertEqual(len(provider.bodies()), 1)
+
+        session.write(b"\x18")  # Discard only /edit.
+        wait_until(lambda: "1 unsent draft." in session.since_mark() and "[steer]" in session.since_mark())
+        session.write(b"\x12")
+        wait_until(lambda: "ask> one" in session.since_mark() and "two!" in session.since_mark())
+        session.send(" revised")
+        session.expect(TURN_TIMEOUT, SETTLE)
+        bodies = provider.bodies()
+        self.assertEqual(len(bodies), 2)
+        content = [m["content"] for m in bodies[-1]["messages"] if m["role"] == "user"][-1]
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content)
+        self.assertTrue(content.endswith("one\ntwo! revised"), content[-200:])
+        self.assertNotIn('kind="mode">edit:', content)
+        session.send("/exit")
+        self.assertEqual(self.wait_exit(session), 0, self.tail(session))
+
     def test_ctrl_c_key_at_the_prompt_switches_paste_off(self):
         session, provider = self.start_repl([])
         # Ctrl+C read as a key clears the typed line and the REPL goes on (as SIGINT it would exit): Enter then

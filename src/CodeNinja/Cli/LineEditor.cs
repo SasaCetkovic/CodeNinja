@@ -106,6 +106,10 @@ public sealed partial class LineEditor
         _styleSubmitted = styleSubmitted;
     }
 
+    // A recall may also switch the compose prompt between steer> and queue>.
+    internal Func<(string Text, string? Prompt)?>? RecallInput { get; init; }
+    internal Func<string>? DiscardDraft { get; init; }
+
     private string Text { get; set; } = string.Empty;
 
     private int Cursor { get; set; }
@@ -256,6 +260,8 @@ public sealed partial class LineEditor
     {
         return key switch
         {
+            _ when IsRecallKey(key) && RecallInput != null => RetrieveInput(discard: false),
+            _ when IsControlKey(key, '\u0018', ConsoleKey.X) && DiscardDraft != null => RetrieveInput(discard: true),
             _ when IsControlKey(key, '\a', ConsoleKey.G) => OpenEditor(),
             { Key: ConsoleKey.Enter } or { KeyChar: '\r' or '\n' } when (key.Modifiers & ConsoleModifiers.Shift) != 0 => InsertTyped('\n'),
             _ when IsControlKey(key, '\n', ConsoleKey.J) => InsertTyped('\n'),
@@ -288,6 +294,43 @@ public sealed partial class LineEditor
             _ when IsTyped(key) => InsertTyped(key.KeyChar),
             _ => KeyEffect.Handled
         };
+    }
+
+    internal static bool IsRecallKey(ConsoleKeyInfo key) => IsControlKey(key, '\u0012', ConsoleKey.R);
+
+    private KeyEffect RetrieveInput(bool discard)
+    {
+        string? notice = null;
+        if (Text.Length > 0)
+        {
+            notice = discard ? "Clear the line, then press Ctrl+X to discard." : "Clear the line, then press Ctrl+R to recall.";
+        }
+        else if (discard)
+        {
+            notice = DiscardDraft!();
+        }
+        else if (RecallInput!() is { } recalled)
+        {
+            Clear();
+            Text = recalled.Text;
+            Cursor = Text.Length;
+            _prompt = recalled.Prompt ?? _prompt;
+            List = null;
+        }
+        else
+        {
+            notice = "Nothing to recall.";
+        }
+
+        if (notice is not null)
+        {
+            ClearInput();
+            _write(notice + "\r\n");
+        }
+
+        Render();
+
+        return KeyEffect.Handled;
     }
 
     private static bool IsControlKey(ConsoleKeyInfo key, char character, ConsoleKey letter)

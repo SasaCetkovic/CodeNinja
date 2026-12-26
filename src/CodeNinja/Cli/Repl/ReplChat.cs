@@ -360,6 +360,11 @@ public partial class Repl
     private string? ReadPromptLine(out bool preempted)
     {
         _atPrompt = true;
+        if (_midTurn.Hint is { } hint)
+        {
+            _terminal.WriteError(hint);
+        }
+
         _terminal.WritePrompt(Prompt);
         var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         PromptRead read;
@@ -374,7 +379,7 @@ public partial class Repl
                 MarkPromptRead(reading);
 
                 return _chat.Room.Scheduler.HasWakeWork;
-            });
+            }, _midTurn);
         }
         finally
         {

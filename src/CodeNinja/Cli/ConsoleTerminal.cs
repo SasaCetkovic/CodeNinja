@@ -494,7 +494,11 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     }
 
     // A blocking read can't check for preemption while it waits for a key.
-    public PromptRead ReadPromptLine(Func<bool> preempt)
+    public PromptRead ReadPromptLine(Func<bool> preempt) => ReadPromptLine(preempt, null);
+
+    public void ClearPromptDraft() => (_draft, _draftCursor) = (string.Empty, 0);
+
+    public PromptRead ReadPromptLine(Func<bool> preempt, IInputDrafts? drafts)
     {
         ArgumentNullException.ThrowIfNull(preempt);
 
@@ -504,7 +508,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
         }
 
         using var pause = PauseActivity();
-        var result = ReadEditedLine(preempt);
+        var result = ReadEditedLine(preempt, drafts);
         EndPromptLine();
 
         return result;
@@ -560,7 +564,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     /// <exception cref="SessionInterruptedException">
     ///     Ctrl+C on an empty line must unwind the REPL so it can dispose the session before exiting with code 1.
     /// </exception>
-    private PromptRead ReadEditedLine(Func<bool>? preempt)
+    private PromptRead ReadEditedLine(Func<bool>? preempt, IInputDrafts? drafts = null)
     {
         string prompt;
         lock (_writeLock)
@@ -584,7 +588,19 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
             editorHook,
             UseColor ? TerminalStyle.StylePrompt : null,
             UseColor ? TerminalStyle.StyleSubmittedCommand : null,
-            _isRealConsole ? EditorHeight : null);
+            _isRealConsole ? EditorHeight : null)
+        {
+            RecallInput = drafts is null ? null : () => drafts.TakeDraft() is { } draft ? (draft.Text, null) : null,
+            DiscardDraft = drafts is null ? null : () =>
+            {
+                if (drafts.TakeDraft() is null)
+                {
+                    return "No unsent drafts.";
+                }
+
+                return "Draft discarded. " + (drafts.Hint ?? "No unsent drafts.");
+            }
+        };
 
         // A non-prompt read mustn't consume the user's unfinished prompt.
         var (draft, cursor) = preempt is null ? (string.Empty, 0) : (_draft, _draftCursor);
@@ -727,7 +743,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
         }
     }
 
-    private void AddHistoryEntry(string? line)
+    public void AddHistoryEntry(string? line)
     {
         if (!string.IsNullOrWhiteSpace(line) && (_history.Count == 0 || _history[^1] != line))
         {

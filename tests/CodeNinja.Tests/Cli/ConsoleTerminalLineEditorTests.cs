@@ -161,6 +161,28 @@ public sealed class ConsoleTerminalLineEditorTests
     }
 
     [Fact]
+    public void DraftKeysOnlyOperateOnEmptyPromptsAndDiscardDoesNotSubmit()
+    {
+        var recall = new ConsoleKeyInfo('\u0012', ConsoleKey.R, false, false, true);
+        var discard = new ConsoleKeyInfo('\u0018', ConsoleKey.X, false, false, true);
+        var drafts = new MidTurnInbox();
+        drafts.Enqueue(new(MidTurnInputKind.FollowUp, "/edit"));
+        drafts.Enqueue(new(MidTurnInputKind.Steer, "  first\nlast  "));
+        drafts.SaveDrafts();
+        var output = new StringWriter();
+        using var terminal = Terminal(new Keys(recall, discard, Enter, "typing", recall, discard, Enter,
+            discard, recall, "!", Enter, Up, Up, Enter), output, []);
+
+        Assert.Equal("", terminal.ReadLine()); // Neither key is active in an offer.
+        Assert.Equal("typing", terminal.ReadPromptLine(() => false, drafts).Line);
+        Assert.Contains("2 unsent drafts.", drafts.Hint);
+        Assert.Equal("  first\nlast  !", terminal.ReadPromptLine(() => false, drafts).Line);
+        Assert.Contains("Draft discarded. 1 unsent draft.", output.ToString());
+        Assert.Null(drafts.Hint);
+        Assert.Equal("typing", terminal.ReadLine()); // /edit never entered history.
+    }
+
+    [Fact]
     public void SetHistory_ReplacesHistory_SkipsBlankAndConsecutiveDuplicates_AndRecallsMultiLineWithUpArrow()
     {
         var output = new StringWriter();

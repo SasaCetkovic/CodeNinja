@@ -7,7 +7,9 @@ public partial class ConsoleTerminal
     private const int _MidTurnPollMs = 20;
 
     /// <inheritdoc />
-    public IAsyncDisposable BeginMidTurnInput(Action<MidTurnInput> onInput)
+    public IAsyncDisposable BeginMidTurnInput(Action<MidTurnInput> onInput) => BeginMidTurnInput(onInput, null);
+
+    public IAsyncDisposable BeginMidTurnInput(Action<MidTurnInput> onInput, Func<MidTurnInput?>? withdraw)
     {
         ArgumentNullException.ThrowIfNull(onInput);
         if (!_useLineEditor || _keyAvailable is null)
@@ -21,7 +23,7 @@ public partial class ConsoleTerminal
         {
             try
             {
-                RunMidTurnInputLoop(onInput, stop.Token);
+                RunMidTurnInputLoop(onInput, withdraw, stop.Token);
             }
             finally
             {
@@ -37,7 +39,7 @@ public partial class ConsoleTerminal
         return new MidTurnInputScope(stop, done.Task);
     }
 
-    private void RunMidTurnInputLoop(Action<MidTurnInput> onInput, CancellationToken stop)
+    private void RunMidTurnInputLoop(Action<MidTurnInput> onInput, Func<MidTurnInput?>? withdraw, CancellationToken stop)
     {
         while (!stop.IsCancellationRequested)
         {
@@ -71,12 +73,21 @@ public partial class ConsoleTerminal
                 return;
             }
 
-            if (!TryStartMidTurnCompose(firstKey, out var kind, out var initialText))
+            if (LineEditor.IsRecallKey(firstKey) && withdraw != null)
             {
-                continue;
+                if (withdraw() is { } recalled)
+                {
+                    ComposeMidTurnLine(recalled.Kind, recalled.Text, onInput, withdraw, stop);
+                }
+                else
+                {
+                    WriteToolActivity("No pending input to recall.\n");
+                }
             }
-
-            ComposeMidTurnLine(kind, initialText, onInput, stop);
+            else if (TryStartMidTurnCompose(firstKey, out var kind, out var initialText))
+            {
+                ComposeMidTurnLine(kind, initialText, onInput, withdraw, stop);
+            }
         }
     }
 
@@ -107,7 +118,8 @@ public partial class ConsoleTerminal
         return false;
     }
 
-    private void ComposeMidTurnLine(MidTurnInputKind initialKind, string initialText, Action<MidTurnInput> onInput, CancellationToken stop)
+    private void ComposeMidTurnLine(MidTurnInputKind initialKind, string initialText, Action<MidTurnInput> onInput,
+        Func<MidTurnInput?>? withdraw, CancellationToken stop)
     {
         var currentKind = initialKind;
         static string PromptFor(MidTurnInputKind kind) => kind == MidTurnInputKind.Steer ? _SteerPrompt : _QueuePrompt;
@@ -142,7 +154,20 @@ public partial class ConsoleTerminal
                 return PromptFor(currentKind);
             },
             stylePrompt: UseColor ? TerminalStyle.StylePrompt : null,
-            height: _isRealConsole ? EditorHeight : null);
+            height: _isRealConsole ? EditorHeight : null)
+        {
+            RecallInput = withdraw is null ? null : () =>
+            {
+                if (withdraw() is not { } recalled)
+                {
+                    return null;
+                }
+
+                currentKind = recalled.Kind;
+
+                return (recalled.Text, PromptFor(currentKind));
+            }
+        };
 
         LineEditorResult result;
         try
@@ -198,10 +223,10 @@ public partial class ConsoleTerminal
 
         if (result is (LineEditorOutcome.Submitted, { } line) && !string.IsNullOrWhiteSpace(line))
         {
-            AddToHistory(result);
+            // Queue the original text. Only delivery adds it to history.
             try
             {
-                onInput(new MidTurnInput(currentKind, line.Trim()));
+                onInput(new MidTurnInput(currentKind, line));
             }
             catch
             {

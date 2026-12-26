@@ -203,6 +203,12 @@ public partial class Repl
 
             if (step.Kind != GoalStepKind.Continue)
             {
+                // The root turn succeeded, but a paused check must not release queued commands.
+                if (step.Kind == GoalStepKind.Paused)
+                {
+                    _midTurn.SaveDrafts();
+                }
+
                 break;
             }
 
@@ -257,6 +263,8 @@ public partial class Repl
             {
                 response = await client.GetResponseAsync(messages, options, cts.Token);
             }
+
+            cts.Token.ThrowIfCancellationRequested();
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {

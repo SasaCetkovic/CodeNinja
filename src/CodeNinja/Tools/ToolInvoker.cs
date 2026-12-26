@@ -94,7 +94,7 @@ public sealed class ToolInvoker
     /// </summary>
     public Func<string?>? ResultSuffix { get; set; }
 
-    internal Func<(string? Text, long Order, string[]? Steers)>? ResultSuffixWithSteers { get; set; }
+    internal Func<CancellationToken, (string? Text, long Order, string[]? Steers)>? ResultSuffixWithSteers { get; set; }
 
     // Parallel calls can finish in a different order than the editor submissions they deliver.
     internal string[] TakeResultSteers(IEnumerable<string> callIds)
@@ -163,7 +163,7 @@ public sealed class ToolInvoker
             result = $"error: {DisplayText.OneLine(ex.Message)}";
         }
 
-        result = AppendSuffix(context, result);
+        result = AppendSuffix(context, result, cancellationToken);
         if (report != null)
         {
             Finish(context, report, result, finished, debug, started);
@@ -172,12 +172,12 @@ public sealed class ToolInvoker
         return result;
     }
 
-    private object? AppendSuffix(FunctionInvocationContext context, object? result)
+    private object? AppendSuffix(FunctionInvocationContext context, object? result, CancellationToken cancellationToken)
     {
         (string? Text, long Order, string[]? Steers) suffix;
         try
         {
-            suffix = ResultSuffixWithSteers?.Invoke() ?? (ResultSuffix?.Invoke(), 0, null);
+            suffix = ResultSuffixWithSteers?.Invoke(cancellationToken) ?? (ResultSuffix?.Invoke(), 0, null);
         }
         catch
         {

@@ -614,6 +614,8 @@ public partial class Repl : IAsyncDisposable
         }
         finally
         {
+            _midTurnEnabled = false;
+            ClearMidTurnQueues();
             ExitHint = FormatExitHint();
         }
 
@@ -720,11 +722,6 @@ public partial class Repl : IAsyncDisposable
 
         if (!outcome.EndsSession)
         {
-            if (!result.IsSuccess || result.IsCanceled)
-            {
-                DropMidTurnQueuesOnAbort();
-            }
-
             ShowTurnEnd(result);
         }
 

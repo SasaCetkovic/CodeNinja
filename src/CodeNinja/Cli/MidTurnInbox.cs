@@ -1,0 +1,135 @@
+using System.Globalization;
+
+namespace CodeNinja.Cli;
+
+// A submission has exactly one owner: pending, withdrawn into an editor, delivered, or saved as a draft.
+internal sealed class MidTurnInbox : IInputDrafts
+{
+    private readonly Lock _midTurnLock = new();
+    private readonly List<MidTurnInput> _pending = [];
+    private readonly Queue<MidTurnInput> _drafts = new();
+    private long _sequence;
+
+    public void Enqueue(MidTurnInput input)
+    {
+        lock (_midTurnLock)
+        {
+            _pending.Add(input with { Id = ++_sequence });
+        }
+    }
+
+    public MidTurnInput? WithdrawNewest()
+    {
+        lock (_midTurnLock)
+        {
+            if (_pending.Count == 0)
+            {
+                return null;
+            }
+
+            var newest = _pending[^1];
+            _pending.RemoveAt(_pending.Count - 1);
+
+            return newest;
+        }
+    }
+
+    public (string[]? Steers, long Order) TakeSteers(CancellationToken cancellationToken)
+    {
+        lock (_midTurnLock)
+        {
+            // Even a canceled tool returns a result. Don't deliver instructions with that result.
+            if (_pending.Count == 0 || cancellationToken.IsCancellationRequested)
+            {
+                return (null, 0);
+            }
+
+            var steers = _pending.FindAll(input => input.Kind == MidTurnInputKind.Steer);
+            if (steers.Count == 0)
+            {
+                return (null, 0);
+            }
+
+            _pending.RemoveAll(input => input.Kind == MidTurnInputKind.Steer);
+
+            // The first ID orders batches even when parallel tool calls return in reverse order.
+            return (steers.Select(input => input.Text).ToArray(), steers[0].Id);
+        }
+    }
+
+    public MidTurnInput? TakeFollowUp()
+    {
+        lock (_midTurnLock)
+        {
+            var index = _pending.FindIndex(input => input.Kind == MidTurnInputKind.FollowUp);
+            if (index < 0)
+            {
+                return null;
+            }
+
+            var next = _pending[index];
+            _pending.RemoveAt(index);
+
+            return next;
+        }
+    }
+
+    public void SaveDrafts()
+    {
+        lock (_midTurnLock)
+        {
+            foreach (var input in _pending)
+            {
+                _drafts.Enqueue(input);
+            }
+
+            _pending.Clear();
+        }
+    }
+
+    public string? Hint
+    {
+        get
+        {
+            lock (_midTurnLock)
+            {
+                if (!_drafts.TryPeek(out var next))
+                {
+                    return null;
+                }
+
+                var noun = _drafts.Count == 1 ? "draft" : "drafts";
+                var label = next.Kind == MidTurnInputKind.Steer ? "steer" : "follow-up";
+
+                return string.Create(CultureInfo.InvariantCulture,
+                    $"{_drafts.Count} unsent {noun}. Ctrl+R edit, Ctrl+X discard next [{label}]: {Preview(next.Text)}");
+            }
+        }
+    }
+
+    public MidTurnInput? TakeDraft()
+    {
+        lock (_midTurnLock)
+        {
+            return _drafts.TryDequeue(out var next) ? next : null;
+        }
+    }
+
+    public void Clear()
+    {
+        lock (_midTurnLock)
+        {
+            _pending.Clear();
+            _drafts.Clear();
+            _sequence = 0;
+        }
+    }
+
+    public static string Preview(string text)
+    {
+        const int maxChars = 80;
+        var single = DisplayText.Safe(DisplayText.OneLine(text));
+
+        return single.Length <= maxChars ? single : single[..(maxChars - 1)] + "…";
+    }
+}

@@ -1,4 +1,3 @@
-using System.Globalization;
 using CodeNinja.Hooks;
 using CodeNinja.Session;
 
@@ -6,44 +5,27 @@ namespace CodeNinja.Cli;
 
 public partial class Repl
 {
-    private const int _MidTurnPreviewChars = 80;
-
-    private readonly Lock _midTurnLock = new();
-    private readonly List<string> _pendingSteers = [];
-    private readonly Queue<string> _pendingFollowUps = new();
-    private long _steerDeliveryOrder;
+    private readonly MidTurnInbox _midTurn = new();
     private bool _midTurnEnabled;
 
     private void EnqueueMidTurnInput(MidTurnInput input)
     {
-        var text = input.Text;
-        if (string.IsNullOrWhiteSpace(text))
+        if (string.IsNullOrWhiteSpace(input.Text))
         {
             return;
         }
 
-        lock (_midTurnLock)
-        {
-            if (input.Kind == MidTurnInputKind.Steer)
-            {
-                _pendingSteers.Add(text);
-            }
-            else
-            {
-                _pendingFollowUps.Enqueue(text);
-            }
-        }
-
-        var label = input.Kind == MidTurnInputKind.Steer ? "steer queued" : "follow-up queued";
-        _toolActivity.WriteStatus($"{label}: {MidTurnPreview(text.Trim())}");
+        _midTurn.Enqueue(input);
+        var label = input.Kind == MidTurnInputKind.Steer ? "steer" : "follow-up";
+        _toolActivity.WriteStatus($"{label} queued (Ctrl+R to recall): {MidTurnInbox.Preview(input.Text)}");
     }
 
     // Local history needs the original steers and delivery order, before trimming and escaping.
-    private (string? Text, long Order, string[]? Steers) RootToolResultSuffix()
+    private (string? Text, long Order, string[]? Steers) RootToolResultSuffix(CancellationToken cancellationToken)
     {
-        var (steers, order) = TakeSteers();
-        var steer = steers == null ? null : FormatSteerBlock(steers.Select(text => text.Trim()).ToArray());
         var chat = RootChatBlock();
+        var (steers, order) = _midTurn.TakeSteers(cancellationToken);
+        var steer = steers == null ? null : FormatSteerBlock(steers.Select(text => text.Trim()).ToArray());
         var suffix = (steer, chat) switch
         {
             (null, _) => chat,
@@ -54,51 +36,34 @@ public partial class Repl
         return (suffix, order, steers);
     }
 
-    // Number batches under the lock because parallel tool calls can finish out of order.
-    private (string[]? Steers, long Order) TakeSteers()
-    {
-        lock (_midTurnLock)
-        {
-            if (_pendingSteers.Count == 0)
-            {
-                return (null, 0);
-            }
-
-            var drained = _pendingSteers.ToArray();
-            _pendingSteers.Clear();
-
-            return (drained, ++_steerDeliveryOrder);
-        }
-    }
-
     private string? TakeFollowUp()
     {
-        lock (_midTurnLock)
+        if (_midTurn.TakeFollowUp() is not { } next)
         {
-            return _pendingFollowUps.TryDequeue(out var next) ? next : null;
+            return null;
         }
+
+        _terminal.AddHistoryEntry(next.Text);
+
+        return next.Text;
     }
 
-    // Queued instructions must not carry over after a failed turn or a session switch.
-    private int ClearMidTurnQueues()
+    private void ClearMidTurnQueues()
     {
-        lock (_midTurnLock)
-        {
-            var droppedFollowUps = _pendingFollowUps.Count;
-            _pendingSteers.Clear();
-            _pendingFollowUps.Clear();
-
-            return droppedFollowUps;
-        }
+        _midTurn.Clear();
+        _terminal.ClearPromptDraft();
     }
 
-    private void DropMidTurnQueuesOnAbort()
+    // The listener has stopped. Use the same committed batches and ordering as /resume, not the queue previews.
+    private void RecordDeliveredSteers(int start)
     {
-        var dropped = ClearMidTurnQueues();
-        if (dropped > 0)
+        var transcript = Session.Transcript;
+        for (var i = start; i < transcript.Count; i++)
         {
-            var noun = dropped == 1 ? "follow-up" : "follow-ups";
-            _terminal.WriteError(string.Create(CultureInfo.InvariantCulture, $"Dropped {dropped} queued {noun}."));
+            foreach (var steer in PromptProvenance.GetSteers(transcript[i]))
+            {
+                _terminal.AddHistoryEntry(steer);
+            }
         }
     }
 
@@ -120,7 +85,8 @@ public partial class Repl
 
         while (true)
         {
-            await using (_midTurnEnabled ? _terminal.BeginMidTurnInput(EnqueueMidTurnInput) : null)
+            var start = Session.Transcript.Count;
+            await using (_midTurnEnabled ? _terminal.BeginMidTurnInput(EnqueueMidTurnInput, _midTurn.WithdrawNewest) : null)
             {
                 result = await RootTurnLoop(handOffAfterRound).RunTurnAsync(nextPrompt, _currentPrefix, cancellationToken, nextBlocks, nextLeading, nextProvenance);
             }
@@ -132,7 +98,20 @@ public partial class Repl
 
             toolCalls += result.ToolCalls;
 
-            if (!_midTurnEnabled || !result.IsSuccess || result.IsCanceled || TakeSteers().Steers is not { } steers)
+            if (!_midTurnEnabled)
+            {
+                break;
+            }
+
+            RecordDeliveredSteers(start);
+            if (!result.IsSuccess || result.IsCanceled)
+            {
+                // Includes wake runs and continuations, after all listener callbacks have completed.
+                _midTurn.SaveDrafts();
+                break;
+            }
+
+            if (_midTurn.TakeSteers(cancellationToken).Steers is not { } steers)
             {
                 break;
             }
@@ -155,12 +134,5 @@ public partial class Repl
                "The user sent a mid-turn steering instruction while your turn was running. Follow it in your next step:\n" +
                body +
                "\n</cn-context>";
-    }
-
-    private static string MidTurnPreview(string text)
-    {
-        var single = DisplayText.OneLine(text);
-
-        return single.Length <= _MidTurnPreviewChars ? single : single[..(_MidTurnPreviewChars - 1)] + "…";
     }
 }

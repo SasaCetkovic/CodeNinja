@@ -89,8 +89,7 @@ public class TurnLoop
         _toolInvoker?.ResetRepeats();
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        using var cancelRegistration = _terminal.RegisterTurnCancellation(linkedCts);
-
+        TurnResult result;
         var turn = new TurnProgress();
         Action<string> onPlanWritten = turn.RecordPlan;
         if (_toolInvoker != null)
@@ -100,6 +99,7 @@ public class TurnLoop
 
         try
         {
+            using var cancelRegistration = _terminal.RegisterTurnCancellation(linkedCts);
             CommitPrompt(userPrompt, contextBlocks, leadingUnit, provenance);
 
             var requestMessages = BuildRequest(stablePrefix);
@@ -114,7 +114,10 @@ public class TurnLoop
                 }
             }
 
-            return Complete(turn);
+            // An iterator may end normally after Ctrl+C. Don't report success and run queued follow-ups.
+            linkedCts.Token.ThrowIfCancellationRequested();
+
+            result = Complete(turn);
         }
         catch (OperationCanceledException)
         {
@@ -140,6 +143,17 @@ public class TurnLoop
                 _toolInvoker.ClearUncommittedResultSteers();
             }
         }
+
+        // Ctrl+C can arrive during the final commit. Check after unregistering the handler;
+        // the round is already saved and must not go through the partial-commit path again.
+        if (linkedCts.IsCancellationRequested)
+        {
+            _terminal.WriteError("Turn canceled.");
+
+            return TurnResult.Canceled();
+        }
+
+        return result;
     }
 
     private void CommitPrompt(string userPrompt, IReadOnlyList<string>? contextBlocks, AssistantExchangeUnit? leadingUnit, PromptProvenance? provenance)

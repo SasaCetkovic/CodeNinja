@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Enums;
+using CodeNinja.Hooks;
 using CodeNinja.Tests.Contracts;
 using Microsoft.Extensions.AI;
 
@@ -34,9 +36,26 @@ public sealed class ReplSteeringTests : IDisposable
         Profiles: [new("test", Model: "test-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm")],
         Jev: new JevSettings(ApiKey: ""));
 
-    private async Task<Repl> CreateReplAsync(ScriptedChatClient client, ITerminal terminal)
+    private sealed class PromptHook : IHookProcessExecutor
+    {
+        public List<string?> Prompts { get; } = [];
+
+        public Task<HookProcessOutput> ExecuteAsync(string command, string cwd, string stdinPayload, int? timeoutSeconds,
+            CancellationToken cancellationToken = default)
+        {
+            using var payload = JsonDocument.Parse(stdinPayload);
+            Prompts.Add(payload.RootElement.GetProperty("prompt").GetString());
+            return Task.FromResult(new HookProcessOutput(0, "{}", "", false, TimeSpan.Zero));
+        }
+    }
+
+    private async Task<Repl> CreateReplAsync(ScriptedChatClient client, ITerminal terminal, PromptHook? hook = null)
     {
         var settings = CreateSettings();
+        if (hook != null)
+        {
+            settings = settings with { Hooks = new HookSettings(UserPromptSubmit: [new("*", [new(Command: "record")])]) };
+        }
 
         return await TestRepl.CreateAsync(
             Project,
@@ -46,6 +65,7 @@ public sealed class ReplSteeringTests : IDisposable
             new ReplOptions
             {
                 ClientFactory = _ => client,
+                HookExecutor = hook,
                 SessionFolder = Sessions,
                 ProfileName = "test",
                 UserHomeOverride = Home,
@@ -93,7 +113,7 @@ public sealed class ReplSteeringTests : IDisposable
         Assert.Contains("<cn-context kind=\"steer\">", toolResult);
         Assert.Contains(@"use <\/cn-context> JWT instead", toolResult);
         Assert.Contains("</cn-context>", toolResult);
-        Assert.Contains("steer queued: use </cn-context> JWT instead", terminal.Errors);
+        Assert.Contains("steer queued (Ctrl+R to recall): use </cn-context> JWT instead", terminal.Errors);
 
         var transcript = SessionFiles.Transcript(SessionFiles.Single(Sessions));
         Assert.Equal(["inspect sample.txt", "use </cn-context> JWT instead", "include an example"], Repl.ExtractPromptHistory(transcript));
@@ -181,27 +201,346 @@ public sealed class ReplSteeringTests : IDisposable
         var secondPrompt = client.RequestsReceived[2].Last(m => m.Role == ChatRole.User).Text;
         Assert.Contains("<cn-context kind=\"mode\">edit:", secondPrompt);
         Assert.EndsWith("second task", secondPrompt);
-        Assert.Contains("follow-up queued: /edit", terminal.Errors);
-        Assert.Contains("follow-up queued: second task", terminal.Errors);
+        Assert.Contains("follow-up queued (Ctrl+R to recall): /edit", terminal.Errors);
+        Assert.Contains("follow-up queued (Ctrl+R to recall): second task", terminal.Errors);
     }
 
     [Fact]
-    public async Task FailedTurn_DropsQueuedFollowUps_AndReportsCount()
+    public async Task ParallelTools_DeliverOnlyUnwithdrawnSteers_NotRecoveredOnLaterCancellation()
     {
-        var terminal = new SteeringTestTerminal(["failing prompt"]);
+        string file = Path.Combine(Project, "note.txt");
+        File.WriteAllText(file, "hello");
+        var terminal = new SteeringTestTerminal(["read twice"]);
+        var client = new ScriptedChatClient();
+        MidTurnInput? withdrawn = null;
+        MidTurnInput? afterDelivery = null;
+        client.OnGetStreamingResponse = (_, _) =>
+        {
+            if (client.RequestsReceived.Count == 1)
+            {
+                terminal.EmitMidTurn(MidTurnInputKind.Steer, "duplicate");
+                terminal.EmitMidTurn(MidTurnInputKind.Steer, "duplicate");
+                withdrawn = terminal.Withdraw();
+                terminal.EmitMidTurn(MidTurnInputKind.Steer, "correction");
+                return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, [
+                    new FunctionCallContent("call_1", "Read", new Dictionary<string, object?> { ["file_path"] = file }),
+                    new FunctionCallContent("call_2", "Read", new Dictionary<string, object?> { ["file_path"] = file })
+                ]));
+            }
+
+            afterDelivery = terminal.Withdraw();
+            terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "not delivered");
+            terminal.CancelTurn();
+            return ThrowingStream(new OperationCanceledException());
+        };
+
+        await using var repl = await CreateReplAsync(client, terminal);
+        await repl.RunAsync();
+
+        Assert.Equal(2, withdrawn?.Id);
+        Assert.Null(afterDelivery);
+        Assert.Equal(2, client.RequestsReceived.Count);
+        var results = client.RequestsReceived[1].SelectMany(m => m.Contents.OfType<FunctionResultContent>()).ToList();
+        Assert.Equal(2, results.Count);
+        var result = Assert.Single(results, item => item.Result!.ToString()!.Contains("kind=\"steer\""));
+        Assert.Contains("duplicate\n\ncorrection", result.Result!.ToString());
+        Assert.Equal(["duplicate", "correction"], terminal.Delivered);
+        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: not delivered", terminal.Errors);
+        Assert.Equal(["read twice", "duplicate", "correction"], Repl.ExtractPromptHistory(SessionFiles.Transcript(SessionFiles.Single(Sessions))));
+    }
+
+    [Fact]
+    public async Task DraftsStayOutOfChildAndHooks_OnlyOrdinaryPromptsAndDeliveredFollowUpsRunSubmitHooks()
+    {
+        var terminal = new SteeringTestTerminal(["start", "delegate"]);
+        var hook = new PromptHook();
         var client = new ScriptedChatClient();
         client.OnGetStreamingResponse = (_, _) =>
         {
-            terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "should not run");
+            switch (client.RequestsReceived.Count)
+            {
+                case 1:
+                    terminal.EmitMidTurn(MidTurnInputKind.Steer, "private draft");
+                    return ThrowingStream(new InvalidOperationException("failed"));
+                case 2:
+                    terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "next task");
+                    terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "withdrawn");
+                    terminal.Withdraw();
+                    terminal.EmitMidTurn(MidTurnInputKind.Steer, "steer only main");
+                    return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, [
+                        new FunctionCallContent("spawn", "Agent", new Dictionary<string, object?>
+                        {
+                            ["description"] = "inspect repository", ["prompt"] = "independent child task"
+                        })
+                    ]));
+                default:
+                    return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "done"));
+            }
+        };
 
-            return ThrowingStream(new InvalidOperationException("provider exploded"));
+        await using var repl = await CreateReplAsync(client, terminal, hook);
+        await repl.RunAsync();
+
+        Assert.Equal(5, client.RequestsReceived.Count);
+        var childPrompt = Assert.Single(client.RequestsReceived[2], m => m.Role == ChatRole.User).Text;
+        Assert.EndsWith("independent child task", childPrompt);
+        Assert.DoesNotContain("steer only main", childPrompt);
+        Assert.DoesNotContain(client.RequestsReceived.SelectMany(request => request), m => m.Text.Contains("private draft"));
+        Assert.Equal(["start", "delegate", "next task"], hook.Prompts);
+        Assert.Equal(["steer only main", "next task"], terminal.Delivered);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancellationAtStreamEndOrCommit_DoesNotRunStaleFollowUp(bool duringCommit)
+    {
+        var terminal = new SteeringTestTerminal(["start"]);
+        if (duringCommit) terminal.OnCompleted = terminal.CancelTurn;
+        async IAsyncEnumerable<ChatResponseUpdate> FinishAfterCancel()
+        {
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "final text");
+            await Task.Yield();
+            terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "/edit");
+            if (!duringCommit) terminal.CancelTurn();
+            // A provider can end normally instead of throwing on cancellation.
+        }
+
+        var client = new ScriptedChatClient { OnGetStreamingResponse = (_, _) => FinishAfterCancel() };
+        await using var repl = await CreateReplAsync(client, terminal);
+        await repl.RunAsync();
+
+        Assert.Single(client.RequestsReceived);
+        Assert.Empty(terminal.Delivered);
+        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", terminal.Errors);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedOrCanceledGoalCheck_DoesNotRunStaleFollowUp(bool canceled)
+    {
+        var terminal = new SteeringTestTerminal(["/goal finish the work"]);
+        var client = new ScriptedChatClient();
+        client.OnGetStreamingResponse = (_, _) =>
+        {
+            if (client.RequestsReceived.Count == 1)
+            {
+                terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "/edit");
+                return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "done"));
+            }
+
+            if (!canceled) return ThrowingStream(new InvalidOperationException("failed check"));
+            terminal.CancelTurn();
+            // A provider can still return a verdict after cancellation.
+            return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, """{"verdict":"met","reason":"done"}"""));
+        };
+        await using var repl = await CreateReplAsync(client, terminal);
+        await repl.RunAsync();
+
+        Assert.Equal(2, client.RequestsReceived.Count);
+        Assert.Empty(terminal.Delivered);
+        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", terminal.Errors);
+        Assert.Contains(terminal.Errors, line => line.Contains(canceled ? "goal check was canceled" : "goal check failed"));
+    }
+
+    [Fact]
+    public async Task WithdrawingBothCopies_SendsNothingAndAddsNothingToHistory()
+    {
+        var terminal = new SteeringTestTerminal(["start"]);
+        var client = new ScriptedChatClient();
+        var withdrawn = new List<MidTurnInput?>();
+        client.OnGetStreamingResponse = (_, _) =>
+        {
+            terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "same");
+            terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "same");
+            withdrawn.Add(terminal.Withdraw());
+            terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "edited");
+            withdrawn.Add(terminal.Withdraw());
+            withdrawn.Add(terminal.Withdraw());
+            withdrawn.Add(terminal.Withdraw());
+
+            return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "done"));
         };
 
         await using var repl = await CreateReplAsync(client, terminal);
         await repl.RunAsync();
 
         Assert.Single(client.RequestsReceived);
-        Assert.Contains("Dropped 1 queued follow-up.", terminal.Errors);
+        Assert.Equal([2L, 3L, 1L, null], withdrawn.Select(input => input?.Id));
+        Assert.Equal(["same", "edited", "same", null], withdrawn.Select(input => input?.Text));
+        Assert.Empty(terminal.Delivered);
+        Assert.Equal(["start"], Repl.ExtractPromptHistory(SessionFiles.Transcript(SessionFiles.Single(Sessions))));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AbortedTurn_SavesMixedDraftsInOrder_AndWaitsForExplicitResubmission(bool canceled)
+    {
+        var terminal = new SteeringTestTerminal(["start", "after edit"]);
+        var client = new ScriptedChatClient();
+        client.OnGetStreamingResponse = (_, _) =>
+        {
+            if (client.RequestsReceived.Count == 1)
+            {
+                terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "/edit");
+                terminal.EmitMidTurn(MidTurnInputKind.Steer, "  never\nsent  ");
+                terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "also unsent");
+                if (canceled)
+                {
+                    terminal.CancelTurn();
+                }
+
+                return ThrowingStream(new InvalidOperationException("provider exploded"));
+            }
+
+            return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "ok"));
+        };
+
+        var prompts = 0;
+        terminal.Recover = drafts =>
+        {
+            switch (++prompts)
+            {
+                case 1:
+                    Assert.Contains("3 unsent drafts. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", drafts.Hint);
+                    return "before edit";
+                case 2:
+                    return drafts.TakeDraft()!.Value.Text;
+                default:
+                    Assert.Contains("2 unsent drafts.", drafts.Hint);
+                    Assert.Contains("[steer]", drafts.Hint);
+                    Assert.Equal("  never\nsent  ", drafts.TakeDraft()!.Value.Text);
+                    Assert.Contains("1 unsent draft.", drafts.Hint);
+                    Assert.Equal("also unsent", drafts.TakeDraft()!.Value.Text);
+                    return terminal.ReadLine();
+            }
+        };
+
+        await using var repl = await CreateReplAsync(client, terminal);
+        await repl.RunAsync();
+
+        Assert.Contains(canceled ? "Turn canceled." : "Error: provider exploded", terminal.Errors);
+        Assert.Equal(3, prompts);
+        Assert.Empty(terminal.Delivered);
+        Assert.Equal(3, client.RequestsReceived.Count);
+        Assert.DoesNotContain("kind=\"mode\">edit:", client.RequestsReceived[1].Last(m => m.Role == ChatRole.User).Text);
+        Assert.Contains("kind=\"mode\">edit:", client.RequestsReceived[2].Last(m => m.Role == ChatRole.User).Text);
+        Assert.Equal(["start", "before edit", "after edit"], Repl.ExtractPromptHistory(SessionFiles.Transcript(SessionFiles.Single(Sessions))));
+    }
+
+    [Theory]
+    [InlineData("/exit")]
+    [InlineData("/clear")]
+    public async Task LeavingSession_ClearsDrafts(string command)
+    {
+        var terminal = new SteeringTestTerminal(["start", command]);
+        var client = new ScriptedChatClient();
+        client.OnGetStreamingResponse = (_, _) =>
+        {
+            terminal.EmitMidTurn(MidTurnInputKind.Steer, "unsent");
+            return ThrowingStream(new InvalidOperationException("failed"));
+        };
+
+        await using var repl = await CreateReplAsync(client, terminal);
+        await repl.RunAsync();
+
+        Assert.Single(client.RequestsReceived);
+        Assert.Single(terminal.Errors, line => line.Contains("1 unsent draft."));
+        Assert.NotNull(terminal.Drafts);
+        Assert.Null(terminal.Drafts.TakeDraft());
+        Assert.Equal(command == "/clear" ? 2 : 1, terminal.DraftResets);
+    }
+
+    [Fact]
+    public async Task OneShot_NeverCapturesOrOffersInput()
+    {
+        var terminal = new SteeringTestTerminal([]);
+        var client = new ScriptedChatClient { OnGetStreamingResponse = (_, _) => ThrowingStream(new InvalidOperationException("failed")) };
+        await using var repl = await CreateReplAsync(client, terminal);
+
+        Assert.Equal(1, await repl.RunOneShotAsync("start"));
+        Assert.Single(client.RequestsReceived);
+        Assert.Equal(0, terminal.Listeners);
+        Assert.Null(terminal.Drafts);
+        Assert.DoesNotContain(terminal.Errors, line => line.Contains("draft"));
+    }
+
+    [Theory]
+    [InlineData(-1)] // simultaneous release
+    [InlineData(0)]  // tool wins
+    [InlineData(2)]  // withdrawal wins
+    [InlineData(3)]  // abort wins
+    public async Task ParallelToolDelivery_WithdrawalAndAbort_ClaimEachSubmissionExactlyOnce(int winner)
+    {
+        var inbox = new MidTurnInbox();
+        inbox.Enqueue(new(MidTurnInputKind.Steer, "only copy"));
+        using var cancel = new CancellationTokenSource();
+        var gates = Enumerable.Range(0, 4).Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+        async Task<string?> Claim(int index)
+        {
+            await gates[index].Task;
+            if (index < 2) return inbox.TakeSteers(cancel.Token).Steers?.Single();
+            if (index == 2) return inbox.WithdrawNewest()?.Text;
+            cancel.Cancel();
+            inbox.SaveDrafts();
+            return inbox.TakeDraft()?.Text;
+        }
+
+        var claims = Enumerable.Range(0, 4).Select(Claim).ToArray();
+        if (winner >= 0)
+        {
+            gates[winner].SetResult();
+            Assert.Equal("only copy", await claims[winner]);
+        }
+        foreach (var gate in gates) gate.TrySetResult();
+        var results = await Task.WhenAll(claims);
+
+        Assert.Equal("only copy", Assert.Single(results, text => text != null));
+        Assert.Null(inbox.WithdrawNewest());
+        Assert.Null(inbox.TakeDraft());
+    }
+
+    [Fact]
+    public void CanceledToolReturningBeforeListenerStops_CannotTakePendingSteers()
+    {
+        var inbox = new MidTurnInbox();
+        inbox.Enqueue(new(MidTurnInputKind.Steer, "first"));
+        Assert.Null(inbox.TakeSteers(new CancellationToken(canceled: true)).Steers);
+        inbox.Enqueue(new(MidTurnInputKind.FollowUp, "second"));
+        inbox.SaveDrafts();
+        Assert.Equal("first", inbox.TakeDraft()?.Text);
+        Assert.Equal("second", inbox.TakeDraft()?.Text);
+        Assert.Null(inbox.TakeFollowUp());
+    }
+
+    [Fact]
+    public async Task ConsoleTerminal_InComposeRecallSwitchesKindAndNeverRecordsPendingTextAsHistory()
+    {
+        using var keys = new BlockingCollection<ConsoleKeyInfo>();
+        var output = new StringWriter();
+        using var terminal = new ConsoleTerminal(outWriter: output, errorWriter: new StringWriter(), width: 80,
+            readKey: keys.Take, keyAvailable: () => keys.Count > 0);
+        terminal.SetHistory(["delivered"]);
+        var inbox = new MidTurnInbox();
+        inbox.Enqueue(new(MidTurnInputKind.Steer, "  first\nlast  "));
+        var sent = new TaskCompletionSource<MidTurnInput>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using (terminal.BeginMidTurnInput(input => sent.TrySetResult(input), inbox.WithdrawNewest))
+        {
+            keys.Add(Key(ConsoleKey.Tab, '\t'));
+            keys.Add(Key(ConsoleKey.R, '\u0012'));
+            Enqueue(keys, "!");
+            keys.Add(Key(ConsoleKey.Enter, '\r'));
+            var submission = await sent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(new MidTurnInput(MidTurnInputKind.Steer, "  first\nlast  !"), submission);
+        }
+
+        Assert.Contains("queue> ", output.ToString());
+        Assert.Contains("steer>   first", output.ToString());
+        keys.Add(Key(ConsoleKey.UpArrow, '\0'));
+        keys.Add(Key(ConsoleKey.Enter, '\r'));
+        Assert.Equal("delivered", terminal.ReadPromptLine(() => false).Line);
     }
 
     [Fact]
@@ -359,11 +698,34 @@ public sealed class ReplSteeringTests : IDisposable
 
         public void EmitMidTurn(MidTurnInputKind kind, string text) => _activeHandler?.Invoke(new MidTurnInput(kind, text));
 
-        public IAsyncDisposable BeginMidTurnInput(Action<MidTurnInput> onInput)
-        {
-            _activeHandler = onInput;
+        private Func<MidTurnInput?>? _withdraw;
+        private CancellationTokenSource? _activeTurn;
+        public Func<IInputDrafts, string?>? Recover { get; set; }
+        public IInputDrafts? Drafts { get; private set; }
+        public int DraftResets { get; private set; }
+        public int Listeners { get; private set; }
+        public List<string?> Delivered { get; } = [];
 
-            return new AsyncScope(() => _activeHandler = null);
+        public Action? OnCompleted { get; set; }
+        public void ResponseCompleted(string text, string? reasoning) => OnCompleted?.Invoke();
+        public void AddHistoryEntry(string? line) => Delivered.Add(line);
+        public void ClearPromptDraft() => DraftResets++;
+        public MidTurnInput? Withdraw() => _withdraw!();
+        public void CancelTurn() => _activeTurn!.Cancel();
+
+        public IAsyncDisposable BeginMidTurnInput(Action<MidTurnInput> onInput, Func<MidTurnInput?> withdraw)
+        {
+            Listeners++;
+            _activeHandler = onInput;
+            _withdraw = withdraw;
+
+            return new AsyncScope(() => { _activeHandler = null; _withdraw = null; });
+        }
+
+        public PromptRead ReadPromptLine(Func<bool> preempt, IInputDrafts drafts)
+        {
+            Drafts = drafts;
+            return new PromptRead(drafts.Hint != null && Recover != null ? Recover(drafts) : ReadLine(), Preempted: false);
         }
 
         public string? ReadLine() => _prompts.Count > 0 ? _prompts.Dequeue() : null;
@@ -374,7 +736,11 @@ public sealed class ReplSteeringTests : IDisposable
         public void WriteRetry(string reason) { }
         public void WriteError(string error) => _errors.Add(error);
         public void WriteToolActivity(string lines) { }
-        public IDisposable RegisterTurnCancellation(CancellationTokenSource cts) => new Scope(() => { });
+        public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)
+        {
+            _activeTurn = cts;
+            return new Scope(() => _activeTurn = null);
+        }
 
         private sealed class Scope(Action onDispose) : IDisposable
         {

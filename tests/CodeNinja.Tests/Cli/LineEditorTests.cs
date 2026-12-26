@@ -27,6 +27,8 @@ public sealed class LineEditorTests : IDisposable
     private static readonly ConsoleKeyInfo CtrlC = new('\u0003', ConsoleKey.C, false, false, true);
     private static readonly ConsoleKeyInfo CtrlD = new('\u0004', ConsoleKey.D, false, false, true);
     private static readonly ConsoleKeyInfo CtrlG = new('\a', ConsoleKey.G, false, false, true);
+    private static readonly ConsoleKeyInfo CtrlR = new('\u0012', ConsoleKey.R, false, false, true);
+
     private static readonly ConsoleKeyInfo ShiftTab = new('\t', ConsoleKey.Tab, true, false, false);
     private static readonly ConsoleKeyInfo ShiftEnter = new('\r', ConsoleKey.Enter, true, false, false);
     private static readonly ConsoleKeyInfo CtrlT = new('\u0014', ConsoleKey.T, false, false, true);
@@ -50,6 +52,35 @@ public sealed class LineEditorTests : IDisposable
     private static readonly object[] BackTab = [Esc, "[Z"];
 
     private static IEnumerable<ConsoleKeyInfo> Type(string text) => text.Select(c => new ConsoleKeyInfo(c, 0, false, false, false));
+
+    [Fact]
+    public void RecallRejectsNonemptyInputWithoutMovingTheCursorOrWithdrawing()
+    {
+        var keys = new Queue<ConsoleKeyInfo>([.. Type("xy"), Left, CtrlR, .. Type("!"), Enter]);
+        var output = new StringBuilder();
+        var editor = new LineEditor(keys.Dequeue, text => output.Append(text), () => 80)
+        {
+            RecallInput = () => throw new InvalidOperationException("must not withdraw")
+        };
+
+        Assert.Equal("x!y", editor.ReadLine("steer> ").Line);
+        Assert.Contains("Clear the line, then press Ctrl+R to recall.", output.ToString());
+    }
+
+    [Fact]
+    public void RecallIntoEmptyEditor_RestoresMultilineInputAndKindWithoutSubmitting()
+    {
+        var keys = new Queue<ConsoleKeyInfo>([CtrlR, Up, Down, Left, .. Type("!"), Enter]);
+        var output = new StringBuilder();
+        var editor = new LineEditor(keys.Dequeue, text => output.Append(text), () => 80, history: ["past"])
+        {
+            RecallInput = () => ("  one\n two ", "queue> ")
+        };
+
+        Assert.Equal("  one\n two! ", editor.ReadLine("steer> ").Line);
+        Assert.Contains("queue>   one", output.ToString());
+        Assert.Empty(keys);
+    }
 
     /// <summary>Thrown when the keys run out, so a test can read the output of an editor still reading.</summary>
     private sealed class OutOfKeys : Exception;

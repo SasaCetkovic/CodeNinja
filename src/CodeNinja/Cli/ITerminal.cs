@@ -4,7 +4,17 @@ namespace CodeNinja.Cli;
 
 public readonly record struct PromptRead(string? Line, bool Preempted);
 
-public readonly record struct MidTurnInput(MidTurnInputKind Kind, string Text);
+public readonly record struct MidTurnInput(MidTurnInputKind Kind, string Text)
+{
+    // Assigned on enqueue. The monotonic session-local ID is also the submission sequence.
+    internal long Id { get; init; }
+}
+
+public interface IInputDrafts
+{
+    string? Hint { get; }
+    MidTurnInput? TakeDraft();
+}
 
 public interface ITerminal : ITurnTerminal
 {
@@ -53,6 +63,17 @@ public interface ITerminal : ITurnTerminal
         return new PromptRead(ReadLine(), Preempted: false);
     }
 
+    // Only the main prompt may consume unsent drafts, never offers or other reads.
+    PromptRead ReadPromptLine(Func<bool> preempt, IInputDrafts drafts) => ReadPromptLine(preempt);
+
+    void ClearPromptDraft()
+    {
+    }
+
+    void AddHistoryEntry(string? line)
+    {
+    }
+
     // Canceling pending wakeups counts as the first Ctrl+C even without a running turn, so only a second press exits.
     void SetWakeCancellation(Func<bool> cancel)
     {
@@ -80,6 +101,8 @@ public interface ITerminal : ITurnTerminal
     {
         return NoOpMidTurnInputScope.Instance;
     }
+
+    IAsyncDisposable BeginMidTurnInput(Action<MidTurnInput> onInput, Func<MidTurnInput?> withdraw) => BeginMidTurnInput(onInput);
 }
 
 internal sealed class NoOpMidTurnInputScope : IAsyncDisposable
