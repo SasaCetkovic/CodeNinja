@@ -1,0 +1,153 @@
+using System.Text.Json;
+using CodeNinja.Config;
+using CodeNinja.Tests.Session;
+using CodeNinja.Tools;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace CodeNinja.Tests.Tools;
+
+public sealed class ShellTimeoutTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("cn-shell-timeout-").FullName;
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    [Theory]
+    [InlineData(null, null, 120_000)]
+    [InlineData(30, null, 30_000)]
+    [InlineData(null, "2000", 2_000)]
+    [InlineData(null, "300000", 300_000)]
+    [InlineData(null, "900000", 600_000)]
+    [InlineData(30, "1e100", 30_000)]
+    [InlineData(int.MaxValue, "1e100", 4_294_967_294L)]
+    public void EffectiveMilliseconds_UseTheSelectedShellCap(int? capSeconds, string? timeout, double expected)
+    {
+        var args = new AIFunctionArguments();
+        if (timeout != null) args["timeout"] = JsonElement.Parse(timeout);
+
+        Assert.Equal(expected, ShellProcess.EffectiveTimeoutMs(args,
+            capSeconds ?? BashToolSettings.DefaultTimeoutSeconds, BashToolSettings.DefaultCallTimeoutMs));
+        Assert.Equal(expected, ShellProcess.EffectiveTimeoutMs(args,
+            capSeconds ?? PowerShellToolSettings.DefaultTimeoutSeconds, PowerShellToolSettings.DefaultCallTimeoutMs));
+    }
+
+    [Theory]
+    [InlineData(Shells.Bash, null, 30, 600_000L, 120_000)]
+    [InlineData(Shells.PowerShell, 30, null, 600_000L, 120_000)]
+    [InlineData(Shells.Bash, 30, 90, 30_000L, 30_000)]
+    [InlineData(Shells.PowerShell, 90, 30, 30_000L, 30_000)]
+    [InlineData(Shells.Bash, int.MaxValue, 30, 4_294_967_294L, 120_000)]
+    [InlineData(Shells.PowerShell, 30, int.MaxValue, 4_294_967_294L, 120_000)]
+    public void BuiltIn_AdvertisesOnlyItsOwnCapAndDefault(string shell, int? bash, int? powerShell, long capMs, int defaultMs)
+    {
+        var tools = new ToolSettings(TimeoutSeconds: 1, Bash: new(bash), PowerShell: new(powerShell), Shell: shell);
+        var tool = Assert.IsType<ToolFunction>(BuiltInTools.Create(_root, new Settings(Tools: tools))
+            .Single(t => t.Name == BuiltInTools.ShellToolName(tools)));
+
+        var timeout = tool.JsonSchema.GetProperty("properties").GetProperty("timeout");
+        Assert.Equal("number", timeout.GetProperty("type").GetString());
+        Assert.Equal(0, timeout.GetProperty("exclusiveMinimum").GetInt32());
+        Assert.Contains("milliseconds", timeout.GetProperty("description").GetString());
+        Assert.Contains($"up to {capMs} ms", tool.Description);
+        Assert.Contains($"time out after {defaultMs} ms", tool.Description);
+        Assert.True(tool.ManagesOwnTimeout);
+    }
+
+    // Run the same fixture commands via both handlers even on hosts without pwsh.
+    private ToolFunction Shell(string name, int? capSeconds = null)
+    {
+        if (name == BashTool.Name) return new BashTool(_root, capSeconds).Create();
+        string fake = Path.Combine(_root, "pwsh");
+        if (!OperatingSystem.IsWindows()) TestScripts.WriteExecutable(fake, "#!/bin/bash\nexec /bin/bash -c \"$4\"\n");
+        return new PowerShellTool(_root, capSeconds, fake).Create();
+    }
+
+    private async Task<string> InvokeAsync(ToolFunction shell, AIFunctionArguments args, CancellationToken token = default)
+    {
+        var invoker = new ToolInvoker(_root, "test", new ToolSettings(TimeoutSeconds: 1), new DisplayReadBudget(), NullLogger<ToolInvoker>.Instance);
+        var context = new FunctionInvocationContext { Function = shell, Arguments = args, CallContent = new FunctionCallContent("call", shell.Name) };
+        return Assert.IsType<string>(await invoker.InvokeAsync(context, token));
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("null")]
+    [InlineData("true")]
+    [InlineData("\"1000\"")]
+    [InlineData("\"slow\"")]
+    public async Task InvalidOverride_DoesNotStartEitherShell(string json)
+    {
+        var args = new AIFunctionArguments { ["command"] = "echo ran > marker", ["timeout"] = JsonElement.Parse(json) };
+        foreach (var shell in new[] { Shell(BashTool.Name), Shell(PowerShellTool.Name) })
+        {
+            Assert.StartsWith($"error: invalid arguments for {shell.Name}: /timeout:", await InvokeAsync(shell, args));
+            // Direct calls bypass the invoker's schema check.
+            var direct = await shell.InvokeAsync(args, CancellationToken.None);
+            Assert.False(File.Exists(Path.Combine(_root, "marker")), shell.Name);
+            Assert.StartsWith("error: timeout", Assert.IsType<string>(direct));
+        }
+    }
+
+    [Fact]
+    public Task Bash_HugeOverrideAndCap_StartWithAValidTimer() =>
+        AssertTimerAcceptedAsync(Shell(BashTool.Name, int.MaxValue));
+
+    [PlatformFact(Needs.Unix)]
+    public Task PowerShell_HugeOverrideAndCap_StartWithAValidTimer() =>
+        AssertTimerAcceptedAsync(Shell(PowerShellTool.Name, int.MaxValue));
+
+    private async Task AssertTimerAcceptedAsync(ToolFunction shell)
+    {
+        var args = new AIFunctionArguments { ["command"] = "echo ok", ["timeout"] = JsonElement.Parse("1e100") };
+        Assert.Equal("ok\nexit code: 0", await InvokeAsync(shell, args));
+    }
+
+    private const string Child = "echo partial; sleep 30 & echo $! > pid; wait";
+
+    [Fact]
+    public Task Bash_UsesShellCapInsteadOfGenericTimeout() =>
+        AssertTimeoutAsync(Shell(BashTool.Name, capSeconds: 2), Child);
+
+    [PlatformFact(Needs.Unix)]
+    public Task PowerShell_UsesShellCapInsteadOfGenericTimeout() =>
+        AssertTimeoutAsync(Shell(PowerShellTool.Name, capSeconds: 2), Child);
+
+    [PlatformFact(Needs.Unix)]
+    public Task PowerShell_CancellationIsNotATimeout() =>
+        AssertCanceledAsync(Shell(PowerShellTool.Name), Child);
+
+    [PwshFact]
+    public Task Pwsh_TimeoutKillsTreeAndReturnsPartialOutput() =>
+        AssertTimeoutAsync(new PowerShellTool(_root, 2, PwshFactAttribute.Pwsh).Create(), $"bash -c '{Child}'");
+
+    [PwshFact]
+    public Task Pwsh_CancellationKillsTree() =>
+        AssertCanceledAsync(new PowerShellTool(_root, null, PwshFactAttribute.Pwsh).Create(), $"bash -c '{Child}'");
+
+    private async Task AssertTimeoutAsync(ToolFunction shell, string command)
+    {
+        var args = new AIFunctionArguments { ["command"] = command, ["timeout"] = JsonElement.Parse("9223372036854775807") };
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Assert.StartsWith("error: timed out after 2s\npartial", await InvokeAsync(shell, args, guard.Token));
+        await BashToolTests.AssertGoneAsync(await BashToolTests.ReadPidAsync(_root, "pid"));
+    }
+
+    private async Task AssertCanceledAsync(ToolFunction shell, string command)
+    {
+        using var cancel = new CancellationTokenSource();
+        var call = InvokeAsync(shell, new AIFunctionArguments { ["command"] = command }, cancel.Token);
+        int pid;
+        try
+        {
+            pid = await BashToolTests.ReadPidAsync(_root, "pid");
+        }
+        finally
+        {
+            cancel.Cancel();
+        }
+        Assert.Equal("error: canceled", await call);
+        await BashToolTests.AssertGoneAsync(pid);
+    }
+}

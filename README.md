@@ -275,7 +275,9 @@ codeninja prompt reset glm     # overwrites the user copy only
 
 `tools.shell` selects `bash` or `powershell` at startup. Each command runs in a fresh shell in the project root with stdin closed. Ask and plan modes check `tools.bash.readOnlyPrefixes` or `tools.powershell.readOnlyPrefixes`.
 
-Shell calls default to 120 seconds. Their `timeout` argument is in milliseconds, capped by the shell's `timeout` setting (600 seconds by default). For other tools, `tools.timeoutSeconds` defaults to 120, with separate rules for LSP, agents and questions. `tools.maxIterations` can cap tool rounds per turn; the default is unlimited.
+A shell call's `timeout` is a positive integer in **milliseconds**: `2000` for a probe or `300000` for a build. Omit it for `120000` ms. `tools.bash.timeout` and `tools.powershell.timeout` cap even that default in **seconds** (600 each), so a request for `900000` ms gets 600 seconds. A timeout reports the effective duration and partial output; Ctrl+C cancels the command instead. [Shell timeout details](docs/shell-timeouts.md).
+
+`tools.timeoutSeconds` defaults to 120 for ordinary tools such as MCP, not running shell commands. LSP, agents and questions have separate rules. `tools.maxIterations` can cap tool rounds per turn; the default is unlimited.
 
 ### Sensitive files
 

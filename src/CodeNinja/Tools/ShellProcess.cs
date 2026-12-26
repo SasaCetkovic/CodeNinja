@@ -12,7 +12,7 @@ internal static class ShellProcess
     /// <summary>
     ///     <see cref="CancellationTokenSource.CancelAfter(TimeSpan)" /> rejects delays above uint.MaxValue - 1 ms.
     /// </summary>
-    private const double _MaxTimeoutMs = uint.MaxValue - 1.0;
+    private const long _MaxTimeoutMs = uint.MaxValue - 1L;
 
     public const string Schema = """
                                  {
@@ -26,14 +26,17 @@ internal static class ShellProcess
                                  }
                                  """;
 
+    private static long TimeoutCapMs(int capSeconds) => Math.Min(capSeconds * 1000L, _MaxTimeoutMs);
+
     public static string TimeoutDescription(int capSeconds, int defaultCallTimeoutMs)
     {
+        var capMs = TimeoutCapMs(capSeconds);
         return string.Create(
                    CultureInfo.InvariantCulture,
-                   $"You can specify an optional timeout in milliseconds (up to {capSeconds * 1000L} ms / {capSeconds / 60.0:0.##} minutes). ") +
+                   $"You can specify an optional timeout in milliseconds (up to {capMs} ms / {capMs / 60_000.0:0.##} minutes). ") +
                string.Create(
                    CultureInfo.InvariantCulture,
-                   $"If not specified, commands time out after {Math.Min(defaultCallTimeoutMs, capSeconds * 1000L)} ms. ") +
+                   $"If not specified, commands time out after {Math.Min(defaultCallTimeoutMs, capMs)} ms. ") +
                "On timeout the whole process tree is killed and the partial output is returned. ";
     }
 
@@ -58,9 +61,7 @@ internal static class ShellProcess
         int defaultCallTimeoutMs,
         CancellationToken cancellationToken)
     {
-        var requestedMs = GetDouble(args, "timeout") ?? defaultCallTimeoutMs;
-        var effectiveMs = Math.Min(Math.Min(requestedMs, capSeconds * 1000.0), _MaxTimeoutMs);
-
+        var effectiveMs = EffectiveTimeoutMs(args, capSeconds, defaultCallTimeoutMs);
         if (effectiveMs <= 0)
         {
             return "error: timeout must be greater than 0";
@@ -97,24 +98,22 @@ internal static class ShellProcess
         return output.Length == 0 || output.EndsWith('\n') ? output + _CappedMarker : output + "\n" + _CappedMarker;
     }
 
-    private static double? GetDouble(AIFunctionArguments args, string name)
+    internal static double EffectiveTimeoutMs(AIFunctionArguments args, int capSeconds, int defaultCallTimeoutMs)
     {
-        if (!args.TryGetValue(name, out var value) || value is null)
+        // Direct tool calls bypass schema validation. Only omission selects the default.
+        double requestedMs = defaultCallTimeoutMs;
+        if (args.TryGetValue("timeout", out var value))
         {
-            return null;
+            requestedMs = value switch
+            {
+                JsonElement { ValueKind: JsonValueKind.Number } number => number.GetDouble(),
+                double d when double.IsFinite(d) => d,
+                float f when float.IsFinite(f) => f,
+                byte or sbyte or short or ushort or int or uint or long or ulong or decimal => Convert.ToDouble(value, CultureInfo.InvariantCulture),
+                _ => 0
+            };
         }
 
-        return value switch
-        {
-            double d => d,
-            float f => f,
-            int i => i,
-            long l => l,
-            decimal m => (double)m,
-            JsonElement { ValueKind: JsonValueKind.Number } je => je.GetDouble(),
-            JsonElement { ValueKind: JsonValueKind.String } js when double.TryParse(js.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var p) => p,
-            string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var ps) => ps,
-            _ => null
-        };
+        return Math.Min(requestedMs, TimeoutCapMs(capSeconds));
     }
 }

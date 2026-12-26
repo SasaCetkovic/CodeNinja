@@ -194,7 +194,9 @@ public sealed class McpConnectionsTests
         Assert.False(tool.ManagesOwnTimeout);
         Assert.False(tool.PreserveSuccessfulResult);
         string folder = Path.Combine(stdio.Root, "session");
-        var invoker = new ToolInvoker(folder, "test", new ToolSettings(TimeoutSeconds: timeout ? 1 : 10),
+        // Neither shell's cap should replace the shared timeout for an MCP call.
+        var tools = new ToolSettings(TimeoutSeconds: timeout ? 1 : 10, Bash: new(30), PowerShell: new(45));
+        var invoker = new ToolInvoker(folder, "test", tools,
             new DisplayReadBudget(), NullLogger<ToolInvoker>.Instance, new ModeGate(stdio.Root) { Mode = AgentMode.Edit });
         Microsoft.Extensions.AI.FunctionInvocationContext Context(string value, string id) => new()
         {
