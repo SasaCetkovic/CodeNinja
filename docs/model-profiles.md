@@ -13,6 +13,31 @@ codeninja providers defaults             # print shipped providers JSON
 
 Pick a profile with `--profile <name>`, `defaultProfile` in settings, or `/profile` in the REPL (names match ignoring case). If you don't pick one, CodeNinja uses the first usable `main` profile in `profiles` order whose required `${VAR}` environment variables (or ChatGPT sign-in) are available, checked locally with no network requests. When an earlier profile is skipped, CodeNinja writes a `startup-note` record to `<sessionId>.log.jsonl` instead of printing to the terminal. An explicit `--profile` or `defaultProfile` never falls back: missing credentials exit with code 2. Startup also exits with code 2 if no profiles are defined or none is usable.
 
+## Harness presets
+
+Use a top-level `harness` object in settings, or select a preset for one invocation with `--harness`. This changes the schemas and repository context sent to a model, not the profile, provider, effort, [trust decision or permission mode](security.md). It is unrelated to the `sub` profiles that run other CLIs.
+
+```json
+{
+  "harness": { "preset": "custom", "tools": ["Read", "Grep", "Write"], "repoMapTokens": 256 }
+}
+```
+
+| Preset | Tools in a trusted project | Repository map |
+| --- | --- | --- |
+| `standard` (default) | Existing complete registry, including configured MCP exposure | `codeIntel.repoMapTokens` (default 4096) |
+| `lean` | `Read`, `Grep`, `Edit`, `Write` and the selected shell | At most 512 tokens; honors smaller budgets |
+| `minimal` | Only `Bash`, only inside a verified [Docker worker](isolation.md) with `--trust-project` | Off; a positive override is an error |
+| `custom` | Explicit, nonempty `tools` array | Same default as `standard` |
+
+- Use exact preset names. `harness.repoMapTokens` is an optional non-negative integer overriding the `codeIntel` budget; zero skips the map. A preset change starts with that preset's defaults. Otherwise keys inherit in the usual user → project → project-local → CLI order, and a higher `tools` list replaces the whole lower one. Restart after editing settings. Change related keys together in `settings.json` (for example, `custom` and its tool list): `/config` rejects incomplete combinations, even if a higher layer would mask them. `--harness standard` switches back to the full registry.
+- Only `custom` accepts `tools`. Use distinct, case-sensitive names: `Read`, `Grep`, `Glob`, `Search`, `Symbols`, `LSP`, `Write`, `Edit`, `Delete`, `Skill`, `Agent`, `ChatPost`, `ChatRead`, `RequestInput` (child-only), and the selected shell (`Bash` or `PowerShell` per `tools.shell`, platform default otherwise). Unknown names, private repair handlers, MCP aliases and dispatchers, the other shell, and shell-only custom lists are errors. Nonstandard presets do not start MCP servers or delegate to external CLIs. An `Agent` call routed to an external runner (including by `agents.runners["*"]`) is refused, not rerouted. Only native agent types are advertised.
+- Restricted startup ignores project settings and intersects exposure with `Read`, `Write`, `Edit`, `Delete`. No map, shell or integrations are restored. An empty intersection is an error. Plan mode requires `Write` at startup, on resume and when changing modes. Ask and edit retain the ordinary gates, write scopes, hooks and sensitive-file rules. Hiding tools is **not** sandboxing: a permitted shell command can still read or change files independently of file tools.
+- Shipped prompt instructions naming omitted tools are adapted or dropped in memory; no prompt files are rewritten. An edited prompt explicitly naming an unavailable tool in backticks is rejected. Project instructions and other operator-authored text are not rewritten. Skills are catalogued only with `Skill`.
+- `/context` reports the nonstandard preset, map budget, schema count and estimated component sizes. Requests reuse the frozen schemas and map. `/profile` rebuilds the prefix for the selected profile against that same snapshot; incompatible switches leave the old profile active. Resume rebuilds under the current invocation's settings, not the historical tool list. Existing history is not rewritten. Fresh children get their own prompt variant; forked children reuse the parent prefix. Both inherit the parent's tool ceiling and map, with the ordinary child restrictions still enforced.
+
+For a repeatable comparison on one model and effort, see the [offline harness experiment](../tests/evals/README.md#controlled-rehearsals). Scripted results check request construction, not model quality.
+
 ## Profiles
 
 ### Shipped providers
@@ -76,7 +101,7 @@ How the main profile settings behave (see [Profile fields](../README.md#profile-
 
 - `effort`: lists `|`-separated levels, default first. Select one with top-level `effort`, `--effort <level>`, or `/effort <level>`. Omitting `effort` offers `low|medium|high|xhigh|max` and leaves the provider default alone until you pick a level (`opencode` without a `model` offers none). See [Reasoning effort](../README.md#reasoning-effort).
 - `loopLimit`: positive integer. After that many identical consecutive tool calls in one turn, CodeNinja blocks further repeats and tells the model to change approach. Independent of `tools.maxIterations` (unlimited by default).
-- `contextWindow`: local-only positive integer (never sent to the provider) used by [`/context`](../README.md#context), the context meter, `context.warnPercent` (default `60`), and one-shot [automatic handoff](../README.md#automatic-handoff) (`context.handoffPercent`, default `80`). Without it, counts appear without percentages and one-shot runs never hand off by fill. Third-party providers can serve smaller windows than the vendor (Fireworks serves Qwen3.8 at `262144` vs DashScope's `1000000`).
+- `contextWindow`: positive integer (local unless the [model-facing meter](model-meter.md) is enabled) used by [`/context`](../README.md#context), the context meter, `context.warnPercent` (default `60`), and one-shot [automatic handoff](../README.md#automatic-handoff) (`context.handoffPercent`, default `80`). Without it, counts appear without percentages and one-shot runs never hand off by fill. Third-party providers can serve smaller windows than the vendor (Fireworks serves Qwen3.8 at `262144` vs DashScope's `1000000`).
 - Unusable profiles (unset `${VAR}` or missing ChatGPT sign-in) are skipped during startup fallback and `subagent.route`. Providers in `agents.routing.deniedProviders` are excluded from sub-agents ([Delegating to a sub-agent](../README.md#delegating-to-a-sub-agent)).
 - Settings outside `profiles` (such as `codeIntel.repoMapTokens`, `context.warnPercent`, and `context.handoffPercent`) apply to every profile; see [Settings](../README.md#settings).
 
@@ -234,7 +259,7 @@ If a Chat Completions endpoint rejects a field, adjust the profile in settings:
 ## Tuning decisions
 
 - Shipped `main` profiles start from vendor-recommended sampling (with Kimi K3 at `topP: 0.95`), default to `high` effort, and use `editFormat: "searchReplace"` (`Edit`), which had zero failures in testing. Because DeepSeek profiles exclude `medium`, an explicit `medium` on a DeepSeek sub-agent fails, while a session preference of `medium` falls back to `high`.
-- All seven shipped prompt variants (`default`, `glm`, `deepseek`, `kimi`, `qwen`, `openai`, `claude`) share the core tool rules (use tools instead of guessing, prefer search tools over shell, read before `Edit`, don't repeat failed calls unchanged), a terse response style, a rule that there is no time limit or token budget, and responding in the user's language (English by default). Each adds model-specific rules:
+- The seven workflow prompts (`default`, `glm`, `deepseek`, `kimi`, `qwen`, `openai`, `claude`) share the core tool rules (use tools instead of guessing, prefer search tools over shell, read before `Edit`, don't repeat failed calls unchanged), a terse response style, a rule that there is no time limit or token budget, and responding in the user's language (English by default). Each adds model-specific rules:
   - `glm`: keep reasoning and answers in English (or the user's language) and never drift into Chinese unprompted.
   - `deepseek`: stay brief between tool calls.
   - `kimi`: place tool calls only in the tool-call field, never in text or reasoning.
@@ -243,6 +268,40 @@ If a Chat Completions endpoint rejects a field, adjust the profile in settings:
   - `claude`: the `openai` editing rule, a reminder that CodeNinja is not Claude Code (no built-in to-do, notebook, or web tools; start sub-agents only with `Agent`; use exact argument names from each tool's schema), and no unrequested summary, notes, or documentation files.
   - `default` (when `promptVariant` is omitted or blank): the `openai` editing rule, tool calls only in the tool-call field, and stay in the user's language.
 - In a session where `tools.shell` is `powershell`, CodeNinja replaces `` `Bash` `` (in backticks) with `` `PowerShell` `` in the active prompt variant at runtime, including user and project overrides. See [Shell tool](../README.md#shell-tool) and [Prompts](../README.md#prompts).
+
+## Descriptive prompt experiment
+
+Set `"promptVariant": "descriptive"` on an existing API profile to try the candidate. Restore the profile's previous variant to opt out; omitting the field selects `default`, not a model-specific prompt. No shipped profile opts in.
+
+`codeninja prompt list` shows the source. `codeninja prompt show descriptive` prints the effective Markdown **before** runtime substitutions. In a trusted project, `.codeninja/prompts/descriptive.md` takes precedence over the user copy, which takes precedence over the [embedded text](../src/CodeNinja/Prompts/descriptive.md). Seeding preserves pre-existing edits. Restricted startup ignores the project tier.
+
+The candidate describes the working directory, active shell (when exposed), tool schemas, mode limits and how to end a turn. It doesn't specify a search, delegation or verification sequence. It keeps the default response style and language, absolute path rules, project instructions, skill catalog and map subject to the same trust and harness settings. Selecting a prompt cannot grant permissions or bypass hooks.
+
+### Reproduce offline
+
+From the repository root with the [evaluation prerequisites](../tests/evals/README.md#offline-reproduction), use new output directories on each run:
+
+```sh
+dotnet build CodeNinja.slnx
+for pair in glm-standard glm-lean kimi-standard kimi-lean; do
+  python3 -B tests/evals/run.py offline --experiment "$pair" --out "tests/evals/out/$pair"
+done
+```
+
+Each comparison changes only `promptVariant`. The [offline runner](../tests/evals/README.md#controlled-rehearsals) checks captured Chat Completions requests for the same model, effort (`high`), options, tool schemas, map and message history. The fixture, mode and verifier are fixed per task. These runs trust only a pinned synthetic fixture and do not use model credentials.
+
+### Decision by profile
+
+**Model quality: not evaluated.** Both sides received scripted responses, one repetition per task: navigation, four editing tasks and a ten-turn conversation. Read each pair as current → `descriptive`. Timings are local median elapsed milliseconds per task, including startup and resume.
+
+| Profile | Current | Harness | Passes | Median ms | Decision |
+| --- | --- | --- | --- | --- | --- |
+| GLM-5.3 (`glm-5.3`) | `glm` | standard | 6/6 → 6/6 | 602 → 596 | Keep `glm`; gather live evidence |
+| GLM-5.3 (`glm-5.3`) | `glm` | lean | 6/6 → 6/6 | 955 → 947 | Keep `glm`; gather live evidence |
+| Kimi K3 (`kimi-k3`) | `kimi` | standard | 6/6 → 6/6 | 601 → 586 | Keep `kimi`; gather live evidence |
+| Kimi K3 (`kimi-k3`) | `kimi` | lean | 6/6 → 6/6 | 570 → 570.5 | Keep `kimi`; gather live evidence |
+
+Each side of each comparison recorded 22 requests, zero tool errors or denials, 800 cached and 2,110 fresh input tokens, and unknown cost. The counters are synthetic. Neither timings nor token totals establish a model preference. Any promotion needs approved, repeated live trials and separate review.
 
 ## Runs
 

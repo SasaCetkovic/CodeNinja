@@ -106,7 +106,8 @@ internal sealed record HookRunFields(
     string Outcome,
     int? ExitCode,
     string? Reason,
-    string? Stderr) : IDiagnosticFields
+    string? Stderr,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Tool) : IDiagnosticFields
 {
     public JsonObject ToJsonObject()
     {

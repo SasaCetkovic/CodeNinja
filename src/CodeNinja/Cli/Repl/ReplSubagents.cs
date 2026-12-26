@@ -34,7 +34,8 @@ public partial class Repl
     {
         return new ToolFunction(
             "Agent",
-            "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; effort is one level from that profile's | separated options; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" + catalog.Text +
+            "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; effort is one level from that profile's | separated options; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" +
+            (_harness.ToolNames is null ? catalog.Text : catalog.Describe(allowExternal: false)) +
             ProfileCatalogText(),
             """
             {"type":"object","properties":{
@@ -59,14 +60,15 @@ public partial class Repl
         var candidates = SubagentRoutePoint.Candidates(
             _settings,
             new ChildRouteRequest("", null, ""),
-            p => !p.IsHarness || _resolveExecutable(p.Provider!) is not null);
+            p => !p.IsHarness || _harness.ToolNames is null && _resolveExecutable(p.Provider!) is not null);
         if (candidates.Count == 0)
         {
             return string.Empty;
         }
 
-        return "\nAvailable profiles for model\n" +
-               string.Join("\n", candidates.Select(c => $"- {JsonText.Quote(c.Name)}: {ProfileOptionText.Format(c, _ProfileDescriptionBytes)}")) +
+        var profiles = "\nAvailable profiles for model\n" +
+                       string.Join("\n", candidates.Select(c => $"- {JsonText.Quote(c.Name)}: {ProfileOptionText.Format(c, _ProfileDescriptionBytes)}"));
+        return _harness.ToolNames is not null ? profiles : profiles +
                "\nA harness profile (provider claude, agy, codex or opencode) runs in its own CLI, so it cannot serve a fork or a " +
                "writeScope in edit mode, and only a claude one serves a type that sets tools.";
     }
@@ -128,7 +130,7 @@ public partial class Repl
 
     private bool IsUsableChildProfile(Profile profile)
     {
-        return profile.IsHarness ? _resolveExecutable(profile.Provider!) is not null : SignInProblem(profile) is null;
+        return profile.IsHarness ? _harness.ToolNames is null && _resolveExecutable(profile.Provider!) is not null : SignInProblem(profile) is null;
     }
 
     private async Task<string> RunChildAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
@@ -145,7 +147,14 @@ public partial class Repl
 
         if (runnerType?.Runner is not null)
         {
-            return await RunExternalChildAsync(runnerType, arguments, call, cancellationToken);
+            return _harness.ToolNames is not null
+                ? "error: external runners cannot enforce this harness tool list"
+                : await RunExternalChildAsync(runnerType, arguments, call, cancellationToken);
+        }
+
+        if (_harness.ModeError(ChildMode(call.Type)) is { } problem)
+        {
+            return "error: " + problem;
         }
 
         // Capture only committed history, before yielding. The entire active spawn unit is absent,
@@ -164,7 +173,9 @@ public partial class Repl
 
         if (resolution.Profile.IsHarness)
         {
-            return await RunHarnessChildAsync(resolution, arguments, call, cancellationToken);
+            return _harness.ToolNames is not null
+                ? "error: external profiles cannot enforce this harness tool list"
+                : await RunHarnessChildAsync(resolution, arguments, call, cancellationToken);
         }
 
         if (SignInProblem(resolution.Profile) is { } signInProblem)
@@ -190,7 +201,8 @@ public partial class Repl
 
         if (!string.IsNullOrEmpty(typeName) && type is null)
         {
-            error = $"error: unknown Agent subagent_type '{typeName}'; available types: {string.Join(", ", _agentCatalog.Entries.Select(e => e.Name))}";
+            var available = _agentCatalog.Available(allowExternal: _harness.ToolNames is null);
+            error = $"error: unknown Agent subagent_type '{typeName}'; available types: {string.Join(", ", available.Select(e => e.Name))}";
 
             return false;
         }
@@ -305,18 +317,26 @@ public partial class Repl
             Gate.WriteScopes,
             call.Type?.Tools,
             Gate.PowerShellReadOnlyPrefixes,
-            Gate.AdditionalDirectories) { Mode = mode };
+            Gate.AdditionalDirectories) { Mode = mode, HarnessTools = _harness.ToolNames };
 
+        var tools = McpTools.ForChild(Tools, call.Type?.Tools);
+        var discovery = tools.Any(t => t.Name == McpTools.DiscoverName);
         var parts = call.Fork
             ? parent.Parts
             : parent.Parts with
             {
-                Variant = PromptAssembler.ResolveVariant(resolution.Profile, _prompts, _shellTool),
-                TypePrompt = call.Type?.Body ?? _DefaultSubagentPrompt,
+                Variant = PromptAssembler.ResolveVariant(resolution.Profile, _prompts, _shellTool, _harness.ToolNames, discovery),
+                TypePrompt = call.Type?.Body ?? (_harness.Includes(RequestInputTool.Name) ? _DefaultSubagentPrompt :
+                    "You are a fresh sub-agent. Complete the delegated task within the supplied mode and write scope. You cannot delegate further. Return your answer to the parent."),
                 Catalog = parent.Catalog.Text
             };
 
-        return new ChildPlan(call, parent, resolution, scope, gate, parts);
+        if (!discovery && _settings.Mcp?.Exposure == McpSettings.Discovery)
+        {
+            parts = PromptAssembler.WithoutMcpHint(parts);
+        }
+
+        return new ChildPlan(call, parent, resolution, scope, gate, parts, tools);
     }
 
     // Delegation must never grant a child more permissions than its parent.
@@ -341,7 +361,8 @@ public partial class Repl
             RepoMap: parent.Session.RepoMap,
             History: ForkExchangeUnits(ReasoningStripper.Strip(parent.Snapshot, ProtocolClientSupport.OriginFor(profile))),
             Mode: plan.Gate.Mode,
-            AgentType: plan.Call.Type?.Name ?? "");
+            AgentType: plan.Call.Type?.Name ?? "",
+            Tools: plan.Tools);
 
         var childScope = BeginChild(start, cancellationToken);
         var chat = _chat;
@@ -428,11 +449,11 @@ public partial class Repl
             _skillActivations.Create(() => catalog, () => _toolSettings.EffectiveMaxResultChars),
             () => child.Transcript,
             Tools.FirstOrDefault(t => t.Name == SkillActivation.Name)?.Description);
-        var post = ChatTools.Post(agent, () => room);
-        var read = ChatTools.Read(agent, () => room);
+        var post = ChatTools.Post(agent, () => room, ChatToolHints && _harness.Includes(RequestInputTool.Name));
+        var read = ChatTools.Read(agent, () => room, ChatToolHints);
         var requestInput = ChildRequestInputTool(agent, child.SessionId, plan.Call.Description, plan.Call.Prompt, plan.Gate, room);
 
-        return PromptAssembler.BuildToolsParameter(Tools.Select(t => t.Name switch
+        return PromptAssembler.BuildToolsParameter(plan.Tools.Select(t => t.Name switch
         {
             SkillActivation.Name => skillTool,
             ChatTools.PostName => post,
@@ -447,7 +468,7 @@ public partial class Repl
         var blocks = await ChildContextBlocksAsync(run.Plan, cancellationToken);
         if (live.EarlierMessages > 0)
         {
-            blocks.Add(SessionChat.JoinBlock(run.AgentId, run.Room.RosterLine(run.AgentId), live.EarlierMessages));
+            blocks.Add(SessionChat.JoinBlock(run.AgentId, run.Room.RosterLine(run.AgentId), live.EarlierMessages, ChatToolHints));
         }
 
         // Routing needs the original text, but the model must not mistake prompt text for context tags.
@@ -461,7 +482,7 @@ public partial class Repl
         var plan = run.Plan;
         var terminal = new ChildTerminal(this, run.Scope.Child.SessionId, run.Scope.Pane?.View);
         var loop = new TurnLoop(run.Scope.Child, run.Client.Pipeline, terminal, run.Tools, run.Invoker, chatBlock: () => run.Room.TakeDeliveryBlock(run.AgentId));
-        var prefix = plan.Call.Fork ? plan.Parent.Prefix : PromptAssembler.BuildStablePrefix(plan.Parts);
+        var prefix = plan.Parts == plan.Parent.Parts ? plan.Parent.Prefix : PromptAssembler.BuildStablePrefix(plan.Parts);
 
         var result = await loop.RunTurnAsync(prompt, prefix, cancellationToken, blocks);
         var stopHooks = new StopHookLoop<TurnResult>
@@ -491,7 +512,7 @@ public partial class Repl
 
     private async Task<List<string>> ChildContextBlocksAsync(ChildPlan plan, CancellationToken cancellationToken)
     {
-        var blocks = new List<string> { plan.Call.Fork ? ForkModeContext(plan.Gate) : plan.Gate.Mode.ContextBlock(_shellTool) };
+        var blocks = new List<string> { plan.Call.Fork ? ForkModeContext(plan.Gate) : ModeBlock(plan.Gate.Mode) };
         if (plan.Call.Fork)
         {
             return blocks;
@@ -500,7 +521,7 @@ public partial class Repl
         blocks.Add(await GitContextAsync(cancellationToken));
         if (plan.Gate.AdditionalDirectories.Count > 0)
         {
-            blocks.Add(AdditionalDirectoryContext.BuildBlock(plan.Gate.AdditionalDirectories, plan.Gate.AdditionalDirectories));
+            blocks.Add(AdditionalDirectoryContext.BuildBlock(plan.Gate.AdditionalDirectories, plan.Gate.AdditionalDirectories, toolHints: _harness.ToolNames is null));
         }
 
         if (plan.WriteScope is not null)
@@ -584,12 +605,12 @@ public partial class Repl
 
         const string closingTag = "</cn-context>";
 
-        return gate.Mode.ContextBlock(_shellTool)[..^closingTag.Length] +
+        return ModeBlock(gate.Mode)[..^closingTag.Length] +
                " Effective writeScope: writes must satisfy every scope array (intersection): " +
                JsonSerializer.Serialize(scopes, CommonJsonContext.Default.ListIReadOnlyListString) + ". The mode gate remains authoritative." + closingTag;
     }
 
-    private SessionStore AllocateChild(string parentId, string profileName, PrefixParts parts, string spawnCallId, string? claudeSessionId)
+    private SessionStore AllocateChild(string parentId, string profileName, PrefixParts parts, string spawnCallId, string? claudeSessionId, IReadOnlyList<AITool> tools)
     {
         lock (_childAllocationLock)
         {
@@ -608,7 +629,7 @@ public partial class Repl
                 _childNumbersToRefresh.Remove(parentId);
             }
 
-            var hashes = PrefixHashes.Compute(Tools, parts);
+            var hashes = PrefixHashes.Compute(tools, parts);
             while (true)
             {
                 _childNumbers[parentId] = highest = checked(highest + 1);
@@ -711,7 +732,8 @@ public partial class Repl
         ChildProfileResolution Resolution,
         string[]? WriteScope,
         ModeGate Gate,
-        PrefixParts Parts);
+        PrefixParts Parts,
+        IReadOnlyList<AITool> Tools);
 
     private sealed record ChildRun(
         ChildPlan Plan,

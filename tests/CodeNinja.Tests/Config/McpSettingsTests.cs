@@ -53,6 +53,34 @@ public sealed class McpSettingsTests : IDisposable
             stderr: stderr ?? TextWriter.Null);
 
     [Fact]
+    public void ExposureSurvivesServerAndTimeoutOverridesIncludingNativeMcp()
+    {
+        Write("xdg/codeninja/settings.json", """{"mcp":{"exposure":"discovery"}}""");
+        Write("project/.codeninja/settings.json", """{"mcp":{"connectTimeout":20}}""");
+        Write("project/.mcp.json", """{"mcpServers":{"fixture":{"command":"test"}}}""");
+        Assert.Equal("discovery", LoadProject().Mcp!.Exposure);
+        Write("project/.codeninja/settings.local.json", """{"mcp":{"exposure":"direct"}}""");
+        var mcp = LoadProject().Mcp!;
+        Assert.Equal("direct", mcp.Exposure);
+        Assert.Equal(20, mcp.ConnectTimeout);
+        Assert.Equal("test", mcp.Servers!["fixture"].Command);
+    }
+
+    [Theory]
+    [InlineData("\"Discovery\"")]
+    [InlineData("\"unknown\"")]
+    [InlineData("null")]
+    [InlineData("true")]
+    public void InvalidExposureIsRejectedBeforeStartup(string value)
+    {
+        Write("project/.codeninja/settings.json", "{\"mcp\":{\"exposure\":" + value + "}}");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcp.exposure", ex.Key);
+        Assert.Contains("direct", ex.Message);
+        Assert.Contains("discovery", ex.Message);
+    }
+
+    [Fact]
     public void SkippedNativeServerSuppressesSameNameLowerLayersAndKeepsPeers()
     {
         Write("xdg/codeninja/settings.json", """{"mcp":{"servers":{"s":{"command":"user"},"userPeer":{"command":"u"}}}}""");

@@ -71,6 +71,7 @@ public sealed class ModeGate
     public string ProjectRoot { get; }
 
     internal bool Restricted { get; init; }
+    internal IReadOnlySet<string>? HarnessTools { get; init; }
 
     private bool AllowsRestrictedFile(AIFunction function, AIFunctionArguments arguments)
     {
@@ -113,6 +114,11 @@ public sealed class ModeGate
         ArgumentNullException.ThrowIfNull(function);
         ArgumentNullException.ThrowIfNull(arguments);
 
+        if (HarnessTools is not null && function.Name != InvalidToolCallTool.Name && !HarnessTools.Contains(function.Name))
+        {
+            return "tool call blocked: tool is not exposed by the active harness";
+        }
+
         if (Restricted && !AllowsRestrictedFile(function, arguments))
         {
             return "tool call blocked: restricted projects allow only files under the project root without links";
@@ -130,9 +136,17 @@ public sealed class ModeGate
         }
 
         // RequestInput is control flow, not work: a type's tools list (often Claude tool names only) never blocks it.
-        if (_allowedTools is not null && !requestInput && !_allowedTools.Contains(function.Name))
+        if (_allowedTools is not null && !requestInput)
         {
-            return $"tool call blocked: tool '{function.Name}' is not allowed by the agent type";
+            // Discovery is local and can expose only aliases permitted to this agent.
+            // McpCall reaches this check as the resolved operation, never as the wrapper.
+            var allowed = function is ToolFunction { Name: McpTools.DiscoverName, Catalog: { } catalog }
+                ? catalog.Names.All(_allowedTools.Contains)
+                : _allowedTools.Contains(function.Name);
+            if (!allowed)
+            {
+                return $"tool call blocked: tool '{function.Name}' is not allowed by the agent type";
+            }
         }
 
         var mode = _mode;

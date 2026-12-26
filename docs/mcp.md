@@ -59,6 +59,29 @@ Settings merge from user to project to local to CLI, with project `.mcp.json` ta
 
 Unknown keys fail validation in settings files, while `.mcp.json` skips any server with an unrecognized key (with a warning) so the other servers still load. A skipped `.mcp.json` server does not fall back to a lower layer.
 
+## On-demand discovery
+
+`mcp.exposure` controls the schemas CodeNinja sends to the model. The default, `direct`, sends each eligible operation as a separate tool. With many operations you can opt into a smaller, fixed tool list:
+
+```json
+{ "mcp": { "exposure": "discovery" } }
+```
+
+Set this alongside `servers` in a settings file, or use `/config set mcp.exposure discovery`. Restart to apply the change. To opt out, set `direct` and restart. These are the only accepted values. This setting does not change how servers connect or how often CodeNinja requests their tools.
+
+With `discovery`, two tools replace **all** MCP operation schemas. If no operations are available, neither tool appears. For example, with a remote `search` operation the model might use these calls:
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `McpDiscover` | `{"query":"search","limit":5}` | A `matches` array with aliases, access levels and short descriptions. |
+| `McpDiscover` | `{"alias":"mcp__remote__search"}` | The full description, access level and `inputSchema` for one operation. |
+| `McpCall` | `{"alias":"mcp__remote__search","arguments":{"query":"release notes"}}` | The operation's ordinary result, assuming this input matches its schema. |
+
+- Search is a local, case-insensitive substring match against aliases, raw tool and server names, and descriptions. Omit `query` to browse. Results are ordered by canonical alias (ordinal); `limit` defaults to 10 and accepts 1–20. Start at offset 0. If `nextOffset` appears, pass it as `offset` with the same query to continue.
+- Use `alias` alone for exact lookup. Copy it verbatim, including capitalization and any collision or length suffix. Missing or excluded aliases give the same `unknown MCP alias` error without contacting a server. Send `arguments` as an object, even for an operation with no arguments (`{}`). A lookup is optional if the model already knows the schema.
+- Search and lookup do not change the next request's tool list. `/context` counts just the two schemas in **MCP discovery**; the returned text, including any requested schema, counts as history. Large results are subject to the usual truncation and spill limits.
+- Discovery uses the filtered snapshot, not connection settings. CodeNinja does not include headers, environment values or transport details. As with direct tools, descriptions, schemas and results are supplied by the servers; use servers you trust.
+
 ## Adding and removing servers
 
 `codeninja mcp` and `/mcp` in the REPL take the same arguments:
@@ -95,8 +118,11 @@ If a server fails or times out, CodeNinja warns on stderr and keeps healthy serv
 
 ## Permissions and security
 
-MCP calls go through the same pipeline as built-in tools: argument validation, mode checks, `PreToolUse` and `PostToolUse` hooks, timeouts, and output limits. Tools are named `mcp__<server>__<tool>` for the model and hooks (unsupported characters are replaced, and names over 64 characters get a hash suffix).
+MCP operations have canonical aliases of the form `mcp__<server>__<tool>`. Unsupported characters are replaced; collisions and names over 64 characters get a hash suffix. In both exposure modes, CodeNinja validates the operation's schema, checks its mode, runs `PreToolUse` and `PostToolUse` hooks, and applies the same timeouts and output limits. If a pre-hook changes the input, CodeNinja repeats validation and permission checks before calling the server.
 
+- Restricted projects and nonstandard harness presets disable MCP, including the discovery tools. In both modes, a CodeNinja sub-agent with a `tools` allowlist gets only operations whose **canonical aliases** are listed. Naming a wrapper grants no operations. For example, `tools: [mcp__remote__search]` permits discovery and invocation of that operation alone, subject to the mode gate. A fork still inherits committed conversation history, which may contain a parent's earlier results.
+- `McpDiscover` is a local read with its own hook identity. A resolved `McpCall` goes through the same checks **once**, under the operation alias and with its inner arguments. Match hooks on the alias, not `McpCall`. A malformed envelope or unknown alias has no resolved operation and runs no operation hooks.
+- The alias identifies the operation in activity, the `tool` field of hook and loop diagnostics, debug completion logs and [JSONL `toolCall` events](jsonl-output.md#field-details). There is no second wrapper event. The model transcript retains the original `McpCall` and one result with its original call ID. The server receives the raw operation name.
 - Tools with `annotations.readOnlyHint: true` get `read` access; everything else defaults to `exec`. The legacy server-level `readOnlyHint` setting is ignored.
 - Set `"access"` to `read`, `write`, or `exec` on a server to override all of its tools (unknown values fall back to `exec`).
 - `read` tools run in `ask`, `plan`, and `edit` modes; `exec` tools (and `write` tools without path metadata) only run in `edit` mode.

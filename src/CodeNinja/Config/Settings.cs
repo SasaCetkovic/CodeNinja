@@ -43,7 +43,9 @@ public record Settings(
     [property: JsonPropertyName("herdr")]
     HerdrSettings? Herdr = null,
     [property: JsonPropertyName("effort")]
-    string? Effort = null)
+    string? Effort = null,
+    [property: JsonPropertyName("harness")]
+    HarnessSettings? Harness = null)
 {
     // Invocation policy, never deserialized or taken from a saved session.
     [JsonIgnore]

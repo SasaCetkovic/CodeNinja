@@ -16,12 +16,12 @@ internal sealed class StdioMcpFixture : IDisposable
     public string Signal => Path.Combine(Root, "signal");
     public StdioMcpFixture(string[]? tools = null, double delay = 0, bool failList = false, bool unsupported = false,
         bool currentDiscovery = false, string[][]? pages = null, double laterPageDelay = 0, bool malformedSchema = false,
-        Dictionary<string, bool>? annotations = null, Dictionary<string, object>? results = null, double callDelay = 0)
+        Dictionary<string, bool>? annotations = null, Dictionary<string, object>? results = null, double callDelay = 0, bool schemaTitles = false)
     {
         File.WriteAllText(ToolFile, JsonSerializer.Serialize(tools ?? ["echo"], TestJson.Options));
         string options = Path.Combine(Root, "options.json");
         File.WriteAllText(options, JsonSerializer.Serialize(new { currentDiscovery, pages, laterPageDelay, malformedSchema,
-            signal = Signal, annotations, results, callDelay }, TestJson.Options));
+            signal = Signal, annotations, results, callDelay, schemaTitles }, TestJson.Options));
         File.WriteAllText(Script, """
 import sys, json, os, time, threading
 log, toolfile, pidfile, delay, fail, unsupported, optionsfile = sys.argv[1:]
@@ -69,6 +69,7 @@ for line in sys.stdin:
         if options['pages']: names=options['pages'][page]
         tools=[dict(name=n,description='fixture tool',inputSchema=dict(required=['value'],properties=dict(value=dict(type='string')),type='object')) for n in names]
         for tool in tools:
+            if options['schemaTitles']: tool['inputSchema']['title']=tool['name']
             if tool['name'] in (options['annotations'] or {}):
                 tool['annotations']=dict(readOnlyHint=options['annotations'][tool['name']])
         result=dict(tools=tools)

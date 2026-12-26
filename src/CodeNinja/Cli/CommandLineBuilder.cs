@@ -242,9 +242,11 @@ internal sealed partial class CommandLineBuilder
         using var logContext = new SessionLogContext();
         using var logScope = _logger.BeginScope(logContext);
         var profileName = arguments.ProfileName;
-        var cliOverrides = new Settings(string.IsNullOrEmpty(profileName) ? null : profileName, Effort: arguments.Effort);
+        var cliOverrides = new Settings(string.IsNullOrEmpty(profileName) ? null : profileName, Effort: arguments.Effort,
+            Harness: arguments.Harness is { } preset ? new HarnessSettings(preset) : null);
 
         var settings = LoadSettings(sessionRoot, cliOverrides, trusted);
+        HarnessPolicy.Resolve(settings, arguments.Mode ?? AgentMode.Ask);
 
         // Shipped profiles seed new settings files only; an empty configuration has no fallback.
         if (settings.Profiles is not { Count: > 0 })
@@ -600,6 +602,7 @@ internal sealed partial class CommandLineBuilder
     private sealed record SessionArguments(
         string? ProfileName,
         string? Effort,
+        string? Harness,
         bool Resume,
         string? ResumeId,
         string? Prompt,
@@ -633,6 +636,11 @@ internal sealed partial class CommandLineBuilder
         public Option<string?> EffortOption { get; } = new("--effort")
         {
             Description = "Reasoning effort level for this invocation (see profiles list)"
+        };
+
+        public Option<string?> HarnessOption { get; } = new("--harness")
+        {
+            Description = "Tool preset: standard, lean, minimal (trusted Docker only) or custom"
         };
 
         public Option<bool> ListProfilesOption { get; } = new("--list-profiles")
@@ -677,6 +685,7 @@ internal sealed partial class CommandLineBuilder
         {
             rootCommand.Add(ProfileOption);
             rootCommand.Add(EffortOption);
+            rootCommand.Add(HarnessOption);
             rootCommand.Add(ListProfilesOption);
             rootCommand.Add(ResumeOption);
             rootCommand.Add(PromptOption);
@@ -711,9 +720,17 @@ internal sealed partial class CommandLineBuilder
                 return false;
             }
 
+            var harness = parseResult.GetValue(HarnessOption);
+            if (harness is not null && !HarnessSettings.IsPreset(harness))
+            {
+                error = "Expected --harness standard|lean|minimal|custom.";
+                return false;
+            }
+
             arguments = new SessionArguments(
                 parseResult.GetValue(ProfileOption),
                 effort,
+                harness,
                 resume,
                 resumeId,
                 prompt,

@@ -1,0 +1,149 @@
+"""Fixed offline comparisons. No user-supplied settings, endpoints or fixture paths."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import stat
+
+import checks
+
+NAMES = ("harness", "glm-standard", "glm-lean", "kimi-standard", "kimi-lean", "meter")
+MARKERS = {"glm": "never drift into Chinese on your own.", "kimi": "never inside reasoning or text.",
+           "descriptive": "A reply without tool calls ends the turn."}
+LEAN = {"Bash", "Read", "Grep", "Edit", "Write"}
+# Names and contents of the reviewed inventory-v1 copy. Do not refresh without reviewing the new fixture.
+FIXTURE_HASH = "c00d0ec7ca54bfd0699d6ff9b7f2d90545bbc310ae39efb173c19baea5ee563b"
+
+
+def pair(name):
+    if name not in NAMES:
+        raise ValueError("unknown experiment")
+    kimi = name.startswith("kimi-")
+    prompt = "kimi" if kimi else "glm"
+    preset = "lean" if name.endswith("-lean") else "standard"
+    # Mirror the shipped GLM-5.3 and Kimi K3 profile controls, not their providers.
+    profile = {"editFormat": "searchReplace", "loopLimit": 3, "extras": {"preserve_thinking": True},
+               "sampling": {"temperature": 1, **({"topP": 0.95} if kimi else {})},
+               "contextWindow": 1048576 if kimi else 1000000}
+
+    def options(candidate):
+        if name == "meter":
+            return {"promptVariant": prompt, "context": {"modelMeter": candidate}}
+        return {"promptVariant": "descriptive" if candidate or name == "harness" else prompt,
+                "harness": {"preset": "lean" if candidate and name == "harness" else preset}}
+
+    return {"model": "kimi-k3" if kimi else "glm-5.3", "effort": "high", "profile": profile,
+            "baseline": options(False), "candidate": options(True)}
+
+
+def settings(pair, variant, endpoint):
+    options = pair[variant]
+    return {
+        "defaultProfile": "eval",
+        "providers": {"eval": {"endpoint": endpoint, "apiKey": "unused"}},
+        "profiles": [{**pair.get("profile", {}), "name": "eval", "type": "main", "provider": "eval", "model": pair["model"],
+                      "effort": pair["effort"], "promptVariant": options.get("promptVariant", "default")}],
+        **{key: options[key] for key in ("context", "harness") if key in options},
+    }
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def review_fixture(repo):
+    snapshot = checks.snapshot(repo)
+    if (any(not stat.S_ISREG(mode) for k, (mode, _) in snapshot.items() if k != ".")
+            or digest({k: content for k, (_, content) in snapshot.items()}) != FIXTURE_HASH):
+        raise ValueError("unreviewed fixture")
+
+
+def review_script(script, repo):
+    # Never trust a free-form provider, raw SSE chunks, delegated actions or shell responses.
+    for step in script:
+        if set(step) - {"content", "tool_calls", "usage"}:
+            raise ValueError("unreviewed response")
+        for call in step.get("tool_calls", []):
+            path = Path(call["arguments"]["file_path"])
+            if call["name"] not in ("Read", "Edit", "Write") or path.parent != repo or path.suffix != ".sql":
+                raise ValueError("unreviewed tool call")
+
+
+def is_meter(message):
+    return message["role"] == "user" and message["content"].startswith("<runtime-usage ")
+
+
+# The fixed meter script always supplies input and cache counters, a configured window and no pricing.
+METER_BLOCK = re.compile(r'<runtime-usage round="[1-9][0-9]*" last_input_tokens="[0-9]+" window_tokens="[0-9]+" '
+                         r'cache_read_pct="[0-9]+(?:\.[0-9])?" estimated_api_usd="\?"/>')
+
+
+def check_meter(messages, enabled):
+    """Derive batch boundaries from the calls, not from groups of results split up by a misplaced meter."""
+    results, expected, actual = {}, [], []
+    for i, message in enumerate(messages):
+        if message["role"] == "assistant" and (calls := message.get("tool_calls")):
+            for offset, call in enumerate(calls, start=1):
+                results[i + offset] = call["id"]
+            if enabled:
+                expected.append(i + len(calls) + 1)
+        elif is_meter(message):
+            block = message["content"]
+            if len(block.encode()) > 256 or not METER_BLOCK.fullmatch(block):
+                raise ValueError("meter contents or size")
+            actual.append(i)
+    if results != {i: m["tool_call_id"] for i, m in enumerate(messages) if m["role"] == "tool"} or actual != expected:
+        raise ValueError("tool result or meter placement")
+    return len(actual)
+
+
+def evidence(row, bodies, repo):
+    """Keep a digest of paired controls, never the requests. Ignore only the intended variable."""
+    name = row["experiment"]
+    tools = bodies[0]["tools"]
+    names = {t["function"]["name"] for t in tools}
+    if name == "meter":
+        valid = names == {"Read", "Edit", "Write", "Delete"}
+    elif row["harnessPreset"] == "lean":
+        valid = names == LEAN
+    else:
+        valid = LEAN | {"Delete", "Agent"} <= names
+    if not valid or len(names) != len(tools):
+        raise ValueError("unexpected tool set")
+
+    controls, previous, blocks = [], [], 0
+    for body in bodies:
+        messages = body["messages"]
+        # Check prefix stability *before* removing the variable, including resumed turns and old meters.
+        if body["tools"] != tools or messages[:len(previous)] != previous or len(messages) <= len(previous):
+            raise ValueError("rewritten prefix")
+        previous = messages
+        blocks += check_meter(messages, row["modelMeter"])
+        system = messages[0]["content"]
+        prompt, marker, suffix = system.partition(f"\n\nThe project root is `{repo}`")
+        if messages[0]["role"] != "system" or not marker or MARKERS[row["promptVariant"]] not in prompt:
+            raise ValueError("unexpected prompt")
+        if name != "meter" and "Repository files:" not in suffix:
+            raise ValueError("missing repository map")
+
+        control = dict(body)
+        history = [dict(m) for m in messages if not is_meter(m)]
+        if name == "harness":
+            # Tool descriptions, the file-tool enumeration and the mode hint can narrow together.
+            # Keep the descriptive prompt, mode name, shared path rules, instructions and map.
+            control.pop("tools")
+            path_rule = re.sub(r'^\. [^;\n]+ absolute `file_path`;', '. absolute `file_path`;', suffix)
+            history[0]["content"] = prompt + marker + path_rule
+            for message in history:
+                if message["role"] == "user":
+                    message["content"] = re.sub(r'^(<cn-context kind="mode">(?:ask|edit):).*?</cn-context>\n',
+                                                r'\1</cn-context>\n', message["content"])
+        elif name != "meter":
+            history[0]["content"] = marker + suffix
+        controls.append(dict(control, messages=history))
+    if not any(m["role"] == "tool" for m in previous):
+        raise ValueError("script did not exercise tools")
+    # Paths appear in tool arguments as well as messages. Their trial-specific spelling is not a variable.
+    normalized = json.dumps(controls, ensure_ascii=False, separators=(",", ":")).replace(str(repo), "{fixture}")
+    return {"controlHash": digest(normalized), "toolCount": len(names), "meterAppearances": blocks,
+            "prefixReuses": len(bodies) - 1}

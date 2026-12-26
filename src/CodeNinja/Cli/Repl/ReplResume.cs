@@ -382,6 +382,13 @@ public partial class Repl
                 return null;
             }
 
+            var mode = request.ModeOverride ?? (AgentModes.TryParse(loaded.Mode, out var savedMode) ? savedMode : Mode);
+            if (_harness.ModeError(mode) is { } problem)
+            {
+                _terminal.WriteError("Cannot resume: " + problem);
+                return null;
+            }
+
             if (ResolveResumeProfile(loaded.ProfileName, request.ProfileOverride) is not { } target)
             {
                 return null;

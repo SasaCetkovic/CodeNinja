@@ -50,6 +50,10 @@ public static class RepoMapHelper
         ArgumentNullException.ThrowIfNull(projectRoot);
         ArgumentNullException.ThrowIfNull(writeError);
         cancellationToken.ThrowIfCancellationRequested();
+        if (tokenBudget == 0)
+        {
+            return new RepoMapResult(RepoMapSnapshot.Empty, null);
+        }
         factory ??= static (root, budget, token) => BuildAsync(root, budget, token);
         try
         {

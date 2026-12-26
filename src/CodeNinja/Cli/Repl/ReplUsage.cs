@@ -1,11 +1,16 @@
 using System.Globalization;
 using CodeNinja.Providers;
 using CodeNinja.Session;
+using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;
 
 public partial class Repl
 {
+    // Side requests replay the same prefix; only a completed tool round can contribute a new block.
+    private IChatClient WithModelMeter(IChatClient inner) =>
+        _settings.Context?.ModelMeter == true ? new ModelMeterChatClient(inner) : inner;
+
     private void RecordRootProviderCall(ProviderCallRecord record) => RecordRootUsage(record, "turn");
 
     private void RecordRootUsage(ProviderCallRecord record, string purpose)

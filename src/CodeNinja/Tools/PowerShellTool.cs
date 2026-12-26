@@ -30,12 +30,14 @@ public sealed class PowerShellTool
         "Stdin is closed, so interactive commands will not wait for input. " +
         "Without an explicit `exit`, the exit code is 0 when the last command succeeded and 1 when it failed. " +
         "In edit mode, append `; exit $LASTEXITCODE` when you need a native program's exact exit code. " +
-        ShellProcess.TimeoutDescription(_capSeconds, PowerShellToolSettings.DefaultCallTimeoutMs) +
-        "Prefer the Read, Grep, Glob, Write and Edit tools over Get-Content, Select-String, Get-ChildItem, Set-Content or Out-File for reading and changing files.";
+        ShellProcess.TimeoutDescription(_capSeconds, PowerShellToolSettings.DefaultCallTimeoutMs);
 
-    public ToolFunction Create()
+    public ToolFunction Create(bool fileHints = true)
     {
-        return new ToolFunction(Name, Description, ShellProcess.Schema, ToolAccess.Exec, ExecuteAsync, managesOwnTimeout: true, truncation: ToolTruncation.HeadAndTail);
+        var description = fileHints ? Description +
+            "Prefer the Read, Grep, Glob, Write and Edit tools over Get-Content, Select-String, Get-ChildItem, Set-Content or Out-File for reading and changing files."
+            : Description.TrimEnd();
+        return new ToolFunction(Name, description, ShellProcess.Schema, ToolAccess.Exec, ExecuteAsync, managesOwnTimeout: true, truncation: ToolTruncation.HeadAndTail);
     }
 
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)

@@ -49,9 +49,10 @@ public sealed class ReplSteeringTests : IDisposable
         }
     }
 
-    private async Task<Repl> CreateReplAsync(ScriptedChatClient client, ITerminal terminal, PromptHook? hook = null)
+    private async Task<Repl> CreateReplAsync(ScriptedChatClient client, ITerminal terminal, PromptHook? hook = null, bool modelMeter = false)
     {
         var settings = CreateSettings();
+        if (modelMeter) settings = settings with { Context = new ContextSettings(ModelMeter: true) };
         if (hook != null)
         {
             settings = settings with { Hooks = new HookSettings(UserPromptSubmit: [new("*", [new(Command: "record")])]) };
@@ -73,8 +74,10 @@ public sealed class ReplSteeringTests : IDisposable
             });
     }
 
-    [Fact]
-    public async Task SteerDuringToolRound_IsDeliveredInToolResultWithEscapedTags_BeforeNextLlmCall()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SteerDuringToolRound_IsDeliveredInToolResultWithEscapedTags_BeforeNextLlmCall(bool modelMeter)
     {
         string targetFile = Path.Combine(Project, "sample.txt");
         File.WriteAllText(targetFile, "hello world\n");
@@ -99,11 +102,22 @@ public sealed class ReplSteeringTests : IDisposable
             return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "Pivoted to JWT."));
         };
 
-        await using var repl = await CreateReplAsync(client, terminal);
+        await using var repl = await CreateReplAsync(client, terminal, modelMeter: modelMeter);
         await repl.RunAsync();
 
         Assert.Equal(2, client.RequestsReceived.Count);
-        var toolResult = client.RequestsReceived[1]
+        var next = client.RequestsReceived[1];
+        if (modelMeter)
+        {
+            Assert.Equal(ChatRole.Tool, next[^2].Role);
+            Assert.Equal(ChatRole.User, next[^1].Role);
+            Assert.Equal("""<runtime-usage round="1" last_input_tokens="?" window_tokens="?" cache_read_pct="?" estimated_api_usd="?"/>""", next[^1].Text);
+        }
+        else
+        {
+            Assert.Equal(ChatRole.Tool, next[^1].Role);
+        }
+        var toolResult = next
             .Where(m => m.Role == ChatRole.Tool)
             .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
             .Single()

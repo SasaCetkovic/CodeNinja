@@ -198,7 +198,7 @@ public partial class Repl
         }
 
         var newlyLoaded = _additionalDirectories.Where(d => !_loadedInstructionDirs.Contains(d)).ToList();
-        var block = AdditionalDirectoryContext.BuildBlock(_additionalDirectories, newlyLoaded);
+        var block = AdditionalDirectoryContext.BuildBlock(_additionalDirectories, newlyLoaded, toolHints: _harness.ToolNames is null);
         foreach (var dir in newlyLoaded)
         {
             _loadedInstructionDirs.Add(dir);

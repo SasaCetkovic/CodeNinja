@@ -5,7 +5,7 @@ using CodeNinja.Tools;
 
 namespace CodeNinja.Cli;
 
-internal sealed partial class DockerSession(int port, string model, bool trusted, AgentMode mode, string format, string? prompt)
+internal sealed partial class DockerSession(int port, string model, bool trusted, AgentMode mode, string format, string? prompt, string? harness = null)
 {
     private const string Image = "codeninja-isolation:1";
     private static readonly string[] DockerLocations = ["/usr/bin/docker", "/usr/local/bin/docker", "/opt/homebrew/bin/docker"];
@@ -101,7 +101,8 @@ internal sealed partial class DockerSession(int port, string model, bool trusted
     [
         "exec", tty ? "-it" : "-i", name, "/usr/bin/env", .. WorkerEnvironment,
         "/usr/bin/dotnet", "/opt/codeninja/CodeNinja.dll", "--isolation-worker", "--profile", "isolated",
-        trusted ? "--trust-project" : "--restricted", "--mode", mode.ToWire(), "--output-format", format
+        trusted ? "--trust-project" : "--restricted", "--mode", mode.ToWire(), "--output-format", format,
+        .. harness is null ? Array.Empty<string>() : ["--harness", harness]
     ];
 
     internal static ProcessStartInfo StartInfo(string executable, string[] arguments)

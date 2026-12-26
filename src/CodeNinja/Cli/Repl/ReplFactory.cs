@@ -54,6 +54,12 @@ internal sealed class ReplFactory(
         ArgumentNullException.ThrowIfNull(initialProfile);
         ArgumentNullException.ThrowIfNull(terminal);
         options ??= ReplOptions.Default;
+        var harness = HarnessPolicy.Resolve(settings, options.InitialMode);
+        if (harness.ToolNames is not null || settings.Restricted)
+        {
+            // No custom tool name can select MCP. Don't launch hidden servers in the background.
+            settings = settings with { Mcp = null };
+        }
         if (settings.Restricted)
         {
             // Never replay previously trusted messages, pending hooks, handoffs or agent chat into a
@@ -87,7 +93,7 @@ internal sealed class ReplFactory(
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var snapshot = options.RepoMap;
+            var snapshot = harness.MapTokens == 0 ? CodeIntel.RepoMapSnapshot.Empty : options.RepoMap;
             Exception? repoMapFailure = null;
             var sessionFolder = options.SessionFolder ?? SessionPaths.GetSessionFolder(projectRoot);
             if (snapshot is null && !options.DeferRepoMap && !options.BackgroundLoad)
@@ -97,7 +103,7 @@ internal sealed class ReplFactory(
                 (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(
                     mapFactory,
                     projectRoot,
-                    settings.CodeIntel?.RepoMapTokens ?? 4096,
+                    harness.MapTokens,
                     terminal,
                     cancellationToken);
             }
@@ -121,7 +127,7 @@ internal sealed class ReplFactory(
                 terminal,
                 options with { RepoMap = snapshot, LogContext = logContext, McpConnections = connections },
                 cancellationToken,
-                new Repl.AsyncStartup(repoMapFailure, ownsConnections, baselineTree, OwnsLogContext: options.LogContext is null, connectLater));
+                new Repl.AsyncStartup(harness, repoMapFailure, ownsConnections, baselineTree, OwnsLogContext: options.LogContext is null, connectLater));
         }
         catch (Exception ex)
         {

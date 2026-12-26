@@ -33,7 +33,7 @@ public sealed class WriteSequencer
             throw new ArgumentOutOfRangeException(nameof(timeout), timeout.Value, "Timeout must not be negative.");
         }
 
-        if (ToolFunction.GetAccess(context.Function) == ToolAccess.Read)
+        if (Access(context.Function, context.CallContent) == ToolAccess.Read)
         {
             return NoOp.Instance;
         }
@@ -56,7 +56,7 @@ public sealed class WriteSequencer
             var tools = context.Options?.Tools;
             for (var j = 0; j < k; j++)
             {
-                if (IsSequenced(batch[j].Name, tools))
+                if (IsSequenced(batch[j], tools))
                 {
                     await WaitForAsync(batch[j], j, waitTimeout, cancellationToken);
                 }
@@ -111,8 +111,21 @@ public sealed class WriteSequencer
         return _done.GetValue(call, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
     }
 
+    // Every caller must agree which slots to await, including reads mixed with writes
+    // behind McpCall. A malformed envelope still claims and releases a slot.
+    private static ToolAccess Access(AIFunction function, FunctionCallContent? call)
+    {
+        if (function is ToolFunction { Name: McpTools.CallName, Catalog: { } catalog } &&
+            catalog.Resolve(call?.Arguments) is { } target)
+        {
+            return ToolFunction.GetAccess(target);
+        }
+
+        return ToolFunction.GetAccess(function);
+    }
+
     // Unresolved names (e.g. InvalidToolCall from AdditionalTools) never claim a slot, so waiting would time out.
-    private static bool IsSequenced(string name, IList<AITool>? tools)
+    private static bool IsSequenced(FunctionCallContent call, IList<AITool>? tools)
     {
         if (tools == null)
         {
@@ -121,9 +134,9 @@ public sealed class WriteSequencer
 
         foreach (var tool in tools)
         {
-            if (tool is AIFunction function && string.Equals(function.Name, name, StringComparison.Ordinal))
+            if (tool is AIFunction function && string.Equals(function.Name, call.Name, StringComparison.Ordinal))
             {
-                return ToolFunction.GetAccess(function) != ToolAccess.Read;
+                return Access(function, call) != ToolAccess.Read;
             }
         }
 

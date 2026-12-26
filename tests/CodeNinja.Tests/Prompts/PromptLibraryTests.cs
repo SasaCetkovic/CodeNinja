@@ -13,7 +13,7 @@ namespace CodeNinja.Tests.Prompts;
 /// </summary>
 public sealed class PromptLibraryTests : IDisposable
 {
-    private static readonly string[] Shipped = ["claude", "deepseek", "default", "glm", "kimi", "openai", "qwen"];
+    private static readonly string[] Shipped = ["claude", "deepseek", "default", "descriptive", "glm", "kimi", "openai", "qwen"];
 
     private const string ManifestFile = ".written.json";
     private const string LockFile = ".written.json.lock";
@@ -181,6 +181,22 @@ public sealed class PromptLibraryTests : IDisposable
         Assert.Equal(withBom, first.Bytes);
         File.WriteAllText(User("gpt"), "SECOND");
         Assert.Equal("SECOND", library.Resolve("gpt").Text);
+    }
+
+    [Fact]
+    public void Descriptive_ExistingUserAndProjectVariantsStillWinWhenTheNameStartsShipping()
+    {
+        var library = Library();
+        Assert.True(PromptVariants.IsShipped("descriptive"));
+        Assert.NotEqual(ShippedBytes("default"), ShippedBytes("descriptive"));
+        Directory.CreateDirectory(UserDir);
+        File.WriteAllText(User("descriptive"), "MY OWN PROMPT");
+        Assert.Empty(library.Seed());
+        Assert.Equal(UserCopyState.Edited, library.List().Entries.Single(e => e.Name == "descriptive").UserCopy);
+        Assert.Equal("MY OWN PROMPT", library.Resolve("DESCRIPTIVE").Text);
+        File.WriteAllText(library.EnsureProjectCopy("descriptive"), "TEAM PROMPT");
+        Assert.Equal("TEAM PROMPT", library.Resolve("descriptive").Text);
+        Assert.Equal(ShippedBytes("default"), library.Resolve(null).Bytes);
     }
 
     [Theory]

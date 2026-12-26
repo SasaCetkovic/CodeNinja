@@ -83,6 +83,28 @@ public sealed class SettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void Harness_AHigherPresetCannotMaskAnInvalidUserEdit()
+    {
+        Write(ProjectPath, """{"harness":{"preset":"lean"}}""");
+        var error = Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.User, "harness.preset", "custom"));
+        Assert.Contains("custom requires", error.Message);
+        Assert.False(File.Exists(UserPath));
+    }
+
+    [Fact]
+    public void Harness_ChangingTheShellOrTheToolListChecksBothBeforeWriting()
+    {
+        Write(UserPath, """{"tools":{"shell":"bash"},"harness":{"preset":"custom","tools":["Read","Bash"]}}""");
+        var config = File.ReadAllText(UserPath);
+        var shell = Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.User, "tools.shell", "powershell"));
+        Assert.Contains("selected shell (PowerShell)", shell.Message);
+        Assert.Equal(config, File.ReadAllText(UserPath));
+        var list = Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.Project, "harness.tools", """["Read","PowerShell"]"""));
+        Assert.Contains("selected shell (Bash)", list.Message);
+        Assert.False(File.Exists(ProjectPath));
+    }
+
+    [Fact]
     public void MaxIterations_ZeroInheritsTheLowerLimitOrUnlimitedDefault()
     {
         const string key = "tools.maxIterations";

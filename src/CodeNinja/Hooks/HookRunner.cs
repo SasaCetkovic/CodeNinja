@@ -230,7 +230,7 @@ public class HookRunner
                 cancellationToken);
 
             var result = ParseHookOutput(hook, eventName, output);
-            LogDiagnostic(eventName, hook, result, output);
+            LogDiagnostic(eventName, hook, result, context.ToolName);
 
             return result;
         }
@@ -243,7 +243,7 @@ public class HookRunner
             var failedOutput = new HookProcessOutput(-1, string.Empty, ex.Message, TimedOut: false, TimeSpan.Zero);
             var result = HookResult.Failed(hook.Command ?? string.Empty, failedOutput, ex.Message);
 
-            LogDiagnostic(eventName, hook, result, null);
+            LogDiagnostic(eventName, hook, result, context.ToolName);
 
             return result;
         }
@@ -321,9 +321,10 @@ public class HookRunner
         return HookResult.Completed(command, output, "success", additionalContext: additionalContext);
     }
 
-    private void LogDiagnostic(string eventName, HookCommandEntry hook, HookResult result, HookProcessOutput? output)
+    private void LogDiagnostic(string eventName, HookCommandEntry hook, HookResult result, string? tool)
     {
-        _logger.HookRan(new HookRunFields(eventName, hook.Command, (long)result.Duration.TotalMilliseconds, result.Outcome, result.ExitCode, result.Reason, result.Stderr));
+        _logger.HookRan(new HookRunFields(eventName, hook.Command, (long)result.Duration.TotalMilliseconds, result.Outcome, result.ExitCode,
+            result.Reason, result.Stderr, tool));
     }
 
     private MergedHookResult MergeResults(IReadOnlyList<HookResult> results)

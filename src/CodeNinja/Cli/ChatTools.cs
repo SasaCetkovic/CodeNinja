@@ -49,14 +49,14 @@ internal static class ChatTools
     }
 
     // Posting must work even in read-only mode.
-    public static ToolFunction Post(string agent, Func<ChatRoom?> room)
+    public static ToolFunction Post(string agent, Func<ChatRoom?> room, bool toolHints = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(agent);
         ArgumentNullException.ThrowIfNull(room);
 
         return new ToolFunction(
             PostName,
-            _PostDescription,
+            toolHints ? _PostDescription : "Post a message to the shared session chat. Mention idle agents by id to wake them.",
             _PostSchema,
             ToolAccess.Read,
             (arguments, _) =>
@@ -70,14 +70,14 @@ internal static class ChatTools
             });
     }
 
-    public static ToolFunction Read(string agent, Func<ChatRoom?> room)
+    public static ToolFunction Read(string agent, Func<ChatRoom?> room, bool toolHints = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(agent);
         ArgumentNullException.ThrowIfNull(room);
 
         return new ToolFunction(
             ReadName,
-            _ReadDescription,
+            toolHints ? _ReadDescription : "Read the session chat roster and messages after after_id, oldest first, up to limit.",
             _ReadSchema,
             ToolAccess.Read,
             (arguments, _) =>

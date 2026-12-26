@@ -57,6 +57,9 @@ public sealed class ToolFunction : AIFunction
 
     public override string Name { get; }
 
+    // Private dispatch data for the two MCP discovery tools; never part of a provider schema.
+    internal McpCatalog? Catalog { get; init; }
+
     public bool ManagesOwnTimeout { get; }
 
     /// <summary>Transcript markers can depend on exact output, including trailing whitespace.</summary>

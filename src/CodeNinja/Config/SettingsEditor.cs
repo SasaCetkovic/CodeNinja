@@ -131,7 +131,7 @@ public sealed partial class SettingsEditor
         {
             "defaultProfile" => written => CheckKnownProfile(target, key, written),
             "effort" => written => CheckEffort(target, written.Effort!),
-            _ => null
+            _ => HarnessCheck(target, key)
         };
         Write("set", key.Name, path, text, check);
 
@@ -156,9 +156,40 @@ public sealed partial class SettingsEditor
             }
         });
 
-        Write("unset", key.Name, path, text, null);
+        Write("unset", key.Name, path, text, HarnessCheck(target, key));
 
         return Changed(target, key, path, null);
+    }
+
+    private Action<Settings>? HarnessCheck(SettingsLayer target, SettingsKey key)
+    {
+        if (key.Name != "tools.shell" && !key.Name.StartsWith("harness.", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return written =>
+        {
+            var layers = ReadLayers();
+            layers.RemoveAll(layer => layer.Kind == target);
+            layers.Add(new Layer(target, PathOf(target), written, default));
+            try
+            {
+                // The edit must work both at its own scope and with this project's overrides.
+                var ordered = layers.OrderBy(layer => layer.Kind).ToArray();
+                var throughTarget = Merge(ordered.Where(layer => layer.Kind <= target));
+                throughTarget.Harness?.ValidateEffective(PathOf(target), throughTarget.Tools);
+                if (ordered[^1].Kind > target)
+                {
+                    var effective = Merge(ordered);
+                    effective.Harness?.ValidateEffective(PathOf(target), effective.Tools);
+                }
+            }
+            catch (SettingsValidationException ex)
+            {
+                throw new SettingsEditException($"{ex.Reason}. Edit related harness keys together in settings.json.");
+            }
+        };
     }
 
     // A missing home directory must not redirect user settings into the working directory.
@@ -638,7 +669,11 @@ public sealed partial class SettingsEditor
         keys.AddRange(
         [
             new SettingsKey("mcp.connectTimeout", Live: false, Json(McpSettings.DefaultConnectTimeout)),
+            new SettingsKey("mcp.exposure", Live: false, Json(McpSettings.DefaultExposure)),
             new SettingsKey("codeIntel.repoMapTokens", Live: false, Json(new CodeIntelSettings().RepoMapTokens)),
+            new SettingsKey("harness.preset", Live: false, Json("standard")),
+            new SettingsKey("harness.repoMapTokens", Live: false, _None),
+            new SettingsKey("harness.tools", Live: false, _None),
             new SettingsKey("lsp.timeout", Live: false, Json(LspSettings.DefaultTimeout)),
             new SettingsKey("search.respectIgnore", Live: false, Json(search.RespectIgnore)),
             new SettingsKey("search.sensitiveFiles", Live: false, _None, Joined: true),
@@ -648,6 +683,7 @@ public sealed partial class SettingsEditor
             new SettingsKey("context.warnPercent", Live: true, Json(ContextSettings.DefaultWarnPercent)),
             new SettingsKey("context.handoffPercent", Live: false, Json(ContextSettings.DefaultHandoffPercent)),
             new SettingsKey("context.maxHandoffs", Live: false, Json(ContextSettings.DefaultMaxHandoffs)),
+            new SettingsKey("context.modelMeter", Live: false, Json(false)),
             new SettingsKey("handoff.testCommands", Live: true, Json(HandoffSettings.DefaultTestCommands)),
             new SettingsKey("editor.variable", Live: true, Json(EditorSettings.DefaultVariable)),
             new SettingsKey("agents.routing.policy", Live: false, Json(RoutingSettings.DefaultPolicy)),

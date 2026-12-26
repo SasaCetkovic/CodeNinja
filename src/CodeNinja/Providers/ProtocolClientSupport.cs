@@ -12,6 +12,7 @@ namespace CodeNinja.Providers;
 internal static class ProtocolClientSupport
 {
     public const string OriginKey = "cn.origin";
+    public const string RuntimeUsageKey = "cn.runtimeUsage";
 
     private const string _DefaultProtocol = Profile.ChatCompletionsProtocol;
 

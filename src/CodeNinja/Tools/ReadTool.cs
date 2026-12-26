@@ -33,7 +33,7 @@ public static class ReadTool
                                   }
                                   """;
 
-    public static ToolFunction Create(int maxFullChars = ReadToolSettings.DefaultMaxFullChars)
+    public static ToolFunction Create(int maxFullChars = ReadToolSettings.DefaultMaxFullChars, bool grepHint = true)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxFullChars);
 
@@ -43,7 +43,7 @@ public static class ReadTool
             _Description,
             _Schema,
             ToolAccess.Read,
-            (args, cancellationToken) => ExecuteAsync(args, maxFullChars, cancellationToken),
+            (args, cancellationToken) => ExecuteAsync(args, maxFullChars, grepHint, cancellationToken),
             keepWholeOutput: IsFull);
     }
 
@@ -53,7 +53,7 @@ public static class ReadTool
         return ToolArgs.GetBool(args, "full") == true;
     }
 
-    private static async Task<string> ExecuteAsync(AIFunctionArguments args, int maxFullChars, CancellationToken cancellationToken)
+    private static async Task<string> ExecuteAsync(AIFunctionArguments args, int maxFullChars, bool grepHint, CancellationToken cancellationToken)
     {
         if (!ToolArgs.TryGetAbsoluteFilePath(args, out var filePath, out var error))
         {
@@ -79,24 +79,24 @@ public static class ReadTool
             lines.Add(line);
         }
 
-        return lines.ToResult();
+        return lines.ToResult(grepHint);
     }
 
-    private static string FullTooLong(int maxChars, int offset, int fit)
+    private static string FullTooLong(int maxChars, int offset, int fit, bool grepHint)
     {
         var max = maxChars.ToString(CultureInfo.InvariantCulture);
         var first = offset.ToString(CultureInfo.InvariantCulture);
         if (fit == 0)
         {
             return $"error: with full: true line {first} alone would come to more than {max} characters, the limit set by " +
-                   "tools.read.maxFullChars; find the text you need in it with Grep";
+                   "tools.read.maxFullChars; " + (grepHint ? "find the text you need in it with Grep" : "omit full for a truncated view");
         }
 
         var count = fit.ToString(CultureInfo.InvariantCulture);
 
         return $"error: with full: true the result would be longer than {max} characters, the limit set by tools.read.maxFullChars; " +
-               $"the first {count} lines from line {first} fit (offset {first}, limit {count}); read the rest from later offsets, " +
-               "or find the text you need with Grep";
+               $"the first {count} lines from line {first} fit (offset {first}, limit {count}); read the rest from later offsets" +
+               (grepHint ? ", or find the text you need with Grep" : "");
     }
 
     private static string Footer(int remaining)
@@ -160,7 +160,7 @@ public static class ReadTool
             _ends?.Add(_text.Length);
         }
 
-        public string ToResult()
+        public string ToResult(bool grepHint)
         {
             if (_lineNumber == 0)
             {
@@ -176,7 +176,7 @@ public static class ReadTool
             var footer = remaining > 0 ? Footer(remaining) : string.Empty;
             if (maxChars is { } max && (_overflowed || _text.Length + footer.Length > max))
             {
-                return FullTooLong(max, offset, Fit(max));
+                return FullTooLong(max, offset, Fit(max), grepHint);
             }
 
             return _text.Append(footer).ToString();

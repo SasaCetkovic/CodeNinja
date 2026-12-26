@@ -350,23 +350,28 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.False(parent.Disposed);
     }
 
-    [Fact]
-    public async Task ChildMcpToolUsesSharedConnectionAndChildHookIdentityWithoutDisposingParentConnection()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("discovery")]
+    public async Task ChildMcpToolUsesSharedConnectionAndChildHookIdentityWithoutDisposingParentConnection(string? exposure)
     {
         using var fixture = new StdioMcpFixture(annotations: new() { ["echo"] = true });
         var executor = new Executor();
         var hooks = new HookSettings(PreToolUse: [new("mcp__server__.*", [new(Command: "pre")])],
             PostToolUse: [new("mcp__server__.*", [new(Command: "post")])]);
-        var settings = Settings(hooks: hooks) with { Mcp = new(new() { ["server"] = fixture.Settings }, ConnectTimeout: 3) };
-        var child = new Handler(Call("mcp__server__echo", new { value = "child" }), Text("child done"));
-        var parent = new Handler(Agent(), Call("mcp__server__echo", new { value = "parent" }), Text("root done"));
+        var settings = Settings(hooks: hooks) with { Mcp = new(new() { ["server"] = fixture.Settings }, ConnectTimeout: 3, Exposure: exposure) };
+        const string alias = "mcp__server__echo";
+        string Echo(string value) => exposure == "discovery"
+            ? Call("McpCall", new { alias, arguments = new { value } }) : Call(alias, new { value });
+        var child = new Handler(Echo("child"), Text("child done"));
+        var parent = new Handler(Agent(), Echo("parent"), Text("root done"));
         await using var repl = await CreateAsync(parent, [child], settings: settings, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Contains("echo:child", Result(child.Requests[^1]));
         Assert.Contains("echo:parent", Result(parent.Requests[^1]));
         Assert.True(fixture.Running);
         Assert.All(child.Requests, request => Assert.Equal(parent.Requests[0].GetProperty("tools").GetRawText(), request.GetProperty("tools").GetRawText()));
-        Assert.Contains("mcp__server__echo", child.Requests[0].GetProperty("tools").GetRawText());
+        Assert.Contains(exposure == "discovery" ? "McpCall" : alias, child.Requests[0].GetProperty("tools").GetRawText());
         Assert.Single(fixture.Messages, message => message.TryGetProperty("method", out var method) && method.GetString() == "initialize");
         var calls = fixture.Messages.Where(message => message.TryGetProperty("method", out var method) && method.GetString() == "tools/call").ToArray();
         Assert.Equal(new[] { "child", "parent" }, calls.Select(c => c.GetProperty("params").GetProperty("arguments").GetProperty("value").GetString()));

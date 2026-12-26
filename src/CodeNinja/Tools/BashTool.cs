@@ -20,12 +20,14 @@ public sealed class BashTool
         "Executes a given bash command with `bash -c` and returns its combined stdout and stderr, followed by a final line `exit code: <n>`. " +
         "The working directory is the project root; each call runs in a fresh shell, so state such as `cd` or exported variables does not persist. " +
         "Stdin is closed, so interactive commands will not wait for input. " +
-        ShellProcess.TimeoutDescription(_capSeconds, BashToolSettings.DefaultCallTimeoutMs) +
-        "Prefer the Read, Grep, Glob, Write and Edit tools over cat, grep, find, sed or echo redirection for reading and changing files.";
+        ShellProcess.TimeoutDescription(_capSeconds, BashToolSettings.DefaultCallTimeoutMs);
 
-    public ToolFunction Create()
+    public ToolFunction Create(bool fileHints = true)
     {
-        return new ToolFunction(Name, Description, ShellProcess.Schema, ToolAccess.Exec, ExecuteAsync, managesOwnTimeout: true, truncation: ToolTruncation.HeadAndTail);
+        var description = fileHints ? Description +
+            "Prefer the Read, Grep, Glob, Write and Edit tools over cat, grep, find, sed or echo redirection for reading and changing files."
+            : Description.TrimEnd();
+        return new ToolFunction(Name, description, ShellProcess.Schema, ToolAccess.Exec, ExecuteAsync, managesOwnTimeout: true, truncation: ToolTruncation.HeadAndTail);
     }
 
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)

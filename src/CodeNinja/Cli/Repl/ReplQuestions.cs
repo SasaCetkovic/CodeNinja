@@ -166,7 +166,7 @@ public partial class Repl
         var ledger = Session.Usage;
         var profile = CurrentProfile;
         var purpose = childSessionId == null ? "chatFork" : "questionFork";
-        var client = _providerPipelines.Diagnostics(_provider, record => RecordUsage(ledger, profile, record, purpose, childSessionId, jsonLines));
+        var client = WithModelMeter(_providerPipelines.Diagnostics(_provider, record => RecordUsage(ledger, profile, record, purpose, childSessionId, jsonLines)));
         var response = await client.GetResponseAsync(messages, options, cancellationToken);
         if (response.FinishReason == ChatFinishReason.ToolCalls || response.Messages.Any(m => m.Contents.Any(c => c is FunctionCallContent)))
         {

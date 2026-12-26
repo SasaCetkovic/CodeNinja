@@ -167,6 +167,7 @@ public partial class Repl : IAsyncDisposable
         var placeholders = _settings.Restricted || options.DeferRepoMap || options.BackgroundLoad;
         try
         {
+            _harness = startup.Harness;
             _toolSettings = _settings.Tools ?? new ToolSettings();
             _shellTool = BuiltInTools.ShellToolName(_toolSettings);
             Tools = BuildStartupTools(placeholders);
@@ -178,14 +179,14 @@ public partial class Repl : IAsyncDisposable
                 _projectRoot,
                 _toolSettings.Bash?.ReadOnlyPrefixes,
                 powerShellReadOnlyPrefixes: _toolSettings.PowerShell?.ReadOnlyPrefixes,
-                additionalDirectories: initialDirs) { Mode = options.InitialMode, Restricted = _settings.Restricted };
+                additionalDirectories: initialDirs) { Mode = options.InitialMode, Restricted = _settings.Restricted, HarnessTools = _harness.ToolNames };
 
             Mode = options.InitialMode;
             var sensitiveFiles = SensitiveFiles.FromSettings(_projectRoot, _settings);
             _repoMapFactory = options.RepoMapFactory ?? ((root, budget, token) => services.RepoMapSource.BuildAsync(root, budget, sensitiveFiles, _sessionFolder, token));
 
             var snapshot = options.RepoMap ?? RepoMapSnapshot.Empty;
-            BuildStartupPrefix(placeholders, snapshot);
+            BuildStartupPrefix(placeholders, snapshot, resumePlaceholder: options.DeferRepoMap);
 
             // Resume needs the original /diff baseline; background startup hasn't captured one yet.
             CreateStartupSession(snapshot, placeholders ? null : startup.BaselineTree);
@@ -414,24 +415,34 @@ public partial class Repl : IAsyncDisposable
         var skillTool = SkillToolFactory.Create(
             RootSkillActivation(),
             () => Session?.Transcript ?? [],
-            SkillToolFactory.Description(_shellTool));
+            _harness.ToolNames is null ? SkillToolFactory.Description(_shellTool) : "Activate a listed skill and return its instructions and base directory.");
 
-        _agentCatalog = placeholders ? AgentTypeCatalog.Default : _agentDiscovery.Discover(_projectRoot, _settings, _userHomeOverride);
+        _agentCatalog = placeholders || !_harness.Includes("Agent") ? AgentTypeCatalog.Default : _agentDiscovery.Discover(_projectRoot, _settings, _userHomeOverride);
         var searchRanker = new DecisionSearchRanker(_decisions, _projectRoot);
         var builtInTools = BuiltInTools.Create(_projectRoot, _settings, CurrentProfile.EditFormat, searchRanker, _symbolIndex, _lspManager);
 
-        return PromptAssembler.BuildToolsParameter(builtInTools.Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(RootChatTools())
-            .Concat(McpTools.Create(_mcpConnections)).Append(RootRequestInputTool()));
+        var candidates = builtInTools.Append(skillTool).Concat(RootChatTools())
+            .Concat(McpTools.Create(_mcpConnections, _settings.Mcp?.Exposure)).Append(RootRequestInputTool());
+        return HarnessTools(_harness.Includes("Agent") ? candidates.Append(CreateAgentTool(_agentCatalog)) : candidates);
     }
 
     [MemberNotNull(nameof(_prefixParts), nameof(_currentPrefix))]
-    private void BuildStartupPrefix(bool placeholders, RepoMapSnapshot snapshot)
+    private void BuildStartupPrefix(bool placeholders, RepoMapSnapshot snapshot, bool resumePlaceholder)
     {
-        _skillCatalog = placeholders ? SkillCatalog.Empty : _skillDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride);
-        if (!placeholders)
+        if (resumePlaceholder)
+        {
+            // The default profile can be incompatible with the harness even when the saved profile
+            // is valid. Resume builds and validates the real prefix before adopting the session.
+            _prefixParts = new PrefixParts("", "");
+            _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
+            return;
+        }
+
+        _skillCatalog = placeholders || !_harness.Includes(SkillActivation.Name) ? SkillCatalog.Empty : _skillDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride);
+        if (!placeholders && _harness.Includes("Agent"))
         {
             // Discovery cannot see the tool registry or skill catalog, so references are checked once both exist.
-            _agentDiscovery.WarnUnknownReferences(_agentCatalog, Tools.Select(t => t.Name), _skillCatalog.Entries.Select(s => s.Name));
+            _agentDiscovery.WarnUnknownReferences(_agentCatalog, McpTools.OperationNames(Tools), _skillCatalog.Entries.Select(s => s.Name));
         }
 
         _prefixParts = SessionPrefix(CurrentProfile, snapshot, _skillCatalog);
@@ -929,6 +940,7 @@ public partial class Repl : IAsyncDisposable
 
     private void ShowContext()
     {
+        ShowHarness();
         var parts = MeasureContextParts();
         var fill = ContextFill.Of(_promptTokens.Last, CurrentProfile.ContextWindow, () => ContextUsage.Total(parts));
         foreach (var line in ContextUsage.FormatLines(CurrentProfileName, parts, fill))
@@ -1018,7 +1030,7 @@ public partial class Repl : IAsyncDisposable
         // After a handoff the new main agent has not seen the old chat.
         if (_pendingChatJoin > 0)
         {
-            contextBlocks.Add(SessionChat.JoinBlock(SessionChat.MainAgent, _chat.Room.RosterLine(SessionChat.MainAgent), _pendingChatJoin));
+            contextBlocks.Add(SessionChat.JoinBlock(SessionChat.MainAgent, _chat.Room.RosterLine(SessionChat.MainAgent), _pendingChatJoin, ChatToolHints));
             _pendingChatJoin = 0;
         }
 
@@ -1214,6 +1226,11 @@ public partial class Repl : IAsyncDisposable
 
     private void RequestMode(AgentMode mode)
     {
+        if (_harness.ModeError(mode) is { } problem)
+        {
+            _terminal.WriteError(problem);
+            return;
+        }
         Mode = mode;
         RefreshStatusView();
     }
@@ -1236,7 +1253,7 @@ public partial class Repl : IAsyncDisposable
             }
 
             _announcedMode = mode;
-            blocks.Add(mode.ContextBlock(_shellTool));
+            blocks.Add(ModeBlock(mode));
         }
 
         if (TakePendingDirsContextBlock() is { } dirsBlock)
@@ -1259,8 +1276,9 @@ public partial class Repl : IAsyncDisposable
 
         try
         {
+            var repair = _providerPipelines.Repair(_providerPipelines.Diagnostics(provider, onProviderCall), _maxRepairs);
             IChatClient pipeline = FunctionInvocation.Wrap(
-                _providerPipelines.Repair(_providerPipelines.Diagnostics(provider, onProviderCall), _maxRepairs),
+                WithModelMeter(repair),
                 _toolSettings,
                 invoker,
                 [_invalidToolCall]);
@@ -1474,7 +1492,7 @@ public partial class Repl : IAsyncDisposable
             return RestrictedParts(profile, tools);
         }
 
-        var (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(_repoMapFactory, _projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 4096, repoMapWarning, cancellationToken);
+        var (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(_repoMapFactory, _projectRoot, _harness.MapTokens, repoMapWarning, cancellationToken);
         McpConnections? connections = null;
         if (addMcp is not null)
         {
@@ -1482,12 +1500,19 @@ public partial class Repl : IAsyncDisposable
         }
 
         var skillWarnings = new List<string>();
-        var skillCatalog = _skillDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride, skillWarnings);
+        var skillCatalog = _harness.Includes(SkillActivation.Name)
+            ? _skillDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride, skillWarnings)
+            : SkillCatalog.Empty;
         var agentWarnings = new List<string>();
-        var agentCatalog = _agentDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, agentWarnings);
-        var newTools = PromptAssembler.BuildToolsParameter(tools.Select(t => t.Name == "Agent" ? CreateAgentTool(agentCatalog) : t));
-        _agentDiscovery.WarnUnknownReferences(agentCatalog, newTools.Select(t => t.Name), skillCatalog.Entries.Select(s => s.Name), agentWarnings);
-        var parts = SessionPrefix(profile, snapshot, skillCatalog);
+        var agentCatalog = _harness.Includes("Agent")
+            ? _agentDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, agentWarnings)
+            : AgentTypeCatalog.Default;
+        var newTools = HarnessTools(tools.Select(t => t.Name == "Agent" ? CreateAgentTool(agentCatalog) : t));
+        if (_harness.Includes("Agent"))
+        {
+            _agentDiscovery.WarnUnknownReferences(agentCatalog, McpTools.OperationNames(newTools), skillCatalog.Entries.Select(s => s.Name), agentWarnings);
+        }
+        var parts = SessionPrefix(profile, snapshot, skillCatalog, newTools);
 
         var prefix = PromptAssembler.BuildStablePrefix(parts);
         var hashes = PrefixHashes.Compute(newTools, parts);
@@ -1523,6 +1548,7 @@ public partial class Repl : IAsyncDisposable
     }
 
     internal sealed record AsyncStartup(
+        HarnessPolicy Harness,
         Exception? RepoMapFailure,
         bool OwnsMcpConnections,
         string? BaselineTree,

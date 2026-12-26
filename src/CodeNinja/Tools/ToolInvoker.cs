@@ -367,9 +367,22 @@ public sealed class ToolInvoker
         IDisposable? turn = null;
         try
         {
-            turn = await Sequencer.EnterAsync(context, cancellationToken);
+            // Sequence the original provider call, but resolve before waiting so even a queued
+            // cancellation reports the operation. Always release the slot on a malformed envelope.
+            var pending = Sequencer.EnterAsync(context, cancellationToken);
+            string? error;
+            try
+            {
+                error = context.Function is ToolFunction { Name: McpTools.CallName, Catalog: { } catalog }
+                    ? ResolveMcpCall(context, catalog) : null;
+            }
+            finally
+            {
+                turn = await pending;
+            }
 
-            return await RunPipelineAsync(new PipelineCall(context, report, cancellationToken));
+            var call = new PipelineCall(context, report, cancellationToken);
+            return error == null ? await RunPipelineAsync(call) : StopRepeatedCall(call) ?? error;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -387,6 +400,32 @@ public sealed class ToolInvoker
         {
             turn?.Dispose();
         }
+    }
+
+    private string? ResolveMcpCall(FunctionInvocationContext context, McpCatalog catalog)
+    {
+        var envelope = context.Arguments ?? new AIFunctionArguments();
+        if (Validate(context.Function, envelope) is { } error)
+        {
+            return $"error: invalid arguments for {McpTools.CallName}: {error}";
+        }
+
+        if (catalog.Resolve(envelope) is not { } target)
+        {
+            return McpCatalog.Missing;
+        }
+
+        // Keep JsonElements intact (notably integers and decimal precision), as for a direct call.
+        var input = MeaiJson.ToElement(envelope["arguments"]);
+        var arguments = new AIFunctionArguments();
+        foreach (var property in input.EnumerateObject())
+        {
+            arguments.Add(property.Name, property.Value);
+        }
+
+        context.Function = target;
+        context.Arguments = arguments;
+        return null;
     }
 
     private async Task<string> RunPipelineAsync(PipelineCall call)

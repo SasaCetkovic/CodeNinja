@@ -48,6 +48,19 @@ public sealed class SettingsEditorMcpTests : IDisposable
         stderr: TextWriter.Null);
 
     [Fact]
+    public void ExposureDefaultsToDirectAndIsNotLive()
+    {
+        var entry = Assert.Single(Editor.List(), row => row.Key.Name == "mcp.exposure");
+        Assert.False(entry.Key.Live);
+        Assert.Equal("\"direct\"", entry.Value);
+        Editor.Set(SettingsLayer.User, entry.Key.Name, "discovery");
+        Editor.AddMcpServer(SettingsLayer.User, "fixture", Http("https://example.invalid/mcp"));
+        Assert.Equal("discovery", Load().Mcp!.Exposure);
+        Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.User, entry.Key.Name, "invalid"));
+        Assert.Equal("discovery", Load().Mcp!.Exposure);
+    }
+
+    [Fact]
     public void AddStdio_WritesCommandArgsAndEnv()
     {
         var stdio = Editor.AddMcpServer(SettingsLayer.Local, "fs", new McpServerSettings(Type: "stdio", Command: "npx",

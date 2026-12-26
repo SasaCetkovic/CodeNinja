@@ -2,7 +2,6 @@
 """Run paired CodeNinja outcome trials or compare previously recorded results."""
 import argparse
 from contextlib import contextmanager, nullcontext
-import hashlib
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -19,6 +18,8 @@ import time
 from types import SimpleNamespace
 
 import checks
+import experiments
+from experiments import digest, settings
 import report
 import scripts
 
@@ -27,10 +28,6 @@ sys.path.insert(0, str(HERE.parent / "e2e" / "harness"))
 import diagnostics_summary  # noqa: E402
 import fake_provider  # noqa: E402
 import scenario  # noqa: E402
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def read_json(path):
@@ -71,17 +68,6 @@ def load_pair(path):
     return pair
 
 
-def settings(pair, variant, endpoint):
-    options = pair[variant]
-    return {
-        "defaultProfile": "eval",
-        "providers": {"eval": {"endpoint": endpoint, "apiKey": "unused"}},
-        "profiles": [{"name": "eval", "type": "main", "provider": "eval", "model": pair["model"],
-                      "effort": pair["effort"], "promptVariant": options.get("promptVariant", "default")}],
-        **{key: options[key] for key in ("context", "harness") if key in options},
-    }
-
-
 def environment(root):
     # Start empty. In particular no proxy, API key, git override, developer home or sign-in.
     paths = [p for p in os.get_exec_path() if os.path.isabs(p)]
@@ -97,7 +83,8 @@ def environment(root):
 
 
 class Workspace(scenario.Scenario):
-    def __init__(self, root, command, config):
+    def __init__(self, root, command, config, trusted_fixture=False):
+        self.trusted_fixture = trusted_fixture
         config_path = root / "settings.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
         super().__init__(SimpleNamespace(out=str(root), fixture=checks.FIXTURE, settings=config_path,
@@ -122,10 +109,20 @@ def records(path):
     return events
 
 
+class MeasuredProvider(fake_provider.FakeProvider):
+    request_bytes = 0
+
+    def next_index(self, path, body_text):
+        self.request_bytes += len(body_text.encode("utf-8"))
+        return super().next_index(path, body_text)
+
+
 @contextmanager
-def offline(root, task):
+def offline(root, task, trusted_fixture=False):
     script = scripts.responses(task, root / "repo")
-    fake = fake_provider.FakeProvider(script, root / "requests.jsonl")
+    if trusted_fixture:
+        experiments.review_script(script, root / "repo")
+    fake = MeasuredProvider(script, root / "requests.jsonl")
 
     class QuietHandler(fake_provider.make_handler(fake)):
         def log_message(self, *args):
@@ -135,14 +132,18 @@ def offline(root, task):
         worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         worker.start()
         try:
-            yield server.server_port, len(script)
+            yield server.server_port, fake
         finally:
             server.shutdown()
             worker.join()
 
 
 def turn(work, prompt, mode, session, timeout):
-    argv = work.command + ["--restricted", "--mode", mode, "--output-format", "jsonl", "-p", prompt]
+    trust = "--restricted"
+    if work.trusted_fixture:
+        experiments.review_fixture(Path(work.repo))  # includes every resume
+        trust = "--trust-project"
+    argv = work.command + [trust, "--mode", mode, "--output-format", "jsonl", "-p", prompt]
     if session:
         argv += ["--resume", session]
     path = Path(work.out) / "turn.jsonl"
@@ -207,34 +208,45 @@ def evaluate(row, task, work, timeout):
             row.update(verdict="fail", reason="incorrect")
 
 
-def trial(command, revision, task, pair, variant, repetition, timeout, proxy_port=None):
+def trial(command, revision, task, pair, variant, repetition, timeout, proxy_port=None, experiment=None):
+    if experiment is not None and (proxy_port is not None or pair != experiments.pair(experiment)):
+        raise ValueError("experiments must use the fixed offline settings")
+    trusted_fixture = experiment is not None and experiment != "meter"
     source = "live" if proxy_port is not None else "offline"
     config = settings(pair, variant, source)  # stable, no temporary port or path
     row = {"task": task["id"], "taskHash": task["taskHash"], "fixtureRevision": checks.FIXTURE.name,
            "variant": variant, "repetition": repetition, "source": source, "binaryRevision": revision,
            "model": pair["model"], "effort": pair["effort"], "configurationHash": digest(config),
            "promptVariant": config["profiles"][0]["promptVariant"],
-           "harnessPreset": config.get("harness", {}).get("preset"),
-           "modelMeter": config.get("context", {}).get("modelMeter"),
+           "harnessPreset": config.get("harness", {}).get("preset", "standard" if experiment else None),
+           "modelMeter": config.get("context", {}).get("modelMeter", False if experiment else None),
            "elapsedMs": None, "unrelatedChanges": None, "verdict": "evaluator_error", "reason": "setup"}
+    if experiment:
+        row.update(experiment=experiment, startup="trusted-fixture" if trusted_fixture else "restricted")
     try:
         with tempfile.TemporaryDirectory(prefix="cn-eval-") as temp:
             root = Path(temp).resolve()
-            provider = offline(root, task) if proxy_port is None else nullcontext((proxy_port, None))
-            with provider as (port, script_length):
+            provider = offline(root, task, trusted_fixture) if proxy_port is None else nullcontext((proxy_port, None))
+            with provider as (port, fake):
                 config["providers"]["eval"]["endpoint"] = f"http://127.0.0.1:{port}/v1"
-                work = Workspace(root, command, config)
+                work = Workspace(root, command, config, trusted_fixture)
                 evaluate(row, task, work, timeout)
-                if script_length is not None:
+                if fake is not None:
                     # Confirm the advertised controls reached the wire. Retain neither bodies nor paths.
                     requests = root / "requests.jsonl"
                     bodies = [request["body"] for request in records(requests)] if requests.exists() else []
-                    if len(bodies) > script_length:
+                    if len(bodies) > len(fake.script):
                         # The fake server's out-of-responses HTTP 500 is not a solution failure.
                         row.update(verdict="evaluator_error", reason="script")
                     elif not bodies or any(b.get("model") != pair["model"] or b.get("reasoning_effort") != pair["effort"]
                                            for b in bodies):
                         row.update(verdict="evaluator_error", reason="configuration")
+                    elif experiment:
+                        row["requestBytes"] = fake.request_bytes
+                        try:
+                            row.update(experiments.evidence(row, bodies, Path(work.repo)))
+                        except (KeyError, TypeError, ValueError, IndexError):
+                            row.update(verdict="evaluator_error", reason="controls")
     except subprocess.TimeoutExpired:
         row.update(verdict="canceled", reason="timeout")
     except KeyboardInterrupt:
@@ -263,7 +275,7 @@ def run(args):
         if (any(k in os.environ for k in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "GITLAB_CI"))
                 or not args.isolated or not 1 <= args.proxy_port <= 65535):
             raise ValueError("live runs require explicit isolation outside CI")
-    pair = load_pair(args.pair)
+    pair = experiments.pair(args.experiment) if args.experiment else load_pair(args.pair)
     catalog = tasks()
     selected = args.task or list(catalog)
     if args.repeat < 1 or args.timeout < 1 or len(set(selected)) != len(selected) or set(selected) - catalog.keys():
@@ -275,7 +287,8 @@ def run(args):
     for number in range(1, args.repeat + 1):
         for name in selected:
             for variant in report.VARIANTS:
-                row = trial(command, revision, catalog[name], pair, variant, number, args.timeout, args.proxy_port)
+                row = trial(command, revision, catalog[name], pair, variant, number, args.timeout,
+                            args.proxy_port, args.experiment)
                 rows.append(row)
                 # Checkpoint only reduced evidence. Never reuse a previous trial folder.
                 path = args.out / "results.tmp"
@@ -296,7 +309,13 @@ def main(argv=None):
         p = commands.add_parser(source)
         p.add_argument("--codeninja", type=Path, default=HERE.parents[1] / "src/CodeNinja/bin/Debug/net11.0/CodeNinja")
         p.add_argument("--out", type=Path, required=True, help="new results directory")
-        p.add_argument("--pair", type=Path, default=HERE / "pair.json")
+        variants = p.add_mutually_exclusive_group()
+        variants.add_argument("--pair", type=Path, default=HERE / "pair.json")
+        if source == "offline":
+            variants.add_argument("--experiment", choices=experiments.NAMES,
+                                  help="fixed rehearsal; harness/prompt runs trust the pinned fixture only")
+        else:
+            p.set_defaults(experiment=None)
         p.add_argument("--task", action="append", help="task ID, repeatable; default: all")
         p.add_argument("--repeat", type=int, default=1)
         p.add_argument("--timeout", type=int, default=120, help="per-turn timeout in seconds")

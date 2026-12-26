@@ -181,16 +181,18 @@ public sealed class McpConnectionsTests
 
     /// <summary>The timeout needs a call slower than the 1 s tool timeout; a canceled call only needs to be in flight.</summary>
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    public async Task CallerCancellationAndSharedToolTimeoutDoNotPoisonConnectedServer(bool remote, bool timeout)
+    [InlineData(false, false, null)]
+    [InlineData(true, true, null)]
+    [InlineData(false, false, "discovery")]
+    [InlineData(true, true, "discovery")]
+    public async Task CallerCancellationAndSharedToolTimeoutDoNotPoisonConnectedServer(bool remote, bool timeout, string? exposure)
     {
         double callDelay = timeout ? 1.3 : 0.3;
         using var stdio = new StdioMcpFixture(callDelay: callDelay);
         await using var http = new HttpMcpFixture { Tools = ["echo"], CallDelay = callDelay };
         var server = remote ? new McpServerSettings(Type: "http", Url: http.Url.ToString()) : stdio.Settings;
         await using var catalog = await new McpConnector(NullLogger<McpConnector>.Instance).ConnectAsync(stdio.Root, Settings(("server", server)));
-        var tool = Assert.Single(McpTools.Create(catalog));
+        var tool = Assert.Single(McpTools.Create(catalog, exposure), t => t.Name != "McpDiscover");
         Assert.False(tool.ManagesOwnTimeout);
         Assert.False(tool.PreserveSuccessfulResult);
         string folder = Path.Combine(stdio.Root, "session");
@@ -201,7 +203,9 @@ public sealed class McpConnectionsTests
         Microsoft.Extensions.AI.FunctionInvocationContext Context(string value, string id) => new()
         {
             Function = tool,
-            Arguments = new Microsoft.Extensions.AI.AIFunctionArguments(new Dictionary<string, object?> { ["value"] = value }),
+            Arguments = exposure == "discovery"
+                ? new() { ["alias"] = "mcp__server__echo", ["arguments"] = new Dictionary<string, object?> { ["value"] = value } }
+                : new() { ["value"] = value },
             CallContent = new Microsoft.Extensions.AI.FunctionCallContent(id, tool.Name)
         };
         using var cancellation = new CancellationTokenSource();

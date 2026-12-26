@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using CodeNinja.Mcp;
 using CodeNinja.Session;
+using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;
@@ -35,13 +36,18 @@ public static class ContextUsage
         ArgumentNullException.ThrowIfNull(history);
 
         var toolList = tools.ToList();
-        var mcpList = mcpTools.ToList();
-        var mcpNames = new HashSet<string>(mcpList.Select(d => d.Name), StringComparer.Ordinal);
         var toolsByName = new Dictionary<string, AITool>(StringComparer.Ordinal);
         foreach (var tool in toolList)
         {
             toolsByName.TryAdd(tool.Name, tool);
         }
+
+        // The catalog is local. Only schemas in the active request count; exact lookup
+        // results are regular history, not extra schemas on subsequent requests.
+        var mcpList = mcpTools.Where(d => toolsByName.ContainsKey(d.Name)).ToList();
+        var wrappers = toolList.Where(t => t is ToolFunction { Catalog: not null }).ToList();
+        var mcpNames = new HashSet<string>(mcpList.Select(d => d.Name), StringComparer.Ordinal);
+        mcpNames.UnionWith(wrappers.Select(t => t.Name));
 
         var parts = new List<ContextPart>
         {
@@ -52,11 +58,14 @@ public static class ContextUsage
             new(_BuiltInToolsLabel, toolList.Where(t => !mcpNames.Contains(t.Name)).Sum(EstimateTool))
         };
 
+        if (wrappers.Count > 0)
+        {
+            parts.Add(new ContextPart("MCP discovery", wrappers.Sum(EstimateTool)));
+        }
+
         foreach (var server in mcpList.GroupBy(d => d.Server, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
-            parts.Add(new ContextPart(
-                McpServerLabel(server.Key),
-                server.Sum(d => toolsByName.TryGetValue(d.Name, out var tool) ? EstimateTool(tool) : 0)));
+            parts.Add(new ContextPart(McpServerLabel(server.Key), server.Sum(d => EstimateTool(toolsByName[d.Name]))));
         }
 
         parts.Add(new ContextPart(_HistoryLabel, history.Sum(EstimateMessage)));

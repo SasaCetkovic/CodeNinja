@@ -229,7 +229,7 @@ public class TurnLoop
 
         if (turn.Round.AllCallsAnswered)
         {
-            turn.LastCommitted = CommitRound(turn.Round);
+            turn.LastCommitted = CommitRound(turn.Round, cancellationToken.IsCancellationRequested ? null : turn.ToolRounds + 1);
             turn.ToolCalls += turn.Round.Calls.Count;
             turn.ToolRounds++;
             turn.Round = new Round();
@@ -404,7 +404,7 @@ public class TurnLoop
         }
     }
 
-    private ChatMessage CommitRound(Round round)
+    private ChatMessage CommitRound(Round round, int? completedToolRound = null)
     {
         CollapseReasoning(round);
         _terminal.WriteLine();
@@ -454,6 +454,11 @@ public class TurnLoop
             {
                 var resultIds = committedCalls.Where(call => round.Results.ContainsKey(call.CallId)).Select(call => call.CallId);
                 PromptProvenance.RecordSteers(toolMessage, _toolInvoker.TakeResultSteers(resultIds));
+            }
+
+            if (completedToolRound is { } number)
+            {
+                _chatClient.GetService<ModelMeterChatClient>()?.Capture(_session, number, round.Results[committedCalls[^1].CallId], toolMessage);
             }
 
             functionResults = [toolMessage];

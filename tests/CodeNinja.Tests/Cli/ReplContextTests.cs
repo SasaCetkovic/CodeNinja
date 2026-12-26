@@ -217,11 +217,13 @@ public sealed class ReplContextTests : IDisposable
         Assert.DoesNotContain("context ", stdout.ToString());
     }
 
-    [Fact]
-    public async Task ContextListing_HasARowPerPartWithAnMcpServerRow_AndTotalsTheProviderReportedTokens()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("discovery")]
+    public async Task ContextListing_OnlyCountsExposedMcpSchemas_AndTotalsTheProviderReportedTokens(string? exposure)
     {
         using var stdio = new StdioMcpFixture();
-        var settings = CreateSettings() with { Mcp = new(new() { ["fixture-srv"] = stdio.Settings }, ConnectTimeout: 10) };
+        var settings = CreateSettings() with { Mcp = new(new() { ["fixture-srv"] = stdio.Settings }, ConnectTimeout: 10, Exposure: exposure) };
         var handler = new Handler(Answer("one", 54_321));
         var input = new MarkingReader(_stdout, "hi", "/context", "/exit");
         await using var repl = await CreateReplAsync(handler, input, settings);
@@ -235,12 +237,12 @@ public sealed class ReplContextTests : IDisposable
             .Select(row => (row.Line, Tokens: long.Parse(row.Match.Groups[1].Value.Replace(",", ""))))
             .ToArray();
         Assert.Equal(7, rows.Length);
-        Assert.Contains("'fixture-srv'", rows[5].Line);
+        Assert.Contains(exposure == "discovery" ? "MCP discovery" : "'fixture-srv'", rows[5].Line);
         Assert.All(new[] { 0, 4, 5, 6 }, i => Assert.True(rows[i].Tokens > 0, rows[i].Line));
-        // The tool rows estimate the function objects the request sent: built-in tools, then the MCP server's.
+        // The tool rows estimate the function objects the request sent: built-ins, then MCP schemas.
         var functions = JsonDocument.Parse(handler.Bodies[0]).RootElement.GetProperty("tools").EnumerateArray()
             .Select(tool => tool.GetProperty("function")).ToArray();
-        long Estimate(bool mcp) => functions.Where(f => f.GetProperty("name").GetString()!.StartsWith("mcp__") == mcp)
+        long Estimate(bool mcp) => functions.Where(f => f.GetProperty("name").GetString()!.StartsWith("mcp", StringComparison.OrdinalIgnoreCase) == mcp)
             .Sum(f => TokenEstimator.Estimate(f.GetRawText()));
         Assert.Equal(Estimate(mcp: false), rows[4].Tokens);
         Assert.Equal(Estimate(mcp: true), rows[5].Tokens);

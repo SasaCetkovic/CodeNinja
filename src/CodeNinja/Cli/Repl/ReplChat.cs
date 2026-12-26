@@ -29,7 +29,8 @@ public partial class Repl
 
     private IEnumerable<AITool> RootChatTools()
     {
-        return [ChatTools.Post(SessionChat.MainAgent, () => _chat?.Room), ChatTools.Read(SessionChat.MainAgent, () => _chat?.Room)];
+        return [ChatTools.Post(SessionChat.MainAgent, () => _chat?.Room, ChatToolHints && _harness.Includes(RequestInputTool.Name)),
+            ChatTools.Read(SessionChat.MainAgent, () => _chat?.Room, ChatToolHints)];
     }
 
     private string? RootChatBlock()
@@ -98,7 +99,7 @@ public partial class Repl
 
     private ChatState CreateChatState(SessionChat chat)
     {
-        var room = new ChatRoom(chat, ChatLimits.EffectiveMaxWakeRuns, _lifetime.Token);
+        var room = new ChatRoom(chat, ChatLimits.EffectiveMaxWakeRuns, _lifetime.Token) { ToolHints = ChatToolHints };
         room.Scheduler.RootWakes = _rootWakes;
         var state = new ChatState(room);
         room.Scheduler.BudgetExhausted += (agent, messageId) => ReportWakeBudget(agent, messageId);
@@ -252,7 +253,7 @@ public partial class Repl
 
         var label = new ChildRunLabel(
             run.Plan.Call.Description,
-            WakePrompt,
+            HarnessWakePrompt,
             string.Create(CultureInfo.InvariantCulture, $"woken by chat message #{messageId} (profile '{DisplayText.Safe(live.ProfileName)}')"),
             live.ProfileName,
             ParentCallId: null,
@@ -262,7 +263,7 @@ public partial class Repl
         {
             await RunChildScopeAsync(scope, label, async () =>
             {
-                var result = await RunChildLoopAsync(run, WakePrompt, blocks, cancellationToken);
+                var result = await RunChildLoopAsync(run, HarnessWakePrompt, blocks, cancellationToken);
                 var answer = ChildAnswer(scope, result, cancellationToken);
                 if (operatorMentionId is { } replyTo && scope.Outcome == "completed" && !run.Room.Chat.HasPostedAfter(run.AgentId, replyTo))
                 {
@@ -313,7 +314,7 @@ public partial class Repl
                 // The model still needs the new permissions even if the event cannot be saved.
             }
 
-            blocks.Add(plan.Call.Fork ? ForkModeContext(plan.Gate) : mode.ContextBlock(_shellTool));
+            blocks.Add(plan.Call.Fork ? ForkModeContext(plan.Gate) : ModeBlock(mode));
         }
 
         var parentDirs = Gate.AdditionalDirectories;
@@ -323,7 +324,7 @@ public partial class Repl
             var previousSet = new HashSet<string>(childDirs, ProjectPaths.Comparer);
             var newlyAdded = parentDirs.Where(d => !previousSet.Contains(d)).ToList();
             plan.Gate.SetAdditionalDirectories(parentDirs);
-            blocks.Add(AdditionalDirectoryContext.BuildBlock(plan.Gate.AdditionalDirectories, newlyAdded));
+            blocks.Add(AdditionalDirectoryContext.BuildBlock(plan.Gate.AdditionalDirectories, newlyAdded, toolHints: _harness.ToolNames is null));
         }
 
         return blocks;
@@ -476,7 +477,7 @@ public partial class Repl
             _terminal.WriteError(DisplayText.Safe(string.Create(CultureInfo.InvariantCulture, $"chat: main woken by message #{messageId} from {sender}")));
             LogChat("wake", SessionChat.MainAgent, messageId, sender);
 
-            var result = await RunRootTurnAsync(WakePrompt, BeginTurn().ToList(), cancellationToken: cancellationToken,
+            var result = await RunRootTurnAsync(HarnessWakePrompt, BeginTurn().ToList(), cancellationToken: cancellationToken,
                 provenance: PromptProvenance.Synthetic("chat-wake"));
             result = await HandleStopHooksAsync(result, cancellationToken);
             ShowTurnEnd(result);

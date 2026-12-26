@@ -53,7 +53,7 @@ public partial class Repl
 
         var connections = await connect;
 
-        return ([.. tools, .. McpTools.Create(connections)], connections);
+        return ([.. tools, .. McpTools.Create(connections, _settings.Mcp?.Exposure)], connections);
     }
 
     // A canceled connector releases its own clients. A completed one may still have

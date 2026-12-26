@@ -153,7 +153,8 @@ public class UserSettingsFileTests : IDisposable
             Context = new ContextSettings(
                 WarnPercent: ContextSettings.DefaultWarnPercent,
                 HandoffPercent: ContextSettings.DefaultHandoffPercent,
-                MaxHandoffs: ContextSettings.DefaultMaxHandoffs),
+                MaxHandoffs: ContextSettings.DefaultMaxHandoffs,
+                ModelMeter: false),
             Handoff = new HandoffSettings(TestCommands: HandoffSettings.DefaultTestCommands),
             Editor = new EditorSettings(Variable: EditorSettings.DefaultVariable),
             Tmux = new TmuxSettings(Enabled: false, StatusPane: false),

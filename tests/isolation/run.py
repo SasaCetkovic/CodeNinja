@@ -183,6 +183,26 @@ def run(tmp, env, cli, unix, tcp):
             assert (repo / (role + '.passed')).read_text() == 'isolated', results
     print('PASS: real root, child and hook probes, host files, sockets, environment, network, model policy', flush=True)
 
+    with gateway(tmp, []) as (port, requests):
+        assert not finish(start(port, '--harness', 'minimal'), success=False)
+        assert not finish(start(port, '--trust-project', '--harness', 'minimal', '--mode', 'plan'), success=False)
+        assert not requests
+    print('PASS: minimal requires project trust and rejects plan mode before provider access', flush=True)
+
+    script = [denied, call('Bash', command='printf isolated > minimal.txt'), done]
+    with gateway(tmp, script) as (port, requests):
+        events = finish(start(port, '--mode', 'edit', '--trust-project', '--harness', 'minimal'))
+        assert len(requests) == len(script) and events[-1]['type'] == 'result', events
+        assert not (repo / 'denied.txt').exists()
+        assert (repo / 'minimal.txt').read_text() == 'isolated'
+        bodies = [json.loads(line)['body'] for line in (tmp / 'requests.jsonl').read_text().splitlines()[-len(script):]]
+        for body in bodies:
+            assert [tool['function']['name'] for tool in body['tools']] == ['Bash'], body['tools']
+            assert body['messages'][0] == bodies[0]['messages'][0]
+            assert 'probe.py' not in body['messages'][0]['content']
+            assert '`Write`' not in body['messages'][0]['content']
+    print('PASS: trusted minimal exposes only Bash, no map, fabricated Write cannot run', flush=True)
+
     with gateway(tmp, [], redirect=tcp.getsockname()[1]) as (port, requests):
         finish(start(port), success=False)
         assert requests

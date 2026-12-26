@@ -26,6 +26,8 @@ Use `codeninja isolated` when **the whole agent**, including its startup and chi
 
 Place `isolated` first. Both `--proxy-port` (1–65535) and `--model` (1–256 ASCII letters, digits or `._:/-`) are required. No prompt starts the REPL on a terminal or reads a one-shot prompt from a pipe. `-p`/`--prompt` is passed to the worker via stdin. The REPL banner and `/context` show, for example, `Project trust: restricted | Mode: ask | Isolation: docker`.
 
+The worker also accepts `--harness` ([preset rules](model-profiles.md#harness-presets)). For a reviewed project, `codeninja isolated --proxy-port 8080 --model local-coder --trust-project --harness minimal --mode edit` exposes only `Bash` and sends no repository map. Omit `--mode edit` for ask. `minimal` rejects plan mode, PowerShell, restricted startup and unverified or local execution. It does not disable trusted project hooks or replace the container boundary. Host settings are not copied into the worker.
+
 ## Permissions, persistence and compatibility
 
 * The default is `--restricted --mode ask`, even if the host remembers a grant. `--trust-project` applies only inside this run; it does not enable edits. Restricted `--mode edit` permits the ordinary built-in file edits but not shell execution. Trusted shell, hooks, stdio MCP, language servers, Git helpers and child agents run inside the worker, never via host binaries. Missing executables and blocked network integrations do not fall back to the host.

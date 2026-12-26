@@ -4,6 +4,8 @@ import math
 import re
 from statistics import median
 
+import experiments
+
 VARIANTS = ("baseline", "candidate")
 GRADED = ("pass", "fail")
 VERDICTS = (*GRADED, "canceled", "evaluator_error")
@@ -90,6 +92,21 @@ def metric(row, field):
 
 def compare(rows):
     groups = index(rows)
+    experiment = rows[0].get("experiment") if rows else None
+    if any(row.get("experiment") != experiment for row in rows):
+        raise ValueError("compare each experiment separately")
+    if experiment:
+        settings = experiments.pair(experiment)
+        hashes = {v: experiments.digest(experiments.settings(settings, v, "offline")) for v in VARIANTS}
+        startup = "restricted" if experiment == "meter" else "trusted-fixture"
+        for row in rows:
+            side = settings[row["variant"]]
+            if (row["model"] != settings["model"] or row["effort"] != settings["effort"] or row["source"] != "offline"
+                    or row["startup"] != startup or row["configurationHash"] != hashes[row["variant"]]
+                    or row["harnessPreset"] != side.get("harness", {}).get("preset", "standard")
+                    or row["promptVariant"] != side["promptVariant"]
+                    or row["modelMeter"] is not side.get("context", {}).get("modelMeter", False)):
+                raise ValueError("wrong experiment settings")
     pairs, detail = [], []
     for (task, repetition), group in sorted(groups.items()):
         left, right = (group[v] for v in VARIANTS)
@@ -101,6 +118,9 @@ def compare(rows):
             status = "mismatch: " + ", ".join(differences)
         elif any(r["verdict"] not in GRADED for r in left + right):
             status = "not graded"
+        elif experiment and any(not left[0].get(k) or left[0][k] != right[0].get(k)
+                                for k in ("binaryRevision", "controlHash")):
+            status = "mismatch: experiment controls"
         else:
             status = "paired"
             pairs.append((left[0], right[0]))
@@ -110,6 +130,15 @@ def compare(rows):
     lines = ["# Outcome comparison", ""]
     if any(r["source"] == "offline" for r in rows):
         lines += ["Scripted offline trials check the evaluator. Model quality: **not evaluated**.", ""]
+    if experiment:
+        lines += [f"Experiment `{experiment}` · `{settings['model']}` · {settings['effort']} effort.", "",
+                  "| Variant | Prompt | Harness | Model meter |", "|---|---|---|---|"]
+        for variant in VARIANTS:
+            side = settings[variant]
+            preset = side.get("harness", {}).get("preset", "standard")
+            meter = "on" if side.get("context", {}).get("modelMeter") else "off"
+            lines.append(f"| {variant} | {side['promptVariant']} | {preset} | {meter} |")
+        lines += ["", "Request bytes are measured. Token and cache counters are scripted; cost is unknown.", ""]
     lines += [f"Graded pairs: {len(pairs)} of {len(groups)} task/repetition slots.", "",
               "| Variant | Trials | Pass | Fail | Canceled | Evaluator error | Paired pass rate |",
               "|---|---:|---:|---:|---:|---:|---:|"]
@@ -120,7 +149,8 @@ def compare(rows):
         values = " | ".join(str(counts[v]) for v in VERDICTS)
         lines.append(f"| {variant} | {sum(counts.values())} | {values} | {rate} |")
     lines += ["", "| Median | Pairs with both known | Baseline | Candidate |", "|---|---:|---:|---:|"]
-    for field in METRICS:
+    extra = ("toolCount", "requestBytes", "prefixReuses", "meterAppearances") if experiment else ()
+    for field in METRICS + extra:
         samples = [[metric(row, field) for row in pair] for pair in pairs]
         samples = [sample for sample in samples if all(map(known, sample))]
         values = [f"{median(side):.9g}" for side in zip(*samples)] if samples else ["unknown", "unknown"]

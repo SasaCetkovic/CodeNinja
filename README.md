@@ -131,6 +131,8 @@ In a trusted project, grant each additional directory separately with `codeninja
 
 `/context` shows how much space instructions, tools and conversation history take. A `~` marks an estimate. The interactive prompt warns at 60% of the profile's `contextWindow` (`context.warnPercent`). Without a configured window, you'll see token counts but no percentages.
 
+The experimental [model-facing meter](docs/model-meter.md) is separate from the terminal meter. Set `context.modelMeter` to `true` and restart to send one per-agent usage snapshot after each tool batch. It is off by default. Switching it off also stops replaying stored snapshots.
+
 ### Session usage
 
 `/usage` shows reported tokens, weighted cache hits and estimated API cost for the main agent, children and total. Unlike `/context`, it measures past requests, including repairs and auxiliary checks. Resume restores `<id>.usage`; clear and handoff start fresh. This command makes no model request.
@@ -283,7 +285,13 @@ codeninja prompt edit glm --project
 codeninja prompt reset glm     # overwrites the user copy only
 ```
 
+Set a profile's `"promptVariant": "descriptive"` to describe capabilities without prescribing a workflow. [Scripted comparisons](docs/model-profiles.md#descriptive-prompt-experiment) check the setup only. Live quality is not evaluated and no shipped profile changed.
+
 ## Tools
+
+### Harness presets
+
+Use `--harness lean` or `"harness": {"preset":"lean","repoMapTokens":256}` to narrow the selected tools without changing model or permissions. `standard` is the default. `lean` selects the active shell, Read, Grep, Edit and Write with up to 512 map tokens. `custom` takes a list of built-ins. `minimal` exposes only Bash and no map; it requires trusted [Docker execution](docs/isolation.md). Trust and mode gates still apply. Check `/context` for the effective [preset and limits](docs/model-profiles.md#harness-presets).
 
 ### Shell tool
 
@@ -314,6 +322,8 @@ For most results over `tools.maxResultChars` (default 10,000), the model gets an
 Install a [language server](docs/lsp.md) for definitions, references and call hierarchies in C#, Go, Python, Rust or JavaScript/TypeScript. Servers start on first use. Check `lsp.timeout` (60 seconds by default) if a large project times out while loading.
 
 ### Adding and removing MCP servers
+
+`mcp.exposure` defaults to `direct`. Set `"mcp": {"exposure":"discovery"}` and restart to send only `McpDiscover` and `McpCall` instead of every MCP schema. [On-demand discovery](docs/mcp.md#on-demand-discovery) uses the same server startup, operation permissions and canonical hook names.
 
 Run `codeninja mcp list` or `/mcp list` to see configured servers. Use `add` or `remove`, then restart. See [MCP configuration and permissions](docs/mcp.md) for local and HTTP examples. Project `.mcp.json` takes precedence over settings files.
 

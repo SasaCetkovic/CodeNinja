@@ -18,7 +18,7 @@ namespace CodeNinja.Tests.Cli;
 [Collection("SequentialCli")]
 public sealed class PromptCommandTests : IDisposable
 {
-    private static readonly string[] Shipped = ["claude", "deepseek", "default", "glm", "kimi", "openai", "qwen"];
+    private static readonly string[] Shipped = ["claude", "deepseek", "default", "descriptive", "glm", "kimi", "openai", "qwen"];
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-prompt-cmd-").FullName;
     private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
@@ -256,8 +256,11 @@ public sealed class PromptCommandTests : IDisposable
         Assert.Equal("", user.Stdout);
         Assert.Equal("", user.Stderr);
 
-        var shipped = await RunAsync("prompt", "show", "kimi");
-        Assert.Equal(ShippedBytes("kimi"), shipped.RawStdout);
+        foreach (var name in new[] { "kimi", "descriptive" })
+        {
+            var shipped = await RunAsync("prompt", "show", name);
+            Assert.Equal(ShippedBytes(name), shipped.RawStdout);
+        }
 
         Directory.CreateDirectory(ProjectPrompts);
         File.WriteAllText(Path.Combine(ProjectPrompts, "glm.md"), "PROJECT GLM");

@@ -2,9 +2,14 @@ using System.Text.Json.Serialization;
 
 namespace CodeNinja.Config;
 
-public record McpSettings([property: JsonPropertyName("servers")] Dictionary<string, McpServerSettings>? Servers = null, [property: JsonPropertyName("connectTimeout")] int? ConnectTimeout = null)
+public record McpSettings(
+    [property: JsonPropertyName("servers")] Dictionary<string, McpServerSettings>? Servers = null,
+    [property: JsonPropertyName("connectTimeout")] int? ConnectTimeout = null,
+    [property: JsonPropertyName("exposure")] string? Exposure = null)
 {
     public const int DefaultConnectTimeout = 10;
+    public const string DefaultExposure = "direct";
+    public const string Discovery = "discovery";
 }
 
 public record McpServerSettings(

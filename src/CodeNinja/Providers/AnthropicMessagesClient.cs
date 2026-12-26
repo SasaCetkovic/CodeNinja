@@ -195,7 +195,8 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         var lastUser = -1;
         for (var i = 0; i < transcript.Count; i++)
         {
-            if (transcript[i].Role == ChatRole.User)
+            // Runtime metadata travels after tool results, not at a new prompt boundary. Keep signed thinking.
+            if (transcript[i].Role == ChatRole.User && transcript[i].AdditionalProperties?.ContainsKey(ProtocolClientSupport.RuntimeUsageKey) != true)
             {
                 lastUser = i;
             }

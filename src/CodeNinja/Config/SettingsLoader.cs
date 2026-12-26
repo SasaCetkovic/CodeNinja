@@ -34,6 +34,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         layers.Add(user);
         layers.Add(cliOverrides);
         var settings = layers.Merged;
+        settings.Harness?.ValidateEffective(userPath, settings.Tools);
         CheckProfileProviders(settings, [(userPath, user)]);
 
         // Even a user-defined integration may resolve executables or load configuration in the cwd.
@@ -101,6 +102,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         layers.Add(cliOverrides);
 
         var current = layers.Merged;
+        current.Harness?.ValidateEffective(localSettings?.Harness is not null ? localConfigPath : projectSettings?.Harness is not null ? projectConfigPath : userConfigPath, current.Tools);
         CheckProfileProviders(current, [(userConfigPath, userSettings), (projectConfigPath, projectSettings), (localConfigPath, localSettings)]);
         var mcpPath = Path.Combine(projectRoot, ".mcp.json");
         var projectMcp = ApplyProjectMcpFile(current.Mcp, projectRoot, stderr);
@@ -580,6 +582,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 throw new SettingsValidationException(filePath, key, ex.Message);
             }
 
+            settings.Harness?.Validate(filePath);
             return new SettingsFile(
                 WithUnsetKeysNormalized(settings, document.RootElement),
                 jsonText,
@@ -773,7 +776,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     {
         { "warnpercent", IntRange(1, 100) },
         { "handoffpercent", IntRange(1, 100) },
-        { "maxhandoffs", IntRange(0, 100) }
+        { "maxhandoffs", IntRange(0, 100) },
+        { "modelmeter", _booleanValue }
     });
 
     private static readonly FrozenDictionary<string, Rule> _handoffRules = Rules(new() { { "testcommands", _nonEmptyStrings } });
@@ -910,6 +914,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
     private static readonly FrozenDictionary<string, Rule> _mcpRules = Rules(new()
     {
+        { "exposure", OneOf([McpSettings.DefaultExposure, McpSettings.Discovery]) },
         {
             "connecttimeout", (f, k, v) =>
             {
@@ -1202,6 +1207,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "jev", Section("jev", _jevRules) },
         { "mcp", Section("mcp", _mcpRules, safeNames: true) },
         { "codeintel", Section("codeIntel", _codeIntelRules) },
+        { "harness", Section("harness", Rules(new()
+        {
+            { "preset", _stringValue },
+            { "repomaptokens", IntRange(0, int.MaxValue) },
+            { "tools", _nonEmptyStrings }
+        })) },
         { "search", Section("search", _searchRules) },
         { "claude", Section("claude", _claudeRules) },
         { "context", Section("context", _contextRules) },
@@ -1682,7 +1693,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             MergeObjects(lower.Context, higher.Context, (l, h) => new ContextSettings(
                 h.WarnPercent ?? l.WarnPercent,
                 h.HandoffPercent ?? l.HandoffPercent,
-                h.MaxHandoffs ?? l.MaxHandoffs)),
+                h.MaxHandoffs ?? l.MaxHandoffs,
+                h.ModelMeter ?? l.ModelMeter)),
 
             MergeObjects(lower.Handoff, higher.Handoff, (l, h) => new HandoffSettings(h.TestCommands ?? l.TestCommands)),
 
@@ -1708,7 +1720,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 h.MaxDeliveryMessages ?? l.MaxDeliveryMessages,
                 h.MaxWakeRuns ?? l.MaxWakeRuns)),
             MergeObjects(lower.Herdr, higher.Herdr, (l, h) => new HerdrSettings(h.Enabled ?? l.Enabled)),
-            higher.Effort ?? lower.Effort
+            higher.Effort ?? lower.Effort,
+            MergeObjects(lower.Harness, higher.Harness, HarnessSettings.Merge)
         );
     }
 
@@ -1842,7 +1855,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
     private static McpSettings? MergeMcp(McpSettings? lower, McpSettings? higher)
     {
-        return MergeObjects(lower, higher, (l, h) => new McpSettings(MergeDictionary(l.Servers, h.Servers), h.ConnectTimeout ?? l.ConnectTimeout));
+        return MergeObjects(lower, higher, (l, h) => new McpSettings(
+            MergeDictionary(l.Servers, h.Servers), h.ConnectTimeout ?? l.ConnectTimeout, h.Exposure ?? l.Exposure));
     }
 
     private static HookSettings? MergeHooksInternal(HookSettings? lower, HookSettings? higher)

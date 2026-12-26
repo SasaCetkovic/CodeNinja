@@ -132,6 +132,116 @@ public class PromptAssemblerTests
         }
     }
 
+    [Fact]
+    public void Descriptive_ChangesOnlyVariant_PreservingPreferencesAndContext()
+    {
+        var root = Directory.CreateTempSubdirectory("prompt_pair_");
+        try
+        {
+            var home = root.CreateSubdirectory("home");
+            File.WriteAllText(Path.Combine(home.CreateSubdirectory(".claude").FullName, "CLAUDE.md"), "reply preferences");
+            File.WriteAllText(Path.Combine(root.FullName, "AGENTS.md"), "project instructions");
+            var map = new CodeNinja.CodeIntel.RepoMapSnapshot("fixed map", [], 0, 0, 0, 0);
+            PrefixParts Parts(string name) => PromptAssembler.BuildPrefixParts(root.FullName,
+                new Profile(Model: "m", PromptVariant: name), home.FullName, map, "skill catalog");
+
+            var baseline = Parts("default");
+            var candidate = Parts("descriptive");
+            Assert.Equal(["variant"], PrefixHashes.Compute([], baseline).ChangedParts(PrefixHashes.Compute([], candidate)));
+            Assert.Equal("project instructions\n\nreply preferences", candidate.Instructions);
+            Assert.Equal("skill catalog", candidate.Catalog);
+            Assert.Equal("fixed map", candidate.RepoMap);
+            Assert.Contains("absolute `file_path`", candidate.ProjectRoot);
+            Assert.EndsWith(baseline.Variant[baseline.Variant.IndexOf("Response style:", StringComparison.Ordinal)..], candidate.Variant);
+            Assert.Contains("latest mode context block", candidate.Variant);
+            Assert.Contains("A reply without tool calls ends the turn.", candidate.Variant);
+            Assert.DoesNotContain("Strict tool rules:", candidate.Variant);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(ShippedNames))]
+    public void ReducedPrompts_NameOnlyExposedTools_AndRemainStable(string variant)
+    {
+        var profile = new Profile(Model: "m", PromptVariant: variant);
+        var readOnly = new HashSet<string> { "Read" };
+        var parts = PromptAssembler.BuildPrefixParts(Path.GetTempPath(), profile, "", restricted: true, toolNames: readOnly);
+        var system = PromptAssembler.BuildStablePrefix(parts).Text;
+        foreach (var name in KnownToolNames.Except(readOnly).Append("mcp__<server>__<tool>"))
+        {
+            Assert.DoesNotContain($"`{name}`", system);
+        }
+        Assert.Contains("absolute `file_path`", system);
+        Assert.Contains("latest mode context block", system);
+        Assert.Equal(parts.Variant, PromptAssembler.ResolveVariant(profile, toolNames: readOnly));
+    }
+
+    [Fact]
+    public void ShellOnly_SystemDoesNotInstructModelToUseANonexistentArgument()
+    {
+        var root = Path.GetTempPath();
+        var parts = PromptAssembler.BuildPrefixParts(root, new Profile(Model: "m", PromptVariant: "descriptive"),
+            "", toolNames: new HashSet<string> { "Bash" });
+        Assert.Contains("`Bash`", parts.Variant);
+        Assert.Contains(Path.TrimEndingDirectorySeparator(root), parts.ProjectRoot);
+        Assert.DoesNotContain("file_path", parts.ProjectRoot);
+    }
+
+    [Fact]
+    public void Descriptive_RestrictedStandard_DoesNotMentionAbsentShellOrIntegrations()
+    {
+        var parts = PromptAssembler.BuildPrefixParts(Path.GetTempPath(), new Profile(Model: "m", PromptVariant: "descriptive"),
+            "", catalogText: "unavailable catalog", shellTool: "PowerShell", restricted: true);
+        var system = PromptAssembler.BuildStablePrefix(parts).Text;
+        Assert.Contains("Restricted project:", system);
+        Assert.Contains("absolute `file_path`", system);
+        foreach (var absent in new[] { "PowerShell", "Bash", "LSP", "Symbols", "unavailable catalog" })
+        {
+            Assert.DoesNotContain(absent, system);
+        }
+    }
+
+    [Fact]
+    public void ReducedPrompts_CheckOverridesAfterShellSelection_WithoutDiscardingEditedInstructions()
+    {
+        var folder = Directory.CreateTempSubdirectory("prompt_override_");
+        try
+        {
+            var library = new PromptLibrary(folder.FullName, null);
+            var profile = new Profile(Model: "m", PromptVariant: "descriptive");
+            var names = new HashSet<string> { "PowerShell", "Read" };
+            var path = library.EnsureUserCopy("descriptive");
+            File.WriteAllText(path, "team override: `Bash` and `Read`");
+            Assert.Equal("team override: `PowerShell` and `Read`", PromptAssembler.ResolveVariant(profile, library, "PowerShell", names));
+            foreach (var missing in new[] { "LSP", "McpCall", "mcp__a__b", "InvalidToolCall" })
+            {
+                File.WriteAllText(path, $"team override: `{missing}`");
+                var error = Assert.Throws<PromptException>(() => PromptAssembler.ResolveVariant(profile, library, "PowerShell", names));
+                Assert.Contains(missing, error.Message);
+                Assert.Contains("harness", error.Message);
+            }
+        }
+        finally
+        {
+            folder.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void Discovery_ReplacesDirectMcpPattern_OnlyWhenWrappersAreExposed()
+    {
+        var profile = new Profile(Model: "m");
+        var direct = PromptAssembler.ResolveVariant(profile);
+        Assert.Equal(PromptLibrary.BuiltIn.Resolve("default").Text.Trim(), direct);
+        Assert.Contains("`mcp__<server>__<tool>`", direct);
+        Assert.Equal(direct.Replace("`mcp__<server>__<tool>`", "`McpDiscover`, `McpCall`", StringComparison.Ordinal),
+            PromptAssembler.ResolveVariant(profile, mcpDiscovery: true));
+    }
+
     private static readonly HashSet<string> KnownToolNames =
         ["Bash", "Read", "Grep", "Glob", "Search", "Symbols", "LSP", "Write", "Edit", "Delete", "Skill", "Agent", "ChatPost", "ChatRead", "RequestInput"];
 
@@ -141,7 +251,11 @@ public class PromptAssemblerTests
     [MemberData(nameof(ShippedNames))]
     public void ShippedPromptVariants_NameOnlyRealTools(string variant)
     {
-        string text = PromptAssembler.ResolveVariant(new Profile(Model: "m", PromptVariant: variant));
+        var profile = new Profile(Model: "m", PromptVariant: variant);
+        string text = PromptAssembler.ResolveVariant(profile);
+        Assert.Equal(PromptLibrary.BuiltIn.Resolve(variant).Text.Trim(), text);
+        Assert.Equal(text.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal),
+            PromptAssembler.ResolveVariant(profile, shellTool: "PowerShell"));
 
         // Every backticked tool-like name (PascalCase identifier, or an mcp__ name) must be a real tool.
         var mentioned = System.Text.RegularExpressions.Regex.Matches(text, "`([^`]+)`")
@@ -160,7 +274,15 @@ public class PromptAssemblerTests
         Assert.Subset(KnownToolNames, builtIn);
         string[] sessionTools = ["Skill", "Agent", CodeNinja.Cli.ChatTools.PostName, CodeNinja.Cli.ChatTools.ReadName, CodeNinja.Tools.RequestInputTool.Name];
         Assert.Subset(builtIn.Concat(sessionTools).ToHashSet(), KnownToolNames);
-        Assert.All(sessionTools, name => Assert.Contains(name, mentioned));
+        if (variant == "descriptive")
+        {
+            // The descriptive text uses the actual schemas as its inventory, not a second list of tool names.
+            Assert.Equal(["Bash"], mentioned);
+        }
+        else
+        {
+            Assert.All(sessionTools, name => Assert.Contains(name, mentioned));
+        }
 
         // Names models commonly hallucinate never appear.
         foreach (string foreign in new[] { "str_replace", "apply_patch", "ApplyPatch", "MultiEdit", "TodoWrite", "WebFetch", "LS" })

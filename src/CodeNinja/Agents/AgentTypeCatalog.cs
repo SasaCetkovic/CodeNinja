@@ -44,14 +44,25 @@ public sealed class AgentTypeCatalog
     {
         Entries = Array.AsReadOnly(entries.OrderBy(e => e.Name, StringComparer.Ordinal).ToArray());
         DefaultRunner = defaultRunner;
-        Text = "Available agent types\n" + string.Join("\n", Entries.Select(e =>
+        Text = Describe(allowExternal: true);
+    }
+
+    // Keep the full routing rules for invocation checks even when the model cannot use external runners.
+    internal IEnumerable<AgentTypeDefinition> Available(bool allowExternal) => Entries.Where(e => allowExternal || e.Runner is null);
+
+    internal string Describe(bool allowExternal)
+    {
+        var text = "Available agent types\n" + string.Join("\n", Available(allowExternal).Select(e =>
             $"- {JsonText.Quote(e.Name)}: {JsonText.Quote(e.Description)}" +
             (e.Runner is null ? "" : $" (runner {e.Runner}: model and effort are {e.Runner}'s own values, not profile names)")));
-
-        if (defaultRunner is not null)
+        if (DefaultRunner is null)
         {
-            Text += $"\nCalls without subagent_type run in {defaultRunner}: model and effort are {defaultRunner}'s own values, not profile names";
+            return text;
         }
+
+        return text + (allowExternal
+            ? $"\nCalls without subagent_type run in {DefaultRunner}: model and effort are {DefaultRunner}'s own values, not profile names"
+            : "\nOnly listed subagent_type values can run. Calls without subagent_type are disabled.");
     }
 
     public static AgentTypeCatalog Default { get; } = new(_builtIns);

@@ -65,6 +65,24 @@ public sealed class ProjectTrustTests : IDisposable
 
     private string LastRequest => string.Join('\n', _client.RequestsReceived.Last().Select(m => m.Text));
 
+    [Fact]
+    public async Task RestrictedStartupSuppressesEvenUserConfiguredDiscoveryServersAndWrappers()
+    {
+        using var server = new Mcp.StdioMcpFixture();
+        var settings = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(UserSettings))!;
+        settings["mcp"] = JsonSerializer.SerializeToNode(new
+        {
+            exposure = "discovery",
+            servers = new { fixture = new { command = server.Settings.Command, args = server.Settings.Args } }
+        }, TestJson.Options);
+        Write(UserSettings, settings.ToJsonString());
+
+        var result = await RunAsync(["--restricted"], stdin: "inspect");
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Equal(["Delete", "Edit", "Read", "Write"], Assert.Single(_tools));
+        Assert.False(File.Exists(server.Pid));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

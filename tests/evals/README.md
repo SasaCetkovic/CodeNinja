@@ -22,7 +22,7 @@ python3 -B tests/evals/run.py offline --pair tests/evals/pair.json \
   --timeout 120 --out tests/evals/out/repeat
 ```
 
-`--codeninja PATH` selects a built executable instead of `src/CodeNinja/bin/Debug/net11.0/CodeNinja`. It is a path, not a shell command. The process tests run against the Debug build in `tests/run-all.sh`, even with `--no-tool`. Every turn (including resume) passes [`--restricted`](../../docs/security.md), so the binary must support restricted startup. Edit tasks still permit built-in file edits; trials do not grant project trust or enable shell commands. Repetitions are numbered from 1, each baseline immediately followed by its candidate. The timeout is per CLI turn, in seconds.
+`--codeninja PATH` selects a built executable instead of `src/CodeNinja/bin/Debug/net11.0/CodeNinja`. It is a path, not a shell command. The process tests run against the Debug build in `tests/run-all.sh`, even with `--no-tool`. Default, custom `--pair`, meter and live runs pass [`--restricted`](../../docs/security.md) on every turn, including resume. Edit mode still permits built-in file edits. The only exception is the fixed offline harness/prompt [rehearsal](#controlled-rehearsals) on a pinned synthetic fixture. Repetitions are numbered from 1, each baseline immediately followed by its candidate. The timeout is per CLI turn, in seconds.
 
 ## What runs
 
@@ -40,6 +40,41 @@ python3 -B tests/evals/run.py offline --pair tests/evals/pair.json \
 [`checks.py`](checks.py) lives outside the writable copy. It compares ordered query results against independent expected rows on populated, singleton and empty in-memory databases, using the original schema. It accepts a bounded, read-only SQL statement, not an executable test from the project. It checks final text or parsed JSON for the answer tasks. Workspace snapshots include ignored and untracked paths, file types, modes and contents. Unauthorized final changes fail even after exit 0. No particular tool or number of tool calls is required. [`scripts.py`](scripts.py) supplies offline responses only; it is not an answer key for the verifier.
 
 Every trial gets a new temporary tree for project, home, generated settings, XDG state, session files, requests and CLI output. The runner reuses the [e2e harness](../e2e/harness/) workspace copier, fake server and JSONL parser. It constructs a clean environment with an absolute-entry `PATH`, local tool runtime and explicit `CODENINJA_PROJECT_ROOT`; it does not forward developer homes, keys, proxies or Git configuration. No Git commit or resume from another trial is needed. Temporary data is discarded on exit, timeout and handled interruption. A hard kill may leave a private OS temp directory, never reused. Only reduced results are checkpointed after each trial. Keep private experiment files under ignored `tests/evals/out/`.
+
+## Controlled rehearsals
+
+Use a current Debug build and a fresh output directory for each run. These [fixed configurations](experiments.py) cannot be combined with `--pair` or used with `live`. To rerun all six from the checkout root:
+
+```sh
+for name in harness glm-standard glm-lean kimi-standard kimi-lean meter; do
+  out="tests/evals/out/$name"
+  python3 -B tests/evals/run.py offline --experiment "$name" --out "$out" || exit 1
+  python3 -B tests/evals/run.py compare "$out/results.json" | cmp - "$out/comparison.md" || exit 1
+done
+```
+
+The fake provider receives real Chat Completions requests. The local `eval` profile mirrors GLM-5.3 (`glm-5.3`) or Kimi K3 (`kimi-k3`) at **high** effort, including its sampling, extras, edit format, window and loop limit. Each pair uses the same binary, model, fixture, task prompts, mode, scripted responses and verifier. `harness` holds `descriptive` fixed and changes only the preset. The four prompt comparisons hold the preset fixed and change only `promptVariant`. `meter` changes only `context.modelMeter`, with the GLM prompt and standard restricted tools.
+
+**Trust boundary.** Restricted startup omits the repository map and narrows the schemas. To exercise the real presets, only the fixed offline harness and prompt runs pass `--trust-project` for a disposable copy of `inventory-v1`. Before every invocation, including resume, the runner checks the copy against a pinned digest of the reviewed names and contents, rejecting links and unexpected files. The script guard allows only `Read`, `Edit` and `Write` on fixture SQL paths, not commands or raw streaming chunks. No project programs, hooks or shell actions are scripted, and no grant is saved. The meter comparison remains restricted. Use a trusted build, checkout, temporary directory and executable search path; these checks are not a sandbox.
+
+**Wire checks.** Every request must carry the expected model, effort, prompt marker and tools. Each subsequent request must extend the previous message list without changing earlier messages or schemas. `controlHash` compares request bodies after normalizing the temporary root and removing only the variable: variant text for prompt pairs, tool schemas and associated tool/mode instructions for the preset pair, or runtime blocks for the meter pair. The small fixture's map fits both budgets and must match. The preset comparison retains the descriptive prompt, mode name, shared path rules and project instructions. Tool results must match the preceding assistant's call IDs in order, without interleaved messages. When enabled, one numeric meter block of at most 256 bytes must follow the complete batch. Failed checks (`reason: controls`) and mismatched hashes don't count as graded pairs. Replay checks the startup policy and configuration hashes against the fixed settings. Compare different experiments separately.
+
+### Recorded offline results
+
+One repetition of all six tasks, including ten resumed-history turns, per side on a macOS ARM64 Debug build (`TMPDIR=/private/tmp/`). Baseline → candidate; bytes are **total** UTF-8 request bodies, excluding HTTP headers. Elapsed times are medians across the six trials, including process startup. All six reports replayed byte-for-byte.
+
+| Experiment | Only change | Schemas | Passed | Request bytes | Median ms |
+|---|---|---:|---:|---:|---:|
+| `harness` | standard → lean | 15 → 5 | 6/6 → 6/6 | 452,517 → 212,487 | 633 → 592.5 |
+| `glm-standard` | glm → descriptive | 15 | 6/6 → 6/6 | 470,711 → 452,517 | 602 → 596 |
+| `glm-lean` | glm → descriptive | 5 | 6/6 → 6/6 | 220,561 → 212,487 | 955 → 947 |
+| `kimi-standard` | kimi → descriptive | 15 | 6/6 → 6/6 | 469,897 → 452,803 | 601 → 586 |
+| `kimi-lean` | kimi → descriptive | 5 | 6/6 → 6/6 | 219,747 → 212,773 | 570 → 570.5 |
+| `meter` | off → on | 4 | 6/6 → 6/6 | 165,241 → 169,747 | 467 → 464 |
+
+**Per side in every row:** 22 requests, zero failures, tool errors, policy denials, cancellations or evaluator errors. The scripted counters report 800 cached and 2,110 fresh input tokens; cache writes and cost are unknown. All 16 opportunities to reuse the preceding message prefix passed (`prefixReuses`). The enabled meter added 4,506 bytes across 22 block appearances including history replay (`meterAppearances`), with no extra requests. `requestBytes` depends on build, schemas and temporary path length.
+
+**Model quality, actual cache hits, latency benefits and cost impact: not evaluated.** Fixed replies cannot react to the prompt, schemas or meter. One small fixture does not test map truncation, and a loopback call cannot measure provider cache behavior. Keep defaults unchanged; see the [prompt decisions](../../docs/model-profiles.md#descriptive-prompt-experiment).
 
 ## Changing one variable
 

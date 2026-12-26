@@ -20,6 +20,8 @@ internal sealed class ChatRoom
         chat.MessageAdded += Scheduler.OnMessage;
     }
 
+    public bool ToolHints { get; init; } = true;
+
     public SessionChat Chat { get; }
 
     public ChatScheduler Scheduler { get; }
@@ -64,7 +66,7 @@ internal sealed class ChatRoom
         // The states are read before the messages are taken: the scheduler's lock is never taken under the chat's.
         var roster = RosterLine(agent);
 
-        return Chat.TakeUnread(agent) is { } delivery ? SessionChat.DeliveryBlock(agent, WithRecordNote(roster, delivery.Messages), delivery) : null;
+        return Chat.TakeUnread(agent) is { } delivery ? SessionChat.DeliveryBlock(agent, WithRecordNote(roster, delivery.Messages), delivery, ToolHints) : null;
     }
 
     /// <summary>A child may have read the operator's mention mid-run without replying, so unread entries alone can miss it.</summary>
@@ -74,7 +76,7 @@ internal sealed class ChatRoom
         var delivery = Chat.TakeUnread(agent);
         if (operatorMentionId is not { } opId)
         {
-            return delivery is null ? null : SessionChat.DeliveryBlock(agent, WithRecordNote(roster, delivery.Messages), delivery);
+            return delivery is null ? null : SessionChat.DeliveryBlock(agent, WithRecordNote(roster, delivery.Messages), delivery, ToolHints);
         }
 
         var messages = delivery is null ? new List<SessionChatMessage>() : new List<SessionChatMessage>(delivery.Messages);
@@ -88,7 +90,7 @@ internal sealed class ChatRoom
             return null;
         }
 
-        return SessionChat.DeliveryBlock(agent, WithRecordNote(roster, messages), new ChatDelivery(messages, delivery?.Remaining ?? 0));
+        return SessionChat.DeliveryBlock(agent, WithRecordNote(roster, messages), new ChatDelivery(messages, delivery?.Remaining ?? 0), ToolHints);
     }
 
     public static string WithRecordNote(string roster, IReadOnlyList<SessionChatMessage> entries)

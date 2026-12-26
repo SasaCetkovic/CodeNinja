@@ -29,7 +29,7 @@ public static class AdditionalDirectoryContext
         }
     }
 
-    public static string BuildBlock(IReadOnlyList<string> activeDirectories, IReadOnlyList<string> loadInstructionsFor)
+    public static string BuildBlock(IReadOnlyList<string> activeDirectories, IReadOnlyList<string> loadInstructionsFor, bool toolHints = true)
     {
         ArgumentNullException.ThrowIfNull(activeDirectories);
         ArgumentNullException.ThrowIfNull(loadInstructionsFor);
@@ -41,7 +41,9 @@ public static class AdditionalDirectoryContext
 
         var builder = new StringBuilder();
         builder.Append("<cn-context kind=\"dirs\">\n");
-        builder.Append("Additional directories in this session (writable in edit mode; Read, Edit, Write, Delete, Symbols and LSP take absolute paths under these directories as well as the project root):\n");
+        builder.Append(toolHints
+            ? "Additional directories in this session (writable in edit mode; Read, Edit, Write, Delete, Symbols and LSP take absolute paths under these directories as well as the project root):\n"
+            : "Additional directories in this session (use absolute paths; the current mode and write scope still apply):\n");
         foreach (var dir in activeDirectories)
         {
             builder.Append("- ").Append(HookModels.EscapeContextTags(dir)).Append('\n');

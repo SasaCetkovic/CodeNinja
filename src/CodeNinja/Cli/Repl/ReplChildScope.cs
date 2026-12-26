@@ -15,7 +15,7 @@ public partial class Repl
         var spawnCallId = FunctionInvokingChatClient.CurrentContext?.CallContent.CallId
                           ?? throw new InvalidOperationException("Agent requires a tool invocation call id");
 
-        var store = AllocateChild(start.Parent.SessionId, start.ProfileOrRunner, start.Parts, spawnCallId, start.ClaudeSessionId);
+        var store = AllocateChild(start.Parent.SessionId, start.ProfileOrRunner, start.Parts, spawnCallId, start.ClaudeSessionId, start.Tools ?? Tools);
         SessionLogContext? logContext = null;
         IDisposable? logScope = null;
 
@@ -139,7 +139,8 @@ public partial class Repl
         IEnumerable<ExchangeUnit> History,
         AgentMode Mode,
         string AgentType,
-        string? ClaudeSessionId = null);
+        string? ClaudeSessionId = null,
+        IReadOnlyList<AITool>? Tools = null);
 
     private sealed record ChildRunLabel(string Description, string Task, string Started, string JsonLabel, string? ParentCallId, long? WokenBy = null);
 

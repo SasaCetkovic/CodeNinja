@@ -9,8 +9,8 @@ public static class WriteTool
 
     private const string _Description =
         "Writes a file to the local filesystem. This tool will overwrite the existing file if there is one at the provided path. " +
-        "The file_path parameter must be an absolute path, not a relative path. Missing parent directories are created. " +
-        "Prefer the Edit tool for changing existing files; use Write for new files or complete rewrites.";
+        "The file_path parameter must be an absolute path, not a relative path. Missing parent directories are created.";
+    private const string _EditHint = " Prefer the Edit tool for changing existing files; use Write for new files or complete rewrites.";
 
     private const string _Schema = """
                                   {
@@ -26,9 +26,9 @@ public static class WriteTool
 
     private static readonly UTF8Encoding _utf8NoBom = new(false);
 
-    public static ToolFunction Create()
+    public static ToolFunction Create(bool editHint = true)
     {
-        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Write, ExecuteAsync, ["file_path"]);
+        return new ToolFunction(Name, editHint ? _Description + _EditHint : _Description, _Schema, ToolAccess.Write, ExecuteAsync, ["file_path"]);
     }
 
     private static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)

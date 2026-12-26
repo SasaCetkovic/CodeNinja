@@ -28,14 +28,14 @@ public static class BuiltInTools
 
         return
         [
-            ShellTool(projectRoot, settings.Tools),
-            ReadTool.Create(settings.Tools?.Read?.EffectiveMaxFullChars ?? ReadToolSettings.DefaultMaxFullChars),
+            ShellTool(projectRoot, settings.Tools, settings.Harness?.Preset is null or "standard"),
+            ReadTool.Create(settings.Tools?.Read?.EffectiveMaxFullChars ?? ReadToolSettings.DefaultMaxFullChars, settings.Harness?.Tools?.Contains(GrepTool.Name) ?? true),
             new GrepTool(projectRoot, respectIgnore, sensitiveFiles).Create(),
             new GlobTool(projectRoot, respectIgnore, sensitiveFiles).Create(),
             CreateSearch(projectRoot, settings, searchRanker, symbolIndex, sensitiveFiles),
             new SymbolsTool(projectRoot, symbolIndex, sensitiveFiles).Create(),
             new LspTool(lspManager ?? new LspManager(projectRoot, settings.Lsp)).Create(),
-            WriteTool.Create(),
+            WriteTool.Create(settings.Harness?.Tools?.Contains(EditTool.Name) ?? true),
             EditingTool(editFormat),
             DeleteTool.Create()
         ];
@@ -43,14 +43,14 @@ public static class BuiltInTools
 
     public static string ShellToolName(ToolSettings? tools)
     {
-        return (tools?.Shell ?? Shells.PlatformDefault()) == Shells.PowerShell ? PowerShellTool.Name : BashTool.Name;
+        return Shells.ToolName(tools);
     }
 
-    private static ToolFunction ShellTool(string projectRoot, ToolSettings? tools)
+    private static ToolFunction ShellTool(string projectRoot, ToolSettings? tools, bool fileHints)
     {
         return ShellToolName(tools) == PowerShellTool.Name
-            ? new PowerShellTool(projectRoot, tools?.PowerShell?.Timeout).Create()
-            : new BashTool(projectRoot, tools?.Bash?.Timeout).Create();
+            ? new PowerShellTool(projectRoot, tools?.PowerShell?.Timeout).Create(fileHints)
+            : new BashTool(projectRoot, tools?.Bash?.Timeout).Create(fileHints);
     }
 
     // Child sessions use this factory to keep their Search configuration in sync with the parent's.

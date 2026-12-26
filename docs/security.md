@@ -33,6 +33,8 @@ The interactive banner and `/context` report project trust, the current mode and
 
 `codeninja isolated --proxy-port 8080 --model local-coder` starts restricted, in ask mode. Build the trusted worker first, use a dedicated model gateway and review the [supported hosts, mount policy, failure and cleanup behavior](isolation.md). Isolation setup failure never triggers a local retry. The ordinary CLI does not implicitly opt into Docker.
 
+[Harness presets](model-profiles.md#harness-presets) can further reduce the tools listed below. They cannot confer trust, increase permissions or start Docker implicitly. The shell-only `minimal` preset requires a verified Docker worker **and** project trust; a local project remains ineligible even with a saved grant. Selecting fewer tools is not OS confinement.
+
 ### Input and launch inventory
 
 | Source / launch path | Restricted policy |

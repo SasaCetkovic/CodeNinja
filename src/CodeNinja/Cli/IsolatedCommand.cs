@@ -18,9 +18,10 @@ internal static class IsolatedCommand
         var restricted = new Option<bool>("--restricted") { Description = "Ignore project configuration and integrations (default)" };
         var prompt = new Option<string>("--prompt", "-p") { Description = "One-shot prompt; otherwise read stdin or open the REPL" };
         var format = new Option<string>("--output-format") { Description = "One-shot output: text (default) or jsonl" };
+        var harness = new Option<string>("--harness") { Description = "Tool preset: standard, lean, minimal (trusted only) or custom" };
         var command = new Command("isolated", "Run the current directory in a disposable local Docker container")
         {
-            port, model, mode, trust, restricted, prompt, format
+            port, model, mode, trust, restricted, prompt, format, harness
         };
         command.SetAction(async (args, token) =>
         {
@@ -55,6 +56,18 @@ internal static class IsolatedCommand
                 return 2;
             }
 
+            var preset = args.GetValue(harness);
+            if (preset is not null && !HarnessSettings.IsPreset(preset))
+            {
+                streams.Error.WriteLine("Expected --harness standard|lean|minimal|custom.");
+                return 2;
+            }
+            if (preset == "minimal" && (!trusted || permission == AgentMode.Plan))
+            {
+                streams.Error.WriteLine("minimal requires --trust-project and ask or edit mode; plan requires Write.");
+                return 2;
+            }
+
             if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
             {
                 streams.Error.WriteLine("Docker isolation requires a Linux or macOS host. No local fallback.");
@@ -73,7 +86,7 @@ internal static class IsolatedCommand
             using var hangup = PosixSignalRegistration.Create(PosixSignal.SIGHUP, Stop);
             try
             {
-                var options = new DockerSession(proxyPort, modelName, trusted, permission, output, text);
+                var options = new DockerSession(proxyPort, modelName, trusted, permission, output, text, preset);
                 return await options.RunAsync(streams, lifetime.Token);
             }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested)

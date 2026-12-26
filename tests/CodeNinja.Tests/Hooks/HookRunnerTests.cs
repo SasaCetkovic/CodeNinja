@@ -362,7 +362,7 @@ public class HookRunnerTests
             string line = Assert.Single(File.ReadAllLines(Path.Combine(folder, "s1.log.jsonl")));
             Assert.StartsWith("{\"ts\":\"", line);
             Assert.EndsWith(
-                ""","session":"s1","kind":"hook","event":"PostToolUse","command":"check.sh","durationMs":10,"outcome":"blocked","exitCode":2,"reason":"denied","stderr":"denied"}""",
+                ""","session":"s1","kind":"hook","event":"PostToolUse","command":"check.sh","durationMs":10,"outcome":"blocked","exitCode":2,"reason":"denied","stderr":"denied","tool":"Bash"}""",
                 line);
         }
         finally

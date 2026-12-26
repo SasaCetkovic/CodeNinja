@@ -17,21 +17,22 @@ namespace CodeNinja.Tests.Cli;
 /// the same mode gate, validation and hooks as built-in calls, survive a lost server, are rediscovered only by a fresh
 /// resume, never leak a failed server's command or stderr, and are released promptly however the REPL ends.
 /// </summary>
-public sealed class ReplMcpTests : IDisposable
+public sealed partial class ReplMcpTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("cn-repl-mcp-").FullName;
     private string Project => Path.Combine(_root, "project");
     private string Home => Path.Combine(_root, "home");
     private string Sessions => Path.Combine(_root, "sessions");
     public void Dispose() => Directory.Delete(_root, true);
-    private static Settings Settings(Dictionary<string, McpServerSettings> servers) => new(
+    private static Settings Settings(Dictionary<string, McpServerSettings> servers, string? exposure = null) => new(
         DefaultProfile: "first", Profiles: [
             new("first", Model: "first", Endpoint: "https://example.invalid/v1", ApiKey: "key", PromptVariant: "deepseek"),
             new("second", Model: "second", Endpoint: "https://example.invalid/v1", ApiKey: "key", PromptVariant: "glm")
-        ], Mcp: new(servers, ConnectTimeout: 1));
+        ], Mcp: new(servers, ConnectTimeout: 1, Exposure: exposure));
     private async Task<Repl> CreateAsync(Settings settings, Handler handler, string input = "", StringWriter? errors = null,
         StringWriter? output = null, bool defer = false, Func<Profile, IChatClient>? factory = null,
-        AgentMode mode = AgentMode.Ask, IHookProcessExecutor? executor = null, CancellationToken cancellationToken = default)
+        AgentMode mode = AgentMode.Ask, IHookProcessExecutor? executor = null, CancellationToken cancellationToken = default,
+        bool background = false, JsonLinesOutput? jsonLines = null)
     {
         Directory.CreateDirectory(Project);
         return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("first"),
@@ -39,7 +40,7 @@ public sealed class ReplMcpTests : IDisposable
             new ReplOptions { ClientFactory = factory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
             SessionFolder = Sessions, ProfileName = "first", DeferRepoMap = defer,
             RepoMapFactory = (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), UserHomeOverride = Home,
-            InitialMode = mode, HookExecutor = executor },
+            InitialMode = mode, HookExecutor = executor, BackgroundLoad = background, JsonLines = jsonLines },
             cancellationToken: cancellationToken);
     }
     private sealed class Handler : HttpMessageHandler
@@ -148,8 +149,10 @@ public sealed class ReplMcpTests : IDisposable
         Assert.Equal(Tools(handler.Bodies[0]).GetRawText(), Tools(handler.Bodies[1]).GetRawText());
     }
 
-    [Fact]
-    public async Task ValidationMatchingBlockedRewrittenAndPostHooksUseActualSessionPipeline()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("discovery")]
+    public async Task ValidationMatchingBlockedRewrittenAndPostHooksUseActualSessionPipeline(string? exposure)
     {
         using var stdio = new StdioMcpFixture(["raw.tool"]);
         var executor = new Executor((command, payload) =>
@@ -162,10 +165,13 @@ public sealed class ReplMcpTests : IDisposable
         });
         var hooks = new HookSettings(PreToolUse: [new("^mcp__server__raw_tool$", [new(Command: "pre")]), new("mcp__other__.*", [new(Command: "unmatched")])],
             PostToolUse: [new("^mcp__server__raw_tool$", [new(Command: "post")])]);
-        var settings = Settings(new() { ["server"] = stdio.Settings }) with { Hooks = hooks };
-        var handler = new Handler { Calls = [("mcp__server__raw_tool", new { value = 123 }), ("mcp__server__raw_tool", new { value = "blocked" }),
-            ("mcp__server__raw_tool", new { value = "bad-rewrite" }), ("mcp__server__raw_tool", new { value = "rewrite" })] };
-        await using (var repl = await CreateAsync(settings, handler, mode: AgentMode.Edit, executor: executor))
+        const string alias = "mcp__server__raw_tool";
+        var settings = Settings(new() { ["server"] = stdio.Settings }, exposure) with { Hooks = hooks };
+        (string, object) Call(object value) => exposure == "discovery"
+            ? ("McpCall", new { alias, arguments = new { value } }) : (alias, new { value });
+        var handler = new Handler { Calls = [Call(123), Call("blocked"), Call("bad-rewrite"), Call("rewrite")] };
+        var events = new StringWriter();
+        await using (var repl = await CreateAsync(settings, handler, mode: AgentMode.Edit, executor: executor, jsonLines: new JsonLinesOutput(events)))
         {
             Assert.Equal(0, await repl.RunOneShotAsync("hooks"));
         }
@@ -184,6 +190,31 @@ public sealed class ReplMcpTests : IDisposable
         Assert.Equal("rewritten", post.Payload.GetProperty("tool_input").GetProperty("value").GetString());
         Assert.Equal(results[3], post.Payload.GetProperty("tool_response").GetString());
         Assert.DoesNotContain(executor.Invocations, i => i.Command == "unmatched");
+        Assert.All(executor.Invocations, invocation => Assert.Equal(alias, invocation.Payload.GetProperty("tool_name").GetString()));
+        var diagnostics = File.ReadLines(Assert.Single(Directory.GetFiles(Sessions, "*.log.jsonl")))
+            .Select(line => JsonElement.Parse(line)).Where(line => line.GetProperty("kind").GetString() == "hook").ToArray();
+        Assert.Equal(["pre", "pre", "pre", "post"], diagnostics.Select(line => line.GetProperty("command").GetString()));
+        Assert.All(diagnostics, line => Assert.Equal(alias, line.GetProperty("tool").GetString()));
+
+        var lines = events.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonElement.Parse(line)).ToArray();
+        var starts = lines.Where(line => line.GetProperty("type").GetString() == "toolCall").ToArray();
+        var ends = lines.Where(line => line.GetProperty("type").GetString() == "toolResult").ToArray();
+        Assert.Equal(4, starts.Length);
+        Assert.Equal(4, ends.Length);
+        Assert.All(starts, line => Assert.Equal(alias, line.GetProperty("name").GetString()));
+        Assert.Equal("rewritten", starts[^1].GetProperty("input").GetProperty("value").GetString());
+        var messages = JsonElement.Parse(handler.Bodies[1]).GetProperty("messages").EnumerateArray().ToArray();
+        for (var index = 0; index < results.Length; index++)
+        {
+            var id = $"mcp-call-1-{index}";
+            Assert.Single(starts, line => line.GetProperty("id").GetString() == id);
+            Assert.Single(ends, line => line.GetProperty("id").GetString() == id);
+            Assert.Single(messages, line => line.TryGetProperty("tool_call_id", out var key) && key.GetString() == id);
+        }
+
+        var original = Assert.Single(messages, line => line.TryGetProperty("tool_calls", out _)).GetProperty("tool_calls")[3].GetProperty("function");
+        Assert.Equal(exposure == "discovery" ? "McpCall" : alias, original.GetProperty("name").GetString());
+        Assert.Contains("rewrite", original.GetProperty("arguments").GetString());
     }
 
     [Theory]
