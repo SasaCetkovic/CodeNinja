@@ -283,6 +283,31 @@ internal sealed class ChatScheduler
         return taken;
     }
 
+    // A side reply spends one wake slot for the batch. Leave normal delivery and any pending wake intact.
+    public bool TryTakeRootFork()
+    {
+        var notices = new List<Action>();
+        lock (_lock)
+        {
+            var root = _slots[SessionChat.MainAgent];
+            if (!_rootWakes || _closed || !root.Running || !root.Pending)
+            {
+                return false;
+            }
+
+            if (WithinBudget(root, notices))
+            {
+                _windowRuns++;
+
+                return true;
+            }
+        }
+
+        Raise(notices);
+
+        return false;
+    }
+
     public async Task WaitForChildWakesAsync()
     {
         // A child can start another wake run while we wait.
@@ -375,7 +400,7 @@ internal sealed class ChatScheduler
         if (slot.WakeRun is null)
         {
             // The root: the REPL takes it at its prompt; a one-shot run never wakes it.
-            slot.Pending &= _rootWakes;
+            slot.Pending &= _rootWakes && _hasUnread(slot.Agent);
 
             return;
         }

@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tests.Agents;
 using CodeNinja.Tests.Search;
@@ -50,7 +51,7 @@ public sealed partial class ReplQuestionPaneTests
     }
 
     private static bool IsFollowUp(JsonElement request) =>
-        IsFork(request) && LastUser(request).StartsWith("<cn-context kind=\"question-reply\">\n", StringComparison.Ordinal);
+        LastUser(request).StartsWith("<cn-context kind=\"question-reply\">\n", StringComparison.Ordinal);
 
     /// <summary>The line of a follow-up request, from its last user message's block.</summary>
     private static string FollowUpLine(JsonElement request)
@@ -268,14 +269,14 @@ public sealed partial class ReplQuestionPaneTests
         Assert.Equal(("operator", "use 9090"), (Field(Assert.Single(Resolutions()), "source"), Field(Resolutions()[0], "text")));
 
         // The follow-up request: the first fork request's messages, the fork's verdict reply, then the follow-up's message,
-        // with main's tools and tool_choice none.
+        // with main's tools and unchanged tool choice.
         var forks = root.Requests.Where(IsFork).ToArray();
         Assert.Equal(2, forks.Length);
         var (first, followUp) = (forks[0], forks[1]);
         Assert.True(IsFollowUp(followUp));
         Assert.Equal([.. Messages(first), ("assistant", AskUser), ("user", QuestionFork.FollowUpPrompt("what is 9090 for?"))], Messages(followUp));
         Assert.Equal(first.GetProperty("tools").GetRawText(), followUp.GetProperty("tools").GetRawText());
-        Assert.Equal("none", followUp.GetProperty("tool_choice").GetString());
+        ReplQuestionTests.AssertSameToolChoice(root.Requests[0], followUp);
         // Nothing of it reaches main's transcript.
         Assert.DoesNotContain(SessionFiles.Transcript(Path.Combine(Sessions, ParentId + ".jsonl")), m => m.Text.Contains("question-reply", StringComparison.Ordinal));
 
@@ -291,6 +292,53 @@ public sealed partial class ReplQuestionPaneTests
         Assert.Equal([("input.escalate", "askUser", null), ("input.reply", "followUp", null), ("input.reply", "answer", null)], ChildJev().Select(Jev));
         var logged = Assert.Single(QuestionLog());
         Assert.Equal(("askUser", "askUser", "operator", 1), (Field(logged, "verdict"), Field(logged, "escalate"), Field(logged, "source"), FollowUps(logged)));
+    }
+
+    [Fact]
+    public async Task FollowUpReturningTextAndAToolCall_LogsTheRejectionWithoutShowingTheTextOrRunningTheTool()
+    {
+        var tmux = new FakeTmux();
+        var mixed = FakeChatSse.ToolCall("ChatPost", new { text = "unexpected post" }, "fork-call", content: "discard this reply");
+        var root = Root(AskUser, Agent(), mixed, Text("root answer"));
+        var child = new Handler(Ask(), Text("child final"));
+        var handlers = new Queue<Handler>([root, child]);
+        var settings = Settings(jev: true);
+        using var input = new GatedInput("delegate it");
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        // Observe the child's tool events even though an interactive run doesn't start a JSONL stream itself.
+        using var events = new StringWriter();
+        var jsonLines = new JsonLinesOutput(events);
+        jsonLines.Start("test", "parent", AgentMode.Ask);
+        var options = new ReplOptions
+        {
+            SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true),
+            SessionFolder = Sessions, ProfileName = "parent", JsonLines = jsonLines,
+            UserHomeOverride = Home, XdgConfigHomeOverride = Path.Combine(_root, "config"),
+            ResolveExecutable = name => name == "tmux" ? "/usr/bin/tmux" : null,
+            TmuxRunner = tmux, TmuxEnvironment = InsideTmux, DecisionEngine = Engine(isAnswer: [0.1])
+        };
+        await using (var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("parent"), terminal, options))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            var (feed, inbox) = Files(await tmux.QuestionSplit(1).WaitAsync(Wait));
+            await FeedWritten(feed);
+            File.AppendAllText(inbox, "why not 8080?\n");
+            await FeedHolds(feed, QuestionPane.NoReplyLine);
+            Assert.DoesNotContain("discard this reply", ReadShared(feed));
+            File.AppendAllText(inbox, "1\n");
+            await input.Reading(2).WaitAsync(Wait);
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        Assert.Single(root.Requests, IsFollowUp);
+        Assert.Equal("The user answered: 8080", ToolResult(child, "ask"));
+        Assert.Empty(ChatLines("msg"));
+        var toolEvents = events.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonDocument.Parse(line).RootElement).Where(e => Field(e, "type") is "toolCall" or "toolResult");
+        Assert.Equal([("toolCall", "ask"), ("toolResult", "ask")], toolEvents.Select(e => (Field(e, "type"), Field(e, "id"))));
+        var failure = Assert.Single(LogLines(Path.Combine(Sessions, ParentId + ".log.jsonl"), "chat"), l => Field(l, "event") == "questionFollowUpFailed");
+        Assert.Equal(("agent-1", 1L, "tool call rejected"), (Field(failure, "agent"), failure.GetProperty("messageId").GetInt64(), Field(failure, "detail")));
     }
 
     [Fact]

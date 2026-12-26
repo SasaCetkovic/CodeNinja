@@ -405,7 +405,11 @@ With `agents.claude.interactive` and `tmux.enabled` on, interactive sessions out
 
 ## Session chat
 
-The main agent and CodeNinja children share `ChatPost` and `ChatRead`. Mentions can wake idle agents without interrupting running ones. Each prompt or operator post allows up to `chat.maxWakeRuns` wakeups (default 10). In one-shot runs, the main agent never wakes on a mention.
+The main agent and CodeNinja children share `ChatPost` and `ChatRead`. Mentions can wake idle agents without interrupting running ones. In interactive sessions, while main waits for `Agent` calls, a tool-free side fork can answer `@main` questions in chat. It groups nearby mentions from active children and can skip status updates. When the last asking child finishes, CodeNinja cancels the pending reply. Main sees the messages and any posted reply when it resumes. For a decision needed before continuing, a child should use `RequestInput`.
+
+Each prompt or operator post allows up to `chat.maxWakeRuns` wakeups (default 10), including one per batch of agent mentions sent to a side fork. In one-shot runs, main receives messages with tool results but never wakes or starts a side fork for a mention.
+
+Chat and question forks keep main's tool definitions and tool choice so providers can reuse the cached prompt. CodeNinja never runs tools for these forks and rejects replies containing tool calls.
 
 Chat and question records live in `.codeninja/chats/<sessionId>.jsonl` in the project. Keep them out of version control.
 

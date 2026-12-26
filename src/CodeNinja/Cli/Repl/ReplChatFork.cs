@@ -6,9 +6,11 @@ namespace CodeNinja.Cli;
 
 public partial class Repl
 {
-    // Operator chat replies must not run tools or hooks, change main's transcript or count toward its context meter.
-    private async Task AnswerOperatorInChatAsync(ChatState state, SessionChatMessage message, CancellationToken cancellationToken)
+    // The main turn cannot call ChatPost until its whole Agent batch returns. A fork can answer in the meantime.
+    private async Task AnswerInChatAsync(ChatState state, IReadOnlyList<SessionChatMessage> targets, CancellationToken cancellationToken)
     {
+        var message = targets[^1];
+        var fromAgent = message.Sender != SessionChat.OperatorSender;
         string? reply = null;
         string? failure = null;
         try
@@ -23,11 +25,27 @@ public partial class Repl
                     return;
                 }
 
-                var history = state.Room.Chat.RecentThrough(message.Id, ChatFork.MaxHistoryMessages);
+                if (fromAgent)
+                {
+                    targets = targets.Where(m => state.IsDelegatingTo(m.Sender)).OrderBy(m => m.Id).ToArray();
+                    if (targets.Count == 0 || !state.Room.Scheduler.TryTakeRootFork())
+                    {
+                        return;
+                    }
+
+                    message = targets[^1];
+                }
+
+                // Include intervening answers, but not operator questions waiting for their own fork.
+                var through = fromAgent ? state.Room.Chat.LastId : message.Id;
+                var history = state.Room.Chat.RecentThrough(through, ChatFork.MaxHistoryMessages)
+                    .Where(m => m.Id <= message.Id || m.Sender != SessionChat.OperatorSender).ToArray();
                 var roster = ChatRoom.WithRecordNote(state.Room.RosterLine(SessionChat.MainAgent), history);
                 var messages = ForkHistory();
-                messages.Add(new ChatMessage(ChatRole.User, ChatFork.Prompt(roster, history, message)));
-                reply = await SendMainChatForkAsync(messages, JsonLines, cancellationToken);
+                var prompt = fromAgent ? ChatFork.AgentPrompt(roster, history, targets) : ChatFork.Prompt(roster, history, message);
+                messages.Add(new ChatMessage(ChatRole.User, prompt));
+                using var scope = _logger.BeginScope(_logContext);
+                reply = await SendForkAsync(null, messages, JsonLines, cancellationToken);
             }
             finally
             {
@@ -44,6 +62,11 @@ public partial class Repl
         }
 
         if (cancellationToken.IsCancellationRequested || state.Room.Chat.IsClosed)
+        {
+            return;
+        }
+
+        if (fromAgent && reply?.Trim() == ChatFork.NoReply)
         {
             return;
         }
@@ -65,7 +88,12 @@ public partial class Repl
             return;
         }
 
-        var posted = state.Room.Chat.Post(SessionChat.MainAgent, text, mentions: null);
+        // No automatic mentions: the running children will receive this with their next result.
+        if (state.PostForkReply(text, cancellationToken) is not { } posted)
+        {
+            return;
+        }
+
         if (posted.Message is not null)
         {
             LogChat("forkReply", SessionChat.MainAgent, message.Id, null);
@@ -85,17 +113,6 @@ public partial class Repl
 
         LogChat("forkReply", SessionChat.MainAgent, message.Id, posted.Error);
         WriteFeedLine(state, ChatFork.NoReplyLine(StripErrorPrefix(posted.Error)));
-    }
-
-    // Disposing the diagnostics wrapper would also dispose main's provider.
-    private async Task<string> SendMainChatForkAsync(List<ChatMessage> messages, JsonLinesOutput? jsonLines, CancellationToken cancellationToken)
-    {
-        using var scope = _logger.BeginScope(_logContext);
-        var options = new ChatOptions { Tools = Tools.ToList(), ToolMode = ChatToolMode.None };
-        var client = _providerPipelines.Diagnostics(_provider, jsonLines == null ? null : record => jsonLines.Usage(record, null));
-        var response = await client.GetResponseAsync(messages, options, cancellationToken);
-
-        return response.Text;
     }
 
     private static string? StripErrorPrefix(string? error)

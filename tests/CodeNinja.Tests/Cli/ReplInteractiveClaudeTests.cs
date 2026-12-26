@@ -155,6 +155,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
             "--settings", ClaudeHookSettings.Build(TmuxPanes.ViewerCommand(Environment.ProcessPath!, Environment.GetCommandLineArgs()[0]), claude.Socket, claude.Token, false)
         ];
         Assert.Equal(expected, split);
+        Assert.Contains("Mention main for questions, not routine updates.", split[Array.IndexOf(split, "--append-system-prompt") + 1]);
         // Claude Code may not retitle it: the pane keeps CodeNinja's title.
         Assert.Contains(script.Tmux.Named("set-option"), a => a.SequenceEqual(["set-option", "-p", "-t", claude.Pane, "allow-set-title", "off"]));
         Assert.Contains(script.Tmux.Named("select-pane"), a => a.SequenceEqual(["select-pane", "-t", claude.Pane, "-T", "Agent 1: ask claude"]));

@@ -7,6 +7,9 @@ namespace CodeNinja.Session;
 
 public sealed record SessionChatMessage(string SessionId, long Id, string Sender, DateTime Timestamp, string Text, IReadOnlyList<string> Mentions)
 {
+    // A side fork answered an agent as main. The running main still needs to see what the fork said.
+    internal bool AgentReply { get; init; }
+
     public bool IsQuestion { get; init; }
 
     public ChatResolution? Resolution { get; init; }
@@ -255,6 +258,16 @@ public sealed class SessionChat : IDisposable
     /// <summary>Skip delivery under the same lock as the post so main cannot pick it up in between.</summary>
     public ChatPostResult Post(string sender, string text, IReadOnlyList<string>? mentions, bool skipMainDelivery = false)
     {
+        return Post(sender, text, mentions, skipMainDelivery, agentReply: false);
+    }
+
+    internal ChatPostResult PostAgentReply(string text)
+    {
+        return Post(MainAgent, text, mentions: null, skipMainDelivery: false, agentReply: true);
+    }
+
+    private ChatPostResult Post(string sender, string text, IReadOnlyList<string>? mentions, bool skipMainDelivery, bool agentReply)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(sender);
         ArgumentNullException.ThrowIfNull(text);
         SessionChatMessage message;
@@ -287,7 +300,7 @@ public sealed class SessionChat : IDisposable
             }
 
             var id = _messages.Count == 0 ? 1 : _messages[^1].Id + 1;
-            message = new SessionChatMessage(SessionId, id, sender, DateTime.UtcNow, text, normalized);
+            message = new SessionChatMessage(SessionId, id, sender, DateTime.UtcNow, text, normalized) { AgentReply = agentReply };
             try
             {
                 AppendLines(message.Timestamp, lines => WriteEntry(lines, message));
@@ -489,6 +502,19 @@ public sealed class SessionChat : IDisposable
         }
     }
 
+    // A previous mention may already have reached main in an Agent result. A later side reply
+    // or an unrelated update must not turn that old mention into another root turn.
+    internal bool HasUnreadMainMention()
+    {
+        lock (_lock)
+        {
+            var cursor = _cursors.GetValueOrDefault(MainAgent);
+
+            return !_closed && _messages.Exists(m => m.Id > cursor && m.Sender != OperatorSender &&
+                m.Mentions.Contains(MainAgent) && Deliverable(m, MainAgent));
+        }
+    }
+
     public ChatDelivery? TakeUnread(string agent)
     {
         lock (_lock)
@@ -596,6 +622,12 @@ public sealed class SessionChat : IDisposable
                 $"{delivery.Remaining} more unread; they come with your next tool result or message, or call ChatRead with after_id {delivery.Messages[^1].Id}\n");
         }
 
+        if (agent == MainAgent && delivery.Messages.Any(m => m.Mentions.Contains(MainAgent)))
+        {
+            block.Append("You were mentioned. Check for answers already posted by peers or a side fork as main. " +
+                         "Use ChatPost to answer outstanding questions, mentioning the asking agents. No reply is needed for routine updates.\n");
+        }
+
         return block.Append("</cn-context>").ToString();
     }
 
@@ -644,7 +676,7 @@ public sealed class SessionChat : IDisposable
     // Callers must hold _lock across delivery checks, cursor updates and file writes to keep them in sync.
     private bool Deliverable(SessionChatMessage entry, string agent)
     {
-        return entry.Sender != agent
+        return (entry.Sender != agent || entry.AgentReply)
                && (!entry.IsQuestion || entry.Resolution is not null)
                && !(_skipped.TryGetValue(agent, out var skipped) && skipped.Contains(entry.Id));
     }
@@ -830,7 +862,7 @@ public sealed class SessionChat : IDisposable
     {
         if (!message.IsQuestion)
         {
-            WriteLine(lines, new SessionChatMsgLine(Timestamp(message.Timestamp), message.SessionId, message.Id, message.Sender, message.Text, message.Mentions));
+            WriteLine(lines, new SessionChatMsgLine(Timestamp(message.Timestamp), message.SessionId, message.Id, message.Sender, message.Text, message.Mentions, message.AgentReply));
 
             return;
         }
@@ -1016,7 +1048,11 @@ public sealed class SessionChat : IDisposable
             }
         }
 
-        _messages.Add(new SessionChatMessage(SessionId, id, sender, ReadTime(root), text, mentions) { IsQuestion = question });
+        _messages.Add(new SessionChatMessage(SessionId, id, sender, ReadTime(root), text, mentions)
+        {
+            IsQuestion = question,
+            AgentReply = sender == MainAgent && !question && root.TryGetProperty("agentReply", out var reply) && reply.ValueKind == JsonValueKind.True
+        });
 
         return true;
     }

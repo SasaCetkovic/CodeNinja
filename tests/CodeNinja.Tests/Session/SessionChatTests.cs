@@ -147,6 +147,49 @@ public sealed class SessionChatTests : IDisposable
     }
 
     [Fact]
+    public void ReadMention_DoesNotWakeMainForASideReplyOrUnrelatedUpdate()
+    {
+        using var chat = New(delivery: 1);
+        chat.AddMember("agent-1", "check API");
+        var room = new CodeNinja.Cli.ChatRoom(chat, 2, CancellationToken.None);
+        var scheduler = room.Scheduler;
+        scheduler.RootWakes = true;
+        scheduler.BeginRun("main");
+        chat.Post("agent-1", "Port?", ["main"]);
+        Assert.True(scheduler.TryTakeRootFork());
+        chat.PostAgentReply("Use 8080");
+        Assert.Equal("Port?", Assert.Single(chat.TakeUnread("main")!.Messages).Text);
+        chat.Post("agent-1", "Done", null);
+        scheduler.EndRun("main");
+        Assert.True(chat.HasUnread("main"));
+        Assert.False(scheduler.RootWakeStartable);
+        Assert.False(scheduler.TryTakeRootWake(out _, out _));
+
+        var next = chat.Post("agent-1", "Next?", ["main"]).Message!;
+        Assert.True(scheduler.TryTakeRootWake(out var id, out _));
+        Assert.Equal(next.Id, id);
+    }
+
+    [Fact]
+    public void SideReplyToAnAgent_ReachesMainOnceEvenAcrossResume_WithoutEchoingOtherMainPosts()
+    {
+        using (var chat = New())
+        {
+            chat.AddMember("agent-1", "check API");
+            chat.Post("agent-1", "Port?", ["main"]);
+            chat.PostAgentReply("Use 8080");
+            chat.Post("main", "ordinary post", null);
+            Assert.Equal([2L, 3L], chat.TakeUnread("agent-1")!.Messages.Select(m => m.Id));
+        }
+
+        using var restored = SessionChat.Open(Folder, Id, new SessionChatLimits(4000, 500, 20), out var skipped);
+        Assert.Equal(0, skipped);
+        var delivery = restored.TakeUnread("main")!;
+        Assert.Equal(["Port?", "Use 8080"], delivery.Messages.Select(m => m.Text));
+        Assert.Null(restored.TakeUnread("main"));
+    }
+
+    [Fact]
     public void ConcurrentTakes_DeliverEachMessageOnce()
     {
         using var chat = New(delivery: 3);

@@ -10,8 +10,8 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// A sub-agent's question in a one-shot <c>--output-format jsonl</c> run through <see cref="ProgramHarness"/>, with one
-/// scripted client for the root, the child and the fork: the fork request is main's (its tools and system message, with
-/// no tool choice), its events sit inside the child's <c>RequestInput</c> call, and the session log records it. The
+/// scripted client for the root, the child and the fork: the fork keeps main's tools, tool choice and system message,
+/// its events sit inside the child's <c>RequestInput</c> call, and the session log records it. The
 /// question is a record in the session chat's version-2 file that main gets in its <c>Agent</c> result and that a fork
 /// in the resumed session lists; a resumed version-1 chat file still loads, its bytes kept. A question the fork wants the
 /// user to answer gets the default, since a one-shot run asks nobody, with one <c>startup-note</c> saying so.
@@ -56,10 +56,10 @@ public sealed class CommandLineQuestionTests : IDisposable
 
         Assert.True(run.ExitCode == 0, run.Stderr);
 
-        // The fork request is main's: no tool choice, main's tools in main's order with their schemas, main's system message.
-        var fork = Assert.Single(client.Requests, r => r.Options?.ToolMode is NoneChatToolMode);
-        var rootFirst = client.Requests.First(r => r.Options?.ToolMode is not NoneChatToolMode && !IsChild(r.Messages));
-        Assert.Equal(ChatToolMode.None, fork.Options!.ToolMode);
+        // Match main's tool choice, ordered schemas and system message.
+        var fork = Assert.Single(client.Requests, r => IsFork(r.Messages));
+        var rootFirst = client.Requests[0];
+        Assert.Equal(rootFirst.Options!.ToolMode, fork.Options!.ToolMode);
         static string[] Tools(ChatOptions? options) =>
             options!.Tools!.OfType<AIFunctionDeclaration>().Select(t => t.Name + " " + t.JsonSchema.GetRawText()).ToArray();
         Assert.Equal(Tools(rootFirst.Options), Tools(fork.Options));
@@ -187,7 +187,7 @@ public sealed class CommandLineQuestionTests : IDisposable
         var second = await ProgramHarness.RunAsync(["--resume", id], typedLines: ["delegate again"], clientFactory: _ => client, stateHome: _stateHome);
 
         Assert.True(second.ExitCode == 0, second.Stderr);
-        var fork = Assert.Single(client.Requests, r => r.Options?.ToolMode is NoneChatToolMode);
+        var fork = Assert.Single(client.Requests, r => IsFork(r.Messages));
         string ask = fork.Messages[^1].Text;
         int end = ask.IndexOf("\n</cn-context>\n", StringComparison.Ordinal);
         var block = JsonDocument.Parse(ask["<cn-context kind=\"question\">\n".Length..end]).RootElement;
@@ -233,6 +233,9 @@ public sealed class CommandLineQuestionTests : IDisposable
     private static bool IsChild(IReadOnlyList<ChatMessage> messages) =>
         messages[0].Text.Contains("You are a fresh sub-agent", StringComparison.Ordinal);
 
+    private static bool IsFork(IReadOnlyList<ChatMessage> messages) =>
+        messages[^1].Role == ChatRole.User && messages[^1].Text.StartsWith("<cn-context kind=\"question\">", StringComparison.Ordinal);
+
     private sealed record Request(IReadOnlyList<ChatMessage> Messages, ChatOptions? Options);
 
     /// <summary>
@@ -275,7 +278,7 @@ public sealed class CommandLineQuestionTests : IDisposable
             // A resumed root's history holds earlier tool results: only the last message tells a typed line from a result.
             bool answered = list[^1].Role == ChatRole.Tool;
             int asked = list.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Count(r => r.CallId.StartsWith("ask", StringComparison.Ordinal));
-            object step = options?.ToolMode is NoneChatToolMode
+            object step = IsFork(list)
                 ? forkReply
                 : (IsChild(list), answered) switch
                 {

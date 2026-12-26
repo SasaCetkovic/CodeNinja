@@ -47,7 +47,7 @@ internal static partial class QuestionFork
                "sees none of this conversation, so make an answer self-contained. Otherwise ask " +
                "the user: write a question the user can answer without any other context, two to five numbered options, and the " +
                "number of the option you recommend, or none when no default is reasonable.\n" +
-               "Reply in exactly one of these two forms and nothing else.\n" +
+               "Reply in plain text in exactly one of these two forms and nothing else.\n" +
                "To answer:\n" +
                _AnswerMarker + " <the answer>\n" +
                "To ask the user:\n" +

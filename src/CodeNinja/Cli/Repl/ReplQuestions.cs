@@ -9,6 +9,7 @@ namespace CodeNinja.Cli;
 
 public partial class Repl
 {
+    private const string _ForkToolRejected = "A side fork requested a tool instead of a text-only reply.";
     private readonly SemaphoreSlim _questionForks = new(1, 1);
 
     // Keep the same tool schema in every session even though the gate blocks root calls.
@@ -146,7 +147,7 @@ public partial class Repl
         var messages = ForkHistory();
         messages.Add(new ChatMessage(ChatRole.User, prompt));
 
-        return new ForkTurn(prompt, await SendForkAsync(asker, messages, jsonLines, cancellationToken));
+        return new ForkTurn(prompt, await SendForkAsync(asker.ChildSessionId, messages, jsonLines, cancellationToken));
     }
 
     private List<ChatMessage> ForkHistory()
@@ -157,13 +158,17 @@ public partial class Repl
         return messages;
     }
 
-    private async Task<string> SendForkAsync(QuestionAsker asker, List<ChatMessage> messages, JsonLinesOutput? jsonLines, CancellationToken cancellationToken)
+    private async Task<string> SendForkAsync(string? childSessionId, List<ChatMessage> messages, JsonLinesOutput? jsonLines, CancellationToken cancellationToken)
     {
-        // A fork must not run tools or count toward main's context meter.
-        var options = new ChatOptions { Tools = Tools.ToList(), ToolMode = ChatToolMode.None };
+        // Match main's tools and tool choice for prompt caching. Bypass the function-invoking pipeline entirely.
+        var options = new ChatOptions { Tools = Tools.ToList() };
         // Disposing this wrapper would also dispose main's provider.
-        var client = _providerPipelines.Diagnostics(_provider, jsonLines == null ? null : record => jsonLines.Usage(record, asker.ChildSessionId));
+        var client = _providerPipelines.Diagnostics(_provider, jsonLines == null ? null : record => jsonLines.Usage(record, childSessionId));
         var response = await client.GetResponseAsync(messages, options, cancellationToken);
+        if (response.FinishReason == ChatFinishReason.ToolCalls || response.Messages.Any(m => m.Contents.Any(c => c is FunctionCallContent)))
+        {
+            throw new InvalidOperationException(_ForkToolRejected);
+        }
 
         return response.Text;
     }

@@ -126,7 +126,7 @@ public partial class Repl
         {
             try
             {
-                question.Converse((lines, token) => ConverseAsync(question, asker, jsonLines, lines, token), linked.Token);
+                question.Converse((lines, token) => ConverseAsync(question, asker, recordId, jsonLines, lines, token), linked.Token);
                 typed = await question.WaitAsync(linked.Token);
             }
             catch (OperationCanceledException)
@@ -165,7 +165,7 @@ public partial class Repl
         return result;
     }
 
-    private async Task ConverseAsync(OpenQuestion question, QuestionAsker asker, JsonLinesOutput? jsonLines, ChannelReader<string> lines,
+    private async Task ConverseAsync(OpenQuestion question, QuestionAsker asker, long? recordId, JsonLinesOutput? jsonLines, ChannelReader<string> lines,
         CancellationToken cancellationToken)
     {
         var verdict = question.Verdict;
@@ -187,9 +187,12 @@ public partial class Repl
             {
                 reply = await RequestFollowUpAsync(asker, question, line, jsonLines, cancellationToken);
             }
-            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                // The provider record already explains the failure.
+                // SendForkAsync can reject a successful provider response. Never log arbitrary provider messages.
+                var detail = ex is InvalidOperationException { Message: _ForkToolRejected }
+                    ? "tool call rejected" : ex.GetType().Name;
+                LogChat("questionFollowUpFailed", asker.Agent, recordId, detail);
                 reply = null;
             }
 
@@ -226,7 +229,7 @@ public partial class Repl
 
             messages.Add(new ChatMessage(ChatRole.User, QuestionFork.FollowUpPrompt(line)));
 
-            return await SendForkAsync(asker, messages, jsonLines, cancellationToken);
+            return await SendForkAsync(asker.ChildSessionId, messages, jsonLines, cancellationToken);
         }
         finally
         {

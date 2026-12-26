@@ -164,7 +164,8 @@ public partial class Repl
                "main (the agent that started you), agent-<n> (the other sub-agents) and operator (the human). You use it with two shell " +
                "commands, run with the Bash tool, one command per call and nothing else in that call (no ;, |, &&, redirection or $(...)):\n" +
                $"- `codeninja-chat post [--mention <agent>]... [--] <text>` posts <text> to the chat as {agent}; each --mention names an " +
-               "agent to notify (main or agent-<n>), which wakes it when it is idle. Quote the text as one shell word, or put -- before it.\n" +
+               "agent to notify (main or agent-<n>), which wakes it when it is idle. Mention main for questions, not routine updates. " +
+               "Quote the text as one shell word, or put -- before it.\n" +
                "- `codeninja-chat read [--after <id>] [--limit <n>]` lists the agents and the messages after message <id> (0 for all), " +
                "oldest first, at most <n> (50 when omitted).\n" +
                "Both are allowed in every mode, plan mode and read-only work included: they run no program, and CodeNinja answers them " +

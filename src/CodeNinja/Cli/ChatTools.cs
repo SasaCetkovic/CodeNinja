@@ -21,7 +21,7 @@ internal static class ChatTools
         "A post is stored, not delivered at once: each agent gets the messages it has not read with its next tool result or message. " +
         "Mentions wake only a limited number of runs between the operator's inputs; a mention over the limit wakes no one, and its message waits unread. " +
         "main is never woken in a one-shot run: it reads new messages with its next tool result. " +
-        "ChatRead lists the agents.";
+        "ChatRead lists the agents. Mention main for questions, not routine updates. Sub-agents: use RequestInput instead if you need an answer before continuing.";
 
     private const string _ReadDescription =
         "Read the session chat, which every agent of this session shares: main (the root agent), agent-<n> (each sub-agent) and operator (the human). " +

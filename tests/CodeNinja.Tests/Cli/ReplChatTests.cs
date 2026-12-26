@@ -147,6 +147,18 @@ public sealed class ReplChatTests : IDisposable
 
     private static string LastUser(JsonElement request) => Contents(request, "user")[^1];
 
+    private static (string Name, string Value)[] RequestSettings(JsonElement request) => request.EnumerateObject()
+        .Where(p => p.Name != "messages").Select(p => (p.Name, p.Value.GetRawText())).ToArray();
+
+    private static void AssertForkPrefix(JsonElement main, JsonElement fork)
+    {
+        Assert.Equal(RequestSettings(main), RequestSettings(fork));
+        var messages = main.GetProperty("messages").EnumerateArray().Select(m => m.GetRawText()).ToArray();
+        var forkMessages = fork.GetProperty("messages").EnumerateArray().Select(m => m.GetRawText()).ToArray();
+        Assert.Equal(messages.Length + 1, forkMessages.Length);
+        Assert.Equal(messages, forkMessages[..^1]);
+    }
+
     private static string ToolResult(JsonElement request, string callId) => request.GetProperty("messages").EnumerateArray()
         .Single(m => m.GetProperty("role").GetString() == "tool" && m.GetProperty("tool_call_id").GetString() == callId)
         .GetProperty("content").GetString()!;
@@ -250,6 +262,210 @@ public sealed class ReplChatTests : IDisposable
         var lines = SessionFiles.Lines(SessionChat.PathFor(Chats, ParentId));
         Assert.Equal(["header", "msg", "msg", "msg", "cursor"], lines.Select(l => l.GetProperty("t").GetString()));
         Assert.Equal("*\n", File.ReadAllText(Path.Combine(Chats, ".gitignore")));
+    }
+
+    [Fact]
+    public async Task AMentionDuringDelegation_GetsASideReplyBeforeTheAgentReturns_AndMainSeesBoth()
+    {
+        var sawUpdates = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler((number, _, _) => Task.FromResult(number switch
+        {
+            1 => Agent(),
+            2 => PostedThen(sawUpdates, Text("NO_REPLY")),
+            3 => Text("agent-1: use port 8080"),
+            _ => Text("root done")
+        }));
+        var child = new Handler(async (number, _, token) =>
+        {
+            switch (number)
+            {
+                case 1:
+                    return Batch(("ChatPost", new { text = "Started", mentions = new[] { "main" } }, "start"),
+                        ("ChatPost", new { text = "Found the server", mentions = new[] { "main" } }, "update"));
+                case 2:
+                    await sawUpdates.Task.WaitAsync(Wait, token);
+                    return Call("ChatPost", new { text = "Which port?", mentions = new[] { "@main" } }, "ask");
+                case 3:
+                    // The parent cannot resume its turn until this child finishes.
+                    await Until(() => ReadShared(SessionChat.PathFor(Chats, ParentId)).Contains("use port 8080", StringComparison.Ordinal));
+                    return Call("Glob", new { pattern = "*.md" }, "check");
+                default:
+                    return Text("child done");
+            }
+        });
+        var terminal = new ConsoleTerminal(new StringReader("delegate\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child], terminal, settings: Settings(maxWakeRuns: 2)))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        Assert.Equal(4, parent.Requests.Length);
+        AssertForkPrefix(parent.Requests[0], parent.Requests[1]);
+        AssertForkPrefix(parent.Requests[0], parent.Requests[2]);
+        Assert.Contains("Started", LastUser(parent.Requests[1]));
+        Assert.Contains("Found the server", LastUser(parent.Requests[1]));
+        Assert.Contains("Which port?", LastUser(parent.Requests[2]));
+        Assert.Contains("use port 8080", ToolResult(child.Requests[3], "check"));
+        var result = ToolResult(parent.Requests[3], "spawn");
+        Assert.DoesNotContain("NO_REPLY", result);
+        Assert.Contains("Which port?", result);
+        Assert.Contains("use port 8080", result);
+        Assert.Contains("Use ChatPost to answer outstanding questions", result);
+        Assert.DoesNotContain("chat: main woken", _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task FinishingTheLastAsker_CancelsItsForkBeforeMainCanWaitOnAnotherQuestion()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler(async (number, _, token) =>
+        {
+            if (number == 1) return Agent();
+            if (number == 2)
+            {
+                started.SetResult();
+                using var watched = token.Register(() => canceled.TrySetResult());
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+            // The token must be canceled by EndAgentRun, not by disposing the REPL.
+            await canceled.Task.WaitAsync(Wait, token);
+            return Text("done");
+        });
+        var child = new Handler(async (number, _, token) =>
+        {
+            if (number == 1) return Call("ChatPost", new { text = "Port?", mentions = new[] { "main" } }, "ask");
+            await started.Task.WaitAsync(Wait, token);
+            return Text("found it");
+        });
+        var terminal = new ConsoleTerminal(new StringReader("delegate\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using var repl = await CreateAsync([parent, child], terminal);
+        Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        Assert.True(canceled.Task.IsCompletedSuccessfully);
+        Assert.Equal(3, parent.Requests.Length);
+        Assert.Contains("Port?", ToolResult(parent.Requests[2], "spawn"));
+        Assert.DoesNotContain("chat: main woken", _stderr.ToString());
+    }
+
+    [Theory]
+    [InlineData(true, 10)]
+    [InlineData(false, 0)]
+    public async Task DisabledMainForks_LeaveMentionsForNormalDelivery(bool oneShot, int budget)
+    {
+        var parent = new Handler(Agent(), Text("done"));
+        var child = new Handler(async (number, _, token) =>
+        {
+            if (number == 1) return Call("ChatPost", new { text = "Port?", mentions = new[] { "main" } }, "ask");
+            await Task.Delay(TimeSpan.FromMilliseconds(1300), token); // Stay active past the batching window.
+            return Text("child done");
+        });
+        var terminal = oneShot ? null : new ConsoleTerminal(new StringReader("delegate\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using var repl = await CreateAsync([parent, child], terminal, settings: Settings(maxWakeRuns: budget));
+        Assert.Equal(0, await (oneShot ? repl.RunOneShotAsync("delegate") : repl.RunAsync()).WaitAsync(Wait));
+        Assert.Equal(2, parent.Requests.Length);
+        Assert.Contains("Port?", ToolResult(parent.Requests[1], "spawn"));
+        Assert.DoesNotContain("wake budget used up", _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task AgentBatch_OnlyTargetsChildrenStillRunning_WhenAnotherChildHasAlreadyFinished()
+    {
+        var firstPosted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler(Batch(("Agent", new { description = "server", prompt = "SERVER" }, "server"),
+            ("Agent", new { description = "db", prompt = "DB" }, "db")), Text("port is 8080"), Text("done"));
+        async Task<string> Child(int number, JsonElement request, CancellationToken token)
+        {
+            var server = Contents(request, "user")[0].EndsWith("SERVER", StringComparison.Ordinal);
+            if (number == 1)
+            {
+                if (!server) await firstPosted.Task.WaitAsync(Wait, token);
+                return Call("ChatPost", new { text = server ? "Which port?" : "Which table?", mentions = new[] { "main" } }, "ask");
+            }
+            if (server)
+            {
+                firstPosted.SetResult();
+                await Until(() => ReadShared(SessionChat.PathFor(Chats, ParentId)).Contains("port is 8080", StringComparison.Ordinal));
+            }
+            return Text("done");
+        }
+        var terminal = new ConsoleTerminal(new StringReader("delegate\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using var repl = await CreateAsync([parent, new Handler(Child), new Handler(Child)], terminal);
+        Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        Assert.Equal(3, parent.Requests.Length);
+        var prompt = LastUser(parent.Requests[1]);
+        Assert.Contains("Which table?", prompt); // Still part of history, not a question to answer.
+        Assert.Contains("Agents mentioned you in #1 while", prompt);
+    }
+
+    [Fact]
+    public async Task OperatorPostDuringAgentBatch_GetsItsOwnReply_AndResetsTheBudget()
+    {
+        var tmux = new FakeTmux();
+        var parent = new Handler(Agent(), Text("first answer"), Text("second answer"), Text("operator answer"), Text("done"));
+        var child = new Handler(async (number, _, token) =>
+        {
+            var split = await tmux.ChatSplit().WaitAsync(Wait, token);
+            var feed = split[Array.IndexOf(split, "tmux-chat") + 1];
+            var inbox = split[Array.IndexOf(split, "tmux-chat") + 2];
+            switch (number)
+            {
+                case 1:
+                    return Call("ChatPost", new { text = "First?", mentions = new[] { "main" } }, "first");
+                case 2:
+                    await Until(() => ReadShared(feed).Contains("first answer", StringComparison.Ordinal));
+                    return Call("ChatPost", new { text = "Over budget?", mentions = new[] { "main" } }, "over");
+                case 3:
+                    await Until(() => _stderr.ToString().Contains("wake budget used up", StringComparison.Ordinal));
+                    return Call("ChatPost", new { text = "Second?", mentions = new[] { "main" } }, "second");
+                default:
+                    File.AppendAllText(inbox, "@main status?\n");
+                    await Until(() => ReadShared(feed).Contains("operator answer", StringComparison.Ordinal));
+                    return Text("child done");
+            }
+        });
+        var terminal = new ConsoleTerminal(new StringReader("delegate\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using var repl = await CreateAsync([parent, child], terminal, settings: Settings(maxWakeRuns: 1, tmux: true), tmux: tmux);
+        Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        Assert.Equal(5, parent.Requests.Length);
+        Assert.Contains("Second?", LastUser(parent.Requests[2]));
+        Assert.DoesNotContain("@main status?", LastUser(parent.Requests[2]));
+        Assert.Contains("@main status?", LastUser(parent.Requests[3]));
+        Assert.Contains("Over budget?", ToolResult(parent.Requests[4], "spawn"));
+        Assert.Single(_stderr.ToString().Split('\n'), line => line.Contains("wake budget used up", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task CtrlC_CancelsAnActiveAgentFork_WithoutAPostOrAnExtraWake()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler(async (number, _, token) =>
+        {
+            if (number == 1) return Agent();
+            using var registration = token.Register(() => canceled.TrySetResult());
+            entered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return Text("late reply");
+        });
+        var child = new Handler(async (number, _, token) =>
+        {
+            if (number == 1) return Call("ChatPost", new { text = "Port?", mentions = new[] { "main" } }, "ask");
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return Text("done");
+        });
+        var exits = new List<int>();
+        var terminal = new ConsoleTerminal(new StringReader("delegate\n"), _stdout, _stderr, onExit: exits.Add, width: 200);
+        await using var repl = await CreateAsync([parent, child], terminal);
+        var running = repl.RunAsync();
+        await entered.Task.WaitAsync(Wait);
+        terminal.HandleCancelKey();
+        await canceled.Task.WaitAsync(Wait);
+        Assert.Equal(0, await running.WaitAsync(Wait));
+        Assert.Empty(exits);
+        Assert.Equal(2, parent.Requests.Length);
+        Assert.DoesNotContain("late reply", ReadShared(SessionChat.PathFor(Chats, ParentId)));
+        terminal.HandleCancelKey();
+        Assert.Equal([1], exits);
     }
 
     [Fact]
@@ -808,8 +1024,8 @@ public sealed class ReplChatTests : IDisposable
         Assert.DoesNotContain("chat: main woken", _stderr.ToString());
         Assert.DoesNotContain("Foo uses port 8080", _stdout.ToString());
         Assert.DoesNotContain("Bar uses 9090 too", _stdout.ToString());
-        Assert.Equal("none", parent.Requests[0].GetProperty("tool_choice").GetString());
-        Assert.Equal("none", parent.Requests[1].GetProperty("tool_choice").GetString());
+        Assert.Equal(RequestSettings(parent.Requests[2]), RequestSettings(parent.Requests[0]));
+        Assert.Equal(RequestSettings(parent.Requests[2]), RequestSettings(parent.Requests[1]));
         Assert.Contains("\"text\":\"@main look at Foo\"", LastUser(parent.Requests[0]));
         Assert.Contains("\"text\":\"Foo uses port 8080\"", LastUser(parent.Requests[1]));
         Assert.Contains("\"text\":\"what about Bar?\"", LastUser(parent.Requests[1]));
@@ -836,7 +1052,7 @@ public sealed class ReplChatTests : IDisposable
         var forkReplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var parent = new Handler(async (number, request, token) =>
         {
-            if (request.TryGetProperty("tool_choice", out var choice) && choice.GetString() == "none")
+            if (LastUser(request).StartsWith("<cn-context kind=\"chat\">", StringComparison.Ordinal))
             {
                 forkReplied.TrySetResult();
                 return Text("just checking files");
@@ -877,11 +1093,14 @@ public sealed class ReplChatTests : IDisposable
         Assert.DoesNotContain("just checking files", _stdout.ToString());
     }
 
-    [Fact]
-    public async Task AnOperatorChatFork_WithAnEmptyReply_ShowsNoticeInChatPane()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOperatorChatFork_WithAnEmptyOrToolReply_ShowsNoticeWithoutPosting(bool toolCall)
     {
         var tmux = new FakeTmux();
-        var parent = new Handler(Text("hi"), Text("   "));
+        var reply = toolCall ? FakeChatSse.ToolCall("ChatPost", new { text = "forbidden" }, "side-call", content: "partial") : Text("   ");
+        var parent = new Handler(Text("hi"), reply);
         using var input = new GatedInput("hello");
         var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
         await using (var repl = await CreateAsync([parent], terminal, settings: Settings(tmux: true), tmux: tmux))
@@ -899,7 +1118,11 @@ public sealed class ReplChatTests : IDisposable
         }
 
         var log = SessionFiles.Lines(Path.Combine(Sessions, ParentId + ".log.jsonl")).Where(l => l.GetProperty("kind").GetString() == "chat").ToList();
-        Assert.Contains(log, l => l.GetProperty("event").GetString() == "forkReply" && l.GetProperty("detail").GetString() == "empty reply");
+        var failure = Assert.Single(log, l => l.GetProperty("event").GetString() == "forkReply");
+        Assert.Contains(toolCall ? "requested a tool" : "empty reply", failure.GetProperty("detail").GetString());
+        Assert.DoesNotContain(SessionFiles.Lines(SessionChat.PathFor(Chats, ParentId)),
+            l => l.TryGetProperty("sender", out var sender) && sender.GetString() == "main");
+        Assert.Equal(2, parent.Requests.Length);
     }
 
     [Fact]

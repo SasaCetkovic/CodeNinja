@@ -124,7 +124,7 @@ public sealed class ReplQuestionTests : IDisposable
     }
 
     /// <summary>
-    /// The root's provider: a fork request (sent with <c>tool_choice</c> <c>none</c>) gets <paramref name="fork"/>'s reply,
+    /// The root's provider: a question fork gets <paramref name="fork"/>'s reply,
     /// every other request the next of <paramref name="rounds"/>.
     /// </summary>
     private static Handler Root(Func<JsonElement, CancellationToken, Task<string>> fork, params string[] rounds)
@@ -139,7 +139,7 @@ public sealed class ReplQuestionTests : IDisposable
         Root((_, _) => Task.FromResult(forkReply == Reject ? Reject : Text(forkReply)), rounds);
 
     private static bool IsFork(JsonElement request) =>
-        request.TryGetProperty("tool_choice", out var choice) && choice.ValueKind == JsonValueKind.String && choice.GetString() == "none";
+        LastUser(request).StartsWith("<cn-context kind=\"question\">", StringComparison.Ordinal);
 
     private static string Text(string content) => FakeChatSse.Text(content);
 
@@ -202,6 +202,13 @@ public sealed class ReplQuestionTests : IDisposable
 
     private static string? Field(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    internal static void AssertSameToolChoice(JsonElement main, JsonElement fork)
+    {
+        static string? RawChoice(JsonElement request) => request.TryGetProperty("tool_choice", out var choice) ? choice.GetRawText() : null;
+
+        Assert.Equal(RawChoice(main), RawChoice(fork));
+    }
 
     public static TheoryData<string, string, string, string, string?> Verdicts => new()
     {
@@ -328,7 +335,7 @@ public sealed class ReplQuestionTests : IDisposable
         Assert.Equal(spawning.GetProperty("tools").GetRawText(), fork.GetProperty("tools").GetRawText());
         Assert.Equal(spawning.GetProperty("tools").GetRawText(), child.Requests[0].GetProperty("tools").GetRawText());
         Assert.Contains("\"name\":\"RequestInput\"", fork.GetProperty("tools").GetRawText());
-        Assert.Equal("none", fork.GetProperty("tool_choice").GetString());
+        AssertSameToolChoice(spawning, fork);
         Assert.Equal(spawning.GetProperty("model").GetString(), fork.GetProperty("model").GetString());
 
         // The last message asks: the asker, its Agent call and the question.
@@ -393,6 +400,7 @@ public sealed class ReplQuestionTests : IDisposable
         var forkWire = fork.GetProperty("messages").EnumerateArray().Select(m => m.GetRawText()).ToArray();
         Assert.Equal(mainWire, forkWire[..^1]);
         Assert.Equal(last.GetProperty("tools").GetRawText(), fork.GetProperty("tools").GetRawText());
+        AssertSameToolChoice(last, fork);
         Assert.Equal("parent-model", fork.GetProperty("model").GetString());
         Assert.Equal("Answered on main's behalf: use port 8080", ToolResult(child.Requests[1], "ask"));
     }
@@ -452,6 +460,24 @@ public sealed class ReplQuestionTests : IDisposable
         Assert.DoesNotContain(root.Requests, IsFork);
         Assert.DoesNotContain(Events(), e => Type(e) is "questionAsked" or "questionResolved");
         Assert.Empty(QuestionLog());
+    }
+
+    [Fact]
+    public async Task ForkReturningTextAndAToolCall_NeitherRunsTheToolNorAcceptsTheText()
+    {
+        var response = FakeChatSse.ToolCall("ChatPost", new { text = "unexpected post" }, "fork-call", content: "ANSWER: use port 8080");
+        var root = Root((_, _) => Task.FromResult(response), Agent(), Text("root answer"));
+        var child = new Handler(Ask(), Text("child final"));
+        await using (var repl = await CreateAsync([root, child], new JsonLinesOutput(_stdout)))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go").WaitAsync(Wait));
+        }
+
+        Assert.Equal(DecideYourself, ToolResult(child.Requests[1], "ask"));
+        Assert.Equal("none", Field(Assert.Single(Events(), e => Type(e) == "questionResolved"), "source"));
+        Assert.DoesNotContain(Events(), e => Field(e, "id") == "fork-call");
+        Assert.DoesNotContain(SessionFiles.Lines(ChatPath(ParentId)), line => Field(line, "t") == "msg");
+        Assert.Equal(3, root.Requests.Length);
     }
 
     [Fact]
@@ -673,8 +699,7 @@ public sealed class ReplQuestionTests : IDisposable
             Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
         }
 
-        // The handoff's notes request goes without tools too; only the question forks are counted.
-        static JsonElement AskingFork(Handler handler) => handler.Requests.Single(r => IsFork(r) && LastUser(r).StartsWith("<cn-context kind=\"question\">", StringComparison.Ordinal));
+        static JsonElement AskingFork(Handler handler) => handler.Requests.Single(IsFork);
         Assert.Empty(ResolvedList(AskingFork(first)));
         // The handed-off session's chat carries the record; its new child is agent-2.
         var carried = Assert.Single(ResolvedList(AskingFork(handedOff)));

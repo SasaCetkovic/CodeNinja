@@ -75,6 +75,25 @@ public sealed class ChatSchedulerTests
     }
 
     [Fact]
+    public void RootForks_OnlyRunDuringInteractiveTurns_AndShareTheWakeBudget()
+    {
+        var scheduler = New(maxWakeRuns: 1);
+        scheduler.BeginRun("main");
+        Assert.False(scheduler.TryTakeRootFork());
+        scheduler.RootWakes = true;
+        scheduler.OnMessage(Message("agent-1", "main"));
+        Assert.True(scheduler.TryTakeRootFork());
+        Assert.False(scheduler.TryTakeRootFork());
+        scheduler.EndRun("main");
+        Assert.False(scheduler.TryTakeRootWake(out _, out _));
+        scheduler.NewWindow();
+        Assert.False(scheduler.TryTakeRootFork());
+        scheduler.BeginRun("main");
+        scheduler.OnMessage(Message("agent-2", "main"));
+        Assert.True(scheduler.TryTakeRootFork());
+    }
+
+    [Fact]
     public async Task AnIdleChild_MentionedOnce_StartsOneWakeRunAtOnce_WithTheMessageId()
     {
         var scheduler = New();

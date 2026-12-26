@@ -29,7 +29,8 @@ internal sealed record SessionChatMsgLine(
     [property: JsonPropertyName("id")] long Id,
     [property: JsonPropertyName("sender")] string Sender,
     [property: JsonPropertyName("text")] string Text,
-    [property: JsonPropertyName("mentions")] IReadOnlyList<string> Mentions) : SessionChatLine(Ts);
+    [property: JsonPropertyName("mentions")] IReadOnlyList<string> Mentions,
+    [property: JsonPropertyName("agentReply"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AgentReply) : SessionChatLine(Ts);
 
 internal sealed record SessionChatQuestionLine(
     string Ts,

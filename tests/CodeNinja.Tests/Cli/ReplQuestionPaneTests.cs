@@ -14,7 +14,7 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// Question panes through the interactive REPL on <see cref="TestRepl"/> inside a fake tmux, with a scripted provider per
-/// session whose fork requests (<c>tool_choice</c> <c>none</c>) want the user: the pane opens with <c>split-window -d</c>
+/// session whose fork requests want the user: the pane opens with <c>split-window -d</c>
 /// running <c>tmux-chat</c>, titled, with the question in its feed; a line appended to its inbox answers (an option number,
 /// typed text, a number that is no option), blank lines only restart its timer, and no line within the shortened timeout
 /// leaves the default or "decide yourself"; the pane is killed and its files deleted as it settles. The budget per window,
@@ -149,12 +149,10 @@ public sealed partial class ReplQuestionPaneTests : IDisposable
             : queue.TryDequeue(out var next) ? next : Text("default answer")));
     }
 
-    private static bool IsFork(JsonElement request) =>
-        request.TryGetProperty("tool_choice", out var choice) && choice.ValueKind == JsonValueKind.String && choice.GetString() == "none";
+    private static bool IsFork(JsonElement request) => IsQuestionFork(request) || IsFollowUp(request);
 
-    /// <summary>A question's fork request; a handoff's notes request also goes without tools, but asks no question.</summary>
     private static bool IsQuestionFork(JsonElement request) =>
-        IsFork(request) && LastUser(request).StartsWith("<cn-context kind=\"question\">", StringComparison.Ordinal);
+        LastUser(request).StartsWith("<cn-context kind=\"question\">", StringComparison.Ordinal);
 
     private static string LastUser(JsonElement request) => request.GetProperty("messages").EnumerateArray()
         .Where(m => m.GetProperty("role").GetString() == "user").Select(m => m.GetProperty("content").GetString() ?? "").Last();

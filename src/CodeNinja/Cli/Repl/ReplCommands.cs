@@ -33,14 +33,14 @@ public partial class Repl
             "Switch model profile for the next turn",
             ["  /profile <name>       Switch model profile for the next turn"],
             RunsBeforeLoad: false,
-            static (repl, input, _) => repl.ProfileCommand(input),
+            static (repl, input, ct) => repl.ProfileCommandAsync(input, ct),
             Arguments: SlashArguments.Profiles),
         new(
             "/effort",
             "Show or change reasoning effort",
             ["  /effort [level]       Show or change reasoning effort (default resets it)"],
             RunsBeforeLoad: false,
-            static (repl, input, _) => RunSync(() => repl.EffortCommand(input.Argument)),
+            static (repl, input, ct) => repl.EffortCommandAsync(input.Argument, ct),
             Arguments: SlashArguments.EffortLevels),
         new(
             "/ask",
@@ -253,7 +253,7 @@ public partial class Repl
         return _continue;
     }
 
-    private Task<bool> ProfileCommand(CommandInput input)
+    private Task<bool> ProfileCommandAsync(CommandInput input, CancellationToken cancellationToken)
     {
         var profileArg = input.Argument;
         if (string.IsNullOrEmpty(profileArg))
@@ -264,9 +264,7 @@ public partial class Repl
             return _continue;
         }
 
-        SwitchProfile(profileArg);
-
-        return _continue;
+        return ChangeProviderAsync(() => SwitchProfile(profileArg), cancellationToken);
     }
 
     private Task<bool> ModeCommand(AgentMode mode, CommandInput input)

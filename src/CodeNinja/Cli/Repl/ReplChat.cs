@@ -104,7 +104,15 @@ public partial class Repl
         room.Scheduler.BudgetExhausted += (agent, messageId) => ReportWakeBudget(agent, messageId);
         room.WriteFailed += (agent, reason) => LogChat("writeFailed", agent, null, reason);
         chat.CursorWriteFailed += reason => LogChat("writeFailed", SessionChat.MainAgent, null, reason);
-        chat.MessageAdded += _ => WriteFeed(state);
+        chat.MessageAdded += message =>
+        {
+            WriteFeed(state);
+            if (message.Mentions.Contains(SessionChat.MainAgent) && room.Scheduler.RootWakes && ChatLimits.EffectiveMaxWakeRuns > 0 &&
+                state.IsDelegatingTo(message.Sender))
+            {
+                state.EnqueueMainFork(message, (batch, token) => AnswerInChatAsync(state, batch, token), _lifetime.Token);
+            }
+        };
         chat.QuestionResolved += record => WriteFeedResolution(state, record);
 
         return state;
@@ -208,13 +216,7 @@ public partial class Repl
     // A mention can wake an idle child, so keep its resources until the chat closes.
     private void EndAgentRun(ChatState state, LiveChild live)
     {
-        bool dispose;
-        lock (state.Lock)
-        {
-            live.InAgentRun = false;
-            dispose = state.Closed;
-        }
-
+        state.EndDelegation(live, out var dispose);
         if (dispose)
         {
             DisposeChild(live);
@@ -719,7 +721,7 @@ public partial class Repl
         {
             if (targetsMain)
             {
-                state.EnqueueMainFork(message, (msg, token) => AnswerOperatorInChatAsync(state, msg, token), _lifetime.Token);
+                state.EnqueueMainFork(message, (batch, token) => AnswerInChatAsync(state, batch, token), _lifetime.Token);
             }
 
             return;
@@ -756,8 +758,10 @@ public partial class Repl
 
     private sealed class ChatState(ChatRoom room)
     {
-        private readonly Channel<SessionChatMessage> _mainForks = Channel.CreateUnbounded<SessionChatMessage>(new UnboundedChannelOptions { SingleReader = true });
-        private CancellationTokenSource? _activeFork;
+        private readonly Channel<SessionChatMessage> _mainForks = Channel.CreateUnbounded<SessionChatMessage>();
+        private sealed record ForkBatch(List<SessionChatMessage> Messages, CancellationTokenSource Cancellation);
+
+        private ForkBatch? _activeFork;
         private Task _forkLoop = Task.CompletedTask;
         private bool _forkStarted;
         private CancellationTokenSource? _forkStop;
@@ -782,7 +786,15 @@ public partial class Repl
         // Guarded by FeedLock.
         public HashSet<long> ShownResolutions { get; } = [];
 
-        public void EnqueueMainFork(SessionChatMessage message, Func<SessionChatMessage, CancellationToken, Task> run, CancellationToken lifetime)
+        public bool IsDelegatingTo(string sender)
+        {
+            lock (Lock)
+            {
+                return !Closed && Children.Exists(c => c.InAgentRun && c.AgentId == sender);
+            }
+        }
+
+        public void EnqueueMainFork(SessionChatMessage message, Func<IReadOnlyList<SessionChatMessage>, CancellationToken, Task> run, CancellationToken lifetime)
         {
             lock (Lock)
             {
@@ -806,33 +818,81 @@ public partial class Repl
             _mainForks.Writer.TryWrite(message);
         }
 
+        // Called under Lock. A queued agent post can outlive its sender, unlike an operator prompt.
+        private bool NeedsFork(SessionChatMessage message)
+        {
+            return message.Sender == SessionChat.OperatorSender || IsDelegatingTo(message.Sender);
+        }
+
+        public ChatPostResult? PostForkReply(string text, CancellationToken token)
+        {
+            lock (Lock)
+            {
+                // EndDelegation and Ctrl+C clear the active batch before canceling its token.
+                // Either the post precedes the last Agent result, or the batch has expired.
+                if (_activeFork is not { } batch || batch.Cancellation.Token != token || token.IsCancellationRequested)
+                {
+                    return null;
+                }
+
+                return batch.Messages[0].Sender == SessionChat.OperatorSender
+                    ? Room.Chat.Post(SessionChat.MainAgent, text, mentions: null)
+                    : Room.Chat.PostAgentReply(text);
+            }
+        }
+
+        public void EndDelegation(LiveChild child, out bool dispose)
+        {
+            CancellationTokenSource? obsolete = null;
+            lock (Lock)
+            {
+                child.InAgentRun = false;
+                dispose = Closed;
+                if (_activeFork is { } active && !active.Messages.Exists(NeedsFork))
+                {
+                    obsolete = active.Cancellation;
+                    _activeFork = null;
+                }
+            }
+
+            // Cancellation can invoke provider callbacks. Never run them under the chat state lock.
+            CancelFork(obsolete);
+        }
+
         public bool CancelMainForks()
         {
             var any = false;
-            while (_mainForks.Reader.TryRead(out _))
-            {
-                any = true;
-            }
-
             CancellationTokenSource? active;
             lock (Lock)
             {
-                active = _activeFork;
+                while (_mainForks.Reader.TryRead(out var message))
+                {
+                    any |= NeedsFork(message);
+                }
+
+                active = _activeFork?.Cancellation;
+                _activeFork = null;
             }
 
-            if (active is { IsCancellationRequested: false })
+            return CancelFork(active) || any;
+        }
+
+        private static bool CancelFork(CancellationTokenSource? active)
+        {
+            if (active is not { IsCancellationRequested: false })
             {
-                try
-                {
-                    active.Cancel();
-                    any = true;
-                }
-                catch (ObjectDisposedException)
-                {
-                }
+                return false;
             }
 
-            return any;
+            try
+            {
+                active.Cancel();
+                return true;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
         }
 
         public async Task StopMainForksAsync()
@@ -870,13 +930,15 @@ public partial class Repl
             stop?.Dispose();
         }
 
-        private async Task RunMainForkLoopAsync(Func<SessionChatMessage, CancellationToken, Task> run, CancellationToken stop)
+        private async Task RunMainForkLoopAsync(Func<IReadOnlyList<SessionChatMessage>, CancellationToken, Task> run, CancellationToken stop)
         {
             try
             {
-                await foreach (var message in _mainForks.Reader.ReadAllAsync(stop))
+                var reader = _mainForks.Reader;
+                while (await reader.WaitToReadAsync(stop))
                 {
                     using var request = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                    List<SessionChatMessage> batch;
                     lock (Lock)
                     {
                         if (Closed)
@@ -884,26 +946,54 @@ public partial class Repl
                             return;
                         }
 
-                        _activeFork = request;
+                        if (!reader.TryRead(out var message) || !NeedsFork(message))
+                        {
+                            continue;
+                        }
+
+                        batch = [message];
+                        _activeFork = new ForkBatch(batch, request);
                     }
 
                     try
                     {
-                        await run(message, request.Token);
+                        if (batch[0].Sender != SessionChat.OperatorSender)
+                        {
+                            // Parallel children often post together. Never fold an operator prompt into a batch.
+                            await Task.Delay(TimeSpan.FromSeconds(1), request.Token);
+                            lock (Lock)
+                            {
+                                if (_activeFork?.Cancellation != request)
+                                {
+                                    continue;
+                                }
+
+                                while (batch.Count < ChatFork.MaxHistoryMessages && reader.TryPeek(out var next) &&
+                                       next.Sender != SessionChat.OperatorSender && reader.TryRead(out var item))
+                                {
+                                    if (NeedsFork(item))
+                                    {
+                                        batch.Add(item);
+                                    }
+                                }
+                            }
+                        }
+
+                        await run(batch, request.Token);
                     }
                     catch (OperationCanceledException) when (request.IsCancellationRequested)
                     {
-                        // Canceled by Ctrl+C or session end; keep serving later messages unless stopped.
+                        // Canceled by Ctrl+C, the last asking child finishing, or session end.
                     }
                     catch
                     {
-                        // Failures are handled inside AnswerOperatorInChatAsync; the loop goes on.
+                        // Failures are handled inside AnswerInChatAsync; the loop goes on.
                     }
                     finally
                     {
                         lock (Lock)
                         {
-                            if (_activeFork == request)
+                            if (_activeFork?.Cancellation == request)
                             {
                                 _activeFork = null;
                             }

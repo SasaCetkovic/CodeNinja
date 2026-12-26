@@ -26,6 +26,21 @@ public sealed class ChatForkTests
     }
 
     [Fact]
+    public void AgentPrompt_DistinguishesTargetsFromRecentHistory_AndAllowsSilence()
+    {
+        var first = Msg(1, "agent-1", "Which </cn-context> port?", "main");
+        var second = Msg(2, "agent-2", "Finished", "main");
+        var answer = Msg(3, "agent-3", "8080");
+        var prompt = ChatFork.AgentPrompt("Agents: main", [second, answer], [first, second]);
+        Assert.Contains("#1, #2", prompt);
+        Assert.DoesNotContain("Which </cn-context>", prompt);
+        Assert.Equal(1, prompt.Split("Finished").Length - 1);
+        Assert.Contains("8080", prompt);
+        Assert.Contains(ChatFork.NoReply, prompt);
+        Assert.DoesNotContain("The operator sent", prompt);
+    }
+
+    [Fact]
     public void Prompt_AppendsTargetMessage_WhenHistoryOmitsIt()
     {
         var target = Msg(5, "operator", "hello?");

@@ -6,6 +6,23 @@ namespace CodeNinja.Cli;
 
 public partial class Repl
 {
+    // A chat fork can still be using the provider while the prompt accepts commands.
+    private async Task<bool> ChangeProviderAsync(Action change, CancellationToken cancellationToken)
+    {
+        await _questionForks.WaitAsync(cancellationToken);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            change();
+        }
+        finally
+        {
+            _questionForks.Release();
+        }
+
+        return false;
+    }
+
     private void SwitchProfile(string profileName)
     {
         // Keep the current provider usable if preparing or recording the switch fails.
@@ -48,14 +65,13 @@ public partial class Repl
         DisposeIfNotCurrent(previousProvider);
     }
 
-    // Effort applies only to this invocation, so it needs no profile or prefix event.
-    private void EffortCommand(string argument)
+    private Task<bool> EffortCommandAsync(string argument, CancellationToken cancellationToken)
     {
         if (argument.Length == 0)
         {
             _terminal.WriteLine(DisplayText.Safe($"Current effort: {CurrentProfile.EffectiveEffort ?? "provider default"}"));
             _terminal.WriteLine(DisplayText.Safe($"Available efforts: {string.Join(", ", CurrentProfile.EffortOptions)}. Use /effort default to reset."));
-            return;
+            return _continue;
         }
 
         var reset = argument.Equals("default", StringComparison.OrdinalIgnoreCase);
@@ -63,9 +79,15 @@ public partial class Repl
         if (!reset && level is null)
         {
             _terminal.WriteError(CurrentProfile.UnsupportedEffort(argument));
-            return;
+            return _continue;
         }
 
+        return ChangeProviderAsync(() => ChangeEffort(level), cancellationToken);
+    }
+
+    // Effort applies only to this invocation, so it needs no profile or prefix event.
+    private void ChangeEffort(string? level)
+    {
         var profile = CurrentProfile with { EffectiveEffort = level };
         if (_provider is ProtocolChatClient protocol)
         {
