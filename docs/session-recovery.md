@@ -1,31 +1,31 @@
 # Recover a damaged session
 
-If `--resume` reports corruption inside a session, run this from the same project or worktree:
+If `--resume` reports session corruption, run this from the same project or worktree:
 
 ```text
 codeninja session recover <id> [--restricted | --trust-project]
 ```
 
-Use the full root session ID, not a path or a child ID. Close any process using that session first. Ordinary `--resume` still repairs an interrupted write at the end of the file in place. `session recover` opens the source **read-only**, including for a torn tail. It never replaces it.
+Use the full root session ID, not a path or child ID. Close any process using the session before previewing recovery or running `--resume`. Normal `--resume` repairs an interrupted write at the end of the file in place; `session recover` always opens the source **read-only** and never replaces it.
 
-1. Review the last complete exchange, how many conversation units can be kept and the range of lines and bytes that would be omitted. The preview may include private assistant text. It does not show reasoning or tool result bodies.
-2. Type `yes` in the terminal to create the copy. Enter, EOF, a different answer or redirected input/output cannot confirm. There is no unattended overwrite option.
-3. Run the printed `codeninja … --resume <new-id>` command when ready. Check the workspace first: actions in the omitted part may already have run. Recovery does not undo changes or rerun commands.
+1. Check the preview: the last complete exchange, how many conversation units can be kept, and the line and byte range to omit. It may include private assistant text, but not reasoning or tool result bodies.
+2. Type `yes` in the terminal to create the copy. Enter, EOF, any other answer, or redirected I/O will not confirm, and there is no unattended overwrite option.
+3. Run the printed `codeninja … --resume <new-id>` command. Check the workspace first: actions in the omitted part may already have run, and recovery does not undo changes or rerun commands.
 
-[ACP `session/load`](acp.md) never repairs a tail. It validates the complete session, including the root ID, workspace and call/result pairs, under the exclusive lock before showing any history. Close the writer before previewing recovery or using ordinary `--resume`.
+[ACP `session/load`](acp.md) never repairs a torn tail. It validates the full session (root ID, workspace, and call/result pairs) before showing any history.
 
 ## What survives
 
-The reader stops at the first unreadable record. It never searches for plausible records after the damage. At least one user message and a complete assistant exchange are required. A complete tool round counts: each call must have exactly one matching result with a recorded payload. A broken round is omitted starting at its assistant message, even if some results are intact. An empty prompt or a second final reply without a prompt also ends the recoverable prefix. An intact user message before that round stays in history, not in an execution queue. The original still contains the omitted bytes.
+Recovery stops at the first unreadable record and never scans past the damage. You need at least one user message and a complete assistant exchange. Tool rounds count only if each call has exactly one matching result with a recorded payload; a broken round is dropped starting at its assistant message, even if some results survived. An empty prompt or a second final reply without a prompt also ends recovery there. An intact user message before a dropped round stays in history without being queued to run.
 
-The new root contains the validated messages, prompt metadata, last valid profile name and prefix hashes. Normal resume applies reasoning compatibility rules; use `--profile` on **resume** if the old profile is unavailable. The copy starts in ask mode with no active goals, children, extra directory access, pending actions or inherited diff baseline. It has no copied usage sidecar. Missing historical costs are unknown, not zero.
+The copy keeps validated messages, prompt metadata, and the last valid profile name. Normal resume applies reasoning compatibility rules; use `--profile` on **resume** if the old profile is unavailable. The new session starts in ask mode with no active goals, child sessions, extra directory access, pending actions, or inherited diff baseline. Usage history is not copied, so past costs are unknown, not zero.
 
-Recovery uses the project's saved trust decision. With no grant it looks **only** in restricted storage. `--restricted` forces that store even for trusted projects. `--trust-project` selects trusted storage once, without saving a grant. Put these flags **after** `session recover`. There is no fallback between stores. Previously added directories can have instructions embedded in the transcript. Each must still have separate trust, even if removed later. The copy keeps that requirement on future resumes, not the directory permissions.
+Recovery uses the project's saved trust decision, with no fallback between stores. Without a grant, it checks **only** restricted storage; `--restricted` forces it even for trusted projects, and `--trust-project` uses trusted storage once without saving a grant. Put these flags **after** `session recover`. Previously added directories may have left instructions in the transcript, so each still needs separate trust on future resumes even if removed later. The copy keeps that requirement, not the directory permissions.
 
-Recovery starts no model, project configuration, hooks, MCP servers or Git commands. It stages a private file beside the destination, flushes and revalidates the complete copy, then publishes under a fresh ID without overwriting an existing file. Cancellation before publication or a read, validation or write failure leaves no partial session. No provider JSONL events are generated.
+Recovery runs without project config, models, hooks, MCP servers, Git commands, or provider JSONL events. It writes the copy under a fresh ID without overwriting existing sessions, and leaves no partial session if you cancel or if reading, validation, or writing fails.
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | New session published. |
+| `0` | New session created. |
 | `1` | Canceled or no interactive confirmation. |
 | `2` | Invalid arguments, intact or unusable source, session in use, missing trust, or storage failure. |

@@ -1,8 +1,8 @@
 # Bash and PowerShell timeouts
 
-The [shell tool](../README.md#shell-tool) takes an optional `timeout` **in milliseconds** for one command. Use a positive JSON number, not a quoted string. Omit the argument for the default; `null`, `0`, negative numbers and nonnumeric values fail validation before the command starts. There is no unlimited value.
+The [shell tool](../README.md#shell-tool) takes an optional `timeout` **in milliseconds**, defaulting to 120,000 ms. Pass a positive JSON number; `0`, negative numbers, `null`, and non-numeric values like quoted strings fail validation before the command starts. There is no unlimited value.
 
-With the default settings, these tool arguments work for either shell, subject to the usual mode and permission checks:
+With default settings (Bash or PowerShell):
 
 | Purpose | Tool arguments | Effective limit |
 | --- | --- | ---: |
@@ -13,7 +13,7 @@ With the default settings, these tool arguments work for either shell, subject t
 
 ## Settings and precedence
 
-Set independent caps **in whole seconds** in [settings](../README.md#settings). Both default to `600`. Restart after changing them. For example:
+Set separate Bash and PowerShell caps **in whole seconds** in [settings](../README.md#settings). Both default to `600`; restart after changing them.
 
 ```json
 {
@@ -26,14 +26,14 @@ Set independent caps **in whole seconds** in [settings](../README.md#settings). 
 }
 ```
 
-The limit is the smaller of the requested duration (120,000 ms if omitted) and the selected shell's cap. Here, Bash gets at most 30,000 ms, even with no override. Switching to PowerShell leaves the table above unchanged. Raising a cap alone does not increase the default. The runtime timer imposes a final ceiling of 4,294,967,294 ms, even with an unusually large cap.
+A command gets the smaller of its `timeout` (or the 120,000 ms default) and the active shell's cap, up to a hard ceiling of 4,294,967,294 ms. Raising a cap does not increase the default. In this example, Bash is capped at 30 s even without an override, while PowerShell keeps its 600 s cap.
 
-`tools.timeoutSeconds` (default `120`) limits ordinary tool calls, including [MCP](mcp.md) requests. It does **not** shorten a running shell command. It does bound how long a queued command can wait for an earlier write or command in the same batch, before the shell starts. Hook timeouts, MCP connection timeouts and [LSP timeouts](lsp.md) are separate.
+`tools.timeoutSeconds` (default `120`) applies to other tool calls, including [MCP](mcp.md) requests. It does **not** shorten a running shell command, though it caps how long a queued command can wait for an earlier write or command in the same batch before starting. Hook, MCP connection, and [LSP](lsp.md) timeouts are separate.
 
 ## How a command ends
 
-- A completed command returns combined stdout and stderr followed by `exit code: <n>`.
-- On timeout, CodeNinja stops the process tree and returns `error: timed out after <seconds>s` with the **effective** limit, followed by any captured output. There is no exit-code line. Normal [output limits](../README.md#tool-output-truncation) still apply.
-- Ctrl+C during the command cancels it and stops the process tree. The tool result is `error: canceled`, not a timeout. Do not rely on partial output on cancellation.
+- A completed command returns combined stdout and stderr, followed by `exit code: <n>`.
+- A timed-out command returns `error: timed out after <seconds>s` (the effective limit) followed by any captured output, with no exit-code line. Normal [output limits](../README.md#tool-output-truncation) still apply.
+- Ctrl+C cancels the command and returns `error: canceled`, not a timeout. Do not rely on partial output.
 
-Stopping the process tree does not undo changes or guarantee cleanup of processes that have already detached from it.
+On timeout or Ctrl+C, CodeNinja stops the process tree. This does not undo changes or guarantee cleanup of detached processes.

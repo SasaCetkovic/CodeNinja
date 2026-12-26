@@ -1,41 +1,47 @@
 # Model-facing usage meter
 
-`context.modelMeter` is an experiment, **off by default**. The terminal meter, warnings, `/context`, `/usage`, accounting and automatic handoff work without it. Enable it only if the selected providers may see these usage figures as part of the conversation.
+`context.modelMeter` is an experiment, **off by default**. The terminal meter, warnings, `/context`, `/usage`, accounting, and automatic handoff work without it. Only turn it on if you're comfortable sending these usage figures to your providers in the conversation.
 
 ```json
 { "context": { "modelMeter": true } }
 ```
 
-Set a JSON boolean in [settings](../README.md#settings) or run `/config context.modelMeter true`, then restart. `/config context.modelMeter` shows the configured value and layer. A trusted project's settings can override user settings; local settings take precedence. Restricted startup ignores project layers. To opt out, set the effective value to `false` and restart. `--unset` removes that layer's override, which can reveal another layer's `true`. A quoted string such as `"false"` is invalid.
+Enable it with a JSON boolean in [settings](../README.md#settings) (quoted strings like `"false"` are invalid) or run `/config context.modelMeter true`, then restart. `/config context.modelMeter` shows the configured value and layer. Local settings override trusted project settings, which override user settings; restricted startup ignores project layers. To disable it, set the effective value to `false` and restart; `--unset` only clears that layer and can expose `true` from another.
 
 ## What the provider sees
 
-CodeNinja adds one separate block after the **entire** tool-result batch, including any delivered steering or chat, on the next ordinary request. Three simultaneous tools produce one block, not three. There is no meter-only request, new tool, change to a tool result, edit to a prompt or change to the system instructions. A final answer needs no extra call. Example:
+After a tool-result batch (including any delivered steering or chat), CodeNinja adds one block for the whole batch on the next ordinary request: three simultaneous tools still produce one block. It makes no meter-only request (and no extra call for a final answer), adds no tool, and leaves prompts, tool results, and system instructions unchanged.
 
 ```text
 <runtime-usage round="1" last_input_tokens="1000" window_tokens="10000" cache_read_pct="80" estimated_api_usd="0.0018"/>
 ```
 
-Each block is ASCII, at most 256 UTF-8 bytes **before** JSON escaping and message framing. These are numeric runtime facts, not user instructions. The block contains no prompt, paths, credentials, profile identifiers, tool arguments or policy. Chat Completions sends a separate `user` message after the matching `tool` messages. Responses sends a `user` input after the `function_call_output` items. Anthropic Messages appends a text block after the `tool_result` blocks of the same user message; the meter does not start a new turn for signed thinking replay.
+Each block is ASCII and at most 256 UTF-8 bytes **before** JSON escaping and message framing. It carries numeric runtime facts, not user instructions, and never includes prompts, paths, credentials, profile identifiers, tool arguments, or policy. Chat Completions sends a separate `user` message after the tool results, Responses sends a `user` input after them, and Anthropic Messages appends a text block after the tool results in the same user message without starting a new turn.
 
 | Field | Meaning |
 | --- | --- |
-| `round` | Completed tool batch number, starting at 1 in each turn. Repairs do not increment it. A continuation with a new prompt starts a new turn. |
-| `last_input_tokens` | Provider-reported input to the agent's most recent turn or repair request, including cached input. **Not** the size of the next request: it predates the new response, results, steering and meter. No tokenizer fallback. |
-| `window_tokens` | Active profile's configured `contextWindow` at this boundary, not a measured limit or a count of remaining tokens. |
-| `cache_read_pct` | This agent's session cache reads divided by its summed input, as a percentage rounded to one decimal place. Requires valid paired measurements with positive input for every recorded call and complete history. Cache writes aren't hits. |
-| `estimated_api_usd` | This agent's cumulative estimated API cost in USD, only with complete history and a known price or provider-reported cost for every recorded call. Includes repairs. Not a bill, spending cap or subscription estimate. |
+| `round` | Completed tool batch number in the current turn, starting at 1. Repairs don't increment it; a new prompt starts a new turn. |
+| `last_input_tokens` | Provider-reported input for the agent's most recent turn or repair request, including cached input (no tokenizer fallback). **Not** the next request's size: it predates the new response, tool results, steering, and meter. |
+| `window_tokens` | Active profile's configured `contextWindow` at this point, not a measured limit or remaining token count. |
+| `cache_read_pct` | Session cache reads as a percentage of this agent's total input, rounded to one decimal place (cache writes aren't hits). Needs complete history and valid paired measurements with positive input for every recorded call. |
+| `estimated_api_usd` | Cumulative estimated API cost in USD for this agent, including repairs. Needs complete history and a known price or provider-reported cost for every recorded call. Not a bill, spending cap, or subscription estimate. |
 
-`?` means unknown. Unlike [the local usage report](model-profiles.md#session-usage-and-api-pricing), the block never substitutes partial percentages or subtotals. Costs and cache figures use that agent's ledger, including any auxiliary requests attributed to it. A child's calls do not change the parent's input, cost or cache figures. The same setting applies to native child agents; external runners don't participate. Missing provider counters, unpriced profiles, cancellations, gaps in the saved ledger and third-party window limits constrain what can be known. A known zero is different from `?`.
+`?` means unknown, distinct from a known zero. Unlike [the local usage report](model-profiles.md#session-usage-and-api-pricing), the block never substitutes partial percentages or subtotals. Missing provider counters, unpriced profiles, cancellations, ledger gaps, and third-party window limits restrict what CodeNinja can know. Cost and cache figures use each agent's own ledger (including attributed auxiliary requests), and child calls don't change the parent's input, cache, or cost figures. The setting applies to native child agents, not external runners.
 
 ## History and privacy
 
-CodeNinja freezes the text once, recording it as `cn.runtimeUsage` metadata on the committed tool message, not as editor input or an extra transcript turn. Each request projects the frozen blocks in place. Retries reuse the same block even if a failed attempt changed accounting. Resuming does not reprice, regenerate or duplicate old blocks. A profile change affects new snapshots only. No blocks are backfilled for legacy or previously unmetered exchanges. A partially answered batch saved on interruption does not get a block.
+Each block is frozen once in transcript metadata (not as user input or an extra turn) and reused unchanged. Retries keep the same block even if a failed attempt changed accounting, and resuming never reprices, regenerates, or duplicates old blocks. Profile changes affect new blocks only, earlier unmetered exchanges aren't backfilled, and an interrupted, partially answered batch gets no block.
 
-When enabled, **any provider receiving that history can see earlier blocks**, including after switching profiles, resuming, or sharing history with a forked child. A fork's own new blocks use only its own ledger. Goal checks, handoff-note requests and side forks can replay prior blocks but do not create new ones. The setting does not send the ledger itself or configured prices. It does not prevent a model from quoting a block. Treat saved sessions and any request captures accordingly.
+While enabled, **any provider receiving the history sees earlier blocks**, including after switching profiles, resuming, or forking a child (a fork's new blocks still use only its own ledger). Goal checks, handoff-note requests, and side forks can replay prior blocks but don't create new ones. CodeNinja doesn't send the ledger itself or configured prices, though a model can still quote a block, so treat saved sessions and request captures accordingly.
 
-Opting out also stops projecting saved blocks. It does not delete metadata from existing transcripts, recall data already sent, or remove quotes in ordinary conversation text. Toggling the setting can therefore change a resumed request's cached prefix. Steady-state projection keeps earlier blocks fixed; a provider can still invalidate its cache for other reasons. Message framing and repeated history consume space and may increase cost.
+Turning the setting off stops sending saved blocks, but doesn't delete transcript metadata, recall data already sent, or strip quotes from conversation text. Toggling it can change a resumed request's cached prefix; leaving it steady keeps earlier blocks fixed, though providers can still invalidate caches for other reasons. Extra framing and replayed history use context space and can increase cost.
 
 ## Offline comparison
 
-Run `python3 -B tests/evals/run.py offline --experiment meter --out tests/evals/out/paired/meter` after building the CLI. The [controlled rehearsal](../tests/evals/README.md#controlled-rehearsals) kept the standard harness, `glm` prompt and high-effort `glm-5.3` profile fixed against a scripted Chat Completions endpoint. Six paired tasks passed on both sides, with 22 requests per side, no retries, and 16/16 prior prefixes intact. Recorded request bodies totaled 165,241 bytes off and 169,747 bytes on (+4,506 bytes; 22 block appearances counting replay). Each side reported 800 cached and 2,110 fresh input tokens; those counters are scripted and cost was unknown. This verifies placement and wire overhead, **not** an effect on real cache hits, model quality or spend. The default stays off.
+Build the CLI and run:
+
+```sh
+python3 -B tests/evals/run.py offline --experiment meter --out tests/evals/out/paired/meter
+```
+
+In the [controlled rehearsal](../tests/evals/README.md#controlled-rehearsals) against a scripted Chat Completions endpoint, six paired tasks passed on both sides (22 requests each, no retries, 16/16 prior prefixes intact). Request bodies grew by 4,506 bytes (165,241 off vs. 169,747 on across 22 block appearances, counting replay). Because token counts were scripted and cost was unknown, this checks placement and wire overhead only, **not** real cache hits, model quality, or spend.

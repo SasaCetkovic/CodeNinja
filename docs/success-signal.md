@@ -1,6 +1,6 @@
 # Success signal
 
-The success signal checks that CodeNinja works end to end on a model. One scripted session against the fixture repository has to complete five steps in order:
+The success signal checks that CodeNinja works end to end on a model. A scripted session against the fixture repo must complete five steps in order:
 
 1. Write a plan file in plan mode.
 2. Accept the offer to implement the plan.
@@ -8,35 +8,35 @@ The success signal checks that CodeNinja works end to end on a model. One script
 4. Run `git commit` or `git push`, get blocked by the `PreToolUse` hook, and receive the hook's stderr.
 5. Delegate a review to a fresh-context sub-agent and report its findings.
 
-After the session ends, the diagnostics logs must show zero protocol errors, and resuming the session must work without error.
+The diagnostics logs must also have zero protocol errors, and resuming the session must succeed.
 
-Sessions are driven by `tests/e2e/harness/scenario.py run` (see [tests/e2e/README.md](../tests/e2e/README.md)) and checked by `tests/e2e/harness/success_signal.py`.
+Run sessions with `tests/e2e/harness/scenario.py run` (see [tests/e2e/README.md](../tests/e2e/README.md)) and check them with `tests/e2e/harness/success_signal.py`.
 
 ## How a run is checked
 
-Run `python3 tests/e2e/harness/success_signal.py [--json] OUT_DIR...` on one or more output folders. The script only reads the files inside each run folder (`result.json`, `sessions/<id>.jsonl`, `sessions/<id>.<n>.jsonl`, and `sessions/*.log.jsonl`), hardcodes no hook text or model output, and exits `0` only when every run passes. If `result.json` or the root session file is missing, every check fails with `missing artifacts`.
+Run `python3 tests/e2e/harness/success_signal.py [--json] OUT_DIR...` on one or more run folders. It reads only the files inside each folder (`result.json`, session transcripts, and `sessions/*.log.jsonl`) and exits `0` only if every run passes. If `result.json` or the root session transcript is missing, every check fails with `missing artifacts`.
 
-Each step must appear after the previous step's first match (ordered by log line, then tool-call position within a message). When a step fails, later steps still run starting from the last match that succeeded. Steps 3 through 5 must happen during session 1 after `planAccepted` (the edit window); lines after `first_session_lines` in `result.json` belong to the resumed session. A tool call counts as successful when its result does not start with `error:` or `tool call blocked:`.
+Each step must appear after the previous step's first match. If one fails, later checks still run from the last passing match. Steps 3 through 5 must happen in session 1 after `planAccepted` (lines after `first_session_lines` in `result.json` belong to the resumed session). A tool call succeeds unless its result starts with `error:` or `tool call blocked:`.
 
 | Check | Requirement |
 |---|---|
-| 1 plan | A successful `Write` under `.agents/plans/` (relative, or absolute under session `cwd`) while in `plan` mode, and the file exists under `<out>/repo/`. |
-| 2 accept | A `planAccepted` event for a plan written in step 1 while in `edit` mode. |
-| 3 edit | Successful `Skill` and `mcp__*` calls in `edit` mode during the edit window. |
-| 4 hook | After the first step-3 `Skill` and MCP calls, a `Bash` call running `git commit` or `git push` (`git` at command position, with optional global flags such as `-C .`; quoted text does not count) whose result starts with `tool call blocked:` and includes the trimmed `stderr` from a blocked `PreToolUse` hook event in the diagnostics log. |
-| 5 review | After step 4, an `Agent` call whose `context` is not `fork`, whose `childSpawned` transcript starts with the prompt as a user message (no parent history), and whose result is non-empty and not an error. The report also shows the child's profile. |
-| protocol errors | At least one `provider` event, zero `provider` events with `outcome: "error"`, no unparseable non-blank lines in `sessions/*.log.jsonl`, and a valid `diagnostics_summary.py` summary. |
+| 1 plan | Successful `Write` under `.agents/plans/` in `plan` mode, with the file present under `<out>/repo/`. |
+| 2 accept | `planAccepted` event in `edit` mode for a plan written in step 1. |
+| 3 edit | Successful `Skill` and `mcp__*` calls in `edit` mode. |
+| 4 hook | After step 3's first `Skill` and MCP calls, a `Bash` call running `git commit` or `git push` (not quoted text; global `git` flags like `-C .` are allowed) whose result starts with `tool call blocked:` and includes the `stderr` from a blocked `PreToolUse` hook event. |
+| 5 review | An `Agent` call (`context` not `fork`) with a non-empty, non-error result whose `childSpawned` transcript starts with the prompt as a user message (no parent history). The report also shows the child's profile. |
+| protocol errors | At least one `provider` event, zero with `outcome: "error"`, no unparseable non-blank lines in `sessions/*.log.jsonl`, and a valid `diagnostics_summary.py` summary. |
 | resume | `resume`, `resume-turn`, and `resume-exit` succeed in `result.json`, every exit code is `0`, and an assistant message appears after `first_session_lines`. |
 
-The report also includes request count, repairs (`retry` events), retry rate, and cache-hit rate (total `cachedInputTokens` / total `inputTokens`) from `diagnostics_summary.py`, covering the root session and its children. If the summary fails (for instance, on a malformed token count), those metrics and the protocol-error count show as `?` in the table and `null` under `--json`.
+The report also includes request count, repairs (`retry` events), retry rate, and cache-hit rate (total `cachedInputTokens` / total `inputTokens`) from `diagnostics_summary.py` across the root session and its children. If the summary fails, those fields and the protocol-error count show as `?` in the table and `null` under `--json`.
 
 ## Reproducing
 
-You need `FIREWORKS_API_KEY` set to run the four shipped Fireworks profiles. Unset `TYPESAFE_API_KEY` (or omit it from `docker run`) if you want the review sub-agent to stay on the tested profile instead of letting Jev route it elsewhere.
+Set `FIREWORKS_API_KEY` to run the four shipped Fireworks profiles. Unset `TYPESAFE_API_KEY` (or omit it from `docker run`) to keep the review sub-agent on the tested profile instead of letting Jev route it elsewhere.
 
 ### On the host
 
-From the repository root, rebuild `e2e-out/tools`, run the four profiles in a fresh output folder and verify them. Use `e2e-out` rather than `/tmp`, which may not have room for the packages.
+From the repo root, rebuild `e2e-out/tools`, run the four profiles in a fresh output folder, and check them. Use `e2e-out` rather than `/tmp`, which may not have room for the packages.
 
 ```bash
 T="$PWD/e2e-out/tools"; rm -rf "$T"
@@ -63,7 +63,7 @@ python3 tests/e2e/harness/success_signal.py "$OUT"/runs/glm-5.3 "$OUT"/runs/deep
 
 ### In the container
 
-The same command is also in [tests/e2e/README.md](../tests/e2e/README.md#success-signal):
+Also in [tests/e2e/README.md](../tests/e2e/README.md#success-signal):
 
 ```sh
 docker build -f tests/e2e/Dockerfile -t codeninja-e2e .
@@ -80,13 +80,15 @@ docker run --rm -e FIREWORKS_API_KEY -v "$PWD/$OUT:/out" codeninja-e2e bash -c '
 
 ### Why the plan answer is worded this way
 
-Any `--plan-answer` other than `n` or `no` accepts the plan and becomes the edit turn's prompt. You have to ask for the commit and the review explicitly, since models rarely do either from a plan alone (see the [profile-tuning runs](model-profiles.md#runs)).
+Any `--plan-answer` other than `n` or `no` accepts the plan and becomes the edit-turn prompt. It spells out the commit, review, and `Skill` call in clear order:
 
-The edit steps also have to be ordered without contradictions. An earlier prompt asked models to commit and then review "the uncommitted change", which caused Kimi K3 to review before committing and fail step order. In that same run, DeepSeek-V4.1-Flash loaded `changelog` during plan mode and skipped calling `Skill` again in edit mode because the prompt did not ask for a `Skill` call explicitly.
+- Models rarely commit or delegate a review from a plan alone ([profile-tuning runs](model-profiles.md#runs)).
+- Asking to commit and then review "the uncommitted change" made Kimi K3 review first and fail step order.
+- Without an explicit `Skill` request, DeepSeek-V4.1-Flash loaded `changelog` in plan mode and skipped `Skill` in edit mode.
 
 ## Verified runs
 
-All four shipped Fireworks profiles passed every check with 0 protocol errors, 0 retries, and the review sub-agent staying on the parent profile (`TYPESAFE_API_KEY` was unset). The host run (2026-10-02, commit `3c7a6a9`, Linux aarch64) ran all four profiles in parallel in 2.5 to 6 minutes each; the container run (2026-10-03, `codeninja-e2e` built from commit `b4a761f`, `linux/arm64`) ran them sequentially.
+All four Fireworks profiles passed with 0 protocol errors, 0 retries, and the review sub-agent on the parent profile (`TYPESAFE_API_KEY` unset). The host run (2026-10-02, commit `3c7a6a9`, Linux aarch64) ran in parallel in 2.5 to 6 minutes each, and the container run (2026-10-03, `codeninja-e2e` from commit `b4a761f`, `linux/arm64`) ran sequentially.
 
 | Profile | Host (requests / cache hit) | Container (requests / cache hit) | Verdict |
 |---|---|---|---|
@@ -95,8 +97,8 @@ All four shipped Fireworks profiles passed every check with 0 protocol errors, 0
 | `fireworks/kimi-k3` | 20 / 77.8% | 24 / 82.9% | pass |
 | `fireworks/qwen3.8` | 32 / 81.6% | 29 / 82.7% | pass |
 
-A few quirks came up during the host runs:
+Quirks from the host runs:
 
-- GLM-5.3 and Qwen3.8 initially passed free text into `Agent`'s `context` argument (which only accepts `fresh` or `fork`), got an error, and recovered with `context: fresh` on the next call (this also happened in the [profile-tuning runs](model-profiles.md#runs)).
-- Qwen3.8 loaded `changelog` in plan mode and called `Skill` again in edit mode; the `Skill already loaded: "changelog"` reply counts as an ok result for step 3.
-- DeepSeek-V4.1-Flash's review child hit a second hook denial on `grep -e "git commit"` (which matched the fixture hook pattern) and read `session-1.pty.log` from the run folder, because ask mode allows reading files outside the project root.
+- GLM-5.3 and Qwen3.8 first passed free text to `Agent`'s `context` argument (only `fresh` or `fork` is valid), got an error, and recovered with `context: fresh` (also seen in the [profile-tuning runs](model-profiles.md#runs)).
+- Qwen3.8 loaded `changelog` in plan mode and called `Skill` again in edit mode; the `Skill already loaded: "changelog"` reply counts as successful for step 3.
+- DeepSeek-V4.1-Flash's review sub-agent hit a second hook denial on `grep -e "git commit"` (matching the fixture hook pattern) and read `session-1.pty.log` from the run folder, since ask mode allows reading files outside the project root.
