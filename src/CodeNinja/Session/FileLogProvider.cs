@@ -42,6 +42,8 @@ public sealed class FileLogProvider : ILoggerProvider, ISupportExternalScope
 
     public FileLogProvider(FileLogOptions options) : this(options, LockRegion)
     {
+        // Only the real byte-range lock is unavailable on macOS, not an injected one.
+        _lockUnsupported = OperatingSystem.IsMacOS();
     }
 
     // Inject the lock so tests can simulate failures.
@@ -331,7 +333,7 @@ public sealed class FileLogProvider : ILoggerProvider, ISupportExternalScope
 
     private bool TryLock(FileStream stream)
     {
-        if (OperatingSystem.IsMacOS() || _lockUnsupported)
+        if (_lockUnsupported)
         {
             return true;
         }

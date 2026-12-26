@@ -473,7 +473,9 @@ public sealed class FileLogProviderTests : IDisposable
     public void WhenTheLockIsHeld_TheWriterKeepsLocking()
     {
         var options = new FileLogOptions();
-        using var provider = new FileLogProvider(options, static _ => throw new IOException("held") { HResult = 11 });
+        // ERROR_LOCK_VIOLATION on Windows, EAGAIN on macOS and Linux.
+        var held = OperatingSystem.IsWindows() ? 33 : OperatingSystem.IsMacOS() ? 35 : 11;
+        using var provider = new FileLogProvider(options, _ => throw new IOException("held") { HResult = held });
         options.Configure(new LoggingSettings(File: LogFile));
 
         provider.CreateLogger("test").LogWarning("dropped");
