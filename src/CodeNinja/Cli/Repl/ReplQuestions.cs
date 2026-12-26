@@ -65,7 +65,7 @@ public partial class Repl
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 verdictName = "failed";
-                detail = DisplayText.OneLine($"{ex.GetType().Name}: {ex.Message}");
+                detail = DisplayText.OneLine($"{ex.GetType().Name}: {ContextOverflow.FailureMessage(ex)}");
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
@@ -166,7 +166,7 @@ public partial class Repl
         var ledger = Session.Usage;
         var profile = CurrentProfile;
         var purpose = childSessionId == null ? "chatFork" : "questionFork";
-        var client = WithModelMeter(_providerPipelines.Diagnostics(_provider, record => RecordUsage(ledger, profile, record, purpose, childSessionId, jsonLines)));
+        var client = WithRootHistory(_providerPipelines.Diagnostics(_provider, record => RecordUsage(ledger, profile, record, purpose, childSessionId, jsonLines)));
         var response = await client.GetResponseAsync(messages, options, cancellationToken);
         if (response.FinishReason == ChatFinishReason.ToolCalls || response.Messages.Any(m => m.Contents.Any(c => c is FunctionCallContent)))
         {

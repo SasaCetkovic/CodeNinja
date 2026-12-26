@@ -85,6 +85,7 @@ public class TurnLoop
 
         var options = _tools is { Count: > 0 } ? new ChatOptions { Tools = _tools.ToList() } : null;
 
+        using var running = _session.Store?.BeginTurn();
         // A new prompt or a hook continuation is a change, so identical calls are counted per turn.
         _toolInvoker?.ResetRepeats();
 
@@ -119,7 +120,7 @@ public class TurnLoop
 
             result = Complete(turn);
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is OperationCanceledException || linkedCts.IsCancellationRequested)
         {
             TryCommitIfAnyResult(turn.Round);
             _terminal.WriteLine();
@@ -131,7 +132,7 @@ public class TurnLoop
         {
             TryCommitIfAnyResult(turn.Round);
             _terminal.WriteLine();
-            _terminal.WriteError($"Error: {ex.Message}");
+            _terminal.WriteError($"Error: {ContextOverflow.FailureMessage(ex)}");
 
             return TurnResult.Failed(ex);
         }
@@ -141,6 +142,7 @@ public class TurnLoop
             {
                 _toolInvoker.PlanWritten -= onPlanWritten;
                 _toolInvoker.ClearUncommittedResultSteers();
+                _session.Archive?.DiscardPending();
             }
         }
 
@@ -148,6 +150,16 @@ public class TurnLoop
         // the round is already saved and must not go through the partial-commit path again.
         if (linkedCts.IsCancellationRequested)
         {
+            // A cancellation during the final commit can leave a complete-looking reply. It isn't a cut point.
+            try
+            {
+                _session.Store?.AppendTurnInterrupted();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _terminal.WriteError($"Error: cannot save the interruption: {ex.Message}");
+            }
+
             _terminal.WriteError("Turn canceled.");
 
             return TurnResult.Canceled();
@@ -407,8 +419,14 @@ public class TurnLoop
     private ChatMessage CommitRound(Round round, int? completedToolRound = null)
     {
         CollapseReasoning(round);
-        _terminal.WriteLine();
+        var text = round.Text.ToString();
+        // Tool-free notes requests deliberately bypass RepairChatClient. Don't save an empty answer there either.
+        if (round.Calls.Count == 0 && string.IsNullOrWhiteSpace(text))
+        {
+            throw new TurnFailureException("Provider returned an empty reply (no visible text or tool calls).");
+        }
 
+        _terminal.WriteLine();
         var assistantContents = new List<AIContent>();
 
         if (round.Reasoning.Length > 0 || round.ProtectedReasoning != null)
@@ -419,9 +437,9 @@ public class TurnLoop
             });
         }
 
-        if (round.Text.Length > 0)
+        if (text.Length > 0)
         {
-            assistantContents.Add(new TextContent(round.Text.ToString()));
+            assistantContents.Add(new TextContent(text));
         }
 
         var committedCalls = round.Calls.Select(NormalizeCommittedCall).ToList();
@@ -458,6 +476,7 @@ public class TurnLoop
 
             if (completedToolRound is { } number)
             {
+                _session.Archive?.PrepareBatch(committedCalls, toolMessage);
                 _chatClient.GetService<ModelMeterChatClient>()?.Capture(_session, number, round.Results[committedCalls[^1].CallId], toolMessage);
             }
 
@@ -465,6 +484,7 @@ public class TurnLoop
         }
 
         _session.CommitAssistantExchange(assistantMessage, functionResults);
+        _session.Archive?.IndexCommitted();
 
         // Before ResponseCompleted, so the round's response is still the open one when its not-executed calls report.
         foreach (var call in notExecuted)
@@ -472,7 +492,7 @@ public class TurnLoop
             _terminal.CallNotExecuted(call);
         }
 
-        _terminal.ResponseCompleted(round.Text.ToString(), round.Reasoning.Length > 0 ? round.Reasoning.ToString() : null);
+        _terminal.ResponseCompleted(text, round.Reasoning.Length > 0 ? round.Reasoning.ToString() : null);
 
         return assistantMessage;
     }

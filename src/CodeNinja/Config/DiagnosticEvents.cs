@@ -13,7 +13,7 @@ public static partial class DiagnosticEvents
     {
         "jev", "hook", "retry", "provider", "cache", "mcp", "settings-warning", "baseline-warning", "startupLoadFailed",
         "skill-warning", "agent-warning", "agent-resolution", "agent-runner", "agent-route", "repoMapFailed", "startup-note",
-        "loop", "tmux", "chat", "herdr", "question"
+        "loop", "tmux", "chat", "herdr", "question", "recovery"
     }.ToFrozenSet(StringComparer.Ordinal);
 
     [LoggerMessage(EventId = 1, EventName = "jev", Level = LogLevel.Information, Message = "jev decision")]
@@ -107,6 +107,11 @@ public static partial class DiagnosticEvents
         Message = "question #{questionId} {agent} call {callId}: verdict {verdict}, escalate {escalate}, source {source}, follow-ups {followUps}: {detail}")]
     public static partial void QuestionSettled(this ILogger logger, long? questionId, string agent, string? callId, string? verdict, string? escalate,
         string source, int? followUps, string? detail);
+
+    // Only controlled labels, never provider bodies or discarded text/reasoning.
+    [LoggerMessage(EventId = 29, EventName = "recovery", Level = LogLevel.Information,
+        Message = "recovery {cause} attempt {attempt}: {disposition}")]
+    public static partial void Recovery(this ILogger logger, string cause, int attempt, string disposition);
 }
 #pragma warning restore SYSLIB1015
 #pragma warning restore SYSLIB1025

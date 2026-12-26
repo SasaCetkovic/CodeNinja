@@ -35,6 +35,7 @@ public class Session
 
     public SessionStore? Store { get; }
     internal UsageLedger Usage { get; init; }
+    internal ContextArchive? Archive { get; set; }
 
     public IReadOnlyList<ChatMessage> Transcript => _transcript.Snapshot;
 

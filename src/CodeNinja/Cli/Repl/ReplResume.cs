@@ -354,6 +354,11 @@ public partial class Repl
         catch (SessionCorruptException ex)
         {
             _terminal.WriteError(ex.Message);
+            if (Guid.TryParse(Path.GetFileNameWithoutExtension(path), out var id))
+            {
+                var flag = _settings.Restricted ? " --restricted" : "";
+                _terminal.WriteError($"Preview recovery from the same project: codeninja session recover {id}{flag}");
+            }
 
             return null;
         }
@@ -526,7 +531,18 @@ public partial class Repl
         RestoreGoal(request.Opened.Session.Goal);
         RestoreAdditionalDirectories(request.Opened.Session, request.AdditionalDirectories);
         Mode = request.ModeOverride ?? recordedMode ?? Mode;
+        if (request.Opened.Session.PendingCopy)
+        {
+            ResetCopyAnnouncements(request.Opened.Session);
+        }
+
         LogDeferredWarnings(deferred);
+    }
+
+    private void ResetCopyAnnouncements(LoadedSession loaded)
+    {
+        _announcedMode = null;
+        _resetCopiedDirs = loaded.DirectoryHistory is { Count: > 0 };
     }
 
     private sealed record ResumeRequest(

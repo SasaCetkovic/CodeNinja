@@ -1046,6 +1046,22 @@ public sealed class ReplGoalTests : IDisposable
     }
 
     [Fact]
+    public async Task OneShot_OverflowInReadOnlyCheckPausesWithoutEchoingTheRejectedBody()
+    {
+        var handler = new ScriptedHandler(Answer("answer"), null) { RejectBody = "context_length_exceeded: body-private" };
+        var (repl, _) = await CreateOneShotAsync(handler, jsonl: true);
+        await using (repl)
+        {
+            Assert.Equal(1, await repl.RunOneShotAsync("/goal g"));
+        }
+
+        Assert.Equal(2, handler.Bodies.Count);
+        Assert.Contains("context_length_exceeded", JsonlEvents()[^1].GetProperty("message").GetString());
+        Assert.DoesNotContain("body-private", _stdout.ToString());
+        Assert.DoesNotContain("body-private", _stderr.ToString());
+    }
+
+    [Fact]
     public async Task OneShot_ATooLongTurnAtMaxHandoffs_PausesTheGoal()
     {
         var handler = new ScriptedHandler([null]) { RejectBody = TooLong };

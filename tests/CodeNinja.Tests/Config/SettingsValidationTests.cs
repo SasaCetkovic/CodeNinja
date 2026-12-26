@@ -35,6 +35,7 @@ public class SettingsValidationTests
     [InlineData("""{ "tools": null }""", "tools")]
     // Out of range: a percentage, a positive integer and a non-negative integer.
     [InlineData("""{ "context": { "warnPercent": 101 } }""", "context.warnPercent")]
+    [InlineData("""{ "context": { "archive": "true" } }""", "context.archive")]
     [InlineData("""{ "tools": { "maxResultChars": 0 } }""", "tools.maxResultChars")]
     [InlineData("""{ "tools": { "maxRepairs": -1 } }""", "tools.maxRepairs")]
     [InlineData("""{ "tools": { "read": { "maxFullChars": 0 } } }""", "tools.read.maxFullChars")]

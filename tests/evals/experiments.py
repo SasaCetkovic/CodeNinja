@@ -7,7 +7,7 @@ import stat
 
 import checks
 
-NAMES = ("harness", "glm-standard", "glm-lean", "kimi-standard", "kimi-lean", "meter")
+NAMES = ("harness", "glm-standard", "glm-lean", "kimi-standard", "kimi-lean", "meter", "archive")
 MARKERS = {"glm": "never drift into Chinese on your own.", "kimi": "never inside reasoning or text.",
            "descriptive": "A reply without tool calls ends the turn."}
 LEAN = {"Bash", "Read", "Grep", "Edit", "Write"}
@@ -27,8 +27,9 @@ def pair(name):
                "contextWindow": 1048576 if kimi else 1000000}
 
     def options(candidate):
-        if name == "meter":
-            return {"promptVariant": prompt, "context": {"modelMeter": candidate}}
+        if name in ("meter", "archive"):
+            setting = "modelMeter" if name == "meter" else "archive"
+            return {"promptVariant": prompt, "context": {setting: candidate}}
         return {"promptVariant": "descriptive" if candidate or name == "harness" else prompt,
                 "harness": {"preset": "lean" if candidate and name == "harness" else preset}}
 
@@ -51,21 +52,31 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def review_fixture(repo):
+def review_fixture(repo, *, ledger=False):
     snapshot = checks.snapshot(repo)
-    if (any(not stat.S_ISREG(mode) for k, (mode, _) in snapshot.items() if k != ".")
-            or digest({k: content for k, (_, content) in snapshot.items()}) != FIXTURE_HASH):
+    if any(not stat.S_ISREG(mode) for k, (mode, _) in snapshot.items() if k != "."):
+        raise ValueError("unreviewed fixture")
+    if ledger:
+        expected = "ad768e258eff3853a4b9f0491a47afdf53e6a4426af336424e32afd0cdd8a175"
+        if snapshot.pop("ledger.sql", (0, None))[1] != expected:
+            raise ValueError("unreviewed fixture")
+    if digest({k: content for k, (_, content) in snapshot.items()}) != FIXTURE_HASH:
         raise ValueError("unreviewed fixture")
 
 
-def review_script(script, repo):
+def review_script(script, repo, *, ledger=False):
     # Never trust a free-form provider, raw SSE chunks, delegated actions or shell responses.
     for step in script:
         if set(step) - {"content", "tool_calls", "usage"}:
             raise ValueError("unreviewed response")
         for call in step.get("tool_calls", []):
+            if ledger and call["name"] == "Context":
+                if call["arguments"]["operation"] not in ("list", "archive", "recall"):
+                    raise ValueError("unreviewed operation")
+                continue
+            allowed = ("Read",) if ledger else ("Read", "Edit", "Write")
             path = Path(call["arguments"]["file_path"])
-            if call["name"] not in ("Read", "Edit", "Write") or path.parent != repo or path.suffix != ".sql":
+            if call["name"] not in allowed or path.parent != repo or path.suffix != ".sql":
                 raise ValueError("unreviewed tool call")
 
 

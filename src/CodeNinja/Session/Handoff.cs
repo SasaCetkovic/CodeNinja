@@ -40,7 +40,8 @@ public static partial class Handoff
         "Be brief and specific: name files, functions and commands.";
 
     public const string ContinuePrompt =
-        "Continue the original task from the handoff above. When it is done, give your final answer.";
+        "Continue the task from the handoff above. Do not repeat completed commands or edits. " +
+        "Check the current state if uncertain. When the task is done, give your final answer.";
 
     public const string NotesTooFull = "the context is too full for the model to write them";
 
@@ -81,6 +82,32 @@ public static partial class Handoff
         var first = transcript.FirstOrDefault(m => m.Role == ChatRole.User);
 
         return new HandoffFacts(first is null ? string.Empty : OriginalTask(first.Text), collector.Commands, collector.LatestTest, collector.ActivePlan);
+    }
+
+    // A resumed session's first prompt can be unrelated to the request that overflowed. Preserve the latest
+    // operator prompt and its delivered steers in the task section, which survives a second handoff. Never
+    // use a hook/goal continuation, a notes request, a tool result or a provider error as user instructions.
+    internal static HandoffFacts WithLatestInstructions(HandoffFacts facts, IReadOnlyList<ChatMessage> transcript)
+    {
+        var latest = new List<string>();
+        foreach (var message in transcript)
+        {
+            if (message.Role == ChatRole.User && PromptProvenance.TryGetEditorInput(message, out var input) && input != null)
+            {
+                latest.Clear();
+                if (input.Trim() != facts.OriginalTask)
+                {
+                    latest.Add(input);
+                }
+            }
+
+            latest.AddRange(PromptProvenance.GetSteers(message));
+        }
+
+        return latest.Count == 0 ? facts : facts with
+        {
+            OriginalTask = facts.OriginalTask + "\n\nLatest user instructions:\n\n" + string.Join("\n\n", latest)
+        };
     }
 
     private static Dictionary<string, string> ResultTexts(IReadOnlyList<ChatMessage> transcript)

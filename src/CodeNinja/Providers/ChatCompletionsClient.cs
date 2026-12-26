@@ -366,9 +366,10 @@ public class ChatCompletionsClient : ProtocolChatClient
         return reason.ToLowerInvariant() switch
         {
             "stop" => ChatFinishReason.Stop,
-            "length" => ChatFinishReason.Length,
+            // Compatible gateways can forward the upstream Messages or Responses stop reason.
+            "length" or "max_tokens" or "max_output_tokens" or "model_context_window_exceeded" => ChatFinishReason.Length,
             "tool_calls" or "function_call" => ChatFinishReason.ToolCalls,
-            "content_filter" => ChatFinishReason.ContentFilter,
+            "content_filter" or "refusal" => ChatFinishReason.ContentFilter,
             _ => new ChatFinishReason(reason)
         };
     }
@@ -483,6 +484,8 @@ public class ChatCompletionsClient : ProtocolChatClient
     // A finish_reason completes the answer, but usage can still arrive before [DONE].
     private sealed class StreamState() : ProtocolStreamState(null)
     {
+        private bool _refused;
+
         public override string UnterminatedMessage => "SSE stream ended without a terminal signal ([DONE] or finish_reason).";
 
         public override StreamStep Handle(SseEvent item)
@@ -499,9 +502,10 @@ public class ChatCompletionsClient : ProtocolChatClient
 
             if (item.IsDone)
             {
+                var finish = _refused && !Terminal ? ChatFinishReason.ContentFilter : (ChatFinishReason?)null;
                 Terminal = true;
 
-                return new StreamStep(null, null, Stop: true);
+                return new StreamStep(null, finish, Stop: true);
             }
 
             JsonDocument doc;
@@ -547,24 +551,21 @@ public class ChatCompletionsClient : ProtocolChatClient
 
         private StreamStep HandleChoice(JsonElement choice)
         {
-            var finishReason = FinishReasonOf(choice);
+            var hasDelta = choice.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object;
+            _refused |= hasDelta && !string.IsNullOrWhiteSpace(Text(delta, "refusal"));
+            var finishReason = FinishReasonOf(choice) ?? (hasDelta ? FinishReasonOf(delta) : null);
             if (finishReason != null)
             {
                 Terminal = true;
+                if (_refused)
+                {
+                    finishReason = ChatFinishReason.ContentFilter;
+                }
             }
 
-            if (!choice.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object)
+            if (!hasDelta)
             {
                 return new StreamStep(null, finishReason);
-            }
-
-            if (finishReason == null)
-            {
-                finishReason = FinishReasonOf(delta);
-                if (finishReason != null)
-                {
-                    Terminal = true;
-                }
             }
 
             var reasoningDelta = Text(delta, "reasoning_content") ?? Text(delta, "reasoning");

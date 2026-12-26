@@ -7,7 +7,8 @@ public record ContextSettings(
     [property: JsonPropertyName("warnPercent")] int? WarnPercent = null,
     [property: JsonPropertyName("handoffPercent")] int? HandoffPercent = null,
     [property: JsonPropertyName("maxHandoffs")] int? MaxHandoffs = null,
-    [property: JsonPropertyName("modelMeter")] bool? ModelMeter = null)
+    [property: JsonPropertyName("modelMeter")] bool? ModelMeter = null,
+    [property: JsonPropertyName("archive")] bool? Archive = null)
 {
     public const int DefaultWarnPercent = 60;
 

@@ -59,7 +59,7 @@ A CodeNinja child stays alive after its `Agent` call and can be woken by a [sess
 ## Ordering and termination
 
 - Nothing is written before `start`. Startup errors or a Ctrl+C before `start` leave stdout empty. Once `start` is written, the stream always finishes with a single `result` or `error` event and nothing after it. A Ctrl+C during shutdown after `result` writes nothing and exits `0` (or `1` after `error`).
-- For each root response, `usage` is emitted once streaming finishes (before tool execution), followed by `assistant` (omitted on rejected repair attempts), then each `toolCall` before its `toolResult`. Unexecuted (`notExecuted`) calls follow the executed calls of that response, and come before `subagentFinish` for children. If a turn fails or is canceled before any call in its last response runs, that response is discarded and emits no tool events. If the final response streams nothing after tool results, no new `assistant` event is written and `result.text` repeats the last committed response.
+- For each root response, `usage` is emitted once streaming finishes (before tool execution), followed by `assistant` (omitted on rejected repair attempts), then each `toolCall` before its `toolResult`. Unexecuted (`notExecuted`) calls follow the executed calls of that response, and come before `subagentFinish` for children. If a turn fails or is canceled before any call in its last response runs, that response is discarded and emits no tool events. An empty final reply after a tool round is [repaired or fails](#empty-replies); the tool round is not returned as the answer.
 - Sub-agent calls follow `Agent` `toolCall` -> `subagentStart` -> child events -> `subagentFinish` -> `Agent` `toolResult`. An `Agent` call that fails before launching a child emits no `subagentStart`. Before emitting `result` or `error`, the run waits for active wake runs to finish; Ctrl+C while waiting cancels them and ends with `error` (`Turn canceled.`, `canceled: true`).
 - Sub-agent `RequestInput` calls follow `toolCall` -> `questionAsked` -> fork `usage` (unless canceled) -> `questionResolved` -> `toolResult`, all tagged with the child's `agentId`. Question forks use main's tool settings for prompt caching, but never execute tools. A fork reply containing a tool call resolves with source `none` and emits no nested `toolCall` or `toolResult`. Question forks run one at a time, so a second child's `questionAsked` can arrive before an earlier child's `questionResolved`. Blank questions and root calls (blocked by the mode gate) emit no question events.
 
@@ -95,9 +95,19 @@ When a blocking `Stop` hook continues a run ([Hook input and output](../README.m
 
 Continuations stop after `hooks.maxStopContinuations` (default `3`, resetting after each automatic handoff). Hitting the cap ends normally with `result` (carrying the latest continuation's answer) and exit code `0`; only the diagnostics log records `cap_reached`. A continuation that fails or is canceled ends with `error`, and one that triggers a handoff follows the [Handoff](#handoff) flow. A blocking `SubagentStop` hook continues only that child, emitting more events under its `agentId` before `subagentFinish`.
 
+## Empty replies
+
+A normal stop without visible text or tool calls (including whitespace or reasoning alone) retries **only the pending provider request**, up to twice within `tools.maxRepairs` (default `2`; `0` disables repairs). Earlier completed tool rounds stay committed. Each completed request emits `usage`, even if CodeNinja discards its reply. `usage.outcome: "ok"` means the stream completed, not that the reply was usable. For example, an empty reply followed by an answer emits `start`, `usage` (`turn`), `usage` (`repair`), `assistant`, `result`.
+
+Exhaustion ends with `error` (`message` includes `empty reply`, `canceled: false`) and exit `1`, not an empty success or a synthetic tool call. Cancellation stops recovery. A valid tool-only reply is not empty. Refusals, filters, length limits and interrupted streams do not get empty-reply retries. A filtered or length-limited response without usable text fails; partial tool calls from these responses never execute. This includes Chat Completions gateways forwarding `max_tokens`, `max_output_tokens` or `model_context_window_exceeded` as a finish reason, not a rejection of the pending request. Malformed tool calls still use their own repair and `InvalidToolCall` handling within the same repair budget.
+
+The session diagnostics log, **not stdout**, records `kind: "recovery"` with `cause` (for example `emptyReply` or `contextOverflow`), one-based `attempt` and `disposition` (for example `retry`, `accepted`, `exhausted`, `handoff` or `declined`). These records contain neither provider bodies nor discarded reasoning. No new JSONL event or schema version is required.
+
 ## Handoff
 
-When context fills up during a one-shot run, [automatic handoff](../README.md#automatic-handoff) continues in a fresh session inside the same stream. `start` is not repeated; each subsequent session id appears in `handoff.to`.
+When context fills up during a one-shot run in a trusted project, [automatic handoff](../README.md#automatic-handoff) continues in a fresh session inside the same stream. `start` is not repeated; each subsequent session id appears in `handoff.to`.
+
+A recognized context rejection emits `usage` (`outcome: "error"`) and no `assistant`. CodeNinja skips the notes request if the transcript is already too large. If a notes request itself overflows, its `usage` still appears, without an `assistant`. Either way, the handoff file contains the recorded task, latest user instructions, changes and command history with a missing-notes explanation. Recovery continues from that file, not by running the original turn again. Completed calls and results stay in the old session and have no duplicate tool events.
 
 Around a handoff, the stream emits the old session's final round, then the handoff-notes request's `usage` and `assistant` (omitted if notes were skipped; any tool calls made during notes emit `toolCall` and a `notExecuted` `toolResult`), then `handoff`, then the fresh session's events:
 
@@ -109,7 +119,7 @@ Around a handoff, the stream emits the old session's final round, then the hando
 {"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"tool_calls","inputTokens":9100,"cachedInputTokens":5120,"outputTokens":52,"reasoningTokens":null}
 ```
 
-After `context.maxHandoffs` handoffs, `context.handoffPercent` no longer triggers a handoff and the run continues in the current session. If the provider then rejects a request as too long, the stream ends with `error` and exit code `1`.
+After `context.maxHandoffs` handoffs (default `3`; `0` disables automatic handoff), `context.handoffPercent` no longer triggers a handoff and the run continues in the current session. If the provider then rejects a request as too long, the stream ends with `error` and exit code `1`. In [restricted projects](security.md) there is no handoff, even when a threshold is set: a rejection ends with `error` and exit code `1` without writing a handoff file.
 
 ## Goal
 

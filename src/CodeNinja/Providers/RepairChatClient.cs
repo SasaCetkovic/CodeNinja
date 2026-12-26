@@ -61,25 +61,29 @@ public sealed class RepairChatClient : DelegatingChatClient
     public override async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
         var updates = new List<ChatResponseUpdate>();
-        var discardedHere = new HashSet<string>(StringComparer.Ordinal);
         await foreach (var update in GetStreamingResponseAsync(messages, options, cancellationToken))
         {
-            if (IsDiscardMarker(update, out var discardedId))
+            if (IsDiscardMarker(update, out _))
             {
-                discardedHere.Add(discardedId);
-
+                // Everything so far belongs to this attempt, including updates without a message ID.
+                updates.Clear();
                 continue;
             }
 
             updates.Add(update);
         }
 
-        return updates
-            .Where(u => u.MessageId == null || !discardedHere.Contains(u.MessageId))
-            .ToChatResponse();
+        return updates.ToChatResponse();
     }
 
-    public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        return StreamAttemptAsync(messages, options, retry: false, cancellationToken);
+    }
+
+    // An outer context rollback is a repair for accounting, not an empty or malformed response.
+    internal async IAsyncEnumerable<ChatResponseUpdate> StreamAttemptAsync(IEnumerable<ChatMessage> messages, ChatOptions? options, bool retry,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(messages);
 
@@ -87,30 +91,103 @@ public sealed class RepairChatClient : DelegatingChatClient
         var request = WithoutDiscarded(messages);
         var toolNames = new HashSet<string>(options?.Tools?.Select(t => t.Name) ?? [], StringComparer.Ordinal);
 
-        for (var attempt = 1;; attempt++)
+        var attempt = 0;
+        var emptyRepairs = 0;
+        var disposition = "failed";
+        try
         {
-            var state = new AttemptState(attempt);
-            var stream = attempt > 1 && InnerClient is ProviderDiagnosticsChatClient diagnostics
-                ? diagnostics.StreamAttemptAsync(request, options, repair: true, cancellationToken)
-                : base.GetStreamingResponseAsync(request, options, cancellationToken);
-            await foreach (var update in stream)
+            while (true)
             {
-                if (!state.Hold(update))
+                cancellationToken.ThrowIfCancellationRequested();
+                var state = new AttemptState(++attempt);
+                var stream = (retry || attempt > 1) && InnerClient is ProviderDiagnosticsChatClient diagnostics
+                    ? diagnostics.StreamAttemptAsync(request, options, repair: true, cancellationToken)
+                    : base.GetStreamingResponseAsync(request, options, cancellationToken);
+                await foreach (var update in stream)
+                {
+                    if (!state.Hold(update))
+                    {
+                        yield return update;
+                    }
+                }
+
+                // A canceled iterator can finish normally. A failed stream never reaches the outcome check.
+                cancellationToken.ThrowIfCancellationRequested();
+                var calls = state.Held.SelectMany(u => u.Contents.OfType<FunctionCallContent>()).ToList();
+                if (IsPartialReply(state))
+                {
+                    disposition = "receivedPartial";
+                    yield break;
+                }
+
+                var reasoning = state.Reasoning.ToString();
+                var reason = Judge(calls, toolNames, state.ToolCallsFinish, reasoning);
+                if (reason == null && calls.Count == 0 && !state.HasVisibleText)
+                {
+                    if (state.FinishReason != null && state.FinishReason != ChatFinishReason.Stop)
+                    {
+                        throw new TurnFailureException("The provider ended the response without an answer.");
+                    }
+
+                    // This is a retry of just this request, not the turn or any previous tool round.
+                    if (attempt > _maxRepairs || emptyRepairs >= 2)
+                    {
+                        disposition = "exhausted";
+                        throw new TurnFailureException($"Provider returned an empty reply (no visible text or tool calls; attempts: {attempt}).");
+                    }
+
+                    emptyRepairs++;
+                    // Empty replies may carry private reasoning. Notify observers without copying that text.
+                    ReportDiscard(new DiscardedAttempt(state.MessageId ?? "", attempt, "empty reply", state.FinishReason?.Value,
+                        string.Empty, string.Empty, []), empty: true);
+                    yield return DiscardMarker(state, "empty reply");
+                    continue;
+                }
+
+                if (reason != null && attempt <= _maxRepairs)
+                {
+                    yield return Discard(state, reason, calls, reasoning);
+                    continue;
+                }
+
+                foreach (var update in Release(state, toolNames, reason != null, calls, reasoning))
                 {
                     yield return update;
                 }
-            }
 
-            foreach (var update in Conclude(state, toolNames))
-            {
-                yield return update;
-            }
-
-            if (!state.Discarded)
-            {
+                disposition = "accepted";
                 yield break;
             }
         }
+        finally
+        {
+            if (emptyRepairs > 0 || disposition == "exhausted")
+            {
+                _logger.Recovery("emptyReply", attempt, cancellationToken.IsCancellationRequested ? "canceled" : disposition);
+            }
+        }
+    }
+
+    // A refusal or length limit can carry a partial call or a tool marker inside reasoning. Never
+    // execute, repair or synthesize calls from these responses. Keep any usable text-only answer.
+    private bool IsPartialReply(AttemptState state)
+    {
+        var truncated = state.FinishReason == ChatFinishReason.Length;
+        if (!truncated && state.FinishReason != ChatFinishReason.ContentFilter && state.FinishReason?.Value != "refusal")
+        {
+            return false;
+        }
+
+        var usable = state.HasVisibleText && state.Held.Count == 0;
+        _logger.Recovery(truncated ? "truncated" : "filteredOrRefused", state.Attempt, usable ? "visibleText" : "failed");
+        if (!usable)
+        {
+            throw new TurnFailureException(truncated
+                ? "The provider truncated the response before completing an answer."
+                : "The provider refused or filtered the response.");
+        }
+
+        return true;
     }
 
     private List<ChatMessage> WithoutDiscarded(IEnumerable<ChatMessage> messages)
@@ -121,49 +198,43 @@ public sealed class RepairChatClient : DelegatingChatClient
         }
     }
 
-    private IEnumerable<ChatResponseUpdate> Conclude(AttemptState state, HashSet<string> toolNames)
+    private static IEnumerable<ChatResponseUpdate> Release(AttemptState state, HashSet<string> toolNames, bool malformed,
+        List<FunctionCallContent> calls, string reasoningText)
     {
-        var calls = state.Held.SelectMany(u => u.Contents.OfType<FunctionCallContent>()).ToList();
-        var reasoningText = state.Reasoning.ToString();
-        var reason = Judge(calls, toolNames, state.ToolCallsFinish, reasoningText);
-
-        if (reason == null)
-        {
-            foreach (var update in state.Held)
-            {
-                yield return update;
-            }
-
-            yield break;
-        }
-
-        if (state.Attempt <= _maxRepairs)
-        {
-            state.Discarded = true;
-
-            yield return Discard(state, reason, calls, reasoningText);
-
-            yield break;
-        }
-
         // InvalidToolCall gives the model an `error:` result even if the attempt produced no usable call.
-        if (calls.Count == 0)
+        if (malformed && calls.Count == 0)
         {
             yield return InvalidCallUpdate(state, reasoningText);
-
             yield break;
         }
 
         foreach (var update in state.Held)
         {
-            update.Contents = update.Contents.Select(c => RewriteMalformed(c, toolNames)).ToList();
+            if (malformed)
+            {
+                update.Contents = update.Contents.Select(c => RewriteMalformed(c, toolNames)).ToList();
+            }
 
             yield return update;
         }
     }
 
-    // Consumers may already have displayed text from this attempt and need its message ID to retract it.
     private ChatResponseUpdate Discard(AttemptState state, string reason, List<FunctionCallContent> calls, string reasoningText)
+    {
+        ReportDiscard(new DiscardedAttempt(
+            state.MessageId ?? string.Empty,
+            state.Attempt,
+            reason,
+            state.FinishReason?.Value,
+            state.Text.ToString(),
+            reasoningText,
+            calls.Select(c => new DiscardedCall(c.CallId, c.Name, RawArguments(c))).ToList()));
+
+        return DiscardMarker(state, reason);
+    }
+
+    // Consumers may already have displayed text from this attempt and need its message ID to retract it.
+    private ChatResponseUpdate DiscardMarker(AttemptState state, string reason)
     {
         var rejectedId = state.MessageId ?? string.Empty;
         if (rejectedId.Length > 0)
@@ -173,15 +244,6 @@ public sealed class RepairChatClient : DelegatingChatClient
                 _discarded.Add(rejectedId);
             }
         }
-
-        ReportDiscard(new DiscardedAttempt(
-            rejectedId,
-            state.Attempt,
-            reason,
-            state.FinishReason?.Value,
-            state.Text.ToString(),
-            reasoningText,
-            calls.Select(c => new DiscardedCall(c.CallId, c.Name, RawArguments(c))).ToList()));
 
         return new ChatResponseUpdate
         {
@@ -298,11 +360,19 @@ public sealed class RepairChatClient : DelegatingChatClient
         });
     }
 
-    private void ReportDiscard(DiscardedAttempt attempt)
+    private void ReportDiscard(DiscardedAttempt attempt, bool empty = false)
     {
         try
         {
-            _logger.AttemptDiscarded(attempt);
+            if (empty)
+            {
+                _logger.Recovery("emptyReply", attempt.Attempt, "retry");
+            }
+            else
+            {
+                _logger.AttemptDiscarded(attempt);
+            }
+
             _onDiscard?.Invoke(attempt);
         }
         catch
@@ -346,7 +416,7 @@ public sealed class RepairChatClient : DelegatingChatClient
 
         public object? Origin => _origin;
 
-        public bool Discarded { get; set; }
+        public bool HasVisibleText { get; private set; }
 
         public bool Hold(ChatResponseUpdate update)
         {
@@ -377,6 +447,7 @@ public sealed class RepairChatClient : DelegatingChatClient
                         break;
                     case TextContent text:
                         Text.Append(text.Text);
+                        HasVisibleText |= !string.IsNullOrWhiteSpace(text.Text);
 
                         break;
                 }

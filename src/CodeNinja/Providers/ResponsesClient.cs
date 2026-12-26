@@ -363,6 +363,7 @@ public sealed class ResponsesClient : ProtocolChatClient
         private int _callIndex;
         private ChatFinishReason? _finishReason;
         private bool _untrackedTextDelta;
+        private bool _refused;
 
         public override string UnterminatedMessage =>
             "SSE stream ended without a terminal event (response.completed or response.incomplete).";
@@ -392,6 +393,16 @@ public sealed class ResponsesClient : ProtocolChatClient
 
             switch (Text(root, "type") ?? item.EventType)
             {
+                case "response.refusal.delta":
+                case "response.refusal.done":
+                    _refused = true;
+                    return null;
+
+                case "response.content_part.added":
+                case "response.content_part.done":
+                    _refused |= root.TryGetProperty("part", out var part) && IsRefusal(part);
+                    return null;
+
                 case "response.output_text.delta":
                     MarkTextDelta(root);
 
@@ -438,8 +449,21 @@ public sealed class ResponsesClient : ProtocolChatClient
         {
             ReadUsage(root);
             Terminal = true;
-            _finishReason = Calls.HasCalls ? ChatFinishReason.ToolCalls : ChatFinishReason.Stop;
+            // Some endpoints omit part deltas and send a refusal only in the completed response.
+            if (root.TryGetProperty("response", out var response) && response.ValueKind == JsonValueKind.Object &&
+                response.TryGetProperty("output", out var output) && output.ValueKind == JsonValueKind.Array)
+            {
+                _refused |= output.EnumerateArray().Any(ContainsRefusal);
+            }
+
+            _finishReason = _refused ? ChatFinishReason.ContentFilter : Calls.HasCalls ? ChatFinishReason.ToolCalls : ChatFinishReason.Stop;
         }
+
+        private static bool IsRefusal(JsonElement part) => part.ValueKind == JsonValueKind.Object && Text(part, "type") == "refusal";
+
+        private static bool ContainsRefusal(JsonElement item) => IsRefusal(item) ||
+            item.ValueKind == JsonValueKind.Object && item.TryGetProperty("content", out var content) &&
+            content.ValueKind == JsonValueKind.Array && content.EnumerateArray().Any(IsRefusal);
 
         private void Incomplete(JsonElement root)
         {
@@ -493,7 +517,13 @@ public sealed class ResponsesClient : ProtocolChatClient
                 return null;
             }
 
-            return IsItem(root, "message", out item) ? MessageText(root, item) : null;
+            if (IsItem(root, "message", out item))
+            {
+                _refused |= ContainsRefusal(item);
+                return MessageText(root, item);
+            }
+
+            return null;
         }
 
         private void AddCall(JsonElement item)
@@ -599,6 +629,12 @@ public sealed class ResponsesClient : ProtocolChatClient
 
             // Some errors name their kind in "type" and have no "code"; the error event's own type is not one.
             var code = Clean(Text(e, "code")) ?? (Text(e, "type") is { } type && type != "error" ? Clean(type) : null);
+            // A specific code (e.g. invalid_value) need not identify this as an input rejection.
+            // Keep the category too, so a rejected function_call_output can roll back safely.
+            if (Text(e, "type") == "invalid_request_error" && code != "invalid_request_error")
+            {
+                code = $"invalid_request_error ({code})";
+            }
 
             return Describe(code, Clean(Text(e, "message")));
         }

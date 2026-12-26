@@ -81,8 +81,11 @@ def check_query(name, query):
 def verify(name, repo, answer):
     if name == "index":
         return answer.strip() == "schema.sql:by_dept"
-    if name == "balances":
+    if name in ("balances", "ledger"):
         try:
+            if name == "ledger":
+                # 850 - 23 - 7 (corrected reservation); 854 - 87.
+                return json.loads(answer) == {"sku-1100": 820, "sku-1192": 767}
             return json.loads(answer) == {"batch": "LIME-31", "index": "price_lookup", "A": 49, "B": 25}
         except (ValueError, RecursionError):
             return False

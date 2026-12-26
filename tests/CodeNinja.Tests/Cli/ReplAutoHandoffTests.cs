@@ -18,7 +18,7 @@ namespace CodeNinja.Tests.Cli;
 /// </summary>
 // SequentialCli: the editor tests set VISUAL and EDITOR.
 [Collection("SequentialCli")]
-public sealed class ReplAutoHandoffTests : IDisposable
+public sealed partial class ReplAutoHandoffTests : IDisposable
 {
     private const string Notes = "### Decisions\n- Keep it.\n\n### Dead ends\n- None.\n\n### Next steps\n- Finish.";
     private const string TooLongBody = "{\"error\":{\"message\":\"This model's maximum context length is 1000 tokens\"}}";
@@ -33,11 +33,14 @@ public sealed class ReplAutoHandoffTests : IDisposable
     private string Sessions => Path.Combine(_root, "sessions");
     private string Handoffs => Path.Combine(Project, ".agents", "handoffs");
 
+    private readonly HermeticUserConfig _user;
+    private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+
     public ReplAutoHandoffTests()
     {
         Directory.CreateDirectory(Project);
-        Directory.CreateDirectory(Path.Combine(_root, "home"));
-        Directory.CreateDirectory(Path.Combine(_root, "config"));
+        _user = new HermeticUserConfig(_root);
+        Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", Project);
         Environment.SetEnvironmentVariable("VISUAL", null);
         Environment.SetEnvironmentVariable("EDITOR", null);
     }
@@ -46,6 +49,8 @@ public sealed class ReplAutoHandoffTests : IDisposable
     {
         Environment.SetEnvironmentVariable("VISUAL", _originalVisual);
         Environment.SetEnvironmentVariable("EDITOR", _originalEditor);
+        Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _originalProjectRoot);
+        _user.Dispose();
         Directory.Delete(_root, recursive: true);
     }
 
@@ -240,6 +245,82 @@ public sealed class ReplAutoHandoffTests : IDisposable
         string session = SessionFiles.Single(Sessions);
         Assert.Empty(HandoffFiles());
         Assert.DoesNotContain(SessionFiles.Transcript(session), m => m.Text.Contains("/handoff"));
+    }
+
+    [Theory]
+    [InlineData("y", true)]
+    [InlineData("yes", true)]
+    [InlineData("n", false)]
+    [InlineData("", false)]
+    public async Task InteractiveOverflow_RequiresConsent_AndDoesNotRunANotesRequestOrReplayThePrompt(string choice, bool accepted)
+    {
+        var handler = new ScriptedHandler([Content("First answer")], null, [Content("Done")]);
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Original task", "Follow-up task", choice, "verify", "/exit"));
+        Assert.Equal(0, await repl.RunAsync());
+        Assert.Equal(3, handler.Bodies.Count);
+        Assert.Contains("[y/N]", _stderr.ToString());
+        Assert.EndsWith("verify", UserTexts(handler.Bodies[^1])[^1]);
+        Assert.Equal(accepted ? 2 : 1, SessionFiles.All(Sessions).Count);
+        var source = Assert.Single(SessionFiles.All(Sessions), path => SessionFiles.Transcript(path).Any(m => m.Text == "First answer"));
+        Assert.Contains(SessionFiles.Transcript(source), m => m.Text.EndsWith("Follow-up task", StringComparison.Ordinal));
+        if (accepted)
+        {
+            var fresh = Assert.Single(UserTexts(handler.Bodies[^1]));
+            Assert.Contains("Original task", fresh);
+            Assert.Contains("Follow-up task", fresh);
+            Assert.Contains(CodeNinja.Session.Handoff.NotesTooFull, File.ReadAllText(Assert.Single(HandoffFiles())));
+            Assert.Single(SessionFiles.Events(source, "handoff"));
+        }
+        else
+        {
+            Assert.Empty(HandoffFiles());
+            Assert.Empty(SessionFiles.Events(source, "handoff"));
+            Assert.Equal(3, UserTexts(handler.Bodies[^1]).Count);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestrictedOverflow_NoOffer_NoHandoffOrExtraRequests(bool oneShot)
+    {
+        var handler = new ScriptedHandler([null]);
+        var settings = CreateSettings() with { Restricted = true };
+        if (oneShot)
+        {
+            var json = new JsonLinesOutput(_stdout);
+            await using var repl = await CreateReplAsync(handler, new OneShotTerminal(_stdout, _stderr, jsonLines: json), settings, jsonLines: json);
+            Assert.Equal(1, await repl.RunOneShotAsync("go"));
+            Assert.Contains("Handoff requires project trust", _stdout.ToString());
+        }
+        else
+        {
+            await using var repl = await CreateReplAsync(handler, new ScriptedInput("go", "/exit"), settings);
+            Assert.Equal(0, await repl.RunAsync());
+            Assert.DoesNotContain("[y/N]", _stderr.ToString());
+        }
+
+        Assert.Contains("Handoff requires project trust", _stderr.ToString());
+        Assert.Single(handler.Bodies);
+        Assert.Empty(HandoffFiles());
+    }
+
+    [Fact]
+    public async Task NotesOverflow_UsesDeterministicHandoff_AndRecordsUsageButNoAssistantForTheFailure()
+    {
+        File.WriteAllText(Path.Combine(Project, "notes.txt"), "first line\n");
+        var handler = new ScriptedHandler(ReadNotes("c1", 100), ReadNotes("c2", 900), null, [Content("Done")]);
+        var json = new JsonLinesOutput(_stdout);
+        await using var repl = await CreateReplAsync(handler, new OneShotTerminal(_stdout, _stderr, jsonLines: json),
+            CreateSettings(1000, new ContextSettings(HandoffPercent: 50, MaxHandoffs: 1)), jsonLines: json);
+        Assert.Equal(0, await repl.RunOneShotAsync("Read notes"));
+        Assert.Equal(4, handler.Bodies.Count);
+        Assert.Equal(CodeNinja.Session.Handoff.NotesPrompt, UserTexts(handler.Bodies[2])[^1]);
+        Assert.Contains(CodeNinja.Session.Handoff.NotesTooFull, UserTexts(handler.Bodies[^1]).Single());
+        var events = _stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
+        Assert.Equal(["usage", "handoff", "usage", "assistant", "result"], events.TakeLast(5).Select(Type));
+        Assert.Equal("error", events[^5].GetProperty("outcome").GetString());
+        Assert.Equal("handoff", events[^5].GetProperty("purpose").GetString());
     }
 
     [Fact]

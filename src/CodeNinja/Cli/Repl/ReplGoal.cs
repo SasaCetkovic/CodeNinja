@@ -253,7 +253,7 @@ public partial class Repl
         var options = new ChatOptions { Tools = Tools.ToList(), ToolMode = ChatToolMode.None };
 
         // Not disposed: disposing a delegating client disposes the provider it wraps, which the REPL owns.
-        var client = WithModelMeter(_providerPipelines.Diagnostics(_provider, record => RecordRootUsage(record, "goal")));
+        var client = WithRootHistory(_providerPipelines.Diagnostics(_provider, record => RecordRootUsage(record, "goal")));
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         ChatResponse response;
@@ -270,7 +270,7 @@ public partial class Repl
         {
             return cts.IsCancellationRequested
                 ? PauseGoal("the goal check was canceled", canceled: true)
-                : PauseGoal($"the goal check failed: {ex.Message}");
+                : PauseGoal($"the goal check failed: {ContextOverflow.FailureMessage(ex)}");
         }
 
         if (GoalCheck.ParseVerdict(response.Text) is not { } verdict)

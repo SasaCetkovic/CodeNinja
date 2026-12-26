@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using CodeNinja.Exceptions;
 using CodeNinja.Providers;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
@@ -86,6 +88,96 @@ public class RepairChatClientTests
         JsonElement je => je.GetString()!,
         var o => o!.ToString()!
     };
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 2)]
+    [InlineData(2, 3)]
+    [InlineData(7, 3)]
+    public async Task EmptyStops_ExhaustTheSmallerOfTwoAndMaxRepairs_WithoutLeakingReasoning(int limit, int attempts)
+    {
+        var inner = new AttemptsClient(Enumerable.Range(1, attempts).Select(i => new[]
+        {
+            Reasoning($"m{i}", "private reasoning"), Text($"m{i}", "\u2003\n "), Finish($"m{i}", ChatFinishReason.Stop)
+        }).ToArray());
+        var log = new SinkLoggers.RecordingSink();
+        var discarded = new List<DiscardedAttempt>();
+        using var repair = new RepairChatClient(inner, limit, log.LoggerFor<RepairChatClient>(), discarded.Add);
+        var error = await Assert.ThrowsAsync<TurnFailureException>(() => Collect(repair));
+        Assert.Equal(attempts - 1, discarded.Count);
+        Assert.All(discarded, d => Assert.Empty(d.Reasoning));
+        Assert.Contains("empty reply", error.Message);
+        Assert.Equal(attempts, inner.Requests.Count);
+        Assert.Equal(attempts, log.Events.Count);
+        for (var index = 0; index < attempts; index++)
+        {
+            var entry = log.Events[index];
+            Assert.Equal("recovery", entry.Kind);
+            var fields = Assert.IsType<JsonObject>(entry.Fields);
+            Assert.Equal(index + 1, fields["attempt"]!.GetValue<int>());
+            Assert.Equal("emptyReply", fields["cause"]!.GetValue<string>());
+            Assert.Equal(index == attempts - 1 ? "exhausted" : "retry", fields["disposition"]!.GetValue<string>());
+            Assert.DoesNotContain("private reasoning", fields.ToJsonString());
+        }
+    }
+
+    [Fact]
+    public async Task EmptyAndMalformedAttempts_ShareTheSameBudget()
+    {
+        var inner = new AttemptsClient([Finish("m1", ChatFinishReason.ToolCalls)], [Finish("m2", ChatFinishReason.Stop)]);
+        using var repair = new RepairChatClient(inner, 1, NullLogger<RepairChatClient>.Instance);
+        await Assert.ThrowsAsync<TurnFailureException>(() => Collect(repair));
+        Assert.Equal(2, inner.Requests.Count);
+    }
+
+    [Fact]
+    public async Task EmptyAttemptsWithoutIds_CollectedAnswerExcludesDiscardedUpdates()
+    {
+        var inner = new AttemptsClient([], [new ChatResponseUpdate { Contents = [new TextReasoningContent("discard")] }],
+            [Text("m3", "accepted")]);
+        using var repair = new RepairChatClient(inner, 2, NullLogger<RepairChatClient>.Instance);
+        var answer = await repair.GetResponseAsync([new ChatMessage(ChatRole.User, "q")], Options);
+        Assert.Equal(3, inner.Requests.Count);
+        Assert.Equal("accepted", answer.Text);
+        Assert.IsType<TextContent>(Assert.Single(Assert.Single(answer.Messages).Contents));
+    }
+
+    [Fact]
+    public async Task CancellationAtTheEmptyMarker_StopsBeforeAnotherRequest()
+    {
+        using var cts = new CancellationTokenSource();
+        var inner = new AttemptsClient([Finish("m1", ChatFinishReason.Stop)]);
+        var log = new SinkLoggers.RecordingSink();
+        using var repair = new RepairChatClient(inner, 2, log.LoggerFor<RepairChatClient>());
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var update in repair.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "q")], Options, cts.Token))
+            {
+                if (IsMarker(update)) await cts.CancelAsync();
+            }
+        });
+        Assert.Single(inner.Requests);
+        Assert.Equal("canceled", Assert.IsType<JsonObject>(log.Events[^1].Fields)["disposition"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("length")]
+    [InlineData("content_filter")]
+    [InlineData("refusal")]
+    public async Task TruncatedOrFilteredCall_DoesNotRetryOrReleaseTheCall(string reason)
+    {
+        var inner = new AttemptsClient([Reasoning("m1", "<tool_call>"), Calls("m1", Call("c1", "Read", "{}")), Finish("m1", new ChatFinishReason(reason))]);
+        using var repair = new RepairChatClient(inner, 2, NullLogger<RepairChatClient>.Instance);
+        await Assert.ThrowsAsync<TurnFailureException>(async () =>
+        {
+            await foreach (var update in repair.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "q")], Options))
+            {
+                Assert.Empty(update.Contents.OfType<FunctionCallContent>());
+                Assert.False(IsMarker(update));
+            }
+        });
+        Assert.Single(inner.Requests);
+    }
 
     [Fact]
     public async Task ValidCalls_PassThroughUnchanged_OneRequest()

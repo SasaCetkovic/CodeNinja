@@ -777,7 +777,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "warnpercent", IntRange(1, 100) },
         { "handoffpercent", IntRange(1, 100) },
         { "maxhandoffs", IntRange(0, 100) },
-        { "modelmeter", _booleanValue }
+        { "modelmeter", _booleanValue },
+        { "archive", _booleanValue }
     });
 
     private static readonly FrozenDictionary<string, Rule> _handoffRules = Rules(new() { { "testcommands", _nonEmptyStrings } });
@@ -1694,7 +1695,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 h.WarnPercent ?? l.WarnPercent,
                 h.HandoffPercent ?? l.HandoffPercent,
                 h.MaxHandoffs ?? l.MaxHandoffs,
-                h.ModelMeter ?? l.ModelMeter)),
+                h.ModelMeter ?? l.ModelMeter,
+                h.Archive ?? l.Archive)),
 
             MergeObjects(lower.Handoff, higher.Handoff, (l, h) => new HandoffSettings(h.TestCommands ?? l.TestCommands)),
 

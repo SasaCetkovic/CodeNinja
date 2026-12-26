@@ -16,7 +16,11 @@ public sealed record SessionHeader(
     PrefixHashes Prefix,
     string? ParentId = null,
     string? SpawnCallId = null,
-    string? ClaudeSessionId = null);
+    string? ClaudeSessionId = null)
+{
+    internal bool IsRoot => ParentId == null && SpawnCallId == null && ClaudeSessionId == null &&
+                            Guid.TryParse(SessionId, out var id) && SessionId == id.ToString();
+}
 
 public sealed record SessionFileInfo(string SessionId, string FilePath, DateTime LastWriteUtc);
 
@@ -35,6 +39,7 @@ public sealed record LoadedSession(
 {
     // A later removal changes write scope but cannot remove earlier instructions from the transcript.
     internal IReadOnlySet<string>? DirectoryHistory { get; init; }
+    internal bool PendingCopy { get; init; }
 }
 
 /// <summary>Dispose the store to release the exclusive session file lock.</summary>
@@ -46,7 +51,7 @@ public sealed class SessionInUseException(string path, Exception inner)
     public string FilePath { get; } = path;
 }
 
-public sealed class SessionStore : IDisposable
+public sealed partial class SessionStore : IDisposable
 {
     public const string Schema = "codeninja.session";
     public const int Version = 1;
@@ -79,7 +84,8 @@ public sealed class SessionStore : IDisposable
     public string SessionId { get; }
 
     public string? BaselineTree { get; private set; }
-    internal bool IsResumed => _headerFactory is null;
+    // A validated copy also owns a prewritten header, but has no prior usage or archive state.
+    internal bool IsResumed { get; private init; }
 
     public bool IsCreated
     {
@@ -150,24 +156,10 @@ public sealed class SessionStore : IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        FileStream stream;
+        var stream = OpenExclusive(path, FileAccess.ReadWrite);
         try
         {
-            stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        }
-        catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException)
-        {
-            throw new SessionInUseException(path, ex);
-        }
-
-        try
-        {
-            var loaded = Load(path, stream);
-
-            // The file exists, so this store never writes a header or a baseline line.
-            var store = new SessionStore(path, loaded.Header.SessionId, null, stream, loaded.BaselineTree);
-
-            return new OpenedSession(store, loaded);
+            return BindLoaded(stream, Load(path, stream), resumed: true);
         }
         catch
         {
@@ -175,6 +167,25 @@ public sealed class SessionStore : IDisposable
 
             throw;
         }
+    }
+
+    internal static FileStream OpenExclusive(string path, FileAccess access)
+    {
+        try
+        {
+            return new FileStream(path, FileMode.Open, access, FileShare.None);
+        }
+        catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException)
+        {
+            throw new SessionInUseException(path, ex);
+        }
+    }
+
+    private static OpenedSession BindLoaded(FileStream stream, LoadedSession loaded, bool resumed)
+    {
+        // The file exists, so this store never writes a header or a baseline line.
+        var store = new SessionStore(loaded.FilePath, loaded.Header.SessionId, null, stream, loaded.BaselineTree) { IsResumed = resumed };
+        return new OpenedSession(store, loaded);
     }
 
     public static string? FindLatest(string folder, string? excludeId)
@@ -532,14 +543,26 @@ public sealed class SessionStore : IDisposable
         }
     }
 
-    private FileStream CreateFile()
+    private FileStream CreateFile(bool forPublication = false)
     {
         var header = _headerFactory!();
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.ReadWrite,
+            // Allow Windows to rename the locked staging file, not to open it for reading or writing.
+            Share = forPublication && OperatingSystem.IsWindows() ? FileShare.Delete : FileShare.None
+        };
+        if (forPublication && !OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
         FileStream stream;
         try
         {
-            stream = new FileStream(FilePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            stream = new FileStream(FilePath, options);
         }
         catch (IOException ex) when (File.Exists(FilePath))
         {
@@ -591,6 +614,10 @@ public sealed class SessionStore : IDisposable
         catch
         {
             stream.Dispose();
+            if (forPublication)
+            {
+                AtomicFile.TryDelete(FilePath);
+            }
 
             throw;
         }
@@ -635,13 +662,23 @@ public sealed class SessionStore : IDisposable
         buffer.WriteByte((byte)'\n');
     }
 
-    private static LoadedSession Load(string path, FileStream stream)
+    private static byte[] ReadSnapshot(FileStream stream)
     {
         // The exclusive lock keeps the length stable during the read.
+        if (stream.Length > Array.MaxLength)
+        {
+            throw new IOException("Session is too large to load.");
+        }
+
         var bytes = new byte[stream.Length];
         stream.Position = 0;
         stream.ReadExactly(bytes);
+        return bytes;
+    }
 
+    private static LoadedSession Load(string path, FileStream stream)
+    {
+        var bytes = ReadSnapshot(stream);
         var reader = new SessionFileReader(path, bytes);
         reader.ReadLines();
         var loaded = reader.ToLoadedSession();
@@ -767,8 +804,12 @@ public sealed class SessionStore : IDisposable
         return true;
     }
 
-    private sealed class SessionFileReader(string path, byte[] bytes)
+    private sealed class SessionFileReader(string path, byte[] bytes, bool validateCopy = false)
     {
+        // Fork snapshots need event positions, unlike resume which only needs the final state.
+        internal ConversationEvents? Events { get; init; }
+
+        private readonly HashSet<string> _seenCallIds = new(StringComparer.Ordinal);
         private readonly List<ExchangeUnit> _units = new();
         private readonly HashSet<string> _directoryHistory = new(ProjectPaths.Comparer);
         private List<string>? _additionalDirectories;
@@ -777,6 +818,7 @@ public sealed class SessionStore : IDisposable
         private string? _goal;
         private SessionHeader? _header;
         private string? _mode;
+        private bool _pendingCopy;
         private ChatMessage? _pendingAssistant;
         private HashSet<string>? _pendingCalls;
         private List<ChatMessage>? _pendingResults;
@@ -786,12 +828,13 @@ public sealed class SessionStore : IDisposable
         /// <summary>Recovery truncates here, so don't advance past an assistant message until every call has a result.</summary>
         public long GoodEnd { get; private set; }
 
-        public void ReadLines()
+        public void ReadLines(CancellationToken cancellationToken = default)
         {
             var lines = SplitLines(bytes);
             var lastContent = lines.FindLastIndex(l => !IsBlank(bytes, l.Start, l.Length));
             for (var i = 0; i < lines.Count; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var line = lines[i];
                 if (IsBlank(bytes, line.Start, line.Length))
                 {
@@ -819,6 +862,7 @@ public sealed class SessionStore : IDisposable
 
             return new LoadedSession(path, _header, _units, _profileName!, _prefix!, _mode, _baselineTree, _goal, _additionalDirectories, _dirsAnnounced)
             {
+                PendingCopy = _pendingCopy,
                 DirectoryHistory = _directoryHistory.Count == 0 ? null : _directoryHistory
             };
         }
@@ -855,9 +899,15 @@ public sealed class SessionStore : IDisposable
                     return false;
                 }
 
+                if (validateCopy)
+                {
+                    // A second kind, role, call ID or grant key makes the source ambiguous.
+                    using var unique = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length), new JsonDocumentOptions { AllowDuplicateProperties = false });
+                }
+
                 shape = Scan(bytes.AsSpan(line.Start, line.Length));
             }
-            catch (JsonException)
+            catch (Exception ex) when (ex is JsonException || validateCopy && ex is InvalidOperationException)
             {
                 if (isTail)
                 {
@@ -928,10 +978,21 @@ public sealed class SessionStore : IDisposable
             try
             {
                 var kind = root.GetProperty("kind").GetString();
+                if (validateCopy && string.IsNullOrWhiteSpace(kind))
+                {
+                    throw new FormatException("missing event kind");
+                }
+
                 switch (kind)
                 {
                     case "profile":
-                        _profileName = root.GetProperty("name").GetString() ?? _profileName;
+                        var name = root.GetProperty("name").GetString();
+                        if (validateCopy && string.IsNullOrWhiteSpace(name))
+                        {
+                            throw new FormatException("missing profile name");
+                        }
+
+                        _profileName = name ?? _profileName;
 
                         break;
                     case "prefix":
@@ -944,13 +1005,21 @@ public sealed class SessionStore : IDisposable
                         {
                             _mode = parsed.ToWire();
                         }
+                        else if (validateCopy)
+                        {
+                            throw new FormatException("invalid mode");
+                        }
 
                         break;
                     case "baseline":
                         var tree = root.GetProperty("tree");
-                        if (_baselineTree == null && tree.ValueKind == JsonValueKind.String && IsTreeId(tree.GetString()))
+                        if (tree.ValueKind == JsonValueKind.String && IsTreeId(tree.GetString()))
                         {
-                            _baselineTree = tree.GetString();
+                            _baselineTree ??= tree.GetString();
+                        }
+                        else if (validateCopy)
+                        {
+                            throw new FormatException("invalid baseline");
                         }
 
                         break;
@@ -964,8 +1033,15 @@ public sealed class SessionStore : IDisposable
                         };
 
                         break;
+                    case "copy":
+                        _pendingCopy = true;
+                        break;
+                    case "turnInterrupted":
+                        Events?.Interrupted.Add(_units.Count);
+                        break;
                     case "dirs":
                         _additionalDirectories = ReadDirs(root.GetProperty("dirs"));
+                        Events?.RecordDirectories(_units.Count, _additionalDirectories);
                         _directoryHistory.UnionWith(_additionalDirectories);
                         _dirsAnnounced = false;
 
@@ -999,9 +1075,50 @@ public sealed class SessionStore : IDisposable
             return dirs;
         }
 
+        // The normal reader accepts some older, ambiguous tool histories. Never republish one.
+        private void ValidateCopyMessage(ChatMessage message, int lineNumber)
+        {
+            if (message.Contents.Count == 0)
+            {
+                throw new SessionCorruptException(path, lineNumber, "empty message");
+            }
+
+            // An unanswered prompt can be followed by another prompt. An assistant can only
+            // answer a prompt or continue a completed tool batch, never a previous final reply.
+            if (message.Role == ChatRole.Assistant &&
+                (_units.Count == 0 || _units[^1] is AssistantExchangeUnit { FunctionResults.Count: 0 }))
+            {
+                throw new SessionCorruptException(path, lineNumber, "assistant without a pending prompt");
+            }
+
+            foreach (var content in message.Contents)
+            {
+                if (content is null or FunctionResultContent { Result: null } || (content is FunctionResultContent) != (message.Role == ChatRole.Tool))
+                {
+                    throw new SessionCorruptException(path, lineNumber, "invalid message content");
+                }
+
+                if (content is FunctionCallContent call && (message.Role != ChatRole.Assistant ||
+                    string.IsNullOrWhiteSpace(call.CallId) || string.IsNullOrWhiteSpace(call.Name) || !_seenCallIds.Add(call.CallId)))
+                {
+                    throw new SessionCorruptException(path, lineNumber, "invalid or duplicate tool call");
+                }
+            }
+
+            if (message.Role == ChatRole.User && string.IsNullOrWhiteSpace(message.Text))
+            {
+                throw new SessionCorruptException(path, lineNumber, "missing user prompt");
+            }
+        }
+
         private void ReadMessageLine(LineBounds line, int lineNumber, LineShape shape)
         {
             var message = ReadMessage(line, lineNumber, shape);
+            if (validateCopy)
+            {
+                ValidateCopyMessage(message, lineNumber);
+            }
+
             if (message.Role == ChatRole.User)
             {
                 AddUserMessage(message, line, lineNumber);
@@ -1047,6 +1164,7 @@ public sealed class SessionStore : IDisposable
             }
 
             _units.Add(new UserExchangeUnit(message));
+            _pendingCopy = false;
             _dirsAnnounced = true;
             GoodEnd = line.End;
         }
@@ -1082,7 +1200,10 @@ public sealed class SessionStore : IDisposable
             _pendingResults!.Add(message);
             foreach (var result in message.Contents.OfType<FunctionResultContent>())
             {
-                _pendingCalls!.Remove(result.CallId);
+                if (!_pendingCalls!.Remove(result.CallId) && validateCopy)
+                {
+                    throw new SessionCorruptException(path, lineNumber, "unexpected or duplicate tool result");
+                }
             }
 
             if (_pendingCalls!.Count == 0)

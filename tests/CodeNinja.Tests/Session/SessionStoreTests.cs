@@ -267,6 +267,172 @@ public sealed class SessionStoreTests : IDisposable
         Assert.Equal(path, ex.FilePath);
     }
 
+    [Theory]
+    [InlineData("duplicate-call", 5)]
+    [InlineData("duplicate-result", 6)]
+    [InlineData("unknown-result", 6)]
+    [InlineData("missing-result", 7)]
+    [InlineData("malformed-event", 5)]
+    [InlineData("malformed-message", 5)]
+    [InlineData("invalid-mode", 5)]
+    [InlineData("invalid-baseline", 5)]
+    [InlineData("ambiguous-record", 5)]
+    [InlineData("torn", null)]
+    public void RecoveryPreview_StopsBeforeWholeDamagedUnit_WithoutChangingSource(string damage, int? corruptLine)
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            path = store.FilePath;
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "first")));
+            store.AppendUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, "answer")));
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "next")));
+            if (damage.EndsWith("result") || damage == "duplicate-call")
+            {
+                var calls = new ChatMessage(ChatRole.Assistant,
+                    [new FunctionCallContent("x", "Read"), new FunctionCallContent(damage == "duplicate-call" ? "x" : "y", "Read")]);
+                var results = new ChatMessage(ChatRole.Tool, [new FunctionResultContent("x", "done")]);
+                if (damage != "missing-result")
+                {
+                    if (damage != "duplicate-call") results.Contents.Add(new FunctionResultContent("y", "done"));
+                    if (damage == "duplicate-result") results.Contents.Add(new FunctionResultContent("x", "again"));
+                    if (damage == "unknown-result") results.Contents.Add(new FunctionResultContent("unknown", "extra"));
+                }
+                store.AppendUnit(new AssistantExchangeUnit(calls, [results]));
+            }
+        }
+
+        if (damage == "torn") File.AppendAllText(path, "{\"t\":");
+        if (damage == "malformed-event") File.AppendAllText(path, "{\"t\":\"event\",\"kind\":\"dirs\",\"dirs\":false}\n");
+        if (damage == "malformed-message") File.AppendAllText(path, "{\"t\":\"msg\",\"msg\":{\"role\":\"assistant\",\"contents\":[null]}}\n");
+        if (damage == "invalid-mode") File.AppendAllText(path, "{\"t\":\"event\",\"kind\":\"mode\",\"mode\":\"bad\"}\n");
+        if (damage == "invalid-baseline") File.AppendAllText(path, "{\"t\":\"event\",\"kind\":\"baseline\",\"tree\":42}\n");
+        if (damage == "ambiguous-record") File.AppendAllText(path, "{\"t\":\"invalid\",\"t\":\"event\",\"kind\":\"mode\",\"mode\":\"edit\"}\n");
+        if (damage != "torn") File.AppendAllText(path, "{\"t\":\"event\",\"kind\":\"profile\",\"name\":\"later\"}\n");
+        var original = File.ReadAllBytes(path);
+        var expectedLines = File.ReadAllLines(path);
+        using (var source = SessionStore.OpenExclusive(path, FileAccess.Read))
+        {
+            var preview = SessionStore.PreviewRecovery(source, default);
+            Assert.Equal(corruptLine, preview.CorruptLine);
+            Assert.Equal(5, preview.FirstOmittedLine);
+            Assert.Equal(expectedLines.Length, preview.LastLine);
+            Assert.Equal(original.Length - expectedLines.Take(4).Sum(l => l.Length + 1), preview.OmittedBytes);
+            Assert.Equal(["first", "answer", "next"], preview.Prefix.Units.Select(u => u.Messages[0].Text));
+            Assert.Equal("p", preview.Prefix.ProfileName);
+        }
+        Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
+    [Theory]
+    [InlineData("missing-payload", 6)]
+    [InlineData("unprompted-reply", 4)]
+    [InlineData("empty-prompt", 4)]
+    public void RecoveryPreview_DoesNotReplayThroughAnInvalidExchange(string fault, int corruptLine)
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            path = store.FilePath;
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "first")));
+            store.AppendUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, "answer")));
+            if (fault == "missing-payload")
+            {
+                store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "next")));
+                store.AppendUnit(new AssistantExchangeUnit(ReasoningAssistant("x"),
+                    [new ChatMessage(ChatRole.Tool, [new FunctionResultContent("x", null)])]));
+            }
+            else if (fault == "empty-prompt")
+            {
+                store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "  ")));
+            }
+            store.AppendUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, "must not survive")));
+            store.AppendTransitionEvents("later", null);
+        }
+
+        var original = File.ReadAllBytes(path);
+        using (var source = SessionStore.OpenExclusive(path, FileAccess.Read))
+        {
+            var preview = SessionStore.PreviewRecovery(source, default);
+            Assert.Equal(corruptLine, preview.CorruptLine);
+            Assert.Equal(fault == "missing-payload" ? 5 : 4, preview.FirstOmittedLine);
+            Assert.Equal("answer", preview.Prefix.Units.OfType<AssistantExchangeUnit>().Single().AssistantMessage.Text);
+            Assert.Equal("p", preview.Prefix.ProfileName);
+        }
+        Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
+    [Theory]
+    [InlineData("io")]
+    [InlineData("collision")]
+    [InlineData("cancellation")]
+    [InlineData("incomplete")]
+    [InlineData("grant")]
+    [InlineData("goal")]
+    public void PublishCopy_FailuresLeaveOriginalIntactAndNoPartialSession(string failure)
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            path = store.FilePath;
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "original")));
+        }
+
+        var original = File.ReadAllBytes(path);
+        var id = failure == "collision" ? SessionFiles.IdOf(path) : Guid.CreateVersion7().ToString();
+        var header = new SessionHeader(id, "/repo", "p", Hashes);
+        using var cts = new CancellationTokenSource();
+        var error = Record.Exception(() => SessionStore.PublishCopy(_folder, header, null,
+            [new UserExchangeUnit(new ChatMessage(ChatRole.User, "copy")),
+             new AssistantExchangeUnit(failure == "incomplete" ? ReasoningAssistant("missing") : new ChatMessage(ChatRole.Assistant, "valid"))],
+            staging =>
+            {
+                staging.AppendModeEvent("ask");
+                Assert.Equal(path, Assert.Single(SessionStore.ListRecent(_folder, null, 10)).FilePath);
+                if (failure == "io") throw new IOException("simulated full disk");
+                if (failure == "cancellation") cts.Cancel();
+                if (failure == "grant") staging.AppendDirsEvent(["/other"]);
+                if (failure == "goal") staging.AppendGoalEvent("old goal", null);
+            }, cts.Token));
+        Assert.NotNull(error);
+        switch (failure)
+        {
+            case "cancellation": Assert.IsType<OperationCanceledException>(error); break;
+            case "incomplete": Assert.IsType<SessionCorruptException>(error); break;
+            case "grant" or "goal": Assert.IsType<InvalidDataException>(error); break;
+            default: Assert.IsType<IOException>(error); break;
+        }
+        Assert.Equal(path, Assert.Single(Directory.GetFiles(_folder)));
+        Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void PublishCopy_HoldsExclusiveLockAndCanContinueAtTheEnd()
+    {
+        string id = Guid.CreateVersion7().ToString();
+        var path = SessionStore.PathFor(_folder, id);
+        var (store, session) = SessionStore.PublishCopy(_folder, new SessionHeader(id, "/repo", "p", Hashes), Tree,
+            [new UserExchangeUnit(new ChatMessage(ChatRole.User, "first")), new AssistantExchangeUnit(ReasoningAssistant("x"), [ToolResult("x")])],
+            s => s.AppendModeEvent("ask"), default);
+        using (store)
+        {
+            Assert.True(session.PendingCopy);
+            Assert.Equal(path, session.FilePath);
+            Assert.Equal(path, store.FilePath);
+            Assert.Equal(Tree, store.BaselineTree);
+            Assert.Throws<SessionInUseException>(() => SessionStore.Open(path));
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "next")));
+        }
+        Assert.Equal(path, Assert.Single(Directory.GetFiles(_folder)));
+        if (!OperatingSystem.IsWindows()) Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+        var reopened = SessionStore.Open(path);
+        using (reopened.Store)
+        {
+            Assert.False(reopened.Session.PendingCopy);
+            Assert.Equal(["first", "let me look", "next"], reopened.Session.Units.Select(u => u.Messages[0].Text));
+        }
+    }
+
     [Fact]
     public void Open_WhileHeldByAnotherStore_ThrowsInUse()
     {

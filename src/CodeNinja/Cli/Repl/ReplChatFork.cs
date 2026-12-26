@@ -1,3 +1,4 @@
+using CodeNinja.Providers;
 using CodeNinja.Session;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -58,7 +59,7 @@ public partial class Repl
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            failure = DisplayText.OneLine($"{ex.GetType().Name}: {ex.Message}");
+            failure = DisplayText.OneLine($"{ex.GetType().Name}: {ContextOverflow.FailureMessage(ex)}");
         }
 
         if (cancellationToken.IsCancellationRequested || state.Room.Chat.IsClosed)

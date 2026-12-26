@@ -684,6 +684,7 @@ public sealed partial class SettingsEditor
             new SettingsKey("context.handoffPercent", Live: false, Json(ContextSettings.DefaultHandoffPercent)),
             new SettingsKey("context.maxHandoffs", Live: false, Json(ContextSettings.DefaultMaxHandoffs)),
             new SettingsKey("context.modelMeter", Live: false, Json(false)),
+            new SettingsKey("context.archive", Live: false, Json(false)),
             new SettingsKey("handoff.testCommands", Live: true, Json(HandoffSettings.DefaultTestCommands)),
             new SettingsKey("editor.variable", Live: true, Json(EditorSettings.DefaultVariable)),
             new SettingsKey("agents.routing.policy", Live: false, Json(RoutingSettings.DefaultPolicy)),

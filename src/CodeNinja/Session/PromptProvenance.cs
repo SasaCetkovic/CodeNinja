@@ -83,6 +83,35 @@ public sealed class PromptProvenance
         return true;
     }
 
+    // A corrupt marker is not a legacy prompt, and an unknown synthetic source is not an operator.
+    internal static bool HasMarkers(ChatMessage message) => message.AdditionalProperties is { } props &&
+        (props.ContainsKey(_PromptStart) || props.ContainsKey(_EditorInput) || props.ContainsKey(_SyntheticOrigin) || props.ContainsKey(_Steers));
+
+    internal static bool TryGetTurnSource(ChatMessage message, out string? input, out string? origin)
+    {
+        origin = null;
+        if (!TryGetEditorInput(message, out input))
+        {
+            return false;
+        }
+
+        var props = message.AdditionalProperties!;
+        if (input != null)
+        {
+            return !string.IsNullOrWhiteSpace(input) && !props.ContainsKey(_Steers) &&
+                   (!props.TryGetValue(_EditorInput, out var editor) || editor is string or JsonElement { ValueKind: JsonValueKind.String });
+        }
+
+        origin = props[_SyntheticOrigin] switch
+        {
+            string text => text,
+            JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
+            _ => null
+        };
+        return !props.ContainsKey(_EditorInput) && origin is "stop" or "steer" or "goal-continuation" or "plan-approval" or
+            "chat-wake" or "handoff-notes" or "handoff-continuation";
+    }
+
     internal static IEnumerable<string> GetSteers(ChatMessage message)
     {
         if (message.AdditionalProperties?.TryGetValue(_Steers, out var value) != true ||

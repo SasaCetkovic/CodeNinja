@@ -14,6 +14,65 @@ public partial class Repl
     private const string _HandoffOffer = _HandoffQuestion + " [Y/e/n]";
     private const string _HandoffUsage = "Usage: /handoff, or /handoff review <file>";
 
+    // Only operator turns can read an answer. A chat wake may have interrupted an existing prompt.
+    private async Task<InputOutcome> OperatorTurnEndAsync(TurnResult result, InputOutcome outcome, CancellationToken cancellationToken)
+    {
+        if (outcome.EndsSession || result.IsCanceled)
+        {
+            return outcome;
+        }
+
+        if (!result.IsSuccess && ContextOverflow.IsContextTooLong(result.Error))
+        {
+            return await OfferOverflowHandoffAsync(cancellationToken);
+        }
+
+        ShowTurnEnd(result);
+        return outcome;
+    }
+
+    // A rejection cannot be fixed by sending the full transcript again for notes. Ask before writing
+    // anything or switching sessions. Like /handoff, wait for the operator's next prompt to continue.
+    private async Task<InputOutcome> OfferOverflowHandoffAsync(CancellationToken cancellationToken)
+    {
+        if (_settings.Restricted)
+        {
+            _logger.Recovery("contextOverflow", 1, "restricted");
+            _terminal.WriteError("Context too long. Handoff requires project trust; use /clear to start fresh.");
+            return InputOutcome.Continue;
+        }
+
+        if (await WaitForChildWakeRunsAsync() || cancellationToken.IsCancellationRequested)
+        {
+            _logger.Recovery("contextOverflow", 1, "canceled");
+            return InputOutcome.Continue;
+        }
+
+        const string question = "Context too long. Write /handoff without model notes and start a fresh session?";
+        _terminal.WriteError(question + " [y/N] Switching clears drafts. Other input continues here.");
+        var answer = ReadOfferLine(question);
+        var choice = answer?.Trim().ToLowerInvariant();
+        if (choice is not ("y" or "yes" or "/handoff"))
+        {
+            _logger.Recovery("contextOverflow", 1, "declined");
+            // A prompt or slash command typed before the question was visible is still user input.
+            return choice is null or "" or "n" or "no" ? InputOutcome.Continue : new InputOutcome(false, answer);
+        }
+
+        _logger.Recovery("contextOverflow", 1, "handoff");
+        var outcome = await AutoHandoffAsync(skipNotes: true, jsonLines: null, cancellationToken);
+        if (outcome.Continued)
+        {
+            _terminal.WriteLine("Your next prompt carries the handoff.");
+        }
+        else
+        {
+            _logger.Recovery("contextOverflow", 1, outcome.Canceled ? "canceled" : "failed");
+        }
+
+        return InputOutcome.Continue;
+    }
+
     private async Task HandoffAsync(CancellationToken cancellationToken)
     {
         if (Session.Transcript.Count == 0)
@@ -67,6 +126,12 @@ public partial class Repl
         if (notes.Canceled)
         {
             return HandoffWritten.WasCanceled;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (notes.Text == null)
+        {
+            facts = Handoff.WithLatestInstructions(facts, Session.Transcript);
         }
 
         var created = DateTime.UtcNow;
@@ -179,7 +244,7 @@ public partial class Repl
     // Bypass tool execution and hooks even if the model ignores tool_choice: none.
     private async Task<HandoffNotes> RequestHandoffNotesAsync(CancellationToken cancellationToken)
     {
-        var client = new ChatClientBuilder(WithModelMeter(_providerPipelines.Diagnostics(_provider, record => RecordRootUsage(record, "handoff"))))
+        var client = new ChatClientBuilder(WithRootHistory(_providerPipelines.Diagnostics(_provider, record => RecordRootUsage(record, "handoff"))))
             .ConfigureOptions(options => options.ToolMode = ChatToolMode.None)
             .Build();
 
@@ -197,11 +262,13 @@ public partial class Repl
             // Text a failed response streamed was never committed, so it gets no assistant event.
             JsonLines?.ResponseDiscarded();
 
-            var missingReason = ContextOverflow.IsContextTooLong(result.Error)
-                ? Handoff.NotesTooFull
-                : result.Error?.Message ?? "the request failed";
+            if (ContextOverflow.IsContextTooLong(result.Error))
+            {
+                _logger.Recovery("contextOverflow", 1, "notesOmitted");
+                return new HandoffNotes(null, Handoff.NotesTooFull, Canceled: false);
+            }
 
-            return new HandoffNotes(null, missingReason, Canceled: false);
+            return new HandoffNotes(null, result.Error?.Message ?? "the request failed", Canceled: false);
         }
 
         var text = result.AssistantMessage?.Text ?? string.Empty;

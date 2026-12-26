@@ -17,6 +17,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import archive_ledger
 import checks
 import experiments
 from experiments import digest, settings
@@ -85,6 +86,7 @@ def environment(root):
 class Workspace(scenario.Scenario):
     def __init__(self, root, command, config, trusted_fixture=False):
         self.trusted_fixture = trusted_fixture
+        self.ledger = False
         config_path = root / "settings.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
         super().__init__(SimpleNamespace(out=str(root), fixture=checks.FIXTURE, settings=config_path,
@@ -110,19 +112,28 @@ def records(path):
 
 
 class MeasuredProvider(fake_provider.FakeProvider):
-    request_bytes = 0
+    def __init__(self, script, requests_path, archive_variant):
+        super().__init__(script, requests_path)
+        self.archive_variant = archive_variant
+        self.sizes = []
 
     def next_index(self, path, body_text):
-        self.request_bytes += len(body_text.encode("utf-8"))
-        return super().next_index(path, body_text)
+        index = super().next_index(path, body_text)
+        self.sizes.append(len(body_text.encode("utf-8")))
+        if self.archive_variant and index < len(self.script):
+            archive_ledger.prepare(self.script, index, json.loads(body_text)["messages"],
+                                   self.archive_variant == "candidate")
+        return index
 
 
 @contextmanager
-def offline(root, task, trusted_fixture=False):
-    script = scripts.responses(task, root / "repo")
+def offline(root, task, trusted_fixture=False, archive_variant=None):
+    repo = root / "repo"
+    script = (archive_ledger.responses(repo, archive_variant == "candidate") if archive_variant
+              else scripts.responses(task, repo))
     if trusted_fixture:
-        experiments.review_script(script, root / "repo")
-    fake = MeasuredProvider(script, root / "requests.jsonl")
+        experiments.review_script(script, repo, ledger=bool(archive_variant))
+    fake = MeasuredProvider(script, root / "requests.jsonl", archive_variant)
 
     class QuietHandler(fake_provider.make_handler(fake)):
         def log_message(self, *args):
@@ -141,7 +152,7 @@ def offline(root, task, trusted_fixture=False):
 def turn(work, prompt, mode, session, timeout):
     trust = "--restricted"
     if work.trusted_fixture:
-        experiments.review_fixture(Path(work.repo))  # includes every resume
+        experiments.review_fixture(Path(work.repo), ledger=work.ledger)  # includes every resume
         trust = "--trust-project"
     argv = work.command + [trust, "--mode", mode, "--output-format", "jsonl", "-p", prompt]
     if session:
@@ -175,6 +186,11 @@ def evaluate(row, task, work, timeout):
     before = checks.snapshot(repo)
     if before != checks.snapshot(checks.FIXTURE):
         raise ValueError("fixture copy mismatch")
+    if row.get("experiment") == "archive":
+        with (repo / "ledger.sql").open("x", encoding="utf-8") as file:
+            file.write(archive_ledger.LEDGER)
+        work.ledger = True
+        before = checks.snapshot(repo)
     events, session = [], None
     row["reason"] = "cli"
     started = time.monotonic()
@@ -206,6 +222,7 @@ def evaluate(row, task, work, timeout):
             row.update(verdict="pass", reason="ok")
         else:
             row.update(verdict="fail", reason="incorrect")
+    return events
 
 
 def trial(command, revision, task, pair, variant, repetition, timeout, proxy_port=None, experiment=None):
@@ -226,11 +243,13 @@ def trial(command, revision, task, pair, variant, repetition, timeout, proxy_por
     try:
         with tempfile.TemporaryDirectory(prefix="cn-eval-") as temp:
             root = Path(temp).resolve()
-            provider = offline(root, task, trusted_fixture) if proxy_port is None else nullcontext((proxy_port, None))
+            archive_variant = variant if experiment == "archive" else None
+            provider = (offline(root, task, trusted_fixture, archive_variant) if proxy_port is None
+                        else nullcontext((proxy_port, None)))
             with provider as (port, fake):
                 config["providers"]["eval"]["endpoint"] = f"http://127.0.0.1:{port}/v1"
                 work = Workspace(root, command, config, trusted_fixture)
-                evaluate(row, task, work, timeout)
+                events = evaluate(row, task, work, timeout)
                 if fake is not None:
                     # Confirm the advertised controls reached the wire. Retain neither bodies nor paths.
                     requests = root / "requests.jsonl"
@@ -242,9 +261,12 @@ def trial(command, revision, task, pair, variant, repetition, timeout, proxy_por
                                            for b in bodies):
                         row.update(verdict="evaluator_error", reason="configuration")
                     elif experiment:
-                        row["requestBytes"] = fake.request_bytes
+                        row["requestBytes"] = sum(fake.sizes)
                         try:
-                            row.update(experiments.evidence(row, bodies, Path(work.repo)))
+                            if archive_variant:
+                                archive_ledger.evidence(row, bodies, Path(work.repo), fake.script, fake.sizes, events)
+                            else:
+                                row.update(experiments.evidence(row, bodies, Path(work.repo)))
                         except (KeyError, TypeError, ValueError, IndexError):
                             row.update(verdict="evaluator_error", reason="controls")
     except subprocess.TimeoutExpired:
@@ -276,7 +298,7 @@ def run(args):
                 or not args.isolated or not 1 <= args.proxy_port <= 65535):
             raise ValueError("live runs require explicit isolation outside CI")
     pair = experiments.pair(args.experiment) if args.experiment else load_pair(args.pair)
-    catalog = tasks()
+    catalog = archive_ledger.catalog() if args.experiment == "archive" else tasks()
     selected = args.task or list(catalog)
     if args.repeat < 1 or args.timeout < 1 or len(set(selected)) != len(selected) or set(selected) - catalog.keys():
         raise ValueError("invalid selection")
@@ -313,7 +335,7 @@ def main(argv=None):
         variants.add_argument("--pair", type=Path, default=HERE / "pair.json")
         if source == "offline":
             variants.add_argument("--experiment", choices=experiments.NAMES,
-                                  help="fixed rehearsal; harness/prompt runs trust the pinned fixture only")
+                                  help="fixed rehearsal; harness/prompt/archive runs trust only a pinned fixture")
         else:
             p.set_defaults(experiment=None)
         p.add_argument("--task", action="append", help="task ID, repeatable; default: all")

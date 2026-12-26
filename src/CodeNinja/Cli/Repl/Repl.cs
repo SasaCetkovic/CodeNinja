@@ -423,6 +423,10 @@ public partial class Repl : IAsyncDisposable
 
         var candidates = builtInTools.Append(skillTool).Concat(RootChatTools())
             .Concat(McpTools.Create(_mcpConnections, _settings.Mcp?.Exposure)).Append(RootRequestInputTool());
+        if (ArchiveEnabled)
+        {
+            candidates = candidates.Append(ContextTool.Create(() => Session.Archive!, _toolSettings.EffectiveMaxResultChars));
+        }
         return HarnessTools(_harness.Includes("Agent") ? candidates.Append(CreateAgentTool(_agentCatalog)) : candidates);
     }
 
@@ -737,12 +741,7 @@ public partial class Repl : IAsyncDisposable
             result = editResult;
         }
 
-        if (!outcome.EndsSession)
-        {
-            ShowTurnEnd(result);
-        }
-
-        return outcome;
+        return await OperatorTurnEndAsync(result, outcome, cancellationToken);
     }
 
     // A skill command starts a new turn, so it must wait for the current one to finish.
@@ -924,7 +923,7 @@ public partial class Repl : IAsyncDisposable
 
     private IReadOnlyList<ContextPart> MeasureContextParts()
     {
-        return ContextUsage.MeasureParts(_prefixParts, Tools, _mcpConnections.Tools, Session.Transcript);
+        return ContextUsage.MeasureParts(_prefixParts, Tools, _mcpConnections.Tools, ActiveHistory);
     }
 
     private void ShowContextMeter()
@@ -1269,7 +1268,8 @@ public partial class Repl : IAsyncDisposable
         Profile profile,
         ISet<string> callIds,
         ToolInvoker invoker,
-        Action<ProviderCallRecord>? onProviderCall = null)
+        Action<ProviderCallRecord>? onProviderCall = null,
+        ContextArchive? archive = null)
     {
         var provider = _clientFactory(profile, callIds)
                        ?? throw new InvalidOperationException($"The client factory returned no client for profile '{profile.Model}'.");
@@ -1278,7 +1278,7 @@ public partial class Repl : IAsyncDisposable
         {
             var repair = _providerPipelines.Repair(_providerPipelines.Diagnostics(provider, onProviderCall), _maxRepairs);
             IChatClient pipeline = FunctionInvocation.Wrap(
-                WithModelMeter(repair),
+                WithModelMeter(archive == null ? repair : new ArchiveChatClient(repair, archive, _terminal.WriteError)),
                 _toolSettings,
                 invoker,
                 [_invalidToolCall]);
@@ -1405,7 +1405,12 @@ public partial class Repl : IAsyncDisposable
         toolInvoker.ResultSuffixWithSteers = RootToolResultSuffix;
         toolInvoker.CallStarted += _toolActivity.Started;
         toolInvoker.CallCompleted += _toolActivity.Completed;
-        var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, RecordRootProviderCall);
+        if (ArchiveEnabled)
+        {
+            session.Archive = new ContextArchive(session, _terminal.WriteError);
+            toolInvoker.SuccessfulOutput = session.Archive.Capture;
+        }
+        var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, RecordRootProviderCall, session.Archive);
 
         return new BoundSession(hookRunner, toolInvoker, pipeline, provider);
     }
@@ -1457,7 +1462,15 @@ public partial class Repl : IAsyncDisposable
         previousStore.Dispose();
         if (!ReferenceEquals(previousProvider, _provider))
         {
-            previousProvider.Dispose();
+            try
+            {
+                previousProvider.Dispose();
+            }
+            catch (Exception ex)
+            {
+                // The new session is already active. Don't report a failed switch or skip its announcement.
+                _terminal.WriteError($"warning: could not close the previous provider ({ex.GetType().Name}).");
+            }
         }
 
         RestartStatusSession();

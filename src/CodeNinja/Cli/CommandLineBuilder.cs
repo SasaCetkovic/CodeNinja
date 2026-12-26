@@ -76,6 +76,7 @@ internal sealed partial class CommandLineBuilder
         options.AddTo(rootCommand);
 
         rootCommand.Add(BuildTrustCommand());
+        rootCommand.Add(BuildSessionCommand());
         rootCommand.Add(BuildProfilesCommand());
         rootCommand.Add(BuildProvidersCommand());
         rootCommand.Add(IsolatedCommand.Create(_streams));
@@ -369,7 +370,7 @@ internal sealed partial class CommandLineBuilder
         return parseResult.InvokeAsync(InvocationConfigurationFor(parseResult), cancellationToken);
     }
 
-    // Login and logout rely on System.CommandLine for Ctrl+C. Its two-second timeout would cut short
+    // Login, logout and session recovery rely on System.CommandLine for Ctrl+C. Its timeout would cut short
     // a session, where the first Ctrl+C cancels only the turn and the second exits.
     private static InvocationConfiguration InvocationConfigurationFor(ParseResult parseResult)
     {
@@ -384,7 +385,7 @@ internal sealed partial class CommandLineBuilder
         {
             if (parent.Command is RootCommand)
             {
-                return result.Command.Name is LoginCommand.LoginName or LoginCommand.LogoutName;
+                return result.Command.Name is LoginCommand.LoginName or LoginCommand.LogoutName or "session";
             }
         }
 

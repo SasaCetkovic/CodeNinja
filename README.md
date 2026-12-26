@@ -106,6 +106,14 @@ Run `codeninja --resume <id>` or type `/resume <id>` in the interactive prompt. 
 
 Histories are separate for trusted and restricted sessions and keyed by physical directory. Older sessions keyed by a symlink alias may not be visible. To resume, use the same trust level and make sure any added directories still have saved grants.
 
+### Branch and recover
+
+Use `/fork` to pick a completed turn (Enter cancels) or `/fork 3` to branch after reply 3. `/resume <id>` reopens either session. Both share the current files. A [conversation branch](docs/branching.md) starts a new usage total without copying active goals or additional directory grants. Use `/handoff` for fresh context with notes or `-w` for a separate Git worktree.
+
+If resume reports damage, run `codeninja session recover <id>` in the same project and trust level. Review the [recovery preview](docs/session-recovery.md) and type `yes` to save a new ask-mode session. The source and workspace stay unchanged. Check for effects of omitted commands before continuing.
+
+A normal stop without an answer or tool calls retries the pending request at most twice, within `tools.maxRepairs` (default 2; 0 disables repair), then fails. [Recovery and exit codes](docs/jsonl-output.md#empty-replies). If a trusted interactive session overflows, answer `y` to write a handoff without model notes and start fresh. Enter or `n` keeps the original session. Completed commands are not replayed.
+
 ### Session diff
 
 In a Git repository, `/diff` compares the working tree with its state when the session began, including untracked files but excluding ignored files. It includes changes by you, hooks and other tools. Resuming keeps the original comparison point.
@@ -132,6 +140,8 @@ In a trusted project, grant each additional directory separately with `codeninja
 `/context` shows how much space instructions, tools and conversation history take. A `~` marks an estimate. The interactive prompt warns at 60% of the profile's `contextWindow` (`context.warnPercent`). Without a configured window, you'll see token counts but no percentages.
 
 The experimental [model-facing meter](docs/model-meter.md) is separate from the terminal meter. Set `context.modelMeter` to `true` and restart to send one per-agent usage snapshot after each tool batch. It is off by default. Switching it off also stops replaying stored snapshots.
+
+In a trusted `standard` session, set `context.archive` to `true` and restart to enable the `Context` tool. It can list, archive and page back older tool output. `/context` shows active and archived sizes; `/context reset` restores the full view. The transcript retains all stored output; a `.context` sidecar tracks accepted IDs. See [retention, rollback and handoff](docs/context-archive.md).
 
 ### Session usage
 
@@ -467,7 +477,7 @@ Jev is an optional TypeSafe service that can rank search results and choose a mo
 
 Sessions live under `~/.local/state/codeninja/sessions/` or `$XDG_STATE_HOME/codeninja/sessions/`, grouped by project. Each session has a transcript (`<id>.jsonl`).
 
-The **session diagnostics log** is always on. Check `<id>.log.jsonl` for startup, provider, skill and agent warnings. Filter by `kind`: `settings-warning`, `baseline-warning`, `startupLoadFailed`, `startup-note`, `repoMapFailed`, `skill-warning`, `agent-warning`, `agent-resolution`, `agent-runner`, `agent-route`, `provider`, `cache`, `retry`, `loop`, `hook`, `mcp`, `jev`, `tmux`, `chat`, `herdr` and `question`, each described where its feature is implemented in [DiagnosticEvents.cs](src/CodeNinja/Config/DiagnosticEvents.cs).
+The **session diagnostics log** is always on. Check `<id>.log.jsonl` for startup, provider, skill and agent warnings. Filter by `kind`: `settings-warning`, `baseline-warning`, `startupLoadFailed`, `startup-note`, `repoMapFailed`, `skill-warning`, `agent-warning`, `agent-resolution`, `agent-runner`, `agent-route`, `provider`, `cache`, `retry`, `recovery`, `loop`, `hook`, `mcp`, `jev`, `tmux`, `chat`, `herdr` and `question`, each described where its feature is implemented in [DiagnosticEvents.cs](src/CodeNinja/Config/DiagnosticEvents.cs).
 
 For one log across runs, set `logging.file` to an absolute path or a path starting with `~/` in user settings. `logging.logLevel.default` defaults to `Information`. Treat logs, transcripts and saved tool output as private: they can contain prompts, code and secrets. CodeNinja doesn't delete saved tool output automatically.
 

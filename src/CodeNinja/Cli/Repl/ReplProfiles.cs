@@ -100,7 +100,7 @@ public partial class Repl
             ClientPipeline client;
             try
             {
-                client = CreateClient(profile, SessionCallIds, ToolInvoker, RecordRootProviderCall);
+                client = CreateClient(profile, SessionCallIds, ToolInvoker, RecordRootProviderCall, Session.Archive);
             }
             catch (Exception ex)
             {
@@ -142,7 +142,7 @@ public partial class Repl
 
             var parts = SessionPrefix(resolved, Session.RepoMap, _skillCatalog);
             var prefix = PromptAssembler.BuildStablePrefix(parts);
-            var client = CreateClient(resolved, SessionCallIds, ToolInvoker, RecordRootProviderCall);
+            var client = CreateClient(resolved, SessionCallIds, ToolInvoker, RecordRootProviderCall, Session.Archive);
 
             return new ProfileSwitch(resolved, parts, prefix, client);
         }

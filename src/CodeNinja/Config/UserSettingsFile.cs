@@ -61,7 +61,8 @@ public static class UserSettingsFile
                 ContextSettings.DefaultWarnPercent,
                 ContextSettings.DefaultHandoffPercent,
                 ContextSettings.DefaultMaxHandoffs,
-                ModelMeter: false),
+                ModelMeter: false,
+                Archive: false),
             Handoff = new HandoffSettings(HandoffSettings.DefaultTestCommands),
             Editor = new EditorSettings(EditorSettings.DefaultVariable),
             Agents = new AgentsSettings(

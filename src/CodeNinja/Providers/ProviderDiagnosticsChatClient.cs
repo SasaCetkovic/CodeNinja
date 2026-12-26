@@ -73,7 +73,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
 
         void Complete(Exception? failure = null)
         {
-            var message = failure?.Message;
+            var message = ContextOverflow.FailureMessage(failure);
             if (message?.Length > _MaxErrorChars)
             {
                 message = message[.._MaxErrorChars];

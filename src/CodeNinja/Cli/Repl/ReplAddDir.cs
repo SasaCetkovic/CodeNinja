@@ -11,6 +11,7 @@ public partial class Repl
     private readonly HashSet<string> _loadedInstructionDirs = new(ProjectPaths.Comparer);
 
     // A directory change can reach the session file before the model sees it on the next turn.
+    private bool _resetCopiedDirs;
     private string[] _announcedDirs = [];
     private string[] _recordedDirs = [];
 
@@ -187,7 +188,7 @@ public partial class Repl
     // Send directory changes with the next user message to keep the system prompt prefix byte-stable.
     private string? TakePendingDirsContextBlock()
     {
-        if (AdditionalDirectoryPaths.SequenceEqual(_announcedDirs, _additionalDirectories))
+        if (!_resetCopiedDirs && AdditionalDirectoryPaths.SequenceEqual(_announcedDirs, _additionalDirectories))
         {
             return null;
         }
@@ -205,6 +206,7 @@ public partial class Repl
         }
 
         _announcedDirs = [.. _additionalDirectories];
+        _resetCopiedDirs = false;
 
         return block;
     }
@@ -220,6 +222,7 @@ public partial class Repl
     // Even when a handoff keeps the directories, the new transcript still needs their instructions.
     private void ResetDirsForFreshSession(bool carry)
     {
+        _resetCopiedDirs = false;
         _loadedInstructionDirs.Clear();
         _announcedDirs = [];
         if (carry)
@@ -260,6 +263,7 @@ public partial class Repl
         Gate.SetAdditionalDirectories(_additionalDirectories);
 
         _recordedDirs = [.. saved];
+        _resetCopiedDirs = false;
         _loadedInstructionDirs.Clear();
         if (loaded.DirsAnnounced)
         {

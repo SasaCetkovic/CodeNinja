@@ -22,7 +22,7 @@ python3 -B tests/evals/run.py offline --pair tests/evals/pair.json \
   --timeout 120 --out tests/evals/out/repeat
 ```
 
-`--codeninja PATH` selects a built executable instead of `src/CodeNinja/bin/Debug/net11.0/CodeNinja`. It is a path, not a shell command. The process tests run against the Debug build in `tests/run-all.sh`, even with `--no-tool`. Default, custom `--pair`, meter and live runs pass [`--restricted`](../../docs/security.md) on every turn, including resume. Edit mode still permits built-in file edits. The only exception is the fixed offline harness/prompt [rehearsal](#controlled-rehearsals) on a pinned synthetic fixture. Repetitions are numbered from 1, each baseline immediately followed by its candidate. The timeout is per CLI turn, in seconds.
+`--codeninja PATH` selects a built executable instead of `src/CodeNinja/bin/Debug/net11.0/CodeNinja`. It is a path, not a shell command. The process tests run against the Debug build in `tests/run-all.sh`, even with `--no-tool`. Default, custom `--pair`, meter and live runs pass [`--restricted`](../../docs/security.md) on every turn, including resume. Edit mode still permits built-in file edits. The only exceptions are the fixed offline harness, prompt and archive [rehearsals](#controlled-rehearsals) on pinned synthetic fixtures. Repetitions are numbered from 1, each baseline immediately followed by its candidate. The timeout is per CLI turn, in seconds.
 
 ## What runs
 
@@ -43,7 +43,7 @@ Every trial gets a new temporary tree for project, home, generated settings, XDG
 
 ## Controlled rehearsals
 
-Use a current Debug build and a fresh output directory for each run. These [fixed configurations](experiments.py) cannot be combined with `--pair` or used with `live`. To rerun all six from the checkout root:
+Use a current Debug build and a fresh output directory for each run. These [fixed configurations](experiments.py) cannot be combined with `--pair` or used with `live`. To rerun the six standard-task comparisons from the checkout root (the [archive comparison](#archive-and-recall) has a separate task):
 
 ```sh
 for name in harness glm-standard glm-lean kimi-standard kimi-lean meter; do
@@ -55,9 +55,9 @@ done
 
 The fake provider receives real Chat Completions requests. The local `eval` profile mirrors GLM-5.3 (`glm-5.3`) or Kimi K3 (`kimi-k3`) at **high** effort, including its sampling, extras, edit format, window and loop limit. Each pair uses the same binary, model, fixture, task prompts, mode, scripted responses and verifier. `harness` holds `descriptive` fixed and changes only the preset. The four prompt comparisons hold the preset fixed and change only `promptVariant`. `meter` changes only `context.modelMeter`, with the GLM prompt and standard restricted tools.
 
-**Trust boundary.** Restricted startup omits the repository map and narrows the schemas. To exercise the real presets, only the fixed offline harness and prompt runs pass `--trust-project` for a disposable copy of `inventory-v1`. Before every invocation, including resume, the runner checks the copy against a pinned digest of the reviewed names and contents, rejecting links and unexpected files. The script guard allows only `Read`, `Edit` and `Write` on fixture SQL paths, not commands or raw streaming chunks. No project programs, hooks or shell actions are scripted, and no grant is saved. The meter comparison remains restricted. Use a trusted build, checkout, temporary directory and executable search path; these checks are not a sandbox.
+**Trust boundary.** Restricted startup omits the repository map and narrows the schemas. The fixed offline harness, prompt and archive runs pass `--trust-project` for a disposable copy of `inventory-v1` (plus a pinned ledger for archive only). Before every invocation, including resume, the runner checks the copy against a pinned digest of the reviewed names and contents, rejecting links and unexpected files. The script guard allows only `Read`, `Edit` and `Write` on fixture SQL paths for harness/prompt runs, and only SQL `Read` and `Context` for the archive run. It rejects commands and raw streaming chunks. No project programs, hooks or shell actions are scripted, and no grant is saved. The meter comparison remains restricted. Use a trusted build, checkout, temporary directory and executable search path; these checks are not a sandbox.
 
-**Wire checks.** Every request must carry the expected model, effort, prompt marker and tools. Each subsequent request must extend the previous message list without changing earlier messages or schemas. `controlHash` compares request bodies after normalizing the temporary root and removing only the variable: variant text for prompt pairs, tool schemas and associated tool/mode instructions for the preset pair, or runtime blocks for the meter pair. The small fixture's map fits both budgets and must match. The preset comparison retains the descriptive prompt, mode name, shared path rules and project instructions. Tool results must match the preceding assistant's call IDs in order, without interleaved messages. When enabled, one numeric meter block of at most 256 bytes must follow the complete batch. Failed checks (`reason: controls`) and mismatched hashes don't count as graded pairs. Replay checks the startup policy and configuration hashes against the fixed settings. Compare different experiments separately.
+**Wire checks.** Every request must carry the expected model, effort, prompt marker and tools. Each subsequent request must extend the previous message list without changing earlier messages or schemas, except for the single ledger replacement in [archive](#archive-and-recall). `controlHash` compares request bodies after normalizing the temporary root and removing only the variable: variant text for prompt pairs, tool schemas and associated tool/mode instructions for the preset pair, or runtime blocks for the meter pair. The small fixture's map fits both budgets and must match. The preset comparison retains the descriptive prompt, mode name, shared path rules and project instructions. Tool results must match the preceding assistant's call IDs in order, without interleaved messages. When enabled, one numeric meter block of at most 256 bytes must follow the complete batch. Failed checks (`reason: controls`) and mismatched hashes don't count as graded pairs. Replay checks the startup policy and configuration hashes against the fixed settings. Compare different experiments separately.
 
 ### Recorded offline results
 
@@ -75,6 +75,36 @@ One repetition of all six tasks, including ten resumed-history turns, per side o
 **Per side in every row:** 22 requests, zero failures, tool errors, policy denials, cancellations or evaluator errors. The scripted counters report 800 cached and 2,110 fresh input tokens; cache writes and cost are unknown. All 16 opportunities to reuse the preceding message prefix passed (`prefixReuses`). The enabled meter added 4,506 bytes across 22 block appearances including history replay (`meterAppearances`), with no extra requests. `requestBytes` depends on build, schemas and temporary path length.
 
 **Model quality, actual cache hits, latency benefits and cost impact: not evaluated.** Fixed replies cannot react to the prompt, schemas or meter. One small fixture does not test map truncation, and a loopback call cannot measure provider cache behavior. Keep defaults unchanged; see the [prompt decisions](../../docs/model-profiles.md#descriptive-prompt-experiment).
+
+### Archive and recall
+
+Run this fixed comparison separately on a Debug build with `context.archive` support:
+
+```sh
+out=tests/evals/out/ledger
+python3 -B tests/evals/run.py offline --experiment archive --out "$out"
+python3 -B tests/evals/run.py compare "$out/results.json" | cmp - "$out/comparison.md"
+```
+
+[`ledger-audit`](archive_ledger.py) uses six ask-mode turns, five resumes and the same standard GLM profile on both sides. The only setting change is `context.archive: false → true`. Both sides read a generated 1,200-row SQL ledger once, inspect two smaller files and apply a corrected reservation. The baseline uses the full result in the final request. The candidate lists results, archives the observed ledger ID, then retrieves the last 5,120 characters in two pages using `nextOffset`. The scripted answer is computed from what reaches the final request, not from the source file. An independent verifier checks the two balances; either malformed or inexact page fails the trial even when both balances happen to be right.
+
+The comparison checks the original numbered result against the pinned ledger, permits exactly one changed tool result at the archive boundary, and requires the shorter reference to survive every later resume. `controlHash` compares the history after restoring the original result, removing only the `Context` schema and exchanges, and normalizing the temporary path. Bytes include the extra requests, schemas and tool output. The checkpoint is the request for the schema answer, immediately after archiving on the candidate. The baseline has no archive, so its before and checkpoint sizes are identical.
+
+One macOS ARM64 Debug run (`TMPDIR=/private/tmp/`), replayed byte-for-byte:
+
+| Metric | Baseline | Candidate |
+|---|---:|---:|
+| Correct answers | 1/1 | 1/1 |
+| Recall failures / pages requested | No recall | 0/2 |
+| Requests / prefix breaks | 9 / 0 | 13 / 1 |
+| Total request bytes | 808,382 | 625,589 |
+| Before archive → checkpoint bytes | 98,327 → 98,327 | 99,754 → 23,367 |
+| Final request bytes | 99,396 | 33,929 |
+| Scripted cached / fresh / write tokens, total | 400 / 500 / 0 | 560 / 720 / 20 |
+| Scripted cached / fresh / write tokens, checkpoint | 50 / 50 / 0 | 10 / 70 / 20 |
+| Estimated USD, checkpoint / total | unknown / unknown | unknown / unknown |
+
+`checkpointCostUsd` records the full request estimate when reported, including any cache rebuild. It does not isolate a marginal cache charge. The script exercises a cache write and fewer cached tokens at the prefix break; it supplies no price. Missing counts or prices are not inferred from bytes. This measures a smaller request and four extra round trips, **not** actual provider cache hits, cost savings or model quality. Keep archiving opt-in.
 
 ## Changing one variable
 

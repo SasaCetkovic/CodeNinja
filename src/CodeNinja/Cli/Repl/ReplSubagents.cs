@@ -319,7 +319,8 @@ public partial class Repl
             Gate.PowerShellReadOnlyPrefixes,
             Gate.AdditionalDirectories) { Mode = mode, HarnessTools = _harness.ToolNames };
 
-        var tools = McpTools.ForChild(Tools, call.Type?.Tools);
+        // Context closes over the root session, never a child's (even on a context fork).
+        var tools = McpTools.ForChild(ArchiveEnabled ? Tools.Where(t => t.Name != ContextTool.Name).ToArray() : Tools, call.Type?.Tools);
         var discovery = tools.Any(t => t.Name == McpTools.DiscoverName);
         var parts = call.Fork
             ? parent.Parts
@@ -543,7 +544,7 @@ public partial class Repl
 
         if (!result.IsSuccess)
         {
-            return "error: child failed: " + DisplayText.OneLine(result.Error?.Message ?? "unknown failure");
+            return "error: child failed: " + DisplayText.OneLine(ContextOverflow.FailureMessage(result.Error) ?? "unknown failure");
         }
 
         cancellationToken.ThrowIfCancellationRequested();

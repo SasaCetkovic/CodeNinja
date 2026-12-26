@@ -138,7 +138,13 @@ def compare(rows):
             preset = side.get("harness", {}).get("preset", "standard")
             meter = "on" if side.get("context", {}).get("modelMeter") else "off"
             lines.append(f"| {variant} | {side['promptVariant']} | {preset} | {meter} |")
-        lines += ["", "Request bytes are measured. Token and cache counters are scripted; cost is unknown.", ""]
+        if experiment == "archive":
+            lines += ["", "Archive: **off → on**. Baseline keeps the ledger; candidate retrieves two pages.", "",
+                      "Measured request bytes include the extra calls. The checkpoint is the schema answer request "
+                      "(candidate: first request after replacing the ledger). Checkpoint cost is for the entire "
+                      "request, not a separate charge for rebuilding a cache. Token and cache counters are scripted.", ""]
+        else:
+            lines += ["", "Request bytes are measured. Token and cache counters are scripted; cost is unknown.", ""]
     lines += [f"Graded pairs: {len(pairs)} of {len(groups)} task/repetition slots.", "",
               "| Variant | Trials | Pass | Fail | Canceled | Evaluator error | Paired pass rate |",
               "|---|---:|---:|---:|---:|---:|---:|"]
@@ -150,6 +156,11 @@ def compare(rows):
         lines.append(f"| {variant} | {sum(counts.values())} | {values} | {rate} |")
     lines += ["", "| Median | Pairs with both known | Baseline | Candidate |", "|---|---:|---:|---:|"]
     extra = ("toolCount", "requestBytes", "prefixReuses", "meterAppearances") if experiment else ()
+    if experiment == "archive":
+        extra = ("toolCount", "requestBytes", "beforeArchiveBytes", "checkpointBytes", "finalRequestBytes",
+                 "archiveFailures", "recallAttempts", "recallFailures", "prefixReuses", "prefixBreaks",
+                 "checkpointCachedInputTokens", "checkpointFreshInputTokens", "checkpointCacheWriteTokens",
+                 "checkpointCostUsd")
     for field in METRICS + extra:
         samples = [[metric(row, field) for row in pair] for pair in pairs]
         samples = [sample for sample in samples if all(map(known, sample))]

@@ -72,6 +72,12 @@ public partial class Repl
             static (repl, input, ct) => repl.ResumeCommandAsync(input, ct),
             Arguments: SlashArguments.Sessions),
         new(
+            "/fork",
+            "Branch the conversation through a completed turn",
+            ["  /fork [turn]          Branch through a completed reply; both sessions share the current files"],
+            RunsBeforeLoad: false,
+            static (repl, input, ct) => repl.ForkCommandAsync(input, ct)),
+        new(
             "/diff",
             "Show every change since the session started",
             ["  /diff                 Show every change since the session started (git repositories only)"],
@@ -302,14 +308,19 @@ public partial class Repl
 
     private Task<bool> ContextCommand(CommandInput input)
     {
-        if (input.Words.Length > 1)
+        if (input.Words is [_, "reset"])
         {
-            _terminal.WriteLine("Usage: /context");
+            ResetContextArchive();
+        }
+        else if (input.Words.Length > 1)
+        {
+            _terminal.WriteLine(ArchiveEnabled ? "Usage: /context [reset]" : "Usage: /context");
         }
         else
         {
             ShowSecurityStatus();
             ShowContext();
+            ShowContextArchive();
         }
 
         return _continue;

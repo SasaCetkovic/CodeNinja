@@ -106,7 +106,7 @@ public partial class Repl
             };
             TurnResult? result;
 
-            _handOffAfterRound = () => run.Handoffs < run.MaxHandoffs && IsOverHandoffPercent();
+            _handOffAfterRound = () => !_settings.Restricted && run.Handoffs < run.MaxHandoffs && IsOverHandoffPercent();
 
             BeginRootRun();
             try
@@ -195,12 +195,14 @@ public partial class Repl
 
     private async Task<bool> HandOffOneShotAsync(OneShotRun run, TurnResult result, bool tooLong, CancellationToken cancellationToken)
     {
-        // Only a too-long rejection gets here at the limit: the threshold no longer stops a turn there.
-        if (run.Handoffs >= run.MaxHandoffs)
+        // Only a too-long rejection gets here without an available handoff: the threshold no longer stops a turn there.
+        var cause = tooLong ? "contextOverflow" : "contextThreshold";
+        if (_settings.Restricted || run.Handoffs >= run.MaxHandoffs)
         {
-            var message = string.Create(
-                CultureInfo.InvariantCulture,
-                $"the run reached context.maxHandoffs ({run.MaxHandoffs}) and cannot hand off again");
+            _logger.Recovery(cause, run.Handoffs + 1, _settings.Restricted ? "restricted" : run.MaxHandoffs == 0 ? "disabled" : "exhausted");
+            var message = _settings.Restricted
+                ? "Context too long. Handoff requires project trust."
+                : string.Create(CultureInfo.InvariantCulture, $"the run reached context.maxHandoffs ({run.MaxHandoffs}) and cannot hand off again");
 
             _terminal.WriteError("Error: " + message);
             await WaitForChildWakeRunsAsync();
@@ -210,6 +212,7 @@ public partial class Repl
         }
 
         run.Handoffs++;
+        _logger.Recovery(cause, run.Handoffs, "handoff");
 
         if (tooLong)
         {
@@ -219,6 +222,11 @@ public partial class Repl
 
         // The notes request carries the same transcript, so it is skipped when the context is already full.
         var outcome = await AutoHandoffAsync(tooLong || IsContextFull(), run.JsonLines, cancellationToken);
+
+        if (!outcome.Continued)
+        {
+            _logger.Recovery(cause, run.Handoffs, outcome.Canceled ? "canceled" : "failed");
+        }
 
         if (outcome.Canceled)
         {

@@ -30,9 +30,10 @@ class ExperimentTests(unittest.TestCase):
                 if name == "harness":
                     self.assertEqual("standard", left["harness"]["preset"])
                     left["harness"]["preset"] = "lean"
-                elif name == "meter":
-                    self.assertFalse(left["context"]["modelMeter"])
-                    left["context"]["modelMeter"] = True
+                elif name in ("meter", "archive"):
+                    setting = "modelMeter" if name == "meter" else "archive"
+                    self.assertFalse(left["context"][setting])
+                    left["context"][setting] = True
                 else:
                     self.assertEqual(profile["promptVariant"], left["profiles"][0]["promptVariant"])
                     self.assertEqual(name.split("-")[1], left["harness"]["preset"])
@@ -131,6 +132,8 @@ class ExperimentTests(unittest.TestCase):
     def test_offline_cli_verifies_all_pairs_and_replays_only_reduced_evidence(self):
         with tempfile.TemporaryDirectory() as temp:
             for name in experiments.NAMES:
+                if name == "archive":  # dedicated ledger task and process test
+                    continue
                 with self.subTest(name=name):
                     out = Path(temp) / name
                     args = ["offline", "--experiment", name, "--task", "navigation", "--out", str(out)]

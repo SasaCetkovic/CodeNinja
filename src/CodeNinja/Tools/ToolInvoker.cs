@@ -94,6 +94,10 @@ public sealed class ToolInvoker
     /// </summary>
     public Func<string?>? ResultSuffix { get; set; }
 
+    // Only the raw output belongs to the tool. Never include a gate decision, hook instructions,
+    // chat or steering in the portion that can be set aside by a request projection.
+    internal Action<string, string, string, AIFunctionArguments>? SuccessfulOutput { get; set; }
+
     internal Func<CancellationToken, (string? Text, long Order, string[]? Steers)>? ResultSuffixWithSteers { get; set; }
 
     // Parallel calls can finish in a different order than the editor submissions they deliver.
@@ -459,7 +463,14 @@ public sealed class ToolInvoker
             MarkBlocked(call.Report, ToolCallOutcome.BlockedByHook, BlockReason(postResult));
         }
 
-        return ComposeResult(output, call.PreToolUse, postResult);
+        var composed = ComposeResult(output, call.PreToolUse, postResult);
+        if (SuccessfulOutput is { } capture && output.Succeeded && postResult?.IsBlocked != true && call.Context.CallContent is { } content)
+        {
+            var body = ReferenceEquals(output.Text, composed) ? output.Text : output.Text.TrimEnd('\r', '\n');
+            capture(content.CallId, call.Function.Name, body, call.Arguments);
+        }
+
+        return composed;
     }
 
     private string? StopRepeatedCall(PipelineCall call)

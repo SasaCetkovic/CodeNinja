@@ -62,7 +62,11 @@ The protocol client translates `ChatMessage` objects and tool definitions to Cha
 
 A complete reply can still name an unknown tool or contain malformed JSON. [`RepairChatClient`](../src/CodeNinja/Providers/RepairChatClient.cs) lets text stream through but holds back the calls until it has checked the whole reply. It retries with the same history up to `tools.maxRepairs` times. Once retries run out, malformed calls get error results while valid calls can still run.
 
+The same check catches normal stops with neither visible text nor a tool call. It retries the pending request at most twice, within `tools.maxRepairs` (`0` disables repairs). Exhaustion fails the turn instead of committing an empty assistant message. A refusal, filter, length limit or interrupted stream never qualifies for empty-reply repair. See [attempt accounting and exit status](jsonl-output.md#empty-replies).
+
 Because `ProviderDiagnosticsChatClient` wraps the protocol client directly, each repair attempt gets its own diagnostic record. Text from a discarded attempt may still be visible on screen, but none of its tools run and the reply never enters the transcript.
+
+[`ContextOverflow`](../src/CodeNinja/Providers/ContextOverflow.cs) recognizes oversized requests in HTTP and stream errors, excluding transient rate limits. In a trusted interactive session the operator can answer `y` to write a handoff without model notes and start fresh. The next prompt carries the handoff; answering `n` or pressing Enter keeps the original session. A line containing a different command or prompt stays in the original session as the next input. Switching sessions clears unsent drafts. A one-shot run uses its existing [handoff limit](jsonl-output.md#handoff). Neither path retries the original turn. Restricted sessions never hand off.
 
 After a successful turn, `Repl` runs `Stop` hooks and checks any active goal. Either a blocking `Stop` hook or an unmet goal can start another turn. In interactive sessions, `Repl` can then offer to implement a written plan.
 

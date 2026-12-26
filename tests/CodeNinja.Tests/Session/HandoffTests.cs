@@ -38,6 +38,23 @@ public sealed class HandoffTests : IDisposable
             readSpill ?? (_ => null));
 
     [Fact]
+    public void WithoutNotes_KeepsLatestOperatorInstructionsAndSteers_NotSyntheticPromptsOrToolOutput()
+    {
+        var followUp = User("next step");
+        PromptProvenance.RecordPrompt(followUp, 0, followUp.Text, null);
+        var result = new ChatMessage(ChatRole.Tool, "unrelated tool output");
+        PromptProvenance.RecordSteers(result, ["no further edits"]);
+        var continuation = User("synthetic prompt");
+        PromptProvenance.RecordPrompt(continuation, 0, continuation.Text, PromptProvenance.Synthetic("stop"));
+        ChatMessage[] messages = [User("initial task"), followUp, result, continuation];
+
+        var recovered = Handoff.WithLatestInstructions(Facts(messages), messages);
+        Assert.Equal("initial task\n\nLatest user instructions:\n\nnext step\n\nno further edits", recovered.OriginalTask);
+        var block = Handoff.ContextBlock(Handoff.Render("s1", DateTime.UtcNow, recovered, "None.", null, Handoff.NotesTooFull));
+        Assert.Equal(recovered.OriginalTask, Facts([User(block + "\n" + Handoff.ContinuePrompt)]).OriginalTask);
+    }
+
+    [Fact]
     public void Facts_ListEveryCommandWithItsOutcome_AndTheLatestTestIsTheLastMatchingCommandThatRan()
     {
         string task = AgentMode.Edit.ContextBlock() + "\n<cn-context kind=\"hook\">\nfrom a hook\n</cn-context>\n  Fix login\nand logout  ";
