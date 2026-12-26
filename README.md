@@ -463,12 +463,14 @@ For one log across runs, set `logging.file` to an absolute path or a path starti
 
 ## Running the tests
 
-Install `jq` and `python3` in addition to the [prerequisites](#prerequisites). From the repository root, run:
+Install `jq`, Python 3.11+ with SQLite and `pwsh` for full coverage in addition to the [prerequisites](#prerequisites). From the repository root, run:
 
 ```bash
 tests/run-all.sh
 ```
 
-This builds with warnings as errors, runs the .NET tests, installs the local package under `e2e-out/tools/` and runs the harness self-tests. Use `--no-tool` to skip packaging, `--aot` to test a native build or `--docker` to build the end-to-end image.
+This builds with warnings as errors, runs the .NET and offline evaluation tests, installs the local package under `e2e-out/tools/` and runs the harness self-tests. Use `--no-tool` to skip packaging, `--aot` to test a native build or `--docker` to build the end-to-end image.
+
+[Outcome evaluations](tests/evals/README.md) grade the resulting workspace or answer, not the sequence of tools. After a Debug build, run `python3 -B tests/evals/run.py offline --out tests/evals/out/demo` for six paired tasks and JSON/Markdown reports. The scripted provider tests the evaluator, not model quality. Live trials require a separate explicit selection and never run in normal CI.
 
 Contributor guides: [Architecture](docs/architecture.md) · [End-to-end tests](tests/e2e/README.md) · [Model evaluation](docs/success-signal.md) · [Tree-sitter grammars](docs/tree-sitter-grammars.md) · [Publishing a release](docs/release.md)

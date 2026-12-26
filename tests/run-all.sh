@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs, from the repository root and stopping at the first failing step, the warning-free build of CodeNinja.slnx,
-# its xunit tests and the e2e harness self-tests (tests/e2e/harness). The fixture's own tests
+# its xunit tests, the offline outcome tests (tests/evals) and the e2e harness self-tests. The fixture's own tests
 # (tests/e2e/fixture/TextStats.slnx) are not run here; they run in the e2e image build (--docker). The harness tests
 # that start codeninja use the tool packed from the current source into e2e-out/tools (gitignored; not /tmp: /tmp can
 # be a small tmpfs). With --aot they run once more against the Native AOT binary published
@@ -15,6 +15,8 @@ Runs from the repository root and stops at the first failing step:
   build    dotnet build CodeNinja.slnx -warnaserror
   test     dotnet test CodeNinja.slnx; without pwsh on PATH, the PowerShell tests that run the real pwsh are
            skipped, with a note on stderr (pwsh is not a prerequisite)
+  evals    python3 -B -m unittest discover -s tests/evals -v (Python 3.11+ with SQLite). Uses the Debug build
+           and a loopback fake provider, including with --no-tool; never runs live evaluations.
   tool     pack src/CodeNinja and install it into e2e-out/tools (emptied first; local package only); fails unless
            the installed tool's CodeNinja.runtimeconfig.json turns reflection-based System.Text.Json off
   harness  python3 -m unittest discover -s tests/e2e/harness -v, with CODENINJA_CMD set to the installed tool; the
@@ -69,6 +71,10 @@ for cmd in dotnet python3 jq git bash rg; do
     missing=1
   fi
 done
+if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import sqlite3, sys; sys.exit(sys.version_info < (3, 11))'; then
+  echo "missing prerequisite: python3 >= 3.11 with sqlite3 (offline evals)" >&2
+  missing=1
+fi
 if command -v rg >/dev/null 2>&1; then
   rg_version="$(rg --version 2>/dev/null || true)"
   rg_version="${rg_version%%$'\n'*}"
@@ -116,6 +122,9 @@ dotnet build CodeNinja.slnx -warnaserror
 
 begin test "dotnet test CodeNinja.slnx"
 dotnet test CodeNinja.slnx
+
+begin evals "python3 -B -m unittest discover -s tests/evals -v"
+python3 -B -m unittest discover -s tests/evals -v
 
 if [[ $no_tool -eq 1 ]]; then
   echo

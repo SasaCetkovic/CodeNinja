@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "trials": [
+    {"task":"bug-fix","taskHash":"bug-v1","source":"offline","repetition":1,"variant":"baseline","model":"m","effort":"medium","verdict":"pass","elapsedMs":100,"retries":1,"toolFailures":0,"policyDenials":0,"unrelatedChanges":0,"usage":{"total":{"requests":2,"inputTokens":100,"outputTokens":30,"costUsd":0.01}}},
+    {"task":"bug-fix","taskHash":"bug-v1","source":"offline","repetition":1,"variant":"candidate","model":"m","effort":"medium","verdict":"fail","elapsedMs":300,"retries":0,"toolFailures":2,"policyDenials":0,"unrelatedChanges":1,"usage":{"total":{"requests":4,"inputTokens":300,"outputTokens":20,"costUsd":null}}},
+    {"task":"bug-fix","taskHash":"bug-v1","source":"offline","repetition":2,"variant":"baseline","model":"m","effort":"medium","verdict":"fail","elapsedMs":200,"retries":0,"toolFailures":1,"policyDenials":1,"unrelatedChanges":0,"usage":{"total":{"requests":3,"inputTokens":null,"outputTokens":null}}},
+    {"task":"bug-fix","taskHash":"bug-v1","source":"offline","repetition":2,"variant":"candidate","model":"m","effort":"medium","verdict":"pass","elapsedMs":500,"retries":0,"toolFailures":0,"policyDenials":0,"unrelatedChanges":0,"usage":{"total":{"requests":3,"inputTokens":150,"outputTokens":60}}},
+    {"task":"navigation","taskHash":"nav-v1","source":"offline","repetition":1,"variant":"baseline","model":"m","effort":"medium","verdict":"canceled","elapsedMs":10000},
+    {"task":"navigation","taskHash":"nav-v1","source":"offline","repetition":1,"variant":"candidate","model":"m","effort":"medium","verdict":"pass","elapsedMs":4000},
+    {"task":"feature","taskHash":"feat-v1","source":"offline","repetition":1,"variant":"baseline","model":"m","effort":"medium","verdict":"pass","elapsedMs":6000},
+    {"task":"feature","taskHash":"feat-v1","source":"offline","repetition":1,"variant":"candidate","model":"m","effort":"medium","verdict":"evaluator_error","elapsedMs":7000}
+  ]
+}

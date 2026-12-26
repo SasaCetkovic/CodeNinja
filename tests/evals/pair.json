@@ -1,0 +1,6 @@
+{
+  "model": "fake-model",
+  "effort": "medium",
+  "baseline": {"promptVariant": "default"},
+  "candidate": {"promptVariant": "glm"}
+}

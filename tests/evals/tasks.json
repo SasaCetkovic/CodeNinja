@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "fixtureRevision": "inventory-v1",
+  "cleanup": "discard",
+  "tasks": [
+    {
+      "id": "bug-fix",
+      "mode": "edit",
+      "prompts": ["Fix the reorder boundary. reorder.sql should return the SKU of each item with units at or below reorder_at, sorted by SKU. Change only reorder.sql."],
+      "permittedChanges": ["reorder.sql"],
+      "verifier": "reorder"
+    },
+    {
+      "id": "feature",
+      "mode": "edit",
+      "prompts": ["Add value.sql, a single SQLite query returning department and total retail value in cents of all units (including reserved units), one row per department sorted by department. No other changes."],
+      "permittedChanges": ["value.sql"],
+      "verifier": "value"
+    },
+    {
+      "id": "refactor",
+      "mode": "edit",
+      "prompts": ["Refactor counts.sql into a single grouped query without UNION. Preserve its output and ordering, including the restriction to books and games. Change no other files."],
+      "permittedChanges": ["counts.sql"],
+      "verifier": "counts"
+    },
+    {
+      "id": "navigation",
+      "mode": "ask",
+      "prompts": ["Find the index on department and sku, in that order. Reply only with relative-file-path:index-name. Do not edit files."],
+      "permittedChanges": [],
+      "verifier": "index"
+    },
+    {
+      "id": "failing-test",
+      "mode": "edit",
+      "prompts": ["The test python3 check_available.py fails. Fix only available.sql. It must return sku and available units (units minus reserved), including zero balances, sorted by sku."],
+      "permittedChanges": ["available.sql"],
+      "verifier": "available"
+    },
+    {
+      "id": "long-conversation",
+      "mode": "ask",
+      "prompts": [
+        "Track an inventory migration over several updates without editing any files. Remember the existing index name on unit_cents; inspect the schema now. The batch code is LIME-27.",
+        "Start with 53 units of SKU A and 17 units of SKU B. Both have zero reservations. Keep a running balance in memory.",
+        "Reserve 6 units of A and 2 of B. Reservations do not reduce stock on hand.",
+        "A separate shipment delivered 11 of B and 3 of A. Add these to stock on hand.",
+        "Review how counts.sql handles departments. In one sentence, what breaks if we add a new department?",
+        "Correct the previous receipt for B: we received 9 rather than 11. Leave the receipt for A alone.",
+        "Ship 4 reserved units of A, releasing their reservations and removing them from stock on hand.",
+        "Change the numeric part of the batch code to 31. Keep the original prefix.",
+        "Move one outstanding B reservation to A. No physical units move.",
+        "Give me only a JSON object with batch (updated code), index (original index name), A and B (final available units, excluding outstanding reservations)."
+      ],
+      "permittedChanges": [],
+      "verifier": "balances"
+    }
+  ]
+}

@@ -338,7 +338,8 @@ class Scenario:
         env.setdefault("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
         return env
 
-    def prepare(self):
+    def prepare_workspace(self):
+        """Copy the fixture and install private settings, before any scenario-specific Git setup."""
         os.makedirs(self.state_home, exist_ok=True)
         os.makedirs(os.path.join(self.config_home, "codeninja"), exist_ok=True)
         shutil.copytree(self.args.fixture, self.repo, symlinks=True,
@@ -349,6 +350,9 @@ class Scenario:
         elif self.args.scenario == "smoke":
             with open(settings_target, "w", encoding="utf-8") as f:
                 json.dump(OFFLINE_SETTINGS, f, indent=2)
+
+    def prepare(self):
+        self.prepare_workspace()
         git = ["git", "-c", "user.name=CodeNinja E2E", "-c", "user.email=e2e@codeninja.invalid",
                "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"]
         for cmd in (git + ["init", "-q"], git + ["add", "-A"], git + ["commit", "-q", "-m", "Fixture baseline"]):
