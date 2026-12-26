@@ -122,16 +122,17 @@ public partial class Repl
 
         var label = new ChildRunLabel(call.Description, call.Prompt, $"started: {DisplayText.Safe(call.Description)} ({child.Started})", child.Label, childScope.SpawnCallId);
 
-        return await RunChildScopeAsync(childScope, label, () => RunExternalTurnsAsync(request, childScope, cancellationToken), null, cancellationToken);
+        return await RunChildScopeAsync(childScope, label, () => RunExternalTurnsAsync(request, childScope, child.Label, cancellationToken), null, cancellationToken);
     }
 
-    private async Task<string> RunExternalTurnsAsync(ExternalRunRequest request, ChildScope childScope, CancellationToken cancellationToken)
+    private async Task<string> RunExternalTurnsAsync(ExternalRunRequest request, ChildScope childScope, string profile, CancellationToken cancellationToken)
     {
         var child = childScope.Child;
 
         // SubagentStop hooks need the latest answer in the child's transcript.
         async Task<ExternalRunResult> RunAsync(string text, string? resumeId)
         {
+            RecordExternalUsage(child, profile, request.Runner);
             var run = await ExternalRunner.RunAsync(request with { Prompt = text, ResumeId = resumeId }, () => CountChildCall(childScope, inPane: true), cancellationToken);
             if (run.Succeeded)
             {

@@ -357,7 +357,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
         private readonly Dictionary<int, CapturedBlock> _thinkingByIndex = new();
         private readonly Dictionary<int, string> _toolInputAtStart = new();
         private readonly HashSet<int> _toolInputStreamed = [];
-        private long? _cacheCreationTokens;
         private long? _cacheReadTokens;
         private ChatFinishReason? _finishReason;
         private long? _inputTokens;
@@ -407,9 +406,10 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
                     return null;
                 }
 
-                long? input = _inputTokens is null && _cacheCreationTokens is null && _cacheReadTokens is null
-                    ? null
-                    : (_inputTokens ?? 0) + (_cacheCreationTokens ?? 0) + (_cacheReadTokens ?? 0);
+                var totalInput = _inputTokens + (decimal)(CacheWriteTokens ?? 0) + (_cacheReadTokens ?? 0);
+                long? input = totalInput is >= 0 and <= long.MaxValue && _cacheReadTokens is not < 0 && CacheWriteTokens is not < 0 && _inputTokens is not < 0
+                    ? (long)totalInput.Value
+                    : null;
 
                 return new UsageDetails
                 {
@@ -472,6 +472,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
                     return null;
 
                 case "error":
+                    ReadUsage(root);
                     throw StreamError(root);
 
                 default:
@@ -664,7 +665,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
 
             _sawUsage = true;
             _inputTokens = Number(usage, "input_tokens") ?? _inputTokens;
-            _cacheCreationTokens = Number(usage, "cache_creation_input_tokens") ?? _cacheCreationTokens;
+            ReadBilling(usage);
             _cacheReadTokens = Number(usage, "cache_read_input_tokens") ?? _cacheReadTokens;
             _outputTokens = Number(usage, "output_tokens") ?? _outputTokens;
             if (usage.TryGetProperty("output_tokens_details", out var details) && details.ValueKind == JsonValueKind.Object)

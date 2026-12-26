@@ -996,6 +996,8 @@ public sealed class ReplGoalTests : IDisposable
         Assert.Equal(
             ["start", "usage", "assistant", "toolCall", "toolResult", "usage", "assistant", "usage", "goal", "usage", "assistant", "usage", "goal", "result"],
             events.Select(Type));
+        Assert.Equal(["turn", "turn", "goal", "turn", "goal"],
+            events.Where(e => Type(e) == "usage").Select(e => e.GetProperty("purpose").GetString()));
         var goals = events.Where(e => Type(e) == "goal").ToList();
         Assert.Equal("notMet", goals[0].GetProperty("verdict").GetString());
         Assert.Equal("Count them.", goals[0].GetProperty("reason").GetString());

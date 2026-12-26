@@ -135,17 +135,27 @@ public sealed class JsonLinesOutput
         Write(new JsonLineSubagentFinishEvent(agentId, outcome, toolCalls));
     }
 
-    public void Usage(ProviderCallRecord record, string? agentId = null)
+    public void Usage(ProviderCallRecord record, string? agentId = null) => Usage(record, agentId, null);
+
+    internal void Usage(ProviderCallRecord record, string? agentId, UsageRecord? usage)
     {
         ArgumentNullException.ThrowIfNull(record);
         Write(new JsonLineUsageEvent(
             record.Model,
             record.Outcome,
             record.FinishReason,
-            record.InputTokens,
-            record.CachedInputTokens,
-            record.OutputTokens,
-            record.ReasoningTokens,
+            UsageRecord.Count(record.InputTokens),
+            UsageRecord.Count(record.CachedInputTokens),
+            UsageRecord.Count(record.OutputTokens),
+            UsageRecord.Count(record.ReasoningTokens),
+            UsageRecord.Count(record.CacheWriteTokens),
+            usage?.CostUsd,
+            usage?.RateVersion,
+            usage?.RequestId,
+            usage?.SessionId,
+            usage?.Profile,
+            usage?.Provider,
+            usage?.Purpose,
             agentId));
     }
 

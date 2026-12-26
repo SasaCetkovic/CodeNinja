@@ -75,6 +75,7 @@ public sealed class SessionStore : IDisposable
     public string SessionId { get; }
 
     public string? BaselineTree { get; private set; }
+    internal bool IsResumed => _headerFactory is null;
 
     public bool IsCreated
     {

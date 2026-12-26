@@ -165,6 +165,12 @@ public sealed class ReplHarnessChildTests : IDisposable
         Assert.Contains("Agent 1: started: read it (profile 'cx')", _stderr.ToString());
         Assert.Equal("cx", SessionFiles.Lines(ChildPath)[0].GetProperty("profile").GetString());
         Assert.Equal(["Read note.txt", ToolsAnswer], SessionFiles.Transcript(ChildPath).Select(m => m.Text));
+        var usage = SessionFiles.Lines(Path.ChangeExtension(SessionFiles.Single(Sessions), ".usage"));
+        var external = Assert.Single(usage, line => line.GetProperty("purpose").GetString() == "external");
+        Assert.Equal("codex", external.GetProperty("provider").GetString());
+        Assert.Equal("cx", external.GetProperty("profile").GetString());
+        Assert.Equal(JsonValueKind.Null, external.GetProperty("costUsd").ValueKind);
+        Assert.DoesNotContain(events, e => e.GetProperty("type").GetString() == "usage" && e.TryGetProperty("agentId", out _));
 
         var resolution = Assert.Single(ChildLog("agent-resolution"));
         Assert.Equal(("cx", "high", "call", "profile"), (resolution.GetProperty("profile").GetString(),

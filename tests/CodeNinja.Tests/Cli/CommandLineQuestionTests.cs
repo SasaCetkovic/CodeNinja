@@ -81,6 +81,12 @@ public sealed class CommandLineQuestionTests : IDisposable
         string callId = Field(events[call], "id")!;
 
         Assert.Equal(["toolCall", "questionAsked", "usage", "questionResolved", "toolResult"], events[call..(call + 5)].Select(Type));
+        Assert.Equal("questionFork", Field(events[call + 2], "purpose"));
+        var ledger = SessionFiles.Lines(Path.Combine(SessionPaths.GetSessionFolder(_projectRoot, _stateHome), sessionId + ".usage"));
+        Assert.Equal(client.Requests.Length, ledger.Count);
+        var chargedFork = Assert.Single(ledger, line => Field(line, "purpose") == "questionFork");
+        Assert.Equal(childId, Field(chargedFork, "agentId"));
+        Assert.Equal(Field(events[call + 2], "requestId"), Field(chargedFork, "requestId"));
         Assert.All(events[call..(call + 5)], e => Assert.Equal(childId, Field(e, "agentId")));
         Assert.Equal(callId, Field(events[call + 1], "callId"));
         Assert.Equal(Question, Field(events[call + 1], "question"));

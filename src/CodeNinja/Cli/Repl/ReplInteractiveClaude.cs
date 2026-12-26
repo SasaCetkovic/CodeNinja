@@ -111,6 +111,7 @@ public partial class Repl
                     return startError;
                 }
 
+                RecordExternalUsage(scope.Child, child.Label, child.Runner);
                 var started = claude;
                 live = JoinChat(chat, agent, call.Description, child.Label,
                     (member, messageId, operatorMentionId, token) => RunClaudeWakeAsync(started, messageId, operatorMentionId, token),

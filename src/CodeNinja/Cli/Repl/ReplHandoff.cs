@@ -174,7 +174,7 @@ public partial class Repl
     // Bypass tool execution and hooks even if the model ignores tool_choice: none.
     private async Task<HandoffNotes> RequestHandoffNotesAsync(CancellationToken cancellationToken)
     {
-        var client = new ChatClientBuilder(_providerPipelines.Diagnostics(_provider, RecordRootProviderCall))
+        var client = new ChatClientBuilder(_providerPipelines.Diagnostics(_provider, record => RecordRootUsage(record, "handoff")))
             .ConfigureOptions(options => options.ToolMode = ChatToolMode.None)
             .Build();
 

@@ -22,7 +22,7 @@ public partial class Repl
         try
         {
             start.ParentStore.AppendChildSpawnedEvent(store.SessionId, spawnCallId);
-            var child = new Session.Session(_projectRoot, start.Profile, store.SessionId, store, start.RepoMap);
+            var child = new Session.Session(_projectRoot, start.Profile, store.SessionId, store, start.RepoMap) { Usage = start.Parent.Usage };
             foreach (var unit in start.History)
             {
                 cancellationToken.ThrowIfCancellationRequested();

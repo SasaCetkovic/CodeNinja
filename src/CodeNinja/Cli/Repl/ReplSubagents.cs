@@ -406,7 +406,7 @@ public partial class Repl
             profile,
             SeedCallIds(child.ExchangeUnits),
             invoker,
-            jsonLines == null ? null : record => jsonLines.Usage(record, child.SessionId));
+            record => RecordUsage(child.Usage, profile, record, "turn", child.SessionId, jsonLines));
 
         var ficc = (FunctionInvokingChatClient)client.Pipeline;
         ficc.FunctionInvoker = async (call, ct) =>

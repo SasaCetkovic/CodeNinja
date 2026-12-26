@@ -234,9 +234,10 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         // asserted below is the one that cancels a running load.
         var input = new ScriptedInput("/help", "/plan", "/ask", "/edit",
             () => Assert.True(SpinWait.SpinUntil(() => factory.Called, TimeSpan.FromSeconds(20)), "the load never started"),
-            "/exit");
+            "/usage", "/exit");
         var repl = await CreateReplAsync(handler, input, backgroundLoad: true, factory.Build);
-        Assert.Equal(0, await repl.RunAsync());
+        Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Contains("No usage recorded for this session.", _stdout.ToString());
         Assert.True(factory.Called);
         Assert.False(factory.Released);
         // The three mode commands printed nothing; each prompt after one shows the mode (the REPL starts in edit mode

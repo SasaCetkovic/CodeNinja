@@ -96,6 +96,8 @@ Each project has its own directory under `$XDG_STATE_HOME/codeninja/sessions/` o
 
 The adjacent `<id>.log.jsonl` holds diagnostics. The [JSONL output for scripts](jsonl-output.md) is a separate stream of events on stdout. Neither is used to resume a session.
 
+The root session and its children share a [`UsageLedger`](../src/CodeNinja/Session/UsageLedger.cs). The per-request diagnostics observer passes it counters even for failed or discarded attempts. It saves only accounting fields in `<id>.usage`, independently of the transcript and log. [`/usage`](model-profiles.md#session-usage-and-api-pricing) reads the combined snapshot; `session.Usage.ForAgent(session.SessionId)` isolates an agent's own counts. Resume loads the sidecar once. Clear and handoff start a new ledger, even when chat or goals carry over.
+
 | Operation | Conversation history | Goal, additional directories and chat |
 | --- | --- | --- |
 | Resume | Reopen the saved session and rebuild the system message. | Restore from the saved session and its chat file. |

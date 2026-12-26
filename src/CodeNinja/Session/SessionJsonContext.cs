@@ -73,6 +73,7 @@ internal sealed record SessionChatRenderedQuestion(
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(PrefixHashes))]
+[JsonSerializable(typeof(UsageRecord))]
 [JsonSerializable(typeof(List<CanonicalToolEntry>))]
 [JsonSerializable(typeof(SessionChatLine))]
 [JsonSerializable(typeof(SessionChatRenderedMessage))]

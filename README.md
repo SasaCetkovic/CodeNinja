@@ -125,6 +125,12 @@ Repeat `--add-dir ../shared` at startup or use `/add-dir <path>` in a session. `
 
 `/context` shows how much space instructions, tools and conversation history take. A `~` marks an estimate. The interactive prompt warns at 60% of the profile's `contextWindow` (`context.warnPercent`). Without a configured window, you'll see token counts but no percentages.
 
+### Session usage
+
+`/usage` shows reported tokens, weighted cache hits and estimated API cost for the main agent, children and total. Unlike `/context`, it measures past requests, including repairs and auxiliary checks. Resume restores `<id>.usage`; clear and handoff start fresh. This command makes no model request.
+
+For estimates, add `"pricing": {"version":1,"input":2,"cachedInput":0.5,"output":10}` to a profile (USD per million tokens, optional `cacheWrite`). A provider's `usage.cost_usd` takes precedence. Missing prices, subscriptions, external runners and unavailable history can leave totals incomplete, not free. See [coverage and rates](docs/model-profiles.md#session-usage-and-api-pricing) and the additive [JSONL usage fields](docs/jsonl-output.md).
+
 ### Clear
 
 `/clear` starts a new conversation with the same profile and mode. It drops the goal, added directories and chat, and releases sub-agents. It doesn't undo file changes or delete the old session. Use `/resume <id>` to return to it.

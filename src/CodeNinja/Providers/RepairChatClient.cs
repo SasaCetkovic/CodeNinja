@@ -90,7 +90,10 @@ public sealed class RepairChatClient : DelegatingChatClient
         for (var attempt = 1;; attempt++)
         {
             var state = new AttemptState(attempt);
-            await foreach (var update in base.GetStreamingResponseAsync(request, options, cancellationToken))
+            var stream = attempt > 1 && InnerClient is ProviderDiagnosticsChatClient diagnostics
+                ? diagnostics.StreamAttemptAsync(request, options, repair: true, cancellationToken)
+                : base.GetStreamingResponseAsync(request, options, cancellationToken);
+            await foreach (var update in stream)
             {
                 if (!state.Hold(update))
                 {

@@ -512,7 +512,17 @@ public sealed class ReplTmuxTests : IDisposable
             }
 
             Assert.Contains("Agent 1: warning: Tool round limit reached (tools.maxIterations = 1)", stderr.ToString());
-            streams.Add(stdout.ToString().Replace(ParentId(Run(folder)), "<id>"));
+            // Session and request IDs vary per run. Match the requests to their ledger entries in order.
+            string session = SessionFiles.Single(Run(folder));
+            string stream = stdout.ToString().Replace(SessionFiles.IdOf(session), "<id>");
+            int number = 0;
+            foreach (var call in SessionFiles.Lines(Path.ChangeExtension(session, ".usage")))
+            {
+                string request = call.GetProperty("requestId").GetGuid().ToString();
+                Assert.Contains(request, stream);
+                stream = stream.Replace(request, $"<request-{++number}>");
+            }
+            streams.Add(stream);
         }
 
         Assert.Equal(streams[0], streams[1]);

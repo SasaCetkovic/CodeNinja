@@ -16,7 +16,13 @@ public sealed record ProviderCallRecord(
     long? OutputTokens,
     long? ReasoningTokens,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? Error = null) : IDiagnosticFields
+    string? Error = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    long? CacheWriteTokens = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    decimal? ReportedCostUsd = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool Repair = false) : IDiagnosticFields
 {
     public JsonObject ToJsonObject()
     {
@@ -52,23 +58,55 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
         return updates.ToChatResponse();
     }
 
-    public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        return StreamAttemptAsync(messages, options, repair: false, cancellationToken);
+    }
+
+    internal async IAsyncEnumerable<ChatResponseUpdate> StreamAttemptAsync(IEnumerable<ChatMessage> messages, ChatOptions? options, bool repair,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var model = options?.ModelId ?? InnerClient.GetService<ChatClientMetadata>()?.DefaultModelId;
         string? finishReason = null;
         UsageDetails? usage = null;
+        ProtocolStreamState? state = null;
+
+        void Complete(Exception? failure = null)
+        {
+            var message = failure?.Message;
+            if (message?.Length > _MaxErrorChars)
+            {
+                message = message[.._MaxErrorChars];
+            }
+
+            usage ??= state?.Usage;
+            Report(new ProviderCallRecord(
+                model,
+                failure == null ? Ok : Error,
+                finishReason,
+                usage?.InputTokenCount,
+                usage?.CachedInputTokenCount,
+                usage?.OutputTokenCount,
+                usage?.ReasoningTokenCount,
+                message,
+                state?.CacheWriteTokens,
+                state?.ReportedCostUsd,
+                repair));
+        }
 
         // A failure after the caller canceled is a cancellation, whatever exception the aborted request surfaced as;
         // an OperationCanceledException with a live token (e.g. an HttpClient timeout) is an error.
         IAsyncEnumerator<ChatResponseUpdate> enumerator;
         try
         {
-            enumerator = base.GetStreamingResponseAsync(messages, options, cancellationToken).GetAsyncEnumerator(cancellationToken);
+            var stream = InnerClient is ProtocolChatClient protocol
+                ? protocol.StreamAsync(messages, options, current => state = current, cancellationToken)
+                : base.GetStreamingResponseAsync(messages, options, cancellationToken);
+            enumerator = stream.GetAsyncEnumerator(cancellationToken);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            ReportError(model, finishReason, usage, ex);
-
+            Complete(ex);
             throw;
         }
 
@@ -88,8 +126,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    ReportError(model, finishReason, usage, ex);
-
+                    Complete(ex);
                     throw;
                 }
 
@@ -98,8 +135,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
                     finishReason = reason.Value;
                 }
 
-                usage = LastUsage(current) ?? usage;
-
+                usage = current.Contents.OfType<UsageContent>().LastOrDefault()?.Details ?? usage;
                 yield return current;
             }
         }
@@ -108,38 +144,11 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
             await enumerator.DisposeAsync();
         }
 
-        Report(new ProviderCallRecord(
-            model,
-            Ok,
-            finishReason,
-            usage?.InputTokenCount,
-            usage?.CachedInputTokenCount,
-            usage?.OutputTokenCount,
-            usage?.ReasoningTokenCount));
-    }
-
-    private static UsageDetails? LastUsage(ChatResponseUpdate update)
-    {
-        return update.Contents.OfType<UsageContent>().LastOrDefault()?.Details;
-    }
-
-    private void ReportError(string? model, string? finishReason, UsageDetails? usage, Exception ex)
-    {
-        var message = ex.Message;
-        if (message.Length > _MaxErrorChars)
+        // Some providers stop yielding on cancellation rather than throwing.
+        if (!cancellationToken.IsCancellationRequested)
         {
-            message = message[.._MaxErrorChars];
+            Complete();
         }
-
-        Report(new ProviderCallRecord(
-            model,
-            Error,
-            finishReason,
-            usage?.InputTokenCount,
-            usage?.CachedInputTokenCount,
-            usage?.OutputTokenCount,
-            usage?.ReasoningTokenCount,
-            message));
     }
 
     private void Report(ProviderCallRecord record)

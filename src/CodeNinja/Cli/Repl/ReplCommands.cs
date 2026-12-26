@@ -84,6 +84,12 @@ public partial class Repl
             RunsBeforeLoad: false,
             static (repl, input, _) => repl.ContextCommand(input)),
         new(
+            "/usage",
+            "Show session token usage and estimated API cost",
+            ["  /usage                Show session token usage and estimated API cost, including children"],
+            RunsBeforeLoad: true,
+            static (repl, input, _) => RunSync(() => repl.UsageCommand(input))),
+        new(
             "/config",
             "View and change settings",
             [

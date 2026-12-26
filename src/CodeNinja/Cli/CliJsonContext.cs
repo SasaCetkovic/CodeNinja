@@ -61,6 +61,14 @@ internal sealed record JsonLineUsageEvent(
     [property: JsonPropertyName("cachedInputTokens")] long? CachedInputTokens,
     [property: JsonPropertyName("outputTokens")] long? OutputTokens,
     [property: JsonPropertyName("reasoningTokens")] long? ReasoningTokens,
+    [property: JsonPropertyName("cacheWriteTokens")] long? CacheWriteTokens,
+    [property: JsonPropertyName("costUsd")] decimal? CostUsd,
+    [property: JsonPropertyName("rateVersion")] int? RateVersion,
+    [property: JsonPropertyName("requestId")] Guid? RequestId,
+    [property: JsonPropertyName("sessionId")] string? SessionId,
+    [property: JsonPropertyName("profile")] string? Profile,
+    [property: JsonPropertyName("provider")] string? Provider,
+    [property: JsonPropertyName("purpose")] string? Purpose,
     [property: JsonPropertyName("agentId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgentId = null) : JsonLineEvent;
 
 internal sealed record JsonLineHandoffEvent(

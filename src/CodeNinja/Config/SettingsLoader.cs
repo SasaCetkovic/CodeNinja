@@ -995,6 +995,36 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "topk", _numberValue }
     });
 
+    private static readonly FrozenDictionary<string, Rule> _pricingRules = Rules(new()
+    {
+        { "version", PositiveInt("") },
+        { "input", CheckRate },
+        { "output", CheckRate },
+        { "cachedinput", CheckRate },
+        { "cachewrite", CheckRate }
+    });
+
+    private static void CheckRate(string filePath, string key, JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDecimal(out var rate) || rate is < 0 or > 1_000_000)
+        {
+            throw new SettingsValidationException(filePath, key, "Expected a rate from 0 to 1000000 USD per million tokens");
+        }
+    }
+
+    private static void ValidatePricing(string filePath, string key, JsonElement value)
+    {
+        CheckValueKind(filePath, key, value, JsonValueKind.Object);
+        ValidateObject(filePath, key, value, _pricingRules);
+        foreach (var name in new[] { "version", "input", "output" })
+        {
+            if (!value.EnumerateObject().Any(p => name.Equals(p.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new SettingsValidationException(filePath, $"{key}.{name}", $"Missing required key '{key}.{name}'");
+            }
+        }
+    }
+
     // Recognize obsolete keys so users get migration advice instead of an unknown-key error.
     private static readonly FrozenDictionary<string, Rule> _profileRules = Rules(new()
     {
@@ -1033,6 +1063,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             }
         },
         { "cost", OneOf(Profile.CostClasses) },
+        { "pricing", ValidatePricing },
         { "description", _stringValue },
         { "endpoint", NoLongerAProfileKey("endpoint") },
         { "apikey", NoLongerAProfileKey("apiKey") },
@@ -1067,7 +1098,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     // Harness profiles run an external CLI, so API request options cannot apply.
     private static readonly FrozenSet<string> _requestKeys = new[]
     {
-        "sampling", "promptvariant", "editformat", "extras", "contextwindow", "looplimit"
+        "sampling", "promptvariant", "editformat", "extras", "contextwindow", "looplimit", "pricing"
     }.ToFrozenSet(StringComparer.Ordinal);
 
     private static readonly FrozenDictionary<string, Rule> _providerRules = Rules(new()

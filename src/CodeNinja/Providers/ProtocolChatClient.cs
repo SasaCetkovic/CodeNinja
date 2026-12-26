@@ -63,7 +63,14 @@ public abstract class ProtocolChatClient : IChatClient
 
     private protected string OriginProvider => _originProvider;
 
-    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> chatMessages, ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> chatMessages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        return StreamAsync(chatMessages, options, null, cancellationToken);
+    }
+
+    // Diagnostics also needs the final usage on failure, when no trailing UsageContent is emitted.
+    internal async IAsyncEnumerable<ChatResponseUpdate> StreamAsync(IEnumerable<ChatMessage> chatMessages, ChatOptions? options,
+        Action<ProtocolStreamState>? observe, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(chatMessages);
 
@@ -83,6 +90,7 @@ public abstract class ProtocolChatClient : IChatClient
             IsTransientFirstEvent: IsTransientFirstEvent);
         await using var attempt = await ProtocolClientSupport.OpenAsync(request, cancellationToken);
         var state = CreateStreamState(attempt.Secret);
+        observe?.Invoke(state);
 
         var stamp = new AdditionalPropertiesDictionary { [ProtocolClientSupport.OriginKey] = origin };
 

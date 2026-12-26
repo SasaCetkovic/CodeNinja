@@ -112,7 +112,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
 
     private string[] ChildFiles(string sessionId) => Directory.GetFiles(Sessions, "*", SearchOption.AllDirectories)
         .Select(f => Path.GetRelativePath(Sessions, f))
-        .Where(f => f != sessionId + ".jsonl" && f != sessionId + ".log.jsonl")
+        .Where(f => f != sessionId + ".jsonl" && f != sessionId + ".log.jsonl" && f != sessionId + ".usage")
         .ToArray();
 
     [Theory]
@@ -147,6 +147,9 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
         string session = SessionFiles.Single(Sessions);
         Assert.Equal(starts, ChildFiles(SessionFiles.IdOf(session)).Length > 0);
         Assert.Equal(starts, SessionFiles.Events(session, "childSpawned").Count > 0);
+        var usage = SessionFiles.Lines(Path.ChangeExtension(session, ".usage"));
+        Assert.Equal(handler.Requests.Count, usage.Count);
+        Assert.Equal(starts ? 1 : 0, usage.Count(call => call.GetProperty("agentId").ValueKind == JsonValueKind.String));
         // The check never refreshes, even an expired sign-in.
         Assert.Equal(0, _oauthNetwork.Count);
     }

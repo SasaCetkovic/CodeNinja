@@ -312,7 +312,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
             SeedOwn();
             Assert.Equal(0, (await RunAsync(["--profile", ProfileName, "-p", "first"])).ExitCode);
             File.Delete(AuthFile);
-            string recorded = Assert.Single(SessionFiles(), f => !f.EndsWith(".log.jsonl", StringComparison.Ordinal));
+            string recorded = CodeNinja.Tests.SessionFiles.Single(SessionFolder);
             command = "/resume " + Path.GetFileNameWithoutExtension(recorded);
             _requests.Clear();
         }

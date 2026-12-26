@@ -22,6 +22,7 @@ public class Session
         ProjectRoot = projectRoot;
         SessionId = sessionId ?? store?.SessionId ?? Guid.CreateVersion7().ToString();
         Store = store;
+        Usage = new UsageLedger(SessionId, store?.FilePath, store?.IsResumed == true);
         RepoMap = repoMap ?? RepoMapSnapshot.Empty;
     }
 
@@ -33,6 +34,7 @@ public class Session
     public RepoMapSnapshot RepoMap { get; private set; }
 
     public SessionStore? Store { get; }
+    internal UsageLedger Usage { get; init; }
 
     public IReadOnlyList<ChatMessage> Transcript => _transcript.Snapshot;
 

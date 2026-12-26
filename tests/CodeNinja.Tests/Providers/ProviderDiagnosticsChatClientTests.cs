@@ -132,6 +132,20 @@ public class ProviderDiagnosticsChatClientTests
         Assert.Equal(failure.Message[..Math.Min(500, failure.Message.Length)], record.Error);
     }
 
+    [Fact]
+    public async Task Cancellation_ThatEndsTheStreamNormally_IsNotRecordedAsASuccess()
+    {
+        using var cts = new CancellationTokenSource();
+        var records = new List<ProviderCallRecord>();
+        using var client = new ProviderDiagnosticsChatClient(new ScriptedClient(_ => Play([new ChatResponseUpdate(ChatRole.Assistant, "partial")])),
+            NullLogger<ProviderDiagnosticsChatClient>.Instance, records.Add);
+        await foreach (var _ in client.GetStreamingResponseAsync(Messages, cancellationToken: cts.Token))
+        {
+            await cts.CancelAsync();
+        }
+        Assert.Empty(records);
+    }
+
     [Theory]
     [InlineData(false)]
     // A failure after the caller canceled is a cancellation, whatever exception the aborted request surfaced as.

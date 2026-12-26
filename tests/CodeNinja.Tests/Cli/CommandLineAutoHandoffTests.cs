@@ -260,6 +260,10 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
 
         string oldId = events[0].GetProperty("sessionId").GetString()!;
         Assert.Equal(650, events[9].GetProperty("inputTokens").GetInt64());
+        Assert.Equal("handoff", events[9].GetProperty("purpose").GetString());
+        Assert.Equal(oldId, events[9].GetProperty("sessionId").GetString());
+        Assert.Equal(3, SessionFiles.Lines(Path.Combine(SessionFolder, oldId + ".usage")).Count);
+        Assert.Equal(2, SessionFiles.Lines(Path.Combine(SessionFolder, events[14].GetProperty("sessionId").GetString() + ".usage")).Count);
         Assert.Equal(Notes, events[10].GetProperty("text").GetString());
         Assert.Equal("n1", events[11].GetProperty("id").GetString());
         Assert.Equal("n1", events[12].GetProperty("id").GetString());

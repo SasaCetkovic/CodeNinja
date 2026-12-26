@@ -931,13 +931,6 @@ public partial class Repl : IAsyncDisposable
         }
     }
 
-    private void RecordRootProviderCall(ProviderCallRecord record)
-    {
-        _promptTokens.Record(record);
-        RecordStatusTokens();
-        JsonLines?.Usage(record);
-    }
-
     private async Task EnsureSessionStartAsync(string source, CancellationToken cancellationToken)
     {
         if (_sessionStartExecuted)

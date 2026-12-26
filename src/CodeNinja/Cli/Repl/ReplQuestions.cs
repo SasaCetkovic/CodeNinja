@@ -163,7 +163,10 @@ public partial class Repl
         // Match main's tools and tool choice for prompt caching. Bypass the function-invoking pipeline entirely.
         var options = new ChatOptions { Tools = Tools.ToList() };
         // Disposing this wrapper would also dispose main's provider.
-        var client = _providerPipelines.Diagnostics(_provider, jsonLines == null ? null : record => jsonLines.Usage(record, childSessionId));
+        var ledger = Session.Usage;
+        var profile = CurrentProfile;
+        var purpose = childSessionId == null ? "chatFork" : "questionFork";
+        var client = _providerPipelines.Diagnostics(_provider, record => RecordUsage(ledger, profile, record, purpose, childSessionId, jsonLines));
         var response = await client.GetResponseAsync(messages, options, cancellationToken);
         if (response.FinishReason == ChatFinishReason.ToolCalls || response.Messages.Any(m => m.Contents.Any(c => c is FunctionCallContent)))
         {

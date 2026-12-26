@@ -19,6 +19,24 @@ internal abstract class ProtocolStreamState(string? secret)
 
     public virtual UsageDetails? Usage { get; protected set; }
 
+    // MEAI has no fields for these. Keep them out of messages and read them from this request's state.
+    public long? CacheWriteTokens { get; private set; }
+    public decimal? ReportedCostUsd { get; private set; }
+
+    protected void ReadBilling(JsonElement usage, JsonElement inputDetails = default)
+    {
+        CacheWriteTokens = Number(usage, "cache_creation_input_tokens") ?? Number(usage, "cache_write_tokens")
+            ?? (inputDetails.ValueKind == JsonValueKind.Object ? Number(inputDetails, "cache_write_tokens") : null)
+            ?? CacheWriteTokens;
+
+        // Unqualified 'cost' can be in credits or another currency. Only accept explicitly USD amounts.
+        if (usage.TryGetProperty("cost_usd", out var cost) && cost.ValueKind == JsonValueKind.Number &&
+            cost.TryGetDecimal(out var dollars) && dollars >= 0)
+        {
+            ReportedCostUsd = dollars;
+        }
+    }
+
     // EOF alone cannot distinguish a complete response from a dropped connection.
     public bool Terminal { get; protected set; }
 

@@ -39,7 +39,9 @@ public record Profile(
     [property: JsonPropertyName("loopLimit")]
     int? LoopLimit = null,
     [property: JsonIgnore]
-    string? Auth = null)
+    string? Auth = null,
+    [property: JsonPropertyName("pricing")]
+    ApiPricing? Pricing = null)
 {
     public const string MainType = "main";
 

@@ -80,6 +80,31 @@ How the main profile settings behave (see [Profile fields](../README.md#profile-
 - Unusable profiles (unset `${VAR}` or missing ChatGPT sign-in) are skipped during startup fallback and `subagent.route`. Providers in `agents.routing.deniedProviders` are excluded from sub-agents ([Delegating to a sub-agent](../README.md#delegating-to-a-sub-agent)).
 - Settings outside `profiles` (such as `codeIntel.repoMapTokens`, `context.warnPercent`, and `context.handoffPercent`) apply to every profile; see [Settings](../README.md#settings).
 
+### Session usage and API pricing
+
+`/usage` shows calls, input, output, cache reads and writes, cache hit percentage and estimated API cost in USD for main, all children and their combined total. It reads a local snapshot without waiting for repository indexing, making a model request or inserting anything in the conversation. `/context` and the terminal meter still describe the next request, not cumulative consumption. Failed streams can add usage without changing the context meter. `/usage` is an interactive command; for scripts use the existing [JSONL `usage` events](jsonl-output.md#field-details).
+
+The shipped profiles have no price list. To estimate token charges, add `pricing` to the **profile** for the provider and model you use. These are example rates, not a quote:
+
+```json
+{
+  "name": "my-api",
+  "type": "main",
+  "provider": "my-gateway",
+  "model": "my-model",
+  "pricing": { "version": 1, "input": 2, "cachedInput": 0.50, "output": 10 }
+}
+```
+
+- `version` is a required positive integer you increment when updating rates. `input` and `output` are required. Optional `cachedInput` and `cacheWrite` default to the input rate. All four are numbers from 0 to 1,000,000 **USD per million tokens**. Invalid settings fail validation. Harness profiles cannot set `pricing`. Remove it to stop using configured rates. `pricing` is local only; it is unrelated to the `cost` routing hint.
+- The input count includes cache reads and writes. CodeNinja subtracts both before charging fresh input, then charges each category once. Output already includes reasoning. At the example rates, 1,000 input with 800 cached and 100 output costs `(200 × 2 + 800 × 0.50 + 100 × 10) / 1,000,000 = $0.0018`. If 100 of the fresh tokens were cache writes priced at `"cacheWrite": 3`, the estimate is $0.0019.
+- An explicit nonnegative numeric `usage.cost_usd` takes precedence over the calculation. An unqualified `cost` could be in credits or another currency and is ignored. Otherwise missing input, output, a required discounted/premium counter or the model's rates means unknown cost. An explicit `extras.model` override also disables rate calculations. CodeNinja never derives dollars from `economy`, `standard` or `premium`, and never estimates a subscription bill (`cost: "subscription"` or ChatGPT sign-in). The estimate does not model tiers, time-dependent discounts, taxes or separate service fees.
+- `?` means unknown, `-` means no calls, and `*` marks a known subtotal or partial percentage. The hit percentage is the sum of cache reads divided by the sum of input **for calls reporting both with valid counts and positive input**. It is not the average of per-call or per-agent percentages. No eligible calls means no percentage. `extras.streamUsage: false` may leave usage unknown.
+
+Each completed provider request counts once, including a rejected tool-call attempt, every repair, goal check, handoff-notes request, side fork, child and wake request, and failures with or without usage. A `RequestInput` fork is charged to the asking child at **main's** rates. Transient retries before a stream starts are part of the same request. Requests cut short by user cancellation have no event and can be missing from the totals. External CLIs don't report their underlying provider calls; each external run (one marker per interactive Claude child) marks coverage incomplete without claiming a price. The ledger doesn't track separate services such as Jev, tools or hooks.
+
+A session keeps a private `<sessionId>.usage` file next to its transcript. It holds a request ID, session and agent IDs, profile/provider/model names, purpose, outcome, counters, cost, rate version and coverage metadata, not request or response bodies, endpoint, credentials, tool arguments or error text. It is independent of logging. Keep it with the session to preserve totals. `/resume` and `--resume` reload the ledger once without replaying calls or repricing old requests. A profile change applies only to new requests. A new root session (including `/clear` and handoff) starts at zero; handoff notes belong to the old session. An `Agent` with forked context still counts as a child: copied history adds no charges. Missing legacy history and invalid records are flagged, not reconstructed from transcripts. Write failures leave in-memory totals available with a warning; a crash or failed write can leave a gap on disk.
+
 ### Security notes
 
 - Store API keys as `${VAR}` references instead of literal secrets. `codeninja profiles` redacts `apiKey`, `header:*`, and `extras.headers` values unless a value is a single `${VAR}` reference.

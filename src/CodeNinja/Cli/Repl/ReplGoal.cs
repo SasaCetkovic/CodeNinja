@@ -253,7 +253,7 @@ public partial class Repl
         var options = new ChatOptions { Tools = Tools.ToList(), ToolMode = ChatToolMode.None };
 
         // Not disposed: disposing a delegating client disposes the provider it wraps, which the REPL owns.
-        var client = _providerPipelines.Diagnostics(_provider, RecordRootProviderCall);
+        var client = _providerPipelines.Diagnostics(_provider, record => RecordRootUsage(record, "goal"));
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         ChatResponse response;

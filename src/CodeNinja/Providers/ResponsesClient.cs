@@ -422,9 +422,11 @@ public sealed class ResponsesClient : ProtocolChatClient
                     return null;
 
                 case "response.failed":
+                    ReadUsage(root);
                     throw Failed(root);
 
                 case "error":
+                    ReadUsage(root);
                     throw StreamError(root);
 
                 default:
@@ -562,8 +564,9 @@ public sealed class ResponsesClient : ProtocolChatClient
 
         private void ReadUsage(JsonElement root)
         {
-            if (!root.TryGetProperty("response", out var response) || response.ValueKind != JsonValueKind.Object ||
-                !response.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+            // An error event need not have the response wrapper used by response.completed/failed.
+            var source = root.TryGetProperty("response", out var response) && response.ValueKind == JsonValueKind.Object ? response : root;
+            if (!source.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
             {
                 return;
             }
@@ -572,6 +575,7 @@ public sealed class ResponsesClient : ProtocolChatClient
                 ? Number(inputDetails, "cached_tokens")
                 : null;
 
+            ReadBilling(usage, inputDetails);
             var reasoning = usage.TryGetProperty("output_tokens_details", out var outputDetails) && outputDetails.ValueKind == JsonValueKind.Object
                 ? Number(outputDetails, "reasoning_tokens")
                 : null;

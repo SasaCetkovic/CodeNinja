@@ -524,15 +524,17 @@ public class ChatCompletionsClient : ProtocolChatClient
 
         private StreamStep HandleChunk(JsonElement root)
         {
-            if (root.TryGetProperty("error", out var error))
-            {
-                throw new TurnFailureException($"SSE server returned error: {error}");
-            }
-
-            // Token usage arrives on a chunk of its own (empty choices) with stream_options.include_usage.
+            // Token usage can accompany an error or arrive on a chunk of its own with stream_options.include_usage.
             if (root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
             {
                 Usage = ParseUsage(usage);
+                usage.TryGetProperty("prompt_tokens_details", out var details);
+                ReadBilling(usage, details);
+            }
+
+            if (root.TryGetProperty("error", out var error))
+            {
+                throw new TurnFailureException($"SSE server returned error: {error}");
             }
 
             if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
