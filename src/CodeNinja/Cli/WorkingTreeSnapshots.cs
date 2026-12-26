@@ -21,7 +21,7 @@ public sealed record SnapshotResult(SnapshotStatus Status, string Text)
     }
 }
 
-public static class WorkingTreeSnapshots
+public static partial class WorkingTreeSnapshots
 {
     private const string _ObjectStoreName = "baseline-objects";
 

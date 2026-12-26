@@ -16,7 +16,7 @@ copied into --out. Artifacts written to --out:
   session-N.pty.log      raw pty output of session N
   session-N.stdout.txt   ANSI-stripped pty output
   session-N.stderr.txt   stderr of session N
-  sessions/              the session folder's files: <id>.jsonl, child transcripts <id>.<n>.jsonl, <id>.log.jsonl
+  sessions/              root and child transcripts, diagnostics logs and usage ledgers (not private checkpoints)
   result.json            steps (ok/seconds/detail), exit codes, session id and paths; first_session_lines is the
                          number of root session file lines written by session 1 (null when unknown), so a
                          verifier can tell session 1 from the resume
@@ -38,6 +38,7 @@ import select
 import shlex
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -76,7 +77,9 @@ _ANSI = re.compile(
     r"|\x1b[PX^_][^\x1b]*\x1b\\"  # DCS / SOS / PM / APC
     r"|\x1b[ -/]*[0-~]"  # other two-byte escapes (ESC =, ESC >, charset selection, ...)
 )
-_SESSION_FILE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.jsonl$")
+_SESSION_ID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+_SESSION_FILE = re.compile(_SESSION_ID + r"\.jsonl")
+_SESSION_ARTIFACT = re.compile(_SESSION_ID + r"(?:\.[0-9]+)*\.(?:jsonl|log\.jsonl|usage)")
 
 
 def strip_ansi(text):
@@ -515,29 +518,39 @@ class Scenario:
         root = self.sessions_root()
         if not os.path.isdir(root):
             return []
-        return [os.path.join(root, d) for d in sorted(os.listdir(root)) if os.path.isdir(os.path.join(root, d))]
+        with os.scandir(root) as entries:
+            return sorted(entry.path for entry in entries if entry.is_dir(follow_symlinks=False))
 
     def session_folders(self):
         """The session folders created during this run (all of them when the state folder is the isolated one)."""
         return [folder for folder in self._list_session_folders() if folder not in self.older_session_folders]
 
+    def _session_files(self):
+        # Project folders also hold locks, recovery journals and private checkpoint data. Only use known
+        # evidence files, never subdirectories or links. A failed run may have logs but no root transcript.
+        for folder in self.session_folders():
+            with os.scandir(folder) as entries:
+                for entry in sorted(entries, key=lambda e: e.name):
+                    if not _SESSION_ARTIFACT.fullmatch(entry.name):
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                        yield entry
+
     def find_session_id(self):
         candidates = []
-        for folder in self.session_folders():
-            for name in os.listdir(folder):
-                if _SESSION_FILE.match(name):
-                    path = os.path.join(folder, name)
-                    candidates.append((os.path.getmtime(path), name[:-len(".jsonl")]))
+        for entry in self._session_files():
+            if _SESSION_FILE.fullmatch(entry.name):
+                candidates.append((entry.stat(follow_symlinks=False).st_mtime, entry.name[:-len(".jsonl")]))
         if not candidates:
             return None
         return max(candidates)[1]
 
     def count_session_lines(self, sid):
         """Number of non-empty lines in the root session file <sid>.jsonl (None when it is not found)."""
-        for folder in self.session_folders():
-            path = os.path.join(folder, f"{sid}.jsonl")
-            if os.path.isfile(path):
-                with open(path, encoding="utf-8", errors="replace") as f:
+        for entry in self._session_files():
+            if entry.name == f"{sid}.jsonl":
+                with open(entry.path, encoding="utf-8", errors="replace") as f:
                     return sum(1 for line in f if line.strip())
         return None
 
@@ -545,14 +558,9 @@ class Scenario:
         target = os.path.join(self.out, "sessions")
         os.makedirs(target, exist_ok=True)
         copied = []
-        for folder in self.session_folders():
-            for name in sorted(os.listdir(folder)):
-                path = os.path.join(folder, name)
-                # Session folders hold no credentials; the name check keeps an auth.json out of --out whatever
-                # a state folder contains.
-                if os.path.isfile(path) and name != "auth.json":
-                    shutil.copy2(path, os.path.join(target, name))
-                    copied.append(name)
+        for entry in self._session_files():
+            shutil.copy2(entry.path, os.path.join(target, entry.name))
+            copied.append(entry.name)
         sid = self.session_id or self.find_session_id()
         artifacts = {"sessions_dir": "sessions", "session_file": None, "diagnostics_log": None,
                      "child_transcripts": [], "files": copied}

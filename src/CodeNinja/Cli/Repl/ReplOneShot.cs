@@ -86,6 +86,7 @@ public partial class Repl
                 prompt = goalCondition;
             }
 
+            using var checkpoints = await BeginCheckpointsAsync(cancellationToken);
             var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken);
             if (promptHookResult.IsBlocked)
             {
@@ -134,6 +135,7 @@ public partial class Repl
                 return 1;
             }
 
+            await CompleteCheckpointAsync(result, cancellationToken);
             activity.Dispose();
 
             return FinishOneShotRun(run, result);

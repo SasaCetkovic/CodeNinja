@@ -670,6 +670,7 @@ public partial class Repl : IAsyncDisposable
             prompt = skillPrompt;
         }
 
+        using var checkpoints = await BeginCheckpointsAsync(cancellationToken);
         return await RunPromptAsync(prompt, skillName, directive, goal?.Input ?? line, cancellationToken);
     }
 
@@ -720,6 +721,7 @@ public partial class Repl : IAsyncDisposable
         {
             result = await HandleStopHooksAsync(result, cancellationToken);
             result = await PursueGoalAsync(result, cancellationToken);
+            await CompleteCheckpointAsync(result, cancellationToken);
 
             if (!result.IsSuccess || result.PlanPath is not { } plan)
             {
@@ -729,6 +731,7 @@ public partial class Repl : IAsyncDisposable
             var handoff = await OfferPlanHandoffAsync(plan, cancellationToken);
             if (handoff.Command is { } command)
             {
+                EndCheckpoints();
                 outcome = await AnswerPlanOfferAsync(command, cancellationToken);
                 break;
             }
@@ -1125,6 +1128,7 @@ public partial class Repl : IAsyncDisposable
         }
 
         var (prompt, provenance) = accepted;
+        if (provenance.IsOperatorPrompt) await StartCheckpointAsync(cancellationToken);
 
         var relative = Path.GetRelativePath(Gate.ProjectRoot, planPath).Replace(Path.DirectorySeparatorChar, '/');
         if (ReadPlan(planPath, relative) is not { } content)
@@ -1403,6 +1407,7 @@ public partial class Repl : IAsyncDisposable
 
         toolInvoker.SetLoopLimit(profile.LoopLimit, profileName);
         toolInvoker.ResultSuffixWithSteers = RootToolResultSuffix;
+        toolInvoker.ObserveWrite = ObserveTurnWrite;
         toolInvoker.CallStarted += _toolActivity.Started;
         toolInvoker.CallCompleted += _toolActivity.Completed;
         if (ArchiveEnabled)

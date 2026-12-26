@@ -146,11 +146,15 @@ has the profile's sources, what is unverified and what to read when the run fail
   session-1.stdout.txt   ANSI-stripped pty output
   session-1.stderr.txt   stderr (stdout/stdin are the pty; the REPL requires an unredirected stdout)
   session-2.*            the resumed session (run only)
-  sessions/              copied session folder: <id>.jsonl (root session), <id>.<n>.jsonl (sub-agent
-                         transcripts), <id>.log.jsonl (diagnostics log)
+  sessions/              copied evidence: <id>.jsonl (root session), <id>.<n>.jsonl (sub-agent transcripts),
+                         root and child *.log.jsonl (diagnostics), <id>.usage (usage ledger)
   repo/                  the fixture copy the scenario ran in (inspect the agent's changes here)
   home/                  the isolated HOME / XDG folders (with --state-home, the state folder is elsewhere)
 ```
+
+The harness copies only the evidence files listed above into `sessions/`. It skips links, project locks,
+rollback journals and [private checkpoints](../../docs/undo.md#storage-recovery-and-cleanup). Those stay in
+`XDG_STATE_HOME`, under `<out>/home` by default. Keep that folder private when sharing artifacts.
 
 Steps of `run`: `startup`, `plan-offer`, `edit-turn`, `exit`, `session-file`, `resume`, `resume-turn` (with
 `--resume-prompt`), `resume-exit`. A failed step has `failure`: `failed`, `timeout` (the child is killed), `exited`

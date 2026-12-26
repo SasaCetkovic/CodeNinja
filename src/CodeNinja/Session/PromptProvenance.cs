@@ -24,6 +24,7 @@ public sealed class PromptProvenance
 
     // Slash commands can expand to a different prompt, but recall needs the submitted line.
     internal static PromptProvenance FromEditor(string input) => new(editorInput: input);
+    internal bool IsOperatorPrompt => _origin == null;
 
     internal static PromptProvenance Synthetic(string origin) => new(origin: origin);
 

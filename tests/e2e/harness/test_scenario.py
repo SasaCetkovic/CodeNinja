@@ -387,6 +387,56 @@ class StateHomeTests(TempDirTestCase):
         self.assert_no_credentials(out)
         self.assertTrue(os.path.isfile(auth))
 
+    def test_collect_keeps_session_evidence_but_not_project_or_checkpoint_state(self):
+        work = self.make_dir("cn-e2e-state-undo-")
+        state, _ = self.make_state(work)
+        out = os.path.join(work, "out")
+        run = scenario.Scenario(scenario.parse_args(["smoke", "--out", out, "--state-home", state]))
+        sid = "22222222-2222-2222-2222-222222222222"
+        folder = os.path.join(run.sessions_root(), "this-run")
+        archive = os.path.join(folder, f"{sid}.undo")
+        os.makedirs(archive)
+        evidence = [f"{sid}.jsonl", f"{sid}.log.jsonl", f"{sid}.usage", f"{sid}.12.jsonl", f"{sid}.12.log.jsonl"]
+        for name in evidence:
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+                f.write("{}\n")
+        blob = os.path.join(archive, "a" * 64 + ".blob")
+        private = [os.path.join(folder, name) for name in ("undo.lock", "undo-recovery.json", ".undo-recovery.json.tmp",
+                                                          f"{sid}.undo.jsonl", "unrelated.log.jsonl")]
+        private.extend([blob, os.path.join(archive, "turn-1-2-example.json")])
+        for path in private:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(AUTH_SENTINEL)
+        os.symlink(blob, os.path.join(folder, f"{sid}.13.jsonl"))
+        os.link(blob, os.path.join(folder, f"{sid}.14.jsonl"))
+        os.symlink(os.path.join(run.sessions_root(), "older-project"), os.path.join(run.sessions_root(), "alias"))
+
+        found, artifacts = run.collect()
+        self.assertEqual(found, sid)
+        self.assertEqual(artifacts["files"], sorted(evidence))
+        self.assertEqual(sorted(os.listdir(os.path.join(out, "sessions"))), sorted(evidence))
+        self.assertIn(f"sessions/{sid}.12.jsonl", artifacts["child_transcripts"])
+        self.assert_no_credentials(out)
+        for path in private:
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), AUTH_SENTINEL)
+
+    def test_collect_keeps_diagnostics_without_a_root_transcript(self):
+        work = self.make_dir("cn-e2e-state-failed-")
+        out = os.path.join(work, "out")
+        run = scenario.Scenario(scenario.parse_args(["smoke", "--out", out]))
+        folder = os.path.join(run.sessions_root(), "this-run")
+        os.makedirs(folder)
+        log = "22222222-2222-2222-2222-222222222222.log.jsonl"
+        for name in (log, "undo.lock", "undo-recovery.json"):
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+                f.write("{}\n")
+
+        found, artifacts = run.collect()
+        self.assertIsNone(found)
+        self.assertEqual(artifacts["files"], [log])
+        self.assertEqual(os.listdir(os.path.join(out, "sessions")), [log])
+
     def test_host_codex_home_never_reaches_the_scenario(self):
         """A host CODEX_HOME would win over the isolated ~/.codex and hand over the host's Codex CLI sign-in."""
         work = self.make_dir("cn-e2e-codex-home-")

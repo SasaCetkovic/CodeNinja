@@ -116,7 +116,11 @@ A normal stop without an answer or tool calls retries the pending request at mos
 
 ### Session diff
 
-In a Git repository, `/diff` compares the working tree with its state when the session began, including untracked files but excluding ignored files. It includes changes by you, hooks and other tools. Resuming keeps the original comparison point.
+In a trusted Git repository, `/diff` compares the working tree with its state when the session began, including untracked files but excluding ignored files. It includes changes by you, hooks and other tools. Resuming keeps the original comparison point.
+
+Use `/diff last` or `/diff 3` to inspect one recorded interval. `/undo` previews the latest turn; `/rewind 3` previews turns 3 through the latest. Choose `files`, `conversation` (branch before the selected prompt), `both`, or **Enter to cancel**. The original conversation remains available.
+
+File restore requires trusted edit mode and a verified chain of built-in writes. Conflicting or unattributed changes block restore. Shell commands, external services and unrecorded side effects aren't undone. Checkpoints retain private copies under `<id>.undo/` until removed. Stop other writers first and see [coverage, cleanup and recovery](docs/undo.md) before restoring.
 
 ### Worktrees
 

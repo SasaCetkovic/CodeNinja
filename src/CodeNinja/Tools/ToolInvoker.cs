@@ -566,12 +566,17 @@ public sealed class ToolInvoker
         }
     }
 
+    // Observe the actual, authorized target after any argument rewrite, excluding hook and shell side effects.
+    internal Func<string, Action?>? ObserveWrite { get; set; }
+
     private async Task<ToolOutput> RunToolAsync(PipelineCall call)
     {
+        var receipt = ObserveWrite is { } observe && EditTarget(call.Function, call.Arguments) is { } path ? observe(path) : null;
         var output = await InvokeWithTimeoutAsync(call.Function, call.Arguments, call.CancellationToken);
         var succeeded = !output.StartsWith("error:", StringComparison.Ordinal);
         if (succeeded)
         {
+            receipt?.Invoke();
             await ReadChangeAsync(call);
         }
 

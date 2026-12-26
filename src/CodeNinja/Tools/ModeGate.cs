@@ -222,6 +222,13 @@ public sealed class ModeGate
         return $"tool call blocked: not available in {mode.ToWire()} mode";
     }
 
+    // An operator restore is between turns: use the newly selected mode, not the last model turn's mode.
+    internal bool AllowsRestore(AgentMode mode, string path, bool deleting) =>
+        !Restricted && mode == AgentMode.Edit && ProjectPaths.TryRelative(ProjectRoot, path) is { Length: > 0 } &&
+        (_allowedTools is null || _allowedTools.Contains(deleting ? DeleteTool.Name : WriteTool.Name)) &&
+        (HarnessTools is null || HarnessTools.Contains(deleting ? DeleteTool.Name : WriteTool.Name)) &&
+        CheckWrite(mode, ["file_path"], new AIFunctionArguments { ["file_path"] = path }) is null;
+
     private string? CheckWrite(AgentMode mode, IReadOnlyList<string> pathArgs, AIFunctionArguments arguments)
     {
         if (mode == AgentMode.Ask)

@@ -31,11 +31,47 @@ internal sealed class PassiveGit : IDisposable
         return start;
     }
 
-    public Dictionary<string, string> Prepare(string root, string index, string objects, string format, string? store = null)
+    private void Initialize()
     {
         Directory.CreateDirectory(Path.Combine(GitDir, "refs"));
         Directory.CreateDirectory(Path.Combine(GitDir, "objects"));
         File.WriteAllText(Path.Combine(GitDir, "HEAD"), "ref: refs/heads/snapshot\n");
+    }
+
+    // No index: ignore rules also protect tracked files. Never import config or attributes.
+    internal void PrepareIgnore(string common)
+    {
+        Initialize();
+        var info = Path.Combine(common, "info");
+        if (TurnNode.Inspect(info) is { Directory: false }) throw new IOException("Unsafe Git info directory.");
+        var exclude = Path.Combine(info, "exclude");
+        if (TurnNode.Inspect(exclude) is not { } entry) return;
+        if (!entry.Regular || entry.Size > 1_048_576) throw new IOException("Unsafe Git exclude file.");
+        Directory.CreateDirectory(Path.Combine(GitDir, "info"));
+        File.Copy(exclude, Path.Combine(GitDir, "info", "exclude"));
+    }
+
+    internal async Task<HashSet<string>> IgnoredAsync(string root, IEnumerable<string> paths, CancellationToken cancellationToken)
+    {
+        var start = Start(root);
+        start.Environment["GIT_DIR"] = GitDir;
+        start.Environment["GIT_WORK_TREE"] = root;
+        foreach (var arg in new[] { "check-ignore", "--no-index", "--stdin", "-z" }) start.ArgumentList.Add(arg);
+        var input = string.Join('\0', paths);
+        if (input.Length == 0) return [];
+        var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(TimeSpan.FromSeconds(30), input.Length + 1,
+            StandardInput: System.Text.Encoding.UTF8.GetBytes(input + '\0')), cancellationToken);
+        if (run.ExitCode is not (0 or 1) || run.StdoutCapped || run.StandardError.Length != 0 ||
+            (run.ExitCode == 0 ? !run.StandardOutput.EndsWith('\0') : run.StandardOutput.Length != 0))
+        {
+            throw new IOException("Cannot verify Git ignore rules.");
+        }
+        return run.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+    }
+
+    public Dictionary<string, string> Prepare(string root, string index, string objects, string format, string? store = null)
+    {
+        Initialize();
         if (format == "sha256")
         {
             File.WriteAllText(Path.Combine(GitDir, "config"), "[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n");

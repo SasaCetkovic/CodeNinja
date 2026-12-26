@@ -20,10 +20,15 @@ internal sealed class ConversationEvents
 internal sealed record ConversationTurn(int Number, string Prompt, int Start, int End, bool Complete);
 
 /// <summary>Half-open cuts into the original saved messages, not a profile-specific replay or context projection.</summary>
-internal sealed class ConversationTurns(SessionStore source, long length, IReadOnlyList<ExchangeUnit> units, ConversationEvents events)
+internal sealed class ConversationTurns(SessionStore source, byte[] snapshot, IReadOnlyList<ExchangeUnit> units, ConversationEvents events)
 {
     internal SessionStore Source => source;
-    internal long SourceLength => length;
+    internal long SourceLength => snapshot.Length;
+    internal int UnitCount => units.Count;
+
+    // A turn number and unit count alone don't identify a saved reply after truncation or replacement.
+    internal string Fingerprint(long length) => length < 1 || length > snapshot.Length ? string.Empty :
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(snapshot.AsSpan(0, (int)length)));
     internal IReadOnlyList<ConversationTurn> Turns { get; } = Read(units, events);
 
     internal ConversationCut Cut(int number, bool before = false)

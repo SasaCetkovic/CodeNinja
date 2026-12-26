@@ -414,6 +414,7 @@ public partial class Repl
 
         invoker.SetLoopLimit(profile.LoopLimit, plan.Resolution.ProfileName);
         invoker.ResultSuffix = () => room.TakeDeliveryBlock(agent);
+        invoker.ObserveWrite = ObserveTurnWrite;
 
         var jsonLines = JsonLines;
         if (jsonLines != null)

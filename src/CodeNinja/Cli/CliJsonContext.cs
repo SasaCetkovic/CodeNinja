@@ -160,6 +160,8 @@ internal sealed record ToolEstimateDto(
     [property: JsonPropertyName("description")] string Description,
     [property: JsonPropertyName("parameters")] JsonElement Parameters);
 
+[JsonSerializable(typeof(TurnManifest))]
+[JsonSerializable(typeof(TurnRecovery))]
 [JsonSerializable(typeof(JsonLineEvent))]
 [JsonSerializable(typeof(ClaudeRelayRequestDto))]
 [JsonSerializable(typeof(ClaudeRelayReplyDto))]

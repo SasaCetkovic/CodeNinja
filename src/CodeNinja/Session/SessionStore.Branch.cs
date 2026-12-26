@@ -41,7 +41,7 @@ public sealed partial class SessionStore
             CheckIdle();
             if (_stream is null)
             {
-                return new ConversationTurns(this, 0, [], new ConversationEvents());
+                return new ConversationTurns(this, [], [], new ConversationEvents());
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -66,7 +66,7 @@ public sealed partial class SessionStore
                 throw new InvalidDataException("Cannot establish complete root session boundaries.");
             }
 
-            return new ConversationTurns(this, bytes.Length, loaded.Units, events);
+            return new ConversationTurns(this, bytes, loaded.Units, events);
         }
     }
 

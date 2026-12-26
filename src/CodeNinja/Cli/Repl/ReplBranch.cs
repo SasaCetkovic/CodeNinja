@@ -46,9 +46,9 @@ public partial class Repl
     private static bool TryTurnNumber(string input, out int turn) =>
         int.TryParse(input, NumberStyles.None, CultureInfo.InvariantCulture, out turn) && turn > 0;
 
-    private int? PickTurn(ConversationTurns history)
+    private int? PickTurn(ConversationTurns history, bool rewind = false)
     {
-        _terminal.WriteLine(_ForkScope);
+        if (!rewind) _terminal.WriteLine(_ForkScope);
         foreach (var turn in history.Turns)
         {
             var state = turn.Complete ? "complete" : "incomplete or ambiguous";
@@ -59,11 +59,11 @@ public partial class Repl
 
         if (!history.Turns.Any(t => t.Complete))
         {
-            _terminal.WriteLine("No completed turns to fork.");
+            _terminal.WriteLine(rewind ? "No completed turns to rewind." : "No completed turns to fork.");
             return null;
         }
 
-        const string question = "Fork through which turn?";
+        var question = rewind ? "Rewind before which turn?" : "Fork through which turn?";
         _terminal.Write(question + " (Enter cancels) ");
         var answer = ReadOfferLine(question)?.Trim();
         if (string.IsNullOrEmpty(answer))
@@ -73,7 +73,7 @@ public partial class Repl
 
         if (!TryTurnNumber(answer, out var number))
         {
-            _terminal.WriteError("Expected a positive turn number. Fork canceled.");
+            _terminal.WriteError(rewind ? "Expected a positive turn number. Rewind canceled." : "Expected a positive turn number. Fork canceled.");
             return null;
         }
 

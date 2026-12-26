@@ -80,9 +80,22 @@ public partial class Repl
         new(
             "/diff",
             "Show every change since the session started",
-            ["  /diff                 Show every change since the session started (git repositories only)"],
+            ["  /diff                 Show every change since the session started (git repositories only)",
+             "  /diff last|<turn>     Preview one recorded turn"],
             RunsBeforeLoad: false,
             static (repl, input, ct) => repl.DiffCommandAsync(input, ct)),
+        new(
+            "/undo",
+            "Preview and undo the latest turn",
+            ["  /undo                 Preview the latest turn; choose files, conversation, both or cancel"],
+            RunsBeforeLoad: false,
+            static (repl, input, ct) => repl.RewindCommandAsync(input, ct)),
+        new(
+            "/rewind",
+            "Preview and rewind from an earlier turn",
+            ["  /rewind [turn]        Preview through the latest turn; choose files, conversation, both or cancel"],
+            RunsBeforeLoad: false,
+            static (repl, input, ct) => repl.RewindCommandAsync(input, ct)),
         new(
             "/context",
             "Show what fills the model's context",
@@ -296,9 +309,7 @@ public partial class Repl
     {
         if (input.Words.Length > 1)
         {
-            _terminal.WriteLine("Usage: /diff");
-
-            return false;
+            return await RewindCommandAsync(input, cancellationToken);
         }
 
         await ShowDiffAsync(cancellationToken);
