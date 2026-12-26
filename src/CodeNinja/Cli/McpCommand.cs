@@ -36,10 +36,20 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
     private Io CliIo()
     {
         return new Io(
-            async cancellationToken => new SettingsEditor(await projectRoots.ResolveProjectRootAsync(null, cancellationToken)),
+            async cancellationToken =>
+            {
+                var root = await projectRoots.ResolveProjectRootAsync(null, cancellationToken);
+                var restricted = !ProjectTrust.IsGranted(root);
+                if (restricted)
+                {
+                    ProjectTrust.CheckRestrictedStorage(root);
+                }
+
+                UserSettingsFile.Seed(streams.Error);
+                return new SettingsEditor(root) { Restricted = restricted };
+            },
             line => streams.Out.WriteLine(line),
-            line => streams.Error.WriteLine(line),
-            () => UserSettingsFile.Seed(streams.Error));
+            line => streams.Error.WriteLine(line));
     }
 
     internal static async Task<int> RunInReplAsync(
@@ -59,8 +69,8 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             return _UsageError;
         }
 
-        var root = new Command("codeninja") { new HelpOption(), Build(run => run(new Io(editor, stdout, stderr, null))) };
-        var parseResult = root.Parse(["mcp", .. words]);
+        var root = new Command("codeninja") { new HelpOption(), Build(run => run(new Io(editor, stdout, stderr))) };
+        var parseResult = root.Parse(["mcp", .. words], new ParserConfiguration { ResponseFileTokenReplacer = null });
         if (parseResult.Errors.Count > 0)
         {
             foreach (var error in parseResult.Errors)
@@ -141,7 +151,7 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
 
         remove.SetAction((parseResult, cancellationToken) => withIo(io =>
         {
-            var (editor, stdout, stderr, prepare) = io;
+            var (editor, stdout, stderr) = io;
             if (!TryReadTarget(parseResult, target, out var layer, out var problem))
             {
                 stderr(DisplayText.Safe(problem));
@@ -151,7 +161,7 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
 
             var name = parseResult.GetValue(removeName) ?? string.Empty;
 
-            return RunAsync(prepare, stderr, async () =>
+            return RunAsync(stderr, async () =>
             {
                 var change = (await editor(cancellationToken)).RemoveMcpServer(layer, name);
                 Report($"Removed MCP server {change.Name} from {change.Path}.", change, stdout, stderr);
@@ -165,12 +175,12 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
 
     private static Task<int> ListAsync(Io io, CancellationToken cancellationToken)
     {
-        return RunAsync(io.Prepare, io.Stderr, async () => List(await io.Editor(cancellationToken), io.Stdout, io.Stderr));
+        return RunAsync(io.Stderr, async () => List(await io.Editor(cancellationToken), io.Stdout, io.Stderr));
     }
 
     private static Task<int> AddAsync(ParseResult parseResult, AddOptions options, Io io, CancellationToken cancellationToken)
     {
-        var (editor, stdout, stderr, prepare) = io;
+        var (editor, stdout, stderr) = io;
         if (!TryReadAdd(parseResult, options, out var request, out var problem))
         {
             stderr(DisplayText.Safe(problem));
@@ -178,7 +188,7 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             return Task.FromResult(_UsageError);
         }
 
-        return RunAsync(prepare, stderr, async () =>
+        return RunAsync(stderr, async () =>
         {
             var change = (await editor(cancellationToken)).AddMcpServer(request.Target, request.Name, request.Definition);
             Report($"Added MCP server {change.Name} to {change.Path}.", change, stdout, stderr);
@@ -188,7 +198,7 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
     }
 
     // Defer CLI settings seeding until validation succeeds so usage errors don't create files.
-    private sealed record Io(Func<CancellationToken, Task<SettingsEditor>> Editor, Action<string> Stdout, Action<string> Stderr, Action? Prepare);
+    private sealed record Io(Func<CancellationToken, Task<SettingsEditor>> Editor, Action<string> Stdout, Action<string> Stderr);
 
     private sealed record TargetOptions(Option<bool> Project, Option<bool> Local)
     {
@@ -200,12 +210,16 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         }
     }
 
-    private static Task<int> RunAsync(Action? prepare, Action<string> stderr, Func<Task<int>> action)
+    private static Task<int> RunAsync(Action<string> stderr, Func<Task<int>> action)
     {
-        prepare?.Invoke();
         return CommandFailures.RunAsync(
             action,
-            ex => ex is SettingsEditException ? new ExitFailure(_Failed, DisplayText.Safe(ex.Message)) : null,
+            ex => ex switch
+            {
+                SettingsEditException => new ExitFailure(_Failed, DisplayText.Safe(ex.Message)),
+                SettingsValidationException => new ExitFailure(_UsageError, ex.Message),
+                _ => null
+            },
             stderr);
     }
 

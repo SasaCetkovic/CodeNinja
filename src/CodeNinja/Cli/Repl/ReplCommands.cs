@@ -201,6 +201,12 @@ public partial class Repl
 
         if (FindSlashCommand(command.Command) is { } builtIn)
         {
+            if (_settings.Restricted && builtIn.Name is "/handoff" or "/diff")
+            {
+                _terminal.WriteError($"{builtIn.Name} requires project trust.");
+                return false;
+            }
+
             return await builtIn.RunAsync(this, command, cancellationToken);
         }
 
@@ -302,6 +308,7 @@ public partial class Repl
         }
         else
         {
+            ShowSecurityStatus();
             ShowContext();
         }
 

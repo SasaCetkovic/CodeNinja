@@ -1,0 +1,39 @@
+using CodeNinja.Agents;
+using CodeNinja.CodeIntel;
+using CodeNinja.Session;
+using CodeNinja.Skills;
+using CodeNinja.Tools;
+using Microsoft.Extensions.AI;
+
+namespace CodeNinja.Cli;
+
+public partial class Repl
+{
+    private void ShowSecurityStatus()
+    {
+        var trust = _settings.Restricted ? "restricted" : "trusted";
+        _terminal.WriteLine($"Project trust: {trust} | Mode: {Mode.ToWire()} | Isolation: {ExecutionIsolation.Status}");
+    }
+
+    // Explicit allowlist: registering a new built-in or integration must never silently expose it here.
+    private IReadOnlyList<AITool> RestrictedTools() => PromptAssembler.BuildToolsParameter(
+    [
+        ReadTool.Create(_toolSettings.Read?.EffectiveMaxFullChars ?? ReadToolSettings.DefaultMaxFullChars),
+        WriteTool.Create(),
+        EditTool.Create(),
+        DeleteTool.Create()
+    ]);
+
+    private PrefixParts SessionPrefix(Profile profile, RepoMapSnapshot snapshot, SkillCatalog skills)
+    {
+        return PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skills.Text,
+            prompts: _prompts, shellTool: _shellTool, restricted: _settings.Restricted);
+    }
+
+    private DeferredParts RestrictedParts(Profile profile, IReadOnlyList<AITool> tools)
+    {
+        var prefix = SessionPrefix(profile, RepoMapSnapshot.Empty, SkillCatalog.Empty);
+        return new DeferredParts(RepoMapSnapshot.Empty, null, SkillCatalog.Empty, [], AgentTypeCatalog.Default, [], tools,
+            prefix, PromptAssembler.BuildStablePrefix(prefix), PrefixHashes.Compute(tools, prefix), null);
+    }
+}

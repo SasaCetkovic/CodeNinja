@@ -381,7 +381,8 @@ class Scenario:
         return None
 
     def start(self, extra_args):
-        argv = list(self.command)
+        # The success fixture intentionally exercises its own hooks, MCP server and skills.
+        argv = [*self.command, "--trust-project"]
         if self.args.profile:
             argv += ["--profile", self.args.profile]
         argv += extra_args

@@ -140,7 +140,7 @@ public partial class Repl
                 throw signInProblem;
             }
 
-            var parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, Session.RepoMap, _skillCatalog.Text, prompts: _prompts, shellTool: _shellTool);
+            var parts = SessionPrefix(resolved, Session.RepoMap, _skillCatalog);
             var prefix = PromptAssembler.BuildStablePrefix(parts);
             var client = CreateClient(resolved, SessionCallIds, ToolInvoker, RecordRootProviderCall);
 

@@ -99,6 +99,7 @@ public partial class Repl
 
         var banner = $"CodeNinja v{BuildInfo.Version} interactive session started ({DisplayText.Safe(CurrentProfile.Model ?? string.Empty)}). Type /help for commands, Ctrl+C or /exit to quit.";
         _terminal.WriteLine(_terminal.UseColor ? TerminalStyle.GrayText(banner) : banner);
+        ShowSecurityStatus();
         if (pending is { } details)
         {
             ShowResumedStatus(details.Status);
@@ -373,6 +374,14 @@ public partial class Repl
         var committed = false;
         try
         {
+            // Previously announced directory instructions may already be in the transcript. Do not
+            // replay those messages or restore write access when a directory's grant is missing.
+            if (loaded.DirectoryHistory?.FirstOrDefault(d => !_additionalDirectoryTrusted(d)) is { } untrusted)
+            {
+                _terminal.WriteError($"Cannot resume: saved additional directory requires separate trust: {DisplayText.OneLine(untrusted)}");
+                return null;
+            }
+
             if (ResolveResumeProfile(loaded.ProfileName, request.ProfileOverride) is not { } target)
             {
                 return null;

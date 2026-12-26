@@ -660,14 +660,8 @@ public partial class Repl
         string snapshot;
         try
         {
-            // Missing git on PATH should only make status unavailable, not prevent a child from starting.
-            var start = new ProcessStartInfo(ExecutablePaths.Require(ExecutablePaths.Git))
-            {
-                WorkingDirectory = _projectRoot,
-                ArgumentList = { "--no-optional-locks", "status", "--short", "--branch" }
-            };
-
-            var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(TimeSpan.FromSeconds(5), limit), cancellationToken);
+            var run = await WorkingTreeSnapshots.StatusAsync(_projectRoot, porcelain: false,
+                new ProcessRunOptions(TimeSpan.FromSeconds(5), limit), cancellationToken);
             snapshot = GitStatusText(run);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)

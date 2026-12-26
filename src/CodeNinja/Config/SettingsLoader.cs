@@ -24,6 +24,36 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         "command", "url", "type", "access", "args", "env", "headers", "readOnlyHint", "tools"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
+    // Do not load and then sanitize: even parsing a discarded project layer can read
+    // files, expand environment variables or fail startup before the trust decision.
+    internal Settings LoadRestricted(Settings? cliOverrides = null)
+    {
+        var userPath = ResolveUserConfigPath();
+        var user = LoadIfExists(userPath);
+        var layers = new LayerMerge(this, DefaultSettings.Get(), false, null);
+        layers.Add(user);
+        layers.Add(cliOverrides);
+        var settings = layers.Merged;
+        CheckProfileProviders(settings, [(userPath, user)]);
+
+        // Even a user-defined integration may resolve executables or load configuration in the cwd.
+        return settings with
+        {
+            Restricted = true,
+            Hooks = null,
+            Mcp = null,
+            Lsp = null,
+            Jev = new JevSettings(Enabled: false),
+            Tmux = null,
+            Herdr = new HerdrSettings(Enabled: false),
+            Handoff = null,
+            Agents = null,
+            Editor = null,
+            Claude = null,
+            Logging = null
+        };
+    }
+
     public Settings Load(
         string projectRoot,
         Settings? cliOverrides = null,

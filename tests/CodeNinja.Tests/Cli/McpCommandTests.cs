@@ -222,7 +222,7 @@ public sealed class McpCommandTests : IDisposable
         Assert.Equal(0, (await RunWithoutToolsAsync("mcp", "remove", "btt")).ExitCode);
 
         Assert.False(File.Exists(Marker));
-        Assert.False(Directory.Exists(Path.Combine(_root, "state", "codeninja")));
+        Assert.False(Directory.Exists(Path.Combine(_root, "state", "codeninja", "sessions")));
     }
 
     /// <summary>Answers every request with <c>ok</c>.</summary>

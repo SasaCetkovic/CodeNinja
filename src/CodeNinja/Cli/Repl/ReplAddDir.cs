@@ -6,6 +6,7 @@ public partial class Repl
 {
     private const string _AddDirUsage = "Usage: /add-dir [<path>] | /add-dir remove <path>";
 
+    private readonly Func<string, bool> _additionalDirectoryTrusted;
     private readonly List<string> _additionalDirectories = [];
     private readonly HashSet<string> _loadedInstructionDirs = new(ProjectPaths.Comparer);
 
@@ -21,7 +22,7 @@ public partial class Repl
         _additionalDirectories.Clear();
         if (initial is { Count: > 0 })
         {
-            _additionalDirectories.AddRange(AdditionalDirectoryPaths.Deduplicate(initial, _projectRoot));
+            _additionalDirectories.AddRange(AdditionalDirectoryPaths.Deduplicate(initial, _projectRoot).Where(_additionalDirectoryTrusted));
         }
 
         return _additionalDirectories;
@@ -111,6 +112,12 @@ public partial class Repl
         {
             _terminal.WriteLine($"Directory already added: {DisplayText.Safe(fullPath)}");
 
+            return;
+        }
+
+        if (!_additionalDirectoryTrusted(fullPath))
+        {
+            _terminal.WriteError("/add-dir requires a trusted project and separate trust for that directory (trust grant).");
             return;
         }
 
@@ -247,7 +254,7 @@ public partial class Repl
             }
         }
 
-        var merged = AdditionalDirectoryPaths.Deduplicate(restored.Concat(extraDirectories ?? []), _projectRoot);
+        var merged = AdditionalDirectoryPaths.Deduplicate(restored.Concat((extraDirectories ?? []).Where(_additionalDirectoryTrusted)), _projectRoot);
         _additionalDirectories.Clear();
         _additionalDirectories.AddRange(merged);
         Gate.SetAdditionalDirectories(_additionalDirectories);

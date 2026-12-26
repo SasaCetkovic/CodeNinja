@@ -19,7 +19,7 @@ namespace CodeNinja.Tests.Cli;
 /// </summary>
 public sealed class ReplAddDirTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("cn-adddir-repl-").FullName;
+    private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-adddir-repl-").FullName);
     private readonly StringWriter _stdout = new();
     private readonly StringWriter _stderr = new();
 
@@ -131,6 +131,7 @@ public sealed class ReplAddDirTests : IDisposable
             UserHomeOverride = Home,
             XdgConfigHomeOverride = Path.Combine(_root, "config"),
             AdditionalDirectories = initialDirs,
+            AdditionalDirectoryTrusted = _ => true,
             ResolveExecutable = resolveExecutable
         };
 

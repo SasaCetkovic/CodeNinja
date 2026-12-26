@@ -264,7 +264,8 @@ public sealed class ReplDiffTests : IDisposable
 [Collection("SequentialCli")]
 public sealed class ProgramDiffTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("cn-diff-cli-").FullName;
+    // A Git project uses its physical path, including when the temp directory is a link (macOS).
+    private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-diff-cli-").FullName);
     private readonly string _projectRoot;
     private readonly string? _originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
     private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");

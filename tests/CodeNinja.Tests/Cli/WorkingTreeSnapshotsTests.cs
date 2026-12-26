@@ -120,6 +120,36 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
     }
 
     [Fact]
+    public async Task PassiveSnapshotsAndChildStatusNeverRunLocalFiltersOrFsmonitor()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var repo = NewRepository();
+        Write(repo, ".gitattributes", "*.txt filter=check\n");
+        Write(repo, "a.txt", "before\n");
+        TestGit.Commit(repo);
+        var marker = Path.Combine(_root, "ran");
+        var command = $"touch '{marker}'; cat";
+        TestGit.Run(repo, "config", "filter.check.clean", command);
+        TestGit.Run(repo, "config", "filter.check.required", "true");
+        TestGit.Run(repo, "config", "core.fsmonitor", $"touch '{marker}'");
+        Write(repo, "a.txt", "changed\n");
+        var baseline = await CaptureAsync(repo);
+        TestGit.Run(repo, "config", "filter.check.process", $"touch '{marker}'; exit 1");
+        Write(repo, "a.txt", "new text\n");
+        Assert.Contains("+new text", await DiffAsync(repo, baseline));
+        Assert.Equal(SnapshotResult.Ok("M a.txt"), await WorkingTreeSnapshots.ChangedFilesAsync(repo, Sessions, baseline));
+        var status = await WorkingTreeSnapshots.StatusAsync(repo, false, new CodeNinja.Config.ProcessRunOptions(), CancellationToken.None);
+        Assert.Equal(0, status.ExitCode);
+        Assert.Contains(" M a.txt", status.StandardOutput);
+        Assert.False(File.Exists(marker));
+
+        TestGit.Run(repo, "config", "--unset", "filter.check.process");
+        TestGit.Run(repo, "config", "--unset", "core.fsmonitor");
+        TestGit.Run(repo, "add", "a.txt");
+        Assert.True(File.Exists(marker)); // Positive control: normal git add executes the filter.
+    }
+
+    [Fact]
     public async Task RepositoryHooksDoNotRun()
     {
         if (OperatingSystem.IsWindows()) return;

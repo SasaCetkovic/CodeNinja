@@ -54,6 +54,18 @@ internal sealed class ReplFactory(
         ArgumentNullException.ThrowIfNull(initialProfile);
         ArgumentNullException.ThrowIfNull(terminal);
         options ??= ReplOptions.Default;
+        if (settings.Restricted)
+        {
+            // Never replay previously trusted messages, pending hooks, handoffs or agent chat into a
+            // restricted session (or vice versa). Resumes stay in the same trust partition.
+            options = options with
+            {
+                SessionFolder = SessionPaths.GetSessionFolder(projectRoot) + ".restricted",
+                BackgroundLoad = false,
+                RepoMap = CodeIntel.RepoMapSnapshot.Empty
+            };
+        }
+
         Repl.RejectBothClientFactories(options);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -94,7 +106,7 @@ internal sealed class ReplFactory(
 
             // Capture the /diff baseline before the session file can appear in it. A resume reuses
             // the original baseline, and a background load captures its own.
-            var baselineTree = options.DeferRepoMap || options.BackgroundLoad
+            var baselineTree = settings.Restricted || options.DeferRepoMap || options.BackgroundLoad
                 ? null
                 : await Repl.CaptureBaselineAsync(projectRoot, sessionFolder, terminal, cancellationToken);
 

@@ -85,14 +85,17 @@ internal sealed class SessionCommand(
     private async Task<int> RunSessionAsync(CliRequest request, CancellationToken cancellationToken)
     {
         // Only session commands need the runtime tools; help, version and profile listing never reach here.
-        var checkResult = await environmentChecker.CheckEnvironmentAsync(cancellationToken);
-        if (!checkResult.Success)
+        if (!request.Settings.Restricted)
         {
-            await streams.Error.WriteLineAsync(checkResult.ErrorMessage, cancellationToken);
-            return checkResult.ExitCode;
+            var checkResult = await environmentChecker.CheckEnvironmentAsync(cancellationToken);
+            if (!checkResult.Success)
+            {
+                await streams.Error.WriteLineAsync(checkResult.ErrorMessage, cancellationToken);
+                return checkResult.ExitCode;
+            }
         }
 
-        var prompts = PromptCommand.Open(request.ProjectRoot, streams.Error);
+        var prompts = PromptCommand.Open(request.ProjectRoot, streams.Error, !request.Settings.Restricted);
 
         var settings = request.Settings;
         // Resume can't identify the saved profile until it binds the session. Use the spelling

@@ -164,7 +164,7 @@ public partial class Repl : IAsyncDisposable
         _questionMinute = options.QuestionMinute ?? TimeSpan.FromMinutes(1);
         KeepHerdrOptions(options);
 
-        var placeholders = options.DeferRepoMap || options.BackgroundLoad;
+        var placeholders = _settings.Restricted || options.DeferRepoMap || options.BackgroundLoad;
         try
         {
             _toolSettings = _settings.Tools ?? new ToolSettings();
@@ -172,12 +172,13 @@ public partial class Repl : IAsyncDisposable
             Tools = BuildStartupTools(placeholders);
             _invalidToolCall = InvalidToolCallTool.Create(() => Tools.Select(t => t.Name));
             _maxRepairs = _settings.Tools?.MaxRepairs ?? ToolSettings.DefaultMaxRepairs;
+            _additionalDirectoryTrusted = _settings.Restricted ? _ => false : options.AdditionalDirectoryTrusted;
             var initialDirs = InitAdditionalDirectories(options.AdditionalDirectories);
             Gate = new ModeGate(
                 _projectRoot,
                 _toolSettings.Bash?.ReadOnlyPrefixes,
                 powerShellReadOnlyPrefixes: _toolSettings.PowerShell?.ReadOnlyPrefixes,
-                additionalDirectories: initialDirs) { Mode = options.InitialMode };
+                additionalDirectories: initialDirs) { Mode = options.InitialMode, Restricted = _settings.Restricted };
 
             Mode = options.InitialMode;
             var sensitiveFiles = SensitiveFiles.FromSettings(_projectRoot, _settings);
@@ -405,6 +406,11 @@ public partial class Repl : IAsyncDisposable
 
     private IReadOnlyList<AITool> BuildStartupTools(bool placeholders)
     {
+        if (_settings.Restricted)
+        {
+            return RestrictedTools();
+        }
+
         var skillTool = SkillToolFactory.Create(
             RootSkillActivation(),
             () => Session?.Transcript ?? [],
@@ -428,7 +434,7 @@ public partial class Repl : IAsyncDisposable
             _agentDiscovery.WarnUnknownReferences(_agentCatalog, Tools.Select(t => t.Name), _skillCatalog.Entries.Select(s => s.Name));
         }
 
-        _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, CurrentProfile, _userHomeOverride, snapshot, _skillCatalog.Text, prompts: _prompts, shellTool: _shellTool);
+        _prefixParts = SessionPrefix(CurrentProfile, snapshot, _skillCatalog);
         _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
     }
 
@@ -455,7 +461,7 @@ public partial class Repl : IAsyncDisposable
 
     private void AttachLineEditor()
     {
-        if (_terminal is not ConsoleTerminal console)
+        if (_settings.Restricted || _terminal is not ConsoleTerminal console)
         {
             return;
         }
@@ -1290,7 +1296,7 @@ public partial class Repl : IAsyncDisposable
 
     private Task<string?> CaptureBaselineAsync(CancellationToken cancellationToken)
     {
-        return CaptureBaselineAsync(_projectRoot, _sessionFolder, _terminal, cancellationToken);
+        return _settings.Restricted ? Task.FromResult<string?>(null) : CaptureBaselineAsync(_projectRoot, _sessionFolder, _terminal, cancellationToken);
     }
 
     private async Task ShowDiffAsync(CancellationToken cancellationToken)
@@ -1463,6 +1469,11 @@ public partial class Repl : IAsyncDisposable
         CancellationToken cancellationToken,
         Func<IReadOnlyList<AITool>, Task<(IReadOnlyList<AITool> Tools, McpConnections? Connections)>>? addMcp = null)
     {
+        if (_settings.Restricted)
+        {
+            return RestrictedParts(profile, tools);
+        }
+
         var (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(_repoMapFactory, _projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 4096, repoMapWarning, cancellationToken);
         McpConnections? connections = null;
         if (addMcp is not null)
@@ -1476,7 +1487,7 @@ public partial class Repl : IAsyncDisposable
         var agentCatalog = _agentDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, agentWarnings);
         var newTools = PromptAssembler.BuildToolsParameter(tools.Select(t => t.Name == "Agent" ? CreateAgentTool(agentCatalog) : t));
         _agentDiscovery.WarnUnknownReferences(agentCatalog, newTools.Select(t => t.Name), skillCatalog.Entries.Select(s => s.Name), agentWarnings);
-        var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text, prompts: _prompts, shellTool: _shellTool);
+        var parts = SessionPrefix(profile, snapshot, skillCatalog);
 
         var prefix = PromptAssembler.BuildStablePrefix(parts);
         var hashes = PrefixHashes.Compute(newTools, parts);

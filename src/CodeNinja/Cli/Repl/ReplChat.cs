@@ -57,7 +57,7 @@ public partial class Repl
 
     private ChatState OpenChat(string sessionId)
     {
-        var folder = SessionChat.FolderFor(_projectRoot);
+        var folder = _settings.Restricted ? Path.Combine(_sessionFolder, "chat") : SessionChat.FolderFor(_projectRoot);
         var limits = ChatStoreLimits();
         SessionChat chat;
         try

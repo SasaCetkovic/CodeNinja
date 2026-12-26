@@ -7,7 +7,7 @@ public partial class Repl
     private const string _ConfigUsage = "Usage: /config [<key> [<value>|--unset]] [--project|--local]";
     private const string _ConfigHint = "/config <key> shows it in each layer; /config <key> <value> sets it in user settings, or with --project or --local in the project's; --unset removes it.";
 
-    private SettingsEditor ConfigEditor => new(_projectRoot, _xdgConfigHomeOverride, _userHomeOverride);
+    private SettingsEditor ConfigEditor => new(_projectRoot, _xdgConfigHomeOverride, _userHomeOverride) { Restricted = _settings.Restricted };
 
     // A flag inside a multi-word value is literal text, so only strip flags outside the value.
     private static bool TryParseConfigArguments(string input, out ConfigArguments arguments)

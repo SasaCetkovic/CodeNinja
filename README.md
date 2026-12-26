@@ -33,7 +33,11 @@ Use `--source`, not `--add-source`, to install only from the local folder. To re
 
 ## Usage
 
-Start in a project you trust. Project settings can redirect API keys to another endpoint, and hooks, MCP servers and language servers can run programs even in ask mode.
+An unfamiliar checkout starts **restricted**. On a terminal, press Enter to stay restricted, `once` to trust this run or `trust` to remember the decision. For automation, use `--trust-project` only for a reviewed checkout or `--restricted` to override a saved grant. Use `codeninja trust [status|grant|revoke] [directory]` to inspect or change saved trust.
+
+Restricted sessions ignore project settings and instructions. They expose only local file tools, not shell, Git snapshots, hooks, MCP, language servers, handoffs or agents. Trusted projects can redirect credentials to a provider or run programs even in ask mode. The examples below that rely on these features assume a trusted project. [Trust, migration and limitations](docs/security.md).
+
+Trust, edit permissions and isolation are separate. To keep execution off the host, build the [Docker worker](docs/isolation.md), then run `codeninja isolated --proxy-port 8080 --model local-coder` with an approved local model gateway and a dedicated, secret-free workspace. The worker starts restricted in ask mode with disposable state. Project edits persist in writable modes. Setup failure never falls back to local execution.
 
 Run `codeninja profiles` to see which credentials each model needs. Set the API key for the provider you want to use, or [sign in with ChatGPT](#sign-in-with-chatgpt). For example, with `ANTHROPIC_API_KEY` set:
 
@@ -100,17 +104,19 @@ By default, stdout contains only the answer. Progress and errors go to stderr. U
 
 Run `codeninja --resume <id>` or type `/resume <id>` in the interactive prompt. Type `/resume ` to see recent sessions for this project. An interactive resume restores the last mode unless you pass `--mode`. Use `--profile` to resume with another model.
 
+Histories are separate for trusted and restricted sessions and keyed by physical directory. Older sessions keyed by a symlink alias may not be visible. To resume, use the same trust level and make sure any added directories still have saved grants.
+
 ### Session diff
 
 In a Git repository, `/diff` compares the working tree with its state when the session began, including untracked files but excluding ignored files. It includes changes by you, hooks and other tools. Resuming keeps the original comparison point.
 
 ### Worktrees
 
-Use `-w` (`--worktree`, Git 2.31+) to work on a separate checkout and branch:
+Use `-w` (`--worktree`, Git 2.31+) to work on a separate checkout and branch. Trust the source and target separately, using saved grants or explicit flags for each run:
 
 ```bash
-codeninja -w verbose --mode edit -p "Add a --verbose flag and test it"
-codeninja -w verbose --resume
+codeninja --trust-project -w verbose --trust-worktree --mode edit -p "Add a --verbose flag and test it"
+codeninja --trust-project -w verbose --trust-worktree --resume
 ```
 
 CodeNinja reuses the named worktree or checks out the matching branch, creating it at `HEAD` if needed. The worktree has its own settings and sessions. Ignored files such as `.env` aren't copied.
@@ -119,7 +125,7 @@ On exit, CodeNinja keeps reused worktrees and those with changes, new commits or
 
 ### Additional directories
 
-Repeat `--add-dir ../shared` at startup or use `/add-dir <path>` in a session. `/add-dir` lists directories and `/add-dir remove <path>` removes one. Edit mode allows writes there. CodeNinja also reads `AGENTS.md` or, if absent, `CLAUDE.md` from added directories. They carry over on resume and handoff.
+In a trusted project, grant each additional directory separately with `codeninja trust grant ../shared` after reviewing it. Repeat `--add-dir ../shared` at startup or use `/add-dir <path>` in a session. `/add-dir` lists directories and `/add-dir remove <path>` removes one. Edit mode allows writes there. CodeNinja also reads `AGENTS.md` or, if absent, `CLAUDE.md` from added directories. They carry over on resume and handoff.
 
 ### Context
 

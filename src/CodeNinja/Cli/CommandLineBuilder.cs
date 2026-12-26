@@ -55,6 +55,17 @@ internal sealed partial class CommandLineBuilder
 
     public Task<int> InvokeAsync(string[] args, CancellationToken cancellationToken)
     {
+        if (args is ["--isolation-worker", ..])
+        {
+            if (!ExecutionIsolation.IsIsolated)
+            {
+                _streams.Error.WriteLine("Docker worker verification failed; refusing local execution.");
+                return Task.FromResult(2);
+            }
+
+            args = args[1..];
+        }
+
         return ParseAndInvokeAsync(BuildRootCommand(), args, cancellationToken);
     }
 
@@ -64,8 +75,10 @@ internal sealed partial class CommandLineBuilder
         var options = new RootOptions();
         options.AddTo(rootCommand);
 
+        rootCommand.Add(BuildTrustCommand());
         rootCommand.Add(BuildProfilesCommand());
         rootCommand.Add(BuildProvidersCommand());
+        rootCommand.Add(IsolatedCommand.Create(_streams));
         rootCommand.Add(PromptCommand.Create(_scopes));
         rootCommand.Add(McpCommand.Create(_scopes));
 
@@ -127,9 +140,18 @@ internal sealed partial class CommandLineBuilder
 
     private async Task<int> RunRootAsync(ParseResult parseResult, RootOptions options, SessionCommand session, CancellationToken cancellationToken)
     {
+        var trustProject = parseResult.GetValue(options.TrustProject);
+        var trustWorktree = parseResult.GetValue(options.TrustWorktree);
+        var restricted = parseResult.GetValue(options.Restricted);
+        if (restricted && (trustProject || trustWorktree) || trustWorktree && parseResult.GetResult(options.WorktreeOption) is null)
+        {
+            _streams.Error.WriteLine("--restricted conflicts with trust flags; --trust-worktree requires --worktree.");
+            return 2;
+        }
+
         if (parseResult.GetValue(options.ListProfilesOption))
         {
-            await ExecuteListProfilesAsync(cancellationToken);
+            await ExecuteListProfilesAsync(cancellationToken, trustProject, restricted);
 
             return 0;
         }
@@ -145,12 +167,30 @@ internal sealed partial class CommandLineBuilder
         var projectRoot = await _projectRoots.ResolveProjectRootAsync(null, cancellationToken);
         try
         {
-            if (arguments.WorktreeName == null)
+            var interactive = arguments.Prompt is null && arguments.OutputFormat != OutputFormat.Jsonl;
+            var trusted = trustProject || !restricted && await IsTrustedAsync(projectRoot, interactive, cancellationToken);
+            foreach (var directory in AdditionalDirectoryPaths.Deduplicate(arguments.AdditionalDirectories, projectRoot))
             {
-                return await StartSessionAsync(session, arguments, projectRoot, null, cancellationToken);
+                if (!trusted || !ProjectTrust.IsGranted(directory))
+                {
+                    _streams.Error.WriteLine($"--add-dir requires a trusted project and separate trust (trust grant) for {DisplayText.OneLine(directory)}.");
+                    return 2;
+                }
             }
 
-            var entry = await WorktreeSession.EnterAsync(projectRoot, arguments.WorktreeName, _projectRoots, _streams.Error, cancellationToken);
+            if (arguments.WorktreeName == null)
+            {
+                return await StartSessionAsync(session, arguments, projectRoot, null, trusted, cancellationToken);
+            }
+
+            if (!trusted)
+            {
+                _streams.Error.WriteLine("--worktree requires trust for the source project before running Git.");
+                return 2;
+            }
+
+            var entry = await WorktreeSession.EnterAsync(projectRoot, arguments.WorktreeName, _projectRoots, _streams.Error, cancellationToken,
+                target => trustWorktree || ProjectTrust.IsGranted(target));
             if (!entry.Succeeded)
             {
                 await _streams.Error.WriteLineAsync(DisplayText.Safe(entry.Error), cancellationToken);
@@ -163,7 +203,8 @@ internal sealed partial class CommandLineBuilder
         finally
         {
             // Wait for REPL and worktree cleanup so the resume hint is the last line.
-            if (session.ExitHint is { } hint)
+            // An isolated session's state dies with its worker. Never suggest resuming it locally.
+            if (!ExecutionIsolation.IsIsolated && session.ExitHint is { } hint)
             {
                 try
                 {
@@ -185,7 +226,7 @@ internal sealed partial class CommandLineBuilder
         try
         {
             return await CommandFailures.RunAsync(
-                () => StartSessionAsync(session, arguments, worktree.ProjectRoot, worktree.Name, cancellationToken),
+                () => StartSessionAsync(session, arguments, worktree.ProjectRoot, worktree.Name, trusted: true, cancellationToken),
                 ex => SettingsFailure(ex, sessionStart: true),
                 _streams.Error.WriteLine);
         }
@@ -195,7 +236,7 @@ internal sealed partial class CommandLineBuilder
         }
     }
 
-    private async Task<int> StartSessionAsync(SessionCommand session, SessionArguments arguments, string sessionRoot, string? worktreeName, CancellationToken cancellationToken)
+    private async Task<int> StartSessionAsync(SessionCommand session, SessionArguments arguments, string sessionRoot, string? worktreeName, bool trusted, CancellationToken cancellationToken)
     {
         // Buffer startup diagnostics until the REPL binds the first session.
         using var logContext = new SessionLogContext();
@@ -203,8 +244,7 @@ internal sealed partial class CommandLineBuilder
         var profileName = arguments.ProfileName;
         var cliOverrides = new Settings(string.IsNullOrEmpty(profileName) ? null : profileName, Effort: arguments.Effort);
 
-        UserSettingsFile.Seed(_streams.Error);
-        var settings = LoadSettings(sessionRoot, cliOverrides);
+        var settings = LoadSettings(sessionRoot, cliOverrides, trusted);
 
         // Shipped profiles seed new settings files only; an empty configuration has no fallback.
         if (settings.Profiles is not { Count: > 0 })
@@ -247,9 +287,15 @@ internal sealed partial class CommandLineBuilder
         return await session.RunAsync(request, cancellationToken);
     }
 
-    private Settings LoadSettings(string projectRoot, Settings? cliOverrides)
+    private Settings LoadSettings(string projectRoot, Settings? cliOverrides, bool trusted)
     {
-        var settings = _settingsLoader.Load(projectRoot, cliOverrides);
+        if (!trusted)
+        {
+            ProjectTrust.CheckRestrictedStorage(projectRoot);
+        }
+
+        UserSettingsFile.Seed(_streams.Error);
+        var settings = trusted ? _settingsLoader.Load(projectRoot, cliOverrides) : _settingsLoader.LoadRestricted(cliOverrides);
         if (_fileLog.Configure(settings.Logging, out var warning) is { } problem)
         {
             _streams.Error.WriteLine(DisplayText.Safe($"warning: logging.file '{settings.Logging?.File}': {problem}; not writing a log file"));
@@ -274,11 +320,11 @@ internal sealed partial class CommandLineBuilder
             _streams.Error.WriteLine);
     }
 
-    private async Task ExecuteListProfilesAsync(CancellationToken cancellationToken)
+    private async Task ExecuteListProfilesAsync(CancellationToken cancellationToken, bool trustProject = false, bool restricted = false)
     {
         var projectRoot = await _projectRoots.ResolveProjectRootAsync(null, cancellationToken);
-        UserSettingsFile.Seed(_streams.Error);
-        var settings = LoadSettings(projectRoot, null);
+        var trusted = trustProject || !restricted && ProjectTrust.IsGranted(projectRoot);
+        var settings = LoadSettings(projectRoot, null, trusted);
         PrintProfiles(settings, _streams.Out, SettingsLoader.ResolveUserConfigPath());
     }
 
@@ -297,7 +343,8 @@ internal sealed partial class CommandLineBuilder
     private Task<int> ParseAndInvokeAsync(RootCommand rootCommand, string[] args, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(rootCommand);
-        var parseResult = rootCommand.Parse(args);
+        // Never allow an @file in the checkout to supply its own trust or isolation flags.
+        var parseResult = rootCommand.Parse(args, new ParserConfiguration { ResponseFileTokenReplacer = null });
         if (parseResult.Errors.Count > 0)
         {
             foreach (var error in parseResult.Errors)
@@ -305,6 +352,15 @@ internal sealed partial class CommandLineBuilder
                 _streams.Error.WriteLine(error.Message);
             }
 
+            return Task.FromResult(2);
+        }
+
+        // Root options before a subcommand parse successfully but are not inherited by its handler.
+        // Never silently ignore a requested restriction (or trust a different command by accident).
+        if (parseResult.CommandResult.Command is not RootCommand && parseResult.RootCommandResult.Children.OfType<OptionResult>()
+                .Any(result => !result.Implicit && result.Option.Name is "--restricted" or "--trust-project" or "--trust-worktree"))
+        {
+            _streams.Error.WriteLine("Root trust flags cannot precede a subcommand. For Docker, place isolated first.");
             return Task.FromResult(2);
         }
 
@@ -554,6 +610,21 @@ internal sealed partial class CommandLineBuilder
 
     private sealed class RootOptions
     {
+        public Option<bool> TrustProject { get; } = new("--trust-project")
+        {
+            Description = "Trust this project’s settings, instructions and programs for this run only"
+        };
+
+        public Option<bool> TrustWorktree { get; } = new("--trust-worktree")
+        {
+            Description = "Also trust the named --worktree target for this run only"
+        };
+
+        public Option<bool> Restricted { get; } = new("--restricted")
+        {
+            Description = "Ignore project configuration and disable execution, even for trusted projects"
+        };
+
         public Option<string?> ProfileOption { get; } = new("--profile")
         {
             Description = "Model profile to use"
@@ -613,6 +684,9 @@ internal sealed partial class CommandLineBuilder
             rootCommand.Add(OutputFormatOption);
             rootCommand.Add(WorktreeOption);
             rootCommand.Add(AddDirOption);
+            rootCommand.Add(TrustProject);
+            rootCommand.Add(Restricted);
+            rootCommand.Add(TrustWorktree);
         }
 
         public bool TryRead(ParseResult parseResult, [NotNullWhen(true)] out SessionArguments? arguments, [NotNullWhen(false)] out string? error)

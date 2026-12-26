@@ -1,30 +1,28 @@
 namespace CodeNinja.Cli;
 
-public class ProjectRootResolver(IProcessRunner processRunner)
+public class ProjectRootResolver
 {
-    private readonly IProcessRunner _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
+    public ProjectRootResolver(IProcessRunner processRunner) => ArgumentNullException.ThrowIfNull(processRunner);
 
-    public async Task<string> ResolveProjectRootAsync(string? currentWorkingDirectory, CancellationToken cancellationToken)
+    public Task<string> ResolveProjectRootAsync(string? currentWorkingDirectory, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var envRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         var cwd = currentWorkingDirectory ?? (!string.IsNullOrEmpty(envRoot) ? envRoot : Directory.GetCurrentDirectory());
+        var root = ProjectTrust.Canonical(cwd);
 
-        if (ExecutablePaths.Find(ExecutablePaths.Git) is not { } git)
+        // Neither git nor its config is trusted yet. A .git file (worktrees/submodules) marks a
+        // boundary, not a pointer to a project whose trust or instructions should be inherited.
+        for (var dir = new DirectoryInfo(root); dir is not null; dir = dir.Parent)
         {
-            return Path.GetFullPath(cwd);
-        }
-
-        var result = await _processRunner.RunAsync(git, "rev-parse --show-toplevel", cwd, cancellationToken);
-        if (result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.StandardOutput))
-        {
-            var gitRoot = result.StandardOutput.Trim();
-
-            if (Directory.Exists(gitRoot))
+            if (Path.Exists(Path.Combine(dir.FullName, ".git")))
             {
-                return Path.GetFullPath(gitRoot);
+                return Task.FromResult(dir.FullName);
             }
         }
 
-        return Path.GetFullPath(cwd);
+        // Keep plain directories' absolute tool and display paths. Trust and session identity
+        // are always computed separately from the physical path.
+        return Task.FromResult(Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd)));
     }
 }

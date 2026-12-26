@@ -197,7 +197,9 @@ public sealed partial class SettingsEditor
     {
         try
         {
-            return SettingsLoader.ApplyProjectMcpFile(layered, _projectRoot, warnings);
+            return Restricted
+                ? new ProjectMcpSettings(layered, new HashSet<string>(), new HashSet<string>(), [])
+                : SettingsLoader.ApplyProjectMcpFile(layered, _projectRoot, warnings);
         }
         catch (SettingsValidationException ex)
         {

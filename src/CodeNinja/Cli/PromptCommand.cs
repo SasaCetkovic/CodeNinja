@@ -8,10 +8,10 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
     private const string _NoEditorMessage = "set $EDITOR or $VISUAL to edit prompts";
 
     // Seeding errors are warnings because the built-in prompts remain available.
-    public static PromptLibrary Open(string projectRoot, TextWriter stderr)
+    public static PromptLibrary Open(string projectRoot, TextWriter stderr, bool trusted)
     {
         ArgumentNullException.ThrowIfNull(stderr);
-        var library = new PromptLibrary(PromptPaths.UserDirectory(), PromptPaths.ProjectDirectory(projectRoot));
+        var library = new PromptLibrary(PromptPaths.UserDirectory(), trusted ? PromptPaths.ProjectDirectory(projectRoot) : null);
         foreach (var warning in library.Seed())
         {
             stderr.WriteLine(DisplayText.Safe(warning));
@@ -86,7 +86,21 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
         var stderr = streams.Error;
         var projectRoot = await projectRoots.ResolveProjectRootAsync(null, cancellationToken);
 
-        return subcommand(Open(projectRoot, stderr), projectRoot, stdout, stderr);
+        var trusted = ProjectTrust.IsGranted(projectRoot);
+        if (!trusted)
+        {
+            try
+            {
+                ProjectTrust.CheckRestrictedStorage(projectRoot);
+            }
+            catch (SettingsValidationException ex)
+            {
+                stderr.WriteLine(ex.Message);
+                return 2;
+            }
+        }
+
+        return subcommand(Open(projectRoot, stderr, trusted), projectRoot, stdout, stderr);
     }
 
     private static string NormalizeArgument(string? name)
@@ -182,6 +196,12 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
             stderr.WriteLine(DisplayText.Safe(
                 $"invalid prompt name '{name}': use lowercase letters, digits, '.', '_' and '-', starting with a letter or digit, without '..'"));
 
+            return 2;
+        }
+
+        if (library.ProjectDirectory is null)
+        {
+            stderr.WriteLine("prompt edit starts an external editor and requires saved project trust (trust grant).");
             return 2;
         }
 

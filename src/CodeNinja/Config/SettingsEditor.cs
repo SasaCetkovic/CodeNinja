@@ -42,6 +42,8 @@ public sealed partial class SettingsEditor
     private readonly string? _userHomeOverride;
     private readonly string? _xdgConfigHomeOverride;
 
+    internal bool Restricted { get; init; }
+
     public SettingsEditor(string projectRoot, string? xdgConfigHomeOverride = null, string? userHomeOverride = null)
     {
         _projectRoot = projectRoot ?? throw new ArgumentNullException(nameof(projectRoot));
@@ -162,6 +164,11 @@ public sealed partial class SettingsEditor
     // A missing home directory must not redirect user settings into the working directory.
     private string TargetPath(string verb, string subject, SettingsLayer target)
     {
+        if (Restricted && target != SettingsLayer.User)
+        {
+            throw new SettingsEditException("Project settings require project trust.");
+        }
+
         var path = PathOf(target);
 
         return Path.IsPathFullyQualified(path)
@@ -453,7 +460,7 @@ public sealed partial class SettingsEditor
         var layers = new List<Layer>();
         foreach (var kind in new[] { SettingsLayer.User, SettingsLayer.Project, SettingsLayer.Local })
         {
-            if (kind > through)
+            if (kind > through || Restricted && kind != SettingsLayer.User)
             {
                 break;
             }

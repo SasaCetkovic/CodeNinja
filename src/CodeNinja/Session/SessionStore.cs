@@ -31,7 +31,11 @@ public sealed record LoadedSession(
     string? BaselineTree = null,
     string? Goal = null,
     IReadOnlyList<string>? AdditionalDirectories = null,
-    bool DirsAnnounced = true);
+    bool DirsAnnounced = true)
+{
+    // A later removal changes write scope but cannot remove earlier instructions from the transcript.
+    internal IReadOnlySet<string>? DirectoryHistory { get; init; }
+}
 
 /// <summary>Dispose the store to release the exclusive session file lock.</summary>
 public sealed record OpenedSession(SessionStore Store, LoadedSession Session);
@@ -766,6 +770,7 @@ public sealed class SessionStore : IDisposable
     private sealed class SessionFileReader(string path, byte[] bytes)
     {
         private readonly List<ExchangeUnit> _units = new();
+        private readonly HashSet<string> _directoryHistory = new(ProjectPaths.Comparer);
         private List<string>? _additionalDirectories;
         private string? _baselineTree;
         private bool _dirsAnnounced = true;
@@ -812,7 +817,10 @@ public sealed class SessionStore : IDisposable
                 throw new SessionCorruptException(path, 1, "missing header");
             }
 
-            return new LoadedSession(path, _header, _units, _profileName!, _prefix!, _mode, _baselineTree, _goal, _additionalDirectories, _dirsAnnounced);
+            return new LoadedSession(path, _header, _units, _profileName!, _prefix!, _mode, _baselineTree, _goal, _additionalDirectories, _dirsAnnounced)
+            {
+                DirectoryHistory = _directoryHistory.Count == 0 ? null : _directoryHistory
+            };
         }
 
         private static List<LineBounds> SplitLines(byte[] file)
@@ -958,6 +966,7 @@ public sealed class SessionStore : IDisposable
                         break;
                     case "dirs":
                         _additionalDirectories = ReadDirs(root.GetProperty("dirs"));
+                        _directoryHistory.UnionWith(_additionalDirectories);
                         _dirsAnnounced = false;
 
                         break;

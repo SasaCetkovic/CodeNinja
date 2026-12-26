@@ -70,11 +70,53 @@ public sealed class ModeGate
 
     public string ProjectRoot { get; }
 
+    internal bool Restricted { get; init; }
+
+    private bool AllowsRestrictedFile(AIFunction function, AIFunctionArguments arguments)
+    {
+        if (function.Name is not (ReadTool.Name or WriteTool.Name or EditTool.Name or DeleteTool.Name)
+            || !ToolArgs.TryGetAbsoluteFilePath(arguments, out var path, out _))
+        {
+            return false;
+        }
+
+        try
+        {
+            var full = Path.GetFullPath(path);
+            if (ProjectPaths.TryRelative(ProjectRoot, full) is not { Length: > 0 } relative)
+            {
+                return false;
+            }
+
+            var current = ProjectRoot;
+            foreach (var part in relative.Split('/'))
+            {
+                current = Path.Combine(current, part);
+                var entry = new FileInfo(current);
+                if (entry.LinkTarget is not null || (int)entry.Attributes != -1 && entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex) || ex is ArgumentException)
+        {
+            return false;
+        }
+    }
+
     // Keep this side-effect free: the invoker checks again if a hook rewrites the arguments.
     public string? Check(AIFunction function, AIFunctionArguments arguments)
     {
         ArgumentNullException.ThrowIfNull(function);
         ArgumentNullException.ThrowIfNull(arguments);
+
+        if (Restricted && !AllowsRestrictedFile(function, arguments))
+        {
+            return "tool call blocked: restricted projects allow only files under the project root without links";
+        }
 
         if (function.Name == "Agent" && DelegationDepth >= 1)
         {

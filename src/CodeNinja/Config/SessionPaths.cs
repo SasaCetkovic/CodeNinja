@@ -19,7 +19,10 @@ public static class SessionPaths
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
 
-        return Path.Combine(GetSessionsRoot(xdgStateHome, home), FolderKey(projectRoot));
+        // A directory alias may be retargeted between runs. Its old transcript belongs to the
+        // physical checkout, even outside Git. Keep prospective paths lexical until they exist.
+        var identity = Directory.Exists(projectRoot) ? ProjectTrust.Canonical(projectRoot) : projectRoot;
+        return Path.Combine(GetSessionsRoot(xdgStateHome, home), FolderKey(identity));
     }
 
     // Use Git's common directory so all checkouts of a repository share the same worktrees.

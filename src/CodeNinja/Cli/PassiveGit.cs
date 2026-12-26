@@ -1,0 +1,114 @@
+using System.Diagnostics;
+
+namespace CodeNinja.Cli;
+
+// A temporary index alone is insufficient: git add and git status can invoke arbitrary clean/process
+// filters via attributes. Give operations that inspect file contents an entirely private Git directory.
+// There is no repository config, template, hook, filter, remote or global/system config in this view.
+internal sealed class PassiveGit : IDisposable
+{
+    private readonly DirectoryInfo _metadata = Directory.CreateTempSubdirectory("codeninja-git-");
+    private string GitDir => _metadata.FullName;
+
+    public static ProcessStartInfo Start(string root)
+    {
+        var start = new ProcessStartInfo(ExecutablePaths.Require(ExecutablePaths.Git))
+        {
+            WorkingDirectory = root,
+            ArgumentList = { "--no-pager", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false" }
+        };
+        foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray())
+        {
+            start.Environment.Remove(key);
+        }
+
+        start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
+        start.Environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
+        start.Environment["GIT_ATTR_NOSYSTEM"] = "1";
+        start.Environment["GIT_NO_LAZY_FETCH"] = "1";
+        start.Environment["GIT_ALLOW_PROTOCOL"] = "";
+        start.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        return start;
+    }
+
+    public Dictionary<string, string> Prepare(string root, string index, string objects, string format, string? store = null)
+    {
+        Directory.CreateDirectory(Path.Combine(GitDir, "refs"));
+        Directory.CreateDirectory(Path.Combine(GitDir, "objects"));
+        File.WriteAllText(Path.Combine(GitDir, "HEAD"), "ref: refs/heads/snapshot\n");
+        if (format == "sha256")
+        {
+            File.WriteAllText(Path.Combine(GitDir, "config"), "[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n");
+        }
+
+        if (File.Exists(index))
+        {
+            File.Copy(index, Path.Combine(GitDir, "index"));
+        }
+
+        return new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["GIT_DIR"] = GitDir,
+            ["GIT_WORK_TREE"] = root,
+            ["GIT_OBJECT_DIRECTORY"] = store ?? Path.Combine(GitDir, "objects"),
+            ["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = WorkingTreeSnapshots.QuoteC(objects)
+        };
+    }
+
+    // Reconstruct just HEAD for a status request. Never copy or follow refs or include paths supplied
+    // by the checkout. The branch name goes in a file's contents, not a path or command line.
+    public async Task<ProcessRunResult> StatusAsync(string root, IReadOnlyDictionary<string, string> environment,
+        bool porcelain, ProcessRunOptions options, CancellationToken cancellationToken)
+    {
+        var branch = Start(root);
+        branch.ArgumentList.Add("symbolic-ref");
+        branch.ArgumentList.Add("--quiet");
+        branch.ArgumentList.Add("HEAD");
+        var symbol = await ProcessRunner.RunAsync(branch, options, cancellationToken);
+        var name = symbol.StandardOutput.TrimEnd('\r', '\n');
+        var attached = symbol.ExitCode == 0 && !symbol.StdoutCapped && name.StartsWith("refs/heads/", StringComparison.Ordinal)
+                       && !name.Any(char.IsControl);
+
+        var head = Start(root);
+        head.ArgumentList.Add("rev-parse");
+        head.ArgumentList.Add("--verify");
+        head.ArgumentList.Add("HEAD");
+        var commit = await ProcessRunner.RunAsync(head, options, cancellationToken);
+        var hash = commit.StandardOutput.Trim();
+        var hasHead = commit.ExitCode == 0 && hash.Length is 40 or 64 && hash.All(char.IsAsciiHexDigit);
+        if (!hasHead && (!attached || porcelain))
+        {
+            throw new IOException("Git HEAD is not available");
+        }
+
+        File.WriteAllText(Path.Combine(GitDir, "HEAD"), (attached ? "ref: " + name : hash) + "\n");
+        if (attached && hasHead)
+        {
+            File.WriteAllText(Path.Combine(GitDir, "packed-refs"), $"{hash} {name}\n");
+        }
+
+        var status = Start(root);
+        foreach (var (key, value) in environment)
+        {
+            status.Environment[key] = value;
+        }
+
+        status.ArgumentList.Add("status");
+        status.ArgumentList.Add("--ignore-submodules=all");
+        status.ArgumentList.Add(porcelain ? "--porcelain" : "--short");
+        status.ArgumentList.Add(porcelain ? "--untracked-files=all" : "--branch");
+        return await ProcessRunner.RunAsync(status, options, cancellationToken);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            _metadata.Delete(recursive: true);
+        }
+        catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
+        {
+            // Every view has a unique directory. Cleanup must not mask cancellation.
+        }
+    }
+}

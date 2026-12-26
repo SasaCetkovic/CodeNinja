@@ -63,7 +63,9 @@ internal static class ProgramHarness
         Func<ConsoleKeyInfo>? readKey = null,
         Action<ConsoleTerminal>? terminalCreated = null,
         string? pipedStdin = null,
-        Action<IServiceCollection>? configureServices = null)
+        Action<IServiceCollection>? configureServices = null,
+        bool trustProject = true,
+        string? trustAnswer = null)
     {
         if (typedLines != null && terminalInput != null)
         {
@@ -75,7 +77,7 @@ internal static class ProgramHarness
         var originalErr = Console.Error;
         var originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
 
-        using var stdin = new StringReader(pipedStdin ?? string.Empty);
+        using var stdin = new StringReader(pipedStdin ?? trustAnswer ?? string.Empty);
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
         var rawStdout = new MemoryStream();
@@ -107,9 +109,24 @@ internal static class ProgramHarness
                 };
             }
 
+            // These fixtures exercise explicitly trusted workflows. Security tests pass trustProject: false
+            // to exercise the real unknown-project path with no arguments or saved decisions added here.
+            if (trustProject && Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT") is { Length: > 0 } project &&
+                !args.Contains("--restricted") && !args.Contains("--trust-project"))
+            {
+                if (args.FirstOrDefault() is "profiles" or "prompt" or "mcp")
+                {
+                    ProjectTrust.Set(project, true);
+                }
+                else if (args.Length == 0 || args[0].StartsWith('-') && args[0] is not ("--help" or "--version" or "--isolation-worker"))
+                {
+                    args = ["--trust-project", .. args];
+                }
+            }
+
             int exitCode = await Program.RunAsync(args, services =>
             {
-                services.AddTransient<IStandardStreams>(_ => new HarnessStreams(pipedStdin != null, rawStdout));
+                services.AddTransient<IStandardStreams>(_ => new HarnessStreams(pipedStdin != null, trustAnswer != null, rawStdout));
                 services.AddTransient<IExecutableResolver, NoExecutables>();
                 if (terminalFactory != null) services.AddTransient<ITerminalFactory>(_ => new HarnessTerminals(terminalFactory));
                 if (clientFactory != null) services.AddTransient<IChatClientFactory>(_ => new HarnessClients(clientFactory));
@@ -137,13 +154,13 @@ internal static class ProgramHarness
     }
 
     /// <summary>The console streams, with stdin a TTY unless the run pipes it, and the raw stdout captured.</summary>
-    private sealed class HarnessStreams(bool inputRedirected, Stream rawStdout) : IStandardStreams
+    private sealed class HarnessStreams(bool inputRedirected, bool interactiveTrust, Stream rawStdout) : IStandardStreams
     {
         public TextReader In => Console.In;
         public TextWriter Out => Console.Out;
         public TextWriter Error => Console.Error;
         public bool IsInputRedirected => inputRedirected;
-        public bool IsOutputRedirected => Console.IsOutputRedirected;
+        public bool IsOutputRedirected => !interactiveTrust && Console.IsOutputRedirected;
         public Stream OpenStandardOutput() => rawStdout;
     }
 

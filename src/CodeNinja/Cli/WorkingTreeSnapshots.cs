@@ -27,12 +27,18 @@ public static class WorkingTreeSnapshots
 
     private static readonly TimeSpan _gitTimeout = TimeSpan.FromSeconds(30);
 
-    private static readonly UTF8Encoding _utf8 = new(false);
+    internal static async Task<ProcessRunResult> StatusAsync(string projectRoot, bool porcelain, ProcessRunOptions options, CancellationToken cancellationToken)
+    {
+        var (status, repository) = await LocateAsync(projectRoot, options.Timeout ?? _gitTimeout, cancellationToken);
+        if (repository is null)
+        {
+            throw new IOException(status.Status == SnapshotStatus.NotGit ? "not a Git repository" : status.Text);
+        }
 
-    // Even with a temporary index, Git could write a shared index under .git, start fsmonitor or run hooks.
-    // Clean filters such as Git LFS can still write their own data under .git.
-    private static readonly string[] _snapshotConfig =
-        ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+        using var view = new PassiveGit();
+        var environment = view.Prepare(projectRoot, repository.IndexPath, repository.ObjectsPath, repository.Format);
+        return await view.StatusAsync(projectRoot, environment, porcelain, options, cancellationToken);
+    }
 
     private static string ObjectStorePath(string sessionFolder)
     {
@@ -198,7 +204,7 @@ public static class WorkingTreeSnapshots
         var run = await RunGitAsync(
             projectRoot,
             "rev-parse",
-            ["rev-parse", "--is-inside-work-tree", "--git-path", "index", "--git-path", "objects"],
+            ["rev-parse", "--is-inside-work-tree", "--git-path", "index", "--git-path", "objects", "--show-object-format"],
             null,
             timeout,
             cancellationToken);
@@ -225,7 +231,7 @@ public static class WorkingTreeSnapshots
             return new GitLocation(SnapshotResult.Failed("unexpected git rev-parse output"), null);
         }
 
-        var repository = new Repository(Path.GetFullPath(lines[1], projectRoot), Path.GetFullPath(lines[2], projectRoot));
+        var repository = new Repository(Path.GetFullPath(lines[1], projectRoot), Path.GetFullPath(lines[2], projectRoot), lines.ElementAtOrDefault(3) ?? "sha1");
 
         return new GitLocation(SnapshotResult.Ok(string.Empty), repository);
     }
@@ -240,39 +246,22 @@ public static class WorkingTreeSnapshots
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        var index = Path.Combine(Path.GetTempPath(), "codeninja-index-" + Guid.NewGuid().ToString("N"));
         try
         {
-            try
-            {
-                Directory.CreateDirectory(store);
-                if (File.Exists(repository.IndexPath))
-                {
-                    File.Copy(repository.IndexPath, index);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
-            {
-                return SnapshotResult.Failed(FirstLine(ex.Message));
-            }
-
-            var environment = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["GIT_INDEX_FILE"] = index,
-                ["GIT_OBJECT_DIRECTORY"] = store,
-                ["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = QuoteC(repository.ObjectsPath)
-            };
+            using var view = new PassiveGit();
+            Directory.CreateDirectory(store);
+            var environment = view.Prepare(projectRoot, repository.IndexPath, repository.ObjectsPath, repository.Format, store);
 
             // Exit 1: some paths could not be indexed and are left out; any other failure (128 is fatal and can leave
             // a stale index) fails the snapshot.
-            var add = await RunGitAsync(projectRoot, "add", [.. _snapshotConfig, "add", "-A", "--ignore-errors"], environment, timeout, cancellationToken);
+            var add = await RunGitAsync(projectRoot, "add", ["add", "-A", "--ignore-errors"], environment, timeout, cancellationToken);
 
             if (add.Failure != null || add.ExitCode is not (0 or 1))
             {
                 return FailureOf(add, "add");
             }
 
-            var write = await RunGitAsync(projectRoot, "write-tree", [.. _snapshotConfig, "write-tree"], environment, timeout, cancellationToken);
+            var write = await RunGitAsync(projectRoot, "write-tree", ["write-tree"], environment, timeout, cancellationToken);
 
             if (write.ExitCode != 0)
             {
@@ -288,15 +277,14 @@ public static class WorkingTreeSnapshots
 
             return await then(environment, tree);
         }
-        finally
+        catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
-            TryDelete(index);
-            TryDelete(index + ".lock");
+            return SnapshotResult.Failed(FirstLine(ex.Message));
         }
     }
 
     // Git honors C quotes in GIT_ALTERNATE_OBJECT_DIRECTORIES, so a path separator can't split an entry.
-    private static string QuoteC(string path)
+    internal static string QuoteC(string path)
     {
         var builder = new StringBuilder(path.Length + 2).Append('"');
         foreach (var c in path)
@@ -353,12 +341,7 @@ public static class WorkingTreeSnapshots
         try
         {
             // Resolve Git inside the try so a missing executable counts as a startup failure.
-            var start = new ProcessStartInfo(ExecutablePaths.Require(ExecutablePaths.Git))
-            {
-                WorkingDirectory = projectRoot,
-                StandardOutputEncoding = _utf8,
-                StandardErrorEncoding = _utf8
-            };
+            var start = PassiveGit.Start(projectRoot);
 
             foreach (var argument in arguments)
             {
@@ -386,21 +369,9 @@ public static class WorkingTreeSnapshots
         }
     }
 
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            File.Delete(path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Best effort: a leftover temporary index never affects the repository.
-        }
-    }
-
     private sealed record GitRun(int ExitCode, string Stdout, string Stderr, string? Failure = null);
 
-    private sealed record Repository(string IndexPath, string ObjectsPath);
+    private sealed record Repository(string IndexPath, string ObjectsPath, string Format);
 
     private sealed record GitLocation(SnapshotResult Status, Repository? Repository);
 }

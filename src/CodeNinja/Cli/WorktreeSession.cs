@@ -63,7 +63,8 @@ internal sealed partial class WorktreeSession
         string name,
         ProjectRootResolver projectRoots,
         TextWriter stderr,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, bool> trustedTarget)
     {
         ArgumentNullException.ThrowIfNull(projectRoots);
         var common = await RunGitAsync(repositoryRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"], cancellationToken);
@@ -79,6 +80,11 @@ internal sealed partial class WorktreeSession
         }
 
         var path = SessionPaths.GetWorktreeFolder(commonDir, name);
+        if (!trustedTarget(path) || new DirectoryInfo(path).LinkTarget is not null)
+        {
+            return WorktreeEntry.Failed("--worktree requires separate target trust (--trust-worktree) and a non-link target");
+        }
+
         if (Path.Exists(path))
         {
             var existing = new WorktreeSession(repositoryRoot, name, path, created: false, createdBranch: false);
@@ -263,15 +269,17 @@ internal sealed partial class WorktreeSession
             return Removal.Kept("it holds a session chat");
         }
 
-        var status = await RunGitAsync(_path, ["status", "--porcelain", "--untracked-files=all"], cancellationToken);
-        if (status.Failure != null)
+        try
         {
-            return Removal.Kept(status.Failure);
+            var status = await WorkingTreeSnapshots.StatusAsync(_path, porcelain: true, new ProcessRunOptions(_leaveTimeout), cancellationToken);
+            if (status.ExitCode != 0 || status.StdoutCapped || status.StandardOutput.Length > 0)
+            {
+                return Removal.Kept(null);
+            }
         }
-
-        if (status.Stdout.Length > 0)
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException || AtomicFile.IsFileSystemFailure(ex))
         {
-            return Removal.Kept(null);
+            return Removal.Kept(FirstLine(ex.Message));
         }
 
         var head = await RunGitAsync(_path, ["rev-parse", "--verify", "HEAD"], cancellationToken);

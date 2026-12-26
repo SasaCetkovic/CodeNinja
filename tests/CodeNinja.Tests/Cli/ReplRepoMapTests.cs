@@ -17,7 +17,8 @@ namespace CodeNinja.Tests.Cli;
 [Collection("SequentialCli")]
 public sealed class ReplRepoMapTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("cn-repl-map-").FullName;
+    // Session keys for Git projects use the physical path even if TMPDIR is a link.
+    private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-repl-map-").FullName);
     private readonly string _project;
     private readonly string _sessions;
     private readonly HermeticUserConfig _userConfig;

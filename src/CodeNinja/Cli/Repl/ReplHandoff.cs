@@ -45,6 +45,11 @@ public partial class Repl
 
     private async Task<HandoffWritten> WriteHandoffAsync(bool reviewed, bool skipNotes, CancellationToken cancellationToken)
     {
+        if (_settings.Restricted)
+        {
+            return new HandoffWritten(null, null, null, "Handoff requires project trust.", Canceled: false);
+        }
+
         // The facts describe the session before the notes request joins it.
         var facts = Handoff.ExtractFacts(Session.Transcript, _projectRoot, _settings.Handoff?.TestCommands ?? HandoffSettings.DefaultTestCommands, ReadSpill);
 
@@ -421,6 +426,11 @@ public partial class Repl
 
     private void ShowUnreviewedHandoffs()
     {
+        if (_settings.Restricted)
+        {
+            return;
+        }
+
         var folder = Path.Combine(_projectRoot, Handoff.Folder);
         List<string> files;
         try

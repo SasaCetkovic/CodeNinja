@@ -73,8 +73,11 @@ public sealed class CommandLineWorktreeTests : IDisposable
     private Task<ProgramHarness.Result> RunAsync(string[] args,
         Func<IEnumerable<ChatMessage>, IAsyncEnumerable<ChatResponseUpdate>>? handler = null,
         CancellationToken cancellationToken = default) =>
-        ProgramHarness.RunAsync(args, clientFactory: _ => new MockChatClient(handler), cancellationToken: cancellationToken,
+        ProgramHarness.RunAsync(TrustWorktree(args), clientFactory: _ => new MockChatClient(handler), cancellationToken: cancellationToken,
             stateHome: _stateHome);
+
+    private static string[] TrustWorktree(string[] args) =>
+        args.Any(arg => arg is "-w" or "--worktree") ? ["--trust-worktree", .. args] : args;
 
     private sealed class MockChatClient(Func<IEnumerable<ChatMessage>, IAsyncEnumerable<ChatResponseUpdate>>? handler) : IChatClient
     {
@@ -175,7 +178,7 @@ public sealed class CommandLineWorktreeTests : IDisposable
             hints.Add(line);
         }
 
-        Task<ProgramHarness.Result> Run(string[] args, string[] lines) => ProgramHarness.RunAsync(args,
+        Task<ProgramHarness.Result> Run(string[] args, string[] lines) => ProgramHarness.RunAsync(TrustWorktree(args),
             typedLines: lines, clientFactory: _ => new MockChatClient(_ => Answer("hi there")), stateHome: _stateHome,
             configureServices: _ => Console.SetOut(new HintObservingWriter(Console.Out, CheckAtWrite)));
 
@@ -234,7 +237,7 @@ public sealed class CommandLineWorktreeTests : IDisposable
             Environment.SetEnvironmentVariable("HERDR_SOCKET_PATH", Path.Combine(_root, "herdr.sock"));
         }
 
-        Task<ProgramHarness.Result> Run(string[] args, params string[] lines) => ProgramHarness.RunAsync(args,
+        Task<ProgramHarness.Result> Run(string[] args, params string[] lines) => ProgramHarness.RunAsync(TrustWorktree(args),
             terminalInput: _ => new ReportedReader(() => Reported("|codeninja|-w|feat|--resume|"), lines),
             clientFactory: _ => new MockChatClient(_ => Answer("hi there")), stateHome: _stateHome, terminalCreated: InsideHerdr,
             configureServices: services => services.AddTransient<IExecutableResolver, FindsCodeNinja>());

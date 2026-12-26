@@ -106,7 +106,10 @@ class IsolatedCliTestCase(TempDirTestCase):
         env.update(HOME=os.path.join(root, "home"), XDG_CONFIG_HOME=os.path.join(root, "config"),
                    XDG_STATE_HOME=os.path.join(root, "state"), XDG_DATA_HOME=os.path.join(root, "data"),
                    XDG_CACHE_HOME=os.path.join(root, "cache"), CODENINJA_PROJECT_ROOT=project)
-        argv = shlex.split(cmd or codeninja_cmd()) + list(args)
+        argv = shlex.split(cmd or codeninja_cmd())
+        if "-p" in args or "--prompt" in args:
+            argv += ["--trust-project"]
+        argv += list(args)
         if path is not None:
             argv[0] = shutil.which(argv[0]) or argv[0]
             dotnet = shutil.which("dotnet")

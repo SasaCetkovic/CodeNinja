@@ -1,5 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Security;
 
 namespace CodeNinja.Config;
 
@@ -24,12 +23,13 @@ public static class AdditionalDirectoryPaths
         var expanded = ExpandHome(rawPath, userHome);
         try
         {
-            fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(expanded, baseDirectory));
+            // Pin the grant's physical identity for the prompt, write scope and saved directory history.
+            fullPath = ProjectTrust.Canonical(Path.GetFullPath(expanded, baseDirectory));
             error = null;
 
             return true;
         }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or SecurityException)
+        catch (Exception ex) when (ex is ArgumentException || AtomicFile.IsFileSystemFailure(ex))
         {
             error = $"invalid directory path '{DisplayText.Safe(rawPath)}': {DisplayText.OneLine(ex.Message)}";
 

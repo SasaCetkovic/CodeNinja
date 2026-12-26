@@ -59,9 +59,16 @@ public sealed class CommandLineAddDirTests : IDisposable
         }
     }
 
-    private Task<ProgramHarness.Result> RunAsync(string[] args,
-        Func<IEnumerable<ChatMessage>, IAsyncEnumerable<ChatResponseUpdate>>? handler = null) =>
-        ProgramHarness.RunAsync(args, clientFactory: _ => new MockChatClient(handler), stateHome: _stateHome);
+    private async Task<ProgramHarness.Result> RunAsync(string[] args,
+        Func<IEnumerable<ChatMessage>, IAsyncEnumerable<ChatResponseUpdate>>? handler = null)
+    {
+        foreach (var extra in new[] { _extraA, _extraB })
+        {
+            Assert.Equal(0, (await ProgramHarness.RunAsync(["trust", "grant", extra], stateHome: _stateHome)).ExitCode);
+        }
+
+        return await ProgramHarness.RunAsync(args, clientFactory: _ => new MockChatClient(handler), stateHome: _stateHome);
+    }
 
     private sealed class MockChatClient(Func<IEnumerable<ChatMessage>, IAsyncEnumerable<ChatResponseUpdate>>? handler) : IChatClient
     {

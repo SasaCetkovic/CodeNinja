@@ -80,4 +80,6 @@ public sealed record ReplOptions
     public string? WorktreeName { get; init; }
 
     public IReadOnlyList<string>? AdditionalDirectories { get; init; }
+
+    internal Func<string, bool> AdditionalDirectoryTrusted { get; init; } = ProjectTrust.IsGrantedIdentity;
 }

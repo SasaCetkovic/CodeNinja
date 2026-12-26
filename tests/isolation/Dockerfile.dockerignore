@@ -1,0 +1,10 @@
+*
+!README.md
+!src/
+!tests/isolation/gateway.py
+**/bin/
+**/obj/
+**/.git
+**/.env*
+**/__pycache__/
+**/.DS_Store
