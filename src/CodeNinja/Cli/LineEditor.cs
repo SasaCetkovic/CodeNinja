@@ -352,11 +352,10 @@ public sealed partial class LineEditor
         return key.Key == ConsoleKey.Tab && (key.Modifiers & ConsoleModifiers.Shift) != 0;
     }
 
-    private static bool IsTyped(ConsoleKeyInfo key)
+    internal static bool IsTyped(ConsoleKeyInfo key)
     {
-        var c = key.KeyChar;
-
-        return c != '\0' && !char.IsControl(c) && (key.Modifiers & ConsoleModifiers.Alt) == 0;
+        // AltGr produces text; Alt alone is reserved for editing shortcuts.
+        return (key.Modifiers & ConsoleModifiers.Alt) == 0 ? !char.IsControl(key.KeyChar) : IsAltGr(key);
     }
 
     private void StartPaste()

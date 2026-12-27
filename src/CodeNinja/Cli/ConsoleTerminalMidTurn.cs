@@ -102,9 +102,7 @@ public partial class ConsoleTerminal
             return true;
         }
 
-        const ConsoleModifiers altGr = ConsoleModifiers.Control | ConsoleModifiers.Alt;
-        var isAltGr = (key.Modifiers & altGr) == altGr;
-        if (key.KeyChar != '\0' && !char.IsControl(key.KeyChar) && ((key.Modifiers & ConsoleModifiers.Alt) == 0 || isAltGr))
+        if (LineEditor.IsTyped(key))
         {
             kind = MidTurnInputKind.Steer;
             initialText = key.KeyChar.ToString();

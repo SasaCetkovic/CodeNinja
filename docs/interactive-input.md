@@ -2,6 +2,8 @@
 
 You can steer the main agent or queue follow-ups while it runs in the interactive console, with no setup. One-shot runs (`-p`), redirected input, and plain terminals without the line editor do not support mid-turn input or drafts.
 
+At the main prompt, type `/` for command suggestions or `@` for project files. The line editor accepts printable characters reported as Ctrl+Alt or Ctrl+Alt+Shift, including AltGr characters and `/` inside psmux on Windows. The same rule applies in `steer>` and `queue>`.
+
 ## While the agent works
 
 | Action | Result |

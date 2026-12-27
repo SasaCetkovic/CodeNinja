@@ -470,8 +470,21 @@ public sealed class LineEditorTests : IDisposable
         ConsoleKeyInfo altGrB = new('{', ConsoleKey.B, false, true, true);
         ConsoleKeyInfo altGrK = new('ł', ConsoleKey.K, false, true, true);
         ConsoleKeyInfo altGrF = new('[', ConsoleKey.F, false, true, true);
-        Assert.Equal("foo bar!", Keys(null, "foo bar", altGrW, altGrB, altGrK, altGrF, "!", Enter).Read().Line);
-        Assert.Equal("foo b!ar", Keys(null, "foo bar", Left, Left, altGrK, altGrB, altGrF, "!", Enter).Read().Line);
+        Assert.Equal("foo bar|{ł[!", Keys(null, "foo bar", altGrW, altGrB, altGrK, altGrF, "!", Enter).Read().Line);
+        Assert.Equal("foo bł{[!ar", Keys(null, "foo bar", Left, Left, altGrK, altGrB, altGrF, "!", Enter).Read().Line);
+    }
+
+    [Theory]
+    [InlineData(ConsoleKey.Oem2, false, false)]
+    [InlineData(ConsoleKey.Divide, false, false)]
+    [InlineData(ConsoleKey.D7, true, false)]
+    [InlineData(ConsoleKey.Oem2, false, true)]
+    [InlineData(ConsoleKey.Oem4, true, true)] // psmux: U+002F with Ctrl+Alt+Shift.
+    public void PrintableSlashOpensCommandSuggestionsAndWorksInsidePaths(ConsoleKey key, bool shift, bool altGr)
+    {
+        var slash = new ConsoleKeyInfo('/', key, shift, alt: altGr, control: altGr);
+        Assert.Equal("/help ", PasteKeys(Suggestions(), slash, "he", Tab, Enter).Read().Line);
+        Assert.Equal("src/file", PasteKeys(Suggestions(), "src", slash, "file", Enter).Read().Line);
     }
 
     [Fact]

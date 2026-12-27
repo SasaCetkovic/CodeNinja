@@ -69,7 +69,7 @@ At `Implement in edit mode?`, press Enter to accept (keeping later prompts in ed
 
 | Shortcut | Action |
 |---|---|
-| `/` or `@` | Find a command or skill, or insert a project file path (arrows select, Tab accepts, Esc dismisses). |
+| `/` or `@` | Find a command or skill, or insert a project file path (arrows select, Tab accepts, Esc dismisses). Use AltGr if your keyboard layout requires it. |
 | Up / Down | Recall previous prompts or return to your draft. |
 | Shift+Enter or Ctrl+J | Insert a newline; Enter submits. |
 | Ctrl+G | Edit the prompt in `$EDITOR` or `$VISUAL`; save and exit to submit. |
