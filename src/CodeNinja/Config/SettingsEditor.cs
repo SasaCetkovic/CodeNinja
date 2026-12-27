@@ -471,12 +471,8 @@ public sealed partial class SettingsEditor
         try
         {
             var layers = ReadLayers();
-            var overriddenBy = key.Joined
-                ? null
-                : layers
-                    .Where(layer => layer.Kind > target && SetsValue(layer, key))
-                    .Select(layer => layer.Path)
-                    .LastOrDefault();
+            var winner = key.Joined ? null : WinningLayer(layers, key);
+            var overriddenBy = winner?.Kind > target ? winner.Path : null;
 
             return new SettingsChange(key, path, value, overriddenBy, Merge(layers));
         }
@@ -556,7 +552,30 @@ public sealed partial class SettingsEditor
 
     private static SettingsLayer Source(IEnumerable<Layer> layers, SettingsKey key)
     {
-        return layers.LastOrDefault(layer => SetsValue(layer, key))?.Kind ?? SettingsLayer.Default;
+        var winner = WinningLayer(layers, key);
+        return winner is not null && SetsValue(winner, key) ? winner.Kind : SettingsLayer.Default;
+    }
+
+    // A changed preset can override a lower setting without supplying its own value.
+    private static Layer? WinningLayer(IEnumerable<Layer> layers, SettingsKey key)
+    {
+        Layer? winner = null;
+        string? preset = null;
+        foreach (var layer in layers)
+        {
+            if (key.Name is "harness.tools" or "harness.repoMapTokens" &&
+                layer.Settings.Harness is { } harness && harness.ChangesPreset(preset))
+            {
+                preset = harness.Preset;
+                winner = layer;
+            }
+            else if (SetsValue(layer, key))
+            {
+                winner = layer;
+            }
+        }
+
+        return winner;
     }
 
     private static bool SetsValue(Layer layer, SettingsKey key)

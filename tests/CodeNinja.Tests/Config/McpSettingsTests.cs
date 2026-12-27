@@ -17,7 +17,7 @@ public sealed class McpSettingsTests : IDisposable
     public void Dispose() => Directory.Delete(_root, true);
     private string Write(string relative, string json)
     {
-        string path = Path.Combine(_root, relative);
+        string path = Path.GetFullPath(relative, _root);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, json);
         return path;

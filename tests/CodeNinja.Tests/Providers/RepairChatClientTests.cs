@@ -131,6 +131,17 @@ public class RepairChatClientTests
     }
 
     [Fact]
+    public async Task EmptyThenMalformed_ReportsTheInvalidToolFallbackRatherThanAnAcceptedReply()
+    {
+        var inner = new AttemptsClient([Finish("m1", ChatFinishReason.Stop)], [Finish("m2", ChatFinishReason.ToolCalls)]);
+        var log = new SinkLoggers.RecordingSink();
+        using var repair = new RepairChatClient(inner, 1, log.LoggerFor<RepairChatClient>());
+        var updates = await Collect(repair);
+        Assert.Equal("InvalidToolCall", Assert.Single(updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>()).Name);
+        Assert.Equal(["retry", "invalidToolCall"], log.Events.Select(e => Assert.IsType<JsonObject>(e.Fields)["disposition"]!.GetValue<string>()));
+    }
+
+    [Fact]
     public async Task EmptyAttemptsWithoutIds_CollectedAnswerExcludesDiscardedUpdates()
     {
         var inner = new AttemptsClient([], [new ChatResponseUpdate { Contents = [new TextReasoningContent("discard")] }],

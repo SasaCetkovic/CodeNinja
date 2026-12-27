@@ -24,6 +24,20 @@ internal static class TestGit
         return stdout;
     }
 
+    // Git marks loose objects read-only on Windows. Do not descend into linked directories in fixtures.
+    public static void DeleteTempTree(string root)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+            foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", options))
+            {
+                if (file.IsReadOnly) file.IsReadOnly = false;
+            }
+        }
+        Directory.Delete(root, recursive: true);
+    }
+
     public static void Commit(string repo)
     {
         Run(repo, "add", "-A");

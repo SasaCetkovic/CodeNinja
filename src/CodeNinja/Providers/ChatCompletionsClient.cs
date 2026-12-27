@@ -393,36 +393,6 @@ public class ChatCompletionsClient : ProtocolChatClient
         return false;
     }
 
-    private static UsageDetails ParseUsage(JsonElement usage)
-    {
-        static long? Count(JsonElement parent, string name)
-        {
-            return parent.ValueKind == JsonValueKind.Object &&
-                   parent.TryGetProperty(name, out var prop) &&
-                   prop.ValueKind == JsonValueKind.Number &&
-                   prop.TryGetInt64(out var value)
-                ? value
-                : null;
-        }
-
-        var cached = usage.TryGetProperty("prompt_tokens_details", out var promptDetails)
-            ? Count(promptDetails, "cached_tokens")
-            : null;
-
-        var reasoning = usage.TryGetProperty("completion_tokens_details", out var completionDetails)
-            ? Count(completionDetails, "reasoning_tokens")
-            : null;
-
-        return new UsageDetails
-        {
-            InputTokenCount = Count(usage, "prompt_tokens"),
-            OutputTokenCount = Count(usage, "completion_tokens"),
-            TotalTokenCount = Count(usage, "total_tokens"),
-            CachedInputTokenCount = cached,
-            ReasoningTokenCount = reasoning
-        };
-    }
-
     // A profile's top_k must mean the same thing in every locale. JSON also excludes NaN and Infinity.
     private static bool TryConvertNumber(JsonElement value, out JsonElement result)
     {
@@ -492,6 +462,15 @@ public class ChatCompletionsClient : ProtocolChatClient
         {
             if (string.Equals(item.EventType, "error", StringComparison.OrdinalIgnoreCase))
             {
+                try
+                {
+                    ReadUsage(item.Json().RootElement);
+                }
+                catch (JsonException)
+                {
+                    // Error events can also be plain text. Keep the provider's original error either way.
+                }
+
                 throw new TurnFailureException($"SSE stream error event received: {item.Text}");
             }
 
@@ -526,16 +505,32 @@ public class ChatCompletionsClient : ProtocolChatClient
             return HandleChunk(doc.RootElement);
         }
 
-        private StreamStep HandleChunk(JsonElement root)
+        private void ReadUsage(JsonElement root)
         {
-            // Token usage can accompany an error or arrive on a chunk of its own with stream_options.include_usage.
-            if (root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
             {
-                Usage = ParseUsage(usage);
-                usage.TryGetProperty("prompt_tokens_details", out var details);
-                ReadBilling(usage, details);
+                return;
             }
 
+            // Counters are cumulative. A later chunk may contain only output counts or billing details.
+            Usage ??= new UsageDetails();
+            Usage.InputTokenCount = Number(usage, "prompt_tokens") ?? Usage.InputTokenCount;
+            Usage.OutputTokenCount = Number(usage, "completion_tokens") ?? Usage.OutputTokenCount;
+            Usage.TotalTokenCount = Number(usage, "total_tokens") ?? Usage.TotalTokenCount;
+            if (usage.TryGetProperty("prompt_tokens_details", out var prompt) && prompt.ValueKind == JsonValueKind.Object)
+            {
+                Usage.CachedInputTokenCount = Number(prompt, "cached_tokens") ?? Usage.CachedInputTokenCount;
+            }
+            if (usage.TryGetProperty("completion_tokens_details", out var completion) && completion.ValueKind == JsonValueKind.Object)
+            {
+                Usage.ReasoningTokenCount = Number(completion, "reasoning_tokens") ?? Usage.ReasoningTokenCount;
+            }
+            ReadBilling(usage, prompt);
+        }
+
+        private StreamStep HandleChunk(JsonElement root)
+        {
+            ReadUsage(root);
             if (root.TryGetProperty("error", out var error))
             {
                 throw new TurnFailureException($"SSE server returned error: {error}");

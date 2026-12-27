@@ -1,3 +1,5 @@
+using CodeNinja.Providers;
+
 namespace CodeNinja.Session;
 
 // A value and its coverage must travel together. In particular a known $0 is different from no reported cost.
@@ -53,7 +55,7 @@ internal sealed class UsageTotals
         _writes = _writes.Add(record.CacheWriteTokens);
         _output = _output.Add(record.OutputTokens);
         _cost = _cost.Add(record.CostUsd);
-        if (record.Purpose is "turn" or "repair")
+        if (record.Outcome == ProviderDiagnosticsChatClient.Ok && record.Purpose is "turn" or "repair")
         {
             _lastInput = record.InputTokens;
         }

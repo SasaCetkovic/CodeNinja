@@ -55,11 +55,11 @@ public sealed class SessionRecoveryTests : IDisposable
     {
         var path = SessionStore.PathFor(folder, _id);
         var header = new SessionHeader(fault == "id" ? Guid.CreateVersion7().ToString() : _id,
-            fault == "root" ? Extra : Project, "initial", Hashes, fault == "child" ? "parent" : null);
+            fault == "root" ? Extra : Project, fault == "blank profile" ? " \t" : "initial", Hashes, fault == "child" ? "parent" : null);
         using (var store = SessionStore.Create(folder, _id, () => header, new string('d', 40)))
         {
             store.AppendModeEvent("edit");
-            store.AppendTransitionEvents("safe", null);
+            if (fault != "blank profile") store.AppendTransitionEvents("safe", null);
             store.AppendGoalEvent("active goal", null);
             store.AppendChildSpawnedEvent(_id + ".1", "child-call");
             if (extra) store.AppendDirsEvent([ProjectTrust.Canonical(Extra)]);
@@ -167,6 +167,7 @@ public sealed class SessionRecoveryTests : IDisposable
 
     [Theory]
     [InlineData("header", "header")]
+    [InlineData("blank profile", "header")]
     [InlineData("no exchange", "No complete exchange")]
     [InlineData("intact", "intact")]
     [InlineData("id", "identity")]

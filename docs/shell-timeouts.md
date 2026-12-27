@@ -1,6 +1,6 @@
 # Bash and PowerShell timeouts
 
-The [shell tool](../README.md#shell-tool) takes an optional `timeout` **in milliseconds**, defaulting to 120,000 ms. Pass a positive JSON number; `0`, negative numbers, `null`, and non-numeric values like quoted strings fail validation before the command starts. There is no unlimited value.
+The [shell tool](../README.md#shell-tool) takes an optional `timeout` **in milliseconds**, defaulting to 120,000 ms. Pass a positive JSON number. Fractions round up to a whole millisecond: `0.25` gives a 1 ms timer and `1000.5` gives 1,001 ms. Values that parse as zero, negative numbers, `null`, and non-numeric values like quoted strings fail validation before the command starts. There is no unlimited value.
 
 With default settings (Bash or PowerShell):
 
@@ -36,4 +36,4 @@ A command gets the smaller of its `timeout` (or the 120,000 ms default) and the 
 - A timed-out command returns `error: timed out after <seconds>s` (the effective limit) followed by any captured output, with no exit-code line. Normal [output limits](../README.md#tool-output-truncation) still apply.
 - Ctrl+C cancels the command and returns `error: canceled`, not a timeout. Do not rely on partial output.
 
-On timeout or Ctrl+C, CodeNinja stops the process tree. This does not undo changes or guarantee cleanup of detached processes.
+On timeout or Ctrl+C, CodeNinja tries to stop the process tree. This does not undo changes or guarantee cleanup of detached processes. On Windows, even a background command launched by Git Bash can lose its parent process and keep running.

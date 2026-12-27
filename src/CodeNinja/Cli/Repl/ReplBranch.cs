@@ -8,6 +8,8 @@ public partial class Repl
 {
     private const string _ForkScope = "Both sessions share the current files. No files or Git branches are restored.";
 
+    internal ConversationTurns ReadTurns(CancellationToken ct = default) => _store.ReadTurns(ct);
+
     private async Task<bool> ForkCommandAsync(CommandInput input, CancellationToken cancellationToken)
     {
         var number = 0;
@@ -19,17 +21,19 @@ public partial class Repl
 
         try
         {
-            var history = _store.ReadTurns(cancellationToken);
+            ConversationTurns? history = null;
             if (number == 0)
             {
-                if (await WaitForChildWakeRunsAsync() || PickTurn(history) is not { } selected)
-                {
-                    return false;
-                }
-
+                if (await WaitForChildWakeRunsAsync()) return false;
+                history = ReadTurns(cancellationToken);
+                if (PickTurn(history) is not { } selected) return false;
                 number = selected;
             }
 
+            // Drain both direct forks and mentions that arrived while the picker was open.
+            using var pause = await PauseChildWakesAsync(cancellationToken);
+            if (pause == null) return false;
+            history ??= ReadTurns(cancellationToken);
             var source = Session.SessionId;
             await BranchAsync(history.Cut(number), cancellationToken);
             _terminal.WriteLine($"Forked through turn {number} into session {Session.SessionId} (mode '{Mode.ToWire()}'). /resume {DisplayText.Safe(source)} returns to the original.");
@@ -37,7 +41,7 @@ public partial class Repl
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _terminal.WriteError($"Cannot fork: {DisplayText.OneLine(ex.Message)}");
+            _terminal.WriteError($"Cannot fork: {DisplayText.Safe(ex.Message)}");
         }
 
         return false;
@@ -53,7 +57,7 @@ public partial class Repl
         {
             var state = turn.Complete ? "complete" : "incomplete or ambiguous";
             var label = $"  {turn.Number}  {state}  ";
-            var preview = DisplayText.OneLine(turn.Prompt);
+            var preview = DisplayText.Safe(DisplayText.OneLine(turn.Prompt));
             _terminal.WriteLine(label + ToolActivityRenderer.Fit(preview, Math.Clamp(_terminal.Width - label.Length, 1, 120)));
         }
 
@@ -80,8 +84,8 @@ public partial class Repl
         return number;
     }
 
-    // Rewind can also select a pre-turn cut, including an empty prefix before the first prompt.
-    internal async Task BranchAsync(ConversationCut cut, CancellationToken cancellationToken)
+    // Both callers keep child wakes paused from before the baseline (or restore) until the switch.
+    private async Task BranchAsync(ConversationCut cut, CancellationToken cancellationToken)
     {
         var baseline = await CaptureBaselineAsync(cancellationToken);
         var header = new SessionHeader(Guid.CreateVersion7().ToString(), _projectRoot, CurrentProfileName, CurrentPrefixHashes());

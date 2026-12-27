@@ -11,17 +11,20 @@ internal sealed record TurnManifest(string Session, string Identity, int Number,
 // shared across sessions, so abandoning a session doesn't require a cross-session garbage collector.
 internal sealed partial class TurnArchive(string root, SessionStore source, SensitiveFiles sensitive)
 {
-    private readonly string _session = Path.GetFullPath(source.FilePath);
-    internal string Folder => Path.ChangeExtension(_session, ".undo");
-    private string SessionFolder => Path.GetDirectoryName(_session)!;
+    // Pin the physical state directory, not an alias that could redirect the lock, journal or blobs.
+    private static string StoreFolder(SessionStore store) => Path.GetDirectoryName(Path.GetFullPath(store.FilePath))!;
+    private string SessionFolder { get; } = ProjectTrust.Canonical(StoreFolder(source), root);
+    internal string Folder => Path.Combine(SessionFolder, Path.ChangeExtension(Path.GetFileName(source.FilePath), ".undo"));
     private string Recovery => Path.Combine(SessionFolder, "undo-recovery.json");
     private string ObjectPath(string hash) => Path.Combine(Folder, hash + ".blob");
     internal Action<string, string>? Fault { get; init; }
 
     private void CheckLocation()
     {
-        if (ProjectTrust.Canonical(root) != root || ProjectTrust.Canonical(Folder) != Folder ||
-            ProjectPaths.TryRelative(root, SessionFolder) != null || ProjectPaths.TryRelative(SessionFolder, root) != null)
+        var original = StoreFolder(source);
+        if (ProjectTrust.Canonical(root) != root || ProjectTrust.Canonical(original, root) != SessionFolder ||
+            ProjectPaths.TryRelative(original, root) != null || ProjectPaths.TryRelative(SessionFolder, root) != null ||
+            ProjectPaths.TryRelative(root, SessionFolder) != null || ProjectTrust.Canonical(Folder, root) != Folder)
             throw new IOException("Turn snapshots require private unlinked storage outside the project.");
     }
 
@@ -53,7 +56,8 @@ internal sealed partial class TurnArchive(string root, SessionStore source, Sens
 
     private static byte[] VerifiedBytes(string file, string hash, int limit)
     {
-        if (TurnNode.Inspect(file) is not { Regular: true } node || node.Size > limit || (node.Mode & 63) != 0)
+        if (TurnNode.Inspect(file) is not { Regular: true } node || node.Size > limit ||
+            !OperatingSystem.IsWindows() && (node.Mode & 63) != 0)
             throw new IOException("Missing or unsafe checkpoint data.");
         var data = File.ReadAllBytes(file);
         if (Digest(data) != hash) throw new IOException("Damaged checkpoint data.");
@@ -63,7 +67,7 @@ internal sealed partial class TurnArchive(string root, SessionStore source, Sens
     private byte[] ReadObject(TurnImage? image)
     {
         if (image is null) return [];
-        if (image.Hash is not { Length: 64 } hash || !hash.All(char.IsAsciiHexDigit) || image.Mode is < 0 or > 511)
+        if (image.Hash is not { Length: 64 } hash || !hash.All(char.IsAsciiHexDigit) || !TurnNode.ValidMode(image.Mode))
             throw new IOException("Invalid checkpoint image.");
         return VerifiedBytes(ObjectPath(hash), hash, MaxTurnFile);
     }
@@ -93,10 +97,11 @@ internal sealed partial class TurnArchive(string root, SessionStore source, Sens
         CheckFolder(create: true);
         var manifest = new TurnManifest(source.SessionId, before.Identity, turn.Number, turn.Start, turn.End,
             history.SourceLength, history.Fingerprint(history.SourceLength), before.Tree, after.Tree, verified);
-        foreach (var path in Changes(manifest))
+        foreach (var change in Revisions(manifest))
         {
             ct.ThrowIfCancellationRequested();
-            if (before.Tree.Exclusion(path) != null || after.Tree.Exclusion(path) != null) continue;
+            var path = change.Path;
+            if (!change.NetChange || before.Tree.Exclusion(path) != null || after.Tree.Exclusion(path) != null) continue;
             foreach (var checkpoint in new[] { before, after })
             {
                 if (!checkpoint.Tree.Files.TryGetValue(path, out var image)) continue;
@@ -112,10 +117,15 @@ internal sealed partial class TurnArchive(string root, SessionStore source, Sens
         Publish(Path.Combine(Folder, Prefix(turn) + Digest(data) + ".json"), data);
     }
 
-    private static IEnumerable<string> Changes(TurnManifest turn) => turn.Before.Files.Keys.Union(turn.After.Files.Keys)
-        .Where(path => !SameContents(turn.Before.Files.GetValueOrDefault(path), turn.After.Files.GetValueOrDefault(path)));
-
-    private static bool SameContents(TurnImage? a, TurnImage? b) => a?.Hash == b?.Hash && a?.Mode == b?.Mode;
+    private static IEnumerable<TurnChange> Revisions(TurnManifest turn)
+    {
+        foreach (var path in turn.Before.Files.Keys.Union(turn.After.Files.Keys))
+        {
+            var before = turn.Before.Files.GetValueOrDefault(path);
+            var after = turn.After.Files.GetValueOrDefault(path);
+            if (before != after) yield return new TurnChange(path, before, after);
+        }
+    }
 
     internal async Task<Capture> BeginAsync(int start, CancellationToken ct)
     {
@@ -136,11 +146,33 @@ internal sealed partial class TurnArchive(string root, SessionStore source, Sens
 
     private string? Stamp(string path) => CheckPath(root, path, sensitive, allowMissingParents: true)?.Stamp;
 
+    // Trees use the directory entry spelling. Never fold distinct names together: both spellings must
+    // pass the component checks and name the same revision, not just compare equal after normalization.
+    private string EntryName(string full, string path, string stamp)
+    {
+        var physical = ProjectTrust.Canonical(full);
+        if (ProjectPaths.TryRelative(root, physical) is not { Length: > 0 } actual || Path.GetFullPath(actual, root) != physical ||
+            actual != path && (!actual.Normalize().Equals(path.Normalize(), StringComparison.OrdinalIgnoreCase) || Stamp(actual) != stamp))
+            throw new IOException("Unverified write target.");
+        return actual;
+    }
+
     // The pair of trees shows the interval, not authorship. Grant restore only to a continuous chain of
     // successful built-in file writes that starts and ends at the captured revisions. No parsing shell commands.
     internal sealed class Capture(TurnArchive archive, int start, TurnWorkspace before, FileStream lease) : IDisposable
     {
-        public void Dispose() => lease.Dispose();
+        private FileStream? _lease = lease;
+
+        // Default plan approval extends this turn. Keep the original tree and observed stamps,
+        // but do not exclude restores in other sessions while the operator considers the offer.
+        internal void ReleaseLease() => Interlocked.Exchange(ref _lease, null)?.Dispose();
+        public void Dispose() => ReleaseLease();
+
+        internal void ReacquireLease()
+        {
+            archive.CheckLocation();
+            _lease ??= archive.AcquireLock(liveTurn: true);
+        }
 
         private readonly Dictionary<string, string?> _last = new(StringComparer.Ordinal);
         private readonly HashSet<string> _ambiguous = new(StringComparer.Ordinal);
@@ -148,19 +180,25 @@ internal sealed partial class TurnArchive(string root, SessionStore source, Sens
 
         internal Action? Observe(string full)
         {
-            if (ProjectPaths.TryRelative(archive.Root, full) is not { Length: > 0 } path || before.Tree.Exclusion(path) != null) return null;
+            if (ProjectPaths.TryRelative(archive.Root, full) is not { Length: > 0 } requested || before.Tree.Exclusion(requested) != null) return null;
+            var path = requested;
             try
             {
-                var prior = archive.Stamp(path);
+                var prior = archive.Stamp(requested);
+                if (prior != null) path = archive.EntryName(full, requested, prior);
+                if (before.Tree.Exclusion(path) != null) return null;
                 return () =>
                 {
                     lock (_lock)
                     {
                         try
                         {
+                            var current = archive.Stamp(requested);
+                            if (prior == null && current != null) path = archive.EntryName(full, requested, current);
+                            else if (path != requested && archive.Stamp(path) != current) _ambiguous.Add(path);
                             var expected = _last.TryGetValue(path, out var last) ? last : before.Tree.Files.GetValueOrDefault(path)?.Stamp;
-                            if (prior != expected) _ambiguous.Add(path);
-                            _last[path] = archive.Stamp(path);
+                            if (prior != expected || before.Tree.Exclusion(path) != null) _ambiguous.Add(path);
+                            _last[path] = current;
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException)
                         {

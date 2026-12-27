@@ -10,7 +10,7 @@ using static CodeNinja.Tests.Cli.ReplDiffTests;
 namespace CodeNinja.Tests.Cli;
 
 [Collection("SequentialCli")]
-public sealed class ReplUndoTests : IDisposable
+public sealed partial class ReplUndoTests : IDisposable
 {
     private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-undo-").FullName);
     private readonly string? _previousProject = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
@@ -25,6 +25,14 @@ public sealed class ReplUndoTests : IDisposable
     private string Recovery => Path.Combine(Sessions, "undo-recovery.json");
     private string Folder => Path.ChangeExtension(SessionFiles.Single(Sessions), ".undo");
     private string Output => _out + "\n" + _error;
+    private Repl _active = null!;
+
+    private string TranscriptHash()
+    {
+        var history = _active.ReadTurns();
+        return history.Fingerprint(history.SourceLength);
+    }
+
     private string FileAt(string path) => Path.Combine(Project, path);
     private string Read(string path) => File.ReadAllText(FileAt(path));
     private void Put(string path, string value) => File.WriteAllText(FileAt(path), value);
@@ -45,7 +53,7 @@ public sealed class ReplUndoTests : IDisposable
         _home.Dispose();
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _previousProject);
         Environment.SetEnvironmentVariable("XDG_STATE_HOME", _previousState);
-        Directory.Delete(_root, recursive: true);
+        TestGit.DeleteTempTree(_root);
     }
 
     private sealed class Input(string script, Action<string>? before) : StringReader(script)
@@ -59,11 +67,12 @@ public sealed class ReplUndoTests : IDisposable
     }
 
     private async Task Run(string script, Action<string>? before = null, Action<string, string>? fault = null,
-        bool restricted = false, bool failBind = false, string? resume = null, bool oneShot = false)
+        bool restricted = false, bool failBind = false, string? resume = null, bool oneShot = false, HarnessSettings? harness = null,
+        string[]? sensitiveFiles = null)
     {
         var primary = new Profile("p", Model: "m", Endpoint: "https://example.invalid", ApiKey: "fixture", PromptVariant: "glm");
-        var settings = new Settings(DefaultProfile: "p", Profiles: [primary], Search: new SearchSettings(SensitiveFiles: ["private.*"]),
-            Jev: new JevSettings(ApiKey: "")) { Restricted = restricted };
+        var settings = new Settings(DefaultProfile: "p", Profiles: [primary], Search: new SearchSettings(SensitiveFiles: sensitiveFiles ?? ["private.*"]),
+            Jev: new JevSettings(ApiKey: ""), Harness: harness) { Restricted = restricted };
         var handler = new ScriptedHandler(_answers.ToArray());
         _answers.Clear();
         var terminal = new ConsoleTerminal(new Input(script, before), _out, _error, width: 120);
@@ -74,6 +83,7 @@ public sealed class ReplUndoTests : IDisposable
             XdgConfigHomeOverride = _home.ConfigHome,
             ClientFactory = p => failBind && bindings++ > 0 ? throw new IOException("failed bind") : new ChatCompletionsClient(new HttpClient(handler), p)
         });
+        _active = repl;
         repl.CheckpointFault = fault;
         if (resume != null) Assert.True(await repl.ResumeAsync(resume, null));
         Assert.Equal(0, oneShot ? await repl.RunOneShotAsync(script) : await repl.RunAsync());
@@ -111,7 +121,7 @@ public sealed class ReplUndoTests : IDisposable
         var second = 0;
         await Run("/diff 1\n/diff last\n/rewind\n1\nfiles\n", line =>
         {
-            if (line == "/diff 1") transcript = LockedFile.Read(session);
+            if (line == "/diff 1") transcript = TranscriptHash();
             if (line == "/diff last") second = _out.ToString().Length;
             if (line == "/rewind")
             {
@@ -133,7 +143,7 @@ public sealed class ReplUndoTests : IDisposable
         Assert.Equal("mine", Read("later"));
         Assert.False(File.Exists(FileAt("new.txt")));
         Assert.Equal(git, TestGit.Fingerprint(Project));
-        Assert.Equal(transcript, File.ReadAllText(session));
+        Assert.Equal(transcript, WorkingTreeSnapshots.Digest(File.ReadAllBytes(session)));
         Assert.Single(SessionFiles.All(Sessions));
         Assert.Equal(6, _requests.Count);
     }
@@ -153,12 +163,12 @@ public sealed class ReplUndoTests : IDisposable
         {
             if (line != "/undo") return;
             original = SessionFiles.Single(Sessions);
-            saved = LockedFile.Read(original);
+            saved = TranscriptHash();
         });
         Assert.Contains("Branched into", Output);
         Assert.Contains("No changes since the session started.", Output);
         Assert.Equal(answer == "both" ? "dirty\n" : "changed", Read("a.txt"));
-        Assert.Equal(saved, File.ReadAllText(original!));
+        Assert.Equal(saved, WorkingTreeSnapshots.Digest(File.ReadAllBytes(original!)));
         var branch = Assert.Single(SessionFiles.All(Sessions), p => p != original);
         var link = Assert.Single(SessionFiles.Events(branch, "fork"));
         Assert.True(link.GetProperty("before").GetBoolean());
@@ -280,6 +290,90 @@ public sealed class ReplUndoTests : IDisposable
         if (!OperatingSystem.IsWindows()) Assert.Equal(mode, File.GetUnixFileMode(FileAt("binary")));
         Assert.Equal("b\n", Read("b.txt"));
         Assert.False(File.Exists(FileAt("renamed")));
+    }
+
+    [Fact]
+    public async Task MixedCaseDiffLastPreviewsOnlyTheLatestTurn()
+    {
+        Setup();
+        Answer();
+        Write("a.txt", "latest");
+        Answer();
+        await Run("one\ntwo\n/DiFf LaSt\n");
+        Assert.Contains("Preview turns 2–2", Output);
+        Assert.DoesNotContain("Usage: /diff", Output);
+        Assert.DoesNotContain("Rewind what?", Output);
+        Assert.Equal("latest", Read("a.txt"));
+    }
+
+    [Fact]
+    public async Task ClosedUnignoredChatIsNotRecordedAsAnUnattributedChange()
+    {
+        Setup();
+        var chats = SessionChat.FolderFor(Project);
+        Directory.CreateDirectory(chats);
+        File.WriteAllText(Path.Combine(chats, ".gitignore"), string.Empty);
+        Write("a.txt", "changed");
+        Answer();
+        await Run("one\n/undo\nfiles\n", fault: (stage, _) =>
+        {
+            if (stage != "after") return;
+            using var chat = new SessionChat(chats, "other", new SessionChatLimits(100, 10, 10));
+            Assert.Null(chat.Post("agent-1", "private-message", null).Error);
+        });
+        Assert.Contains("private-message", File.ReadAllText(SessionChat.PathFor(chats, "other")));
+        Assert.DoesNotContain("private-message", Output);
+        Assert.Contains("Restored verified files", Output);
+        Assert.Equal("dirty\n", Read("a.txt"));
+        Assert.All(Directory.GetFiles(Folder), file => Assert.DoesNotContain("private-message", File.ReadAllText(file)));
+    }
+
+    [Fact]
+    public void CheckpointExclusionsCoverSensitiveAliasesAndOnlyTheRootChatTree()
+    {
+        var sensitive = new SensitiveFiles(Project, ["*.token", "/config/Caf\u00e9/*", "plain-??.txt"]);
+        bool Excluded(string path) => WorkingTreeSnapshots.SensitivePath(sensitive, path);
+        Assert.True(Excluded("sub/APP.TOKEN"));
+        Assert.True(Excluded("Config/Cafe\u0301/record"));
+        Assert.True(Excluded("plain-e\u0301.txt")); // '?' still counts code units in the raw name.
+        Assert.False(Excluded("sub/Config/Cafe\u0301/record"));
+        Assert.True(Excluded(".CodeNinja/CHATS/old-session.jsonl"));
+        Assert.Throws<IOException>(() => WorkingTreeSnapshots.CheckPath(Project, ".codeninja/chats/new.jsonl", sensitive, allowMissingParents: true));
+        Assert.False(Excluded("sub/.codeninja/chats/file"));
+        Assert.False(Excluded(".codeninja/chats-notes.txt"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CheckpointSensitivePatternAliasesApplyAtCaptureAndOnResume(bool atCapture)
+    {
+        Setup();
+        const string path = "Config/Cafe\u0301.txt";
+        string[] patterns = ["/config/caf\u00e9.*"];
+        Write(path, "withheld-record");
+        Write("a.txt", "changed");
+        Answer();
+        await Run("one\n", sensitiveFiles: atCapture ? patterns : null);
+        var id = SessionFiles.IdOf(SessionFiles.Single(Sessions));
+        _out.GetStringBuilder().Clear();
+        _error.GetStringBuilder().Clear();
+        await Run("/edit\n/diff last\n/undo\nfiles\n", resume: id, sensitiveFiles: patterns);
+        Assert.Equal("withheld-record", Read(path));
+        Assert.DoesNotContain("withheld-record", Output);
+        if (atCapture)
+        {
+            Assert.Contains("(sensitive)", Output);
+            Assert.Contains("Restored verified files", Output);
+            Assert.Equal("dirty\n", Read("a.txt"));
+            Assert.All(Directory.GetFiles(Folder), file => Assert.DoesNotContain("withheld-record", File.ReadAllText(file)));
+        }
+        else
+        {
+            Assert.Contains("now sensitive", Output);
+            Assert.DoesNotContain("Restored verified files", Output);
+            Assert.Equal("changed", Read("a.txt"));
+        }
     }
 
     [Fact]
@@ -523,6 +617,45 @@ public sealed class ReplUndoTests : IDisposable
         Assert.Equal(git, TestGit.Fingerprint(main));
     }
 
+    [Fact]
+    public async Task DefaultPlanApprovalDoesNotClaimAWriteAcrossAnInterveningEditAtTheOffer()
+    {
+        Setup();
+        Write(".agents/plans/work.md", "work");
+        Answer();
+        Write("a.txt", "implemented");
+        Answer();
+        await Run("/plan\nmake a plan\nyes\n/undo\nfiles\n", line => { if (line == "yes") Put("a.txt", "mine"); });
+        Assert.Contains("conflict a.txt: ambiguous ownership", Output);
+        Assert.DoesNotContain("Restored verified files", Output);
+        Assert.Equal("implemented", Read("a.txt"));
+        Assert.True(File.Exists(FileAt(".agents/plans/work.md")));
+    }
+
+    [Fact]
+    public async Task DefaultPlanApprovalCannotPublishAnExtendedCheckpointWithoutReacquiringTheLease()
+    {
+        Setup();
+        Write(".agents/plans/work.md", "work");
+        Answer();
+        Write("a.txt", "implemented");
+        Answer();
+        FileStream? held = null;
+        try
+        {
+            await Run("/plan\nmake a plan\nyes\n/undo\nfiles\n", line =>
+            {
+                if (line == "yes") held = File.Open(Path.Combine(Sessions, "undo.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                if (line == "/undo") held?.Dispose();
+            });
+        }
+        finally { held?.Dispose(); }
+        Assert.Contains("Turn checkpoint unavailable", Output);
+        Assert.Contains("No file coverage", Output);
+        Assert.Equal("implemented", Read("a.txt"));
+        Assert.Single(Directory.GetFiles(Folder, "turn-1-*.json")); // Only the shorter pre-approval reply.
+    }
+
     [Theory]
     [InlineData("yes", false)]
     [InlineData("implement it now", true)]
@@ -534,7 +667,12 @@ public sealed class ReplUndoTests : IDisposable
         Answer();
         Write("a.txt", "implemented");
         Answer();
-        await Run($"/plan\nmake a plan\n{approval}\n/undo\nfiles\n");
+        await Run($"/plan\nmake a plan\n{approval}\n/undo\nfiles\n", line =>
+        {
+            if (line != approval) return;
+            // While the question is open, a restore in a different session must be able to take the lease.
+            using var exclusive = File.Open(Path.Combine(Sessions, "undo.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        });
         Assert.Contains(separate ? "Preview turns 2–2" : "Preview turns 1–1", Output);
         Assert.Contains("Restored verified files", Output);
         Assert.Equal(separate, File.Exists(FileAt(plan)));

@@ -7,9 +7,13 @@ public partial class Repl
     private TurnArchive.Capture? _checkpoint;
     internal Action<string, string>? CheckpointFault { get; set; }
     private TurnArchive Archive() => new(_projectRoot, _store, _sensitiveFiles) { Fault = CheckpointFault };
-    private Action? ObserveTurnWrite(string path) => _checkpoint?.Observe(path);
+    private Action? ObserveTurnWrite(string path) => Volatile.Read(ref _checkpoint)?.Observe(path);
 
     private void EndCheckpoints() => Interlocked.Exchange(ref _checkpoint, null)?.Dispose();
+
+    // A first Ctrl+C cancels the private wake wait, not the REPL lifetime. Unwind the prompt
+    // (including any pending offer) without treating this as a recoverable snapshot failure.
+    private sealed class WakeDrainCanceledException : OperationCanceledException { }
 
     private sealed class CaptureScope(Repl repl) : IDisposable
     {
@@ -22,30 +26,57 @@ public partial class Repl
         return new CaptureScope(this);
     }
 
-    private async Task StartCheckpointAsync(CancellationToken ct)
+    // Drain wake chains before reserving an idle interval. Ctrl+C cancels the operation too.
+    private async Task<IDisposable?> PauseChildWakesAsync(CancellationToken ct)
     {
-        EndCheckpoints();
-        if (_settings.Restricted || !Path.Exists(Path.Combine(_projectRoot, ".git"))) return;
-        try
+        var scheduler = _chat.Room.Scheduler;
+        while (true)
         {
-            _checkpoint = await Archive().BeginAsync(Session.ExchangeUnits.Count, ct);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _terminal.WriteError("Turn checkpoint unavailable: " + DisplayText.OneLine(ex.Message));
+            ct.ThrowIfCancellationRequested();
+            if (scheduler.TryPauseChildWakes() is { } pause) return pause;
+            using var cancel = ct.Register(() => scheduler.CancelAll());
+            if (await WaitForChildWakeRunsAsync()) return null;
         }
     }
 
-    private async Task CompleteCheckpointAsync(TurnResult result, CancellationToken ct)
+    private async Task StartCheckpointAsync(CancellationToken ct, TurnArchive.Capture? continuation = null)
     {
-        if (_checkpoint == null || !result.IsSuccess || result.IsCanceled || result.IsHandedOff || _chat.Room.Scheduler.ChildWakeRunning) return;
+        EndCheckpoints();
+        if (_settings.Restricted || !Path.Exists(Path.Combine(_projectRoot, ".git"))) return;
+        using var pause = await PauseChildWakesAsync(ct);
+        if (pause == null) throw new WakeDrainCanceledException();
         try
         {
-            await _checkpoint.CompleteAsync(_store.ReadTurns(ct), ct);
+            continuation?.ReacquireLease();
+            Volatile.Write(ref _checkpoint, continuation ?? await Archive().BeginAsync(Session.ExchangeUnits.Count, ct));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _terminal.WriteError("Turn checkpoint unavailable: " + DisplayText.OneLine(ex.Message));
+            _terminal.WriteError("Turn checkpoint unavailable: " + DisplayText.Safe(ex.Message));
+        }
+    }
+
+    private async Task<TurnArchive.Capture?> CompleteCheckpointAsync(TurnResult result, CancellationToken ct)
+    {
+        if (_checkpoint == null) return null;
+        using var pause = await PauseChildWakesAsync(ct);
+        // Observe through the last wake write, then detach before any deferred wake or offer can run.
+        var checkpoint = Interlocked.Exchange(ref _checkpoint, null)!;
+        try
+        {
+            if (pause == null) throw new WakeDrainCanceledException();
+            if (!result.IsSuccess || result.IsCanceled || result.IsHandedOff) return null;
+            await checkpoint.CompleteAsync(ReadTurns(ct), ct);
+            return checkpoint;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _terminal.WriteError("Turn checkpoint unavailable: " + DisplayText.Safe(ex.Message));
+            return null;
+        }
+        finally
+        {
+            checkpoint.ReleaseLease();
         }
     }
 
@@ -53,7 +84,8 @@ public partial class Repl
     {
         var number = 0;
         var diff = input.Command == "/diff";
-        if (input.Words.Length > 1 && (input.Command == "/undo" || !(diff && input.Argument == "last") && !TryTurnNumber(input.Argument, out number)))
+        var diffLast = diff && input.Argument.Equals("last", StringComparison.OrdinalIgnoreCase);
+        if (input.Words.Length > 1 && (input.Command == "/undo" || !diffLast && !TryTurnNumber(input.Argument, out number)))
         {
             _terminal.WriteLine(input.Command switch
             {
@@ -66,7 +98,7 @@ public partial class Repl
         try
         {
             if (!diff && await WaitForChildWakeRunsAsync()) return false;
-            var history = _store.ReadTurns(ct);
+            var history = ReadTurns(ct);
             if (input.Command == "/rewind" && number == 0)
             {
                 if (PickTurn(history, rewind: true) is not { } selected) return false;
@@ -96,7 +128,10 @@ public partial class Repl
                 _terminal.WriteLine("Rewind canceled.");
                 return false;
             }
-            ct.ThrowIfCancellationRequested();
+            // Do not block new wakes during confirmation. Recheck the selection after they drain,
+            // and keep both restore and the optional branch baseline within one idle interval.
+            using var pause = await PauseChildWakesAsync(ct);
+            if (pause == null) return false;
             var original = Session.SessionId;
             if (branch && cut.DirectoryDependencies.SelectMany(group => group).Any(dir => !_additionalDirectoryTrusted(dir)))
                 throw new IOException("Saved additional directory requires separate trust.");
@@ -117,19 +152,19 @@ public partial class Repl
                 catch (Exception ex) when (Session.SessionId != original)
                 {
                     // The switch committed; a subsequent UI failure must not roll back its file baseline.
-                    _terminal.WriteError("Branch opened with warning: " + DisplayText.OneLine(ex.Message));
+                    _terminal.WriteError("Branch opened with warning: " + DisplayText.Safe(ex.Message));
                 }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _terminal.WriteError($"{input.Command} failed: {DisplayText.OneLine(ex.Message)}");
+            _terminal.WriteError($"{input.Command} failed: {DisplayText.Safe(ex.Message)}");
         }
         return false;
     }
 
     private bool CanRestore(TurnChange change) => !_settings.Restricted && !_chat.Room.Scheduler.ChildWakeRunning &&
-        Gate.AllowsRestore(Mode, Path.Combine(_projectRoot, change.Path), deleting: change.Before == null);
+        Gate.AllowsRestore(Mode, Path.Combine(_projectRoot, change.Path), deleting: change.Before == null && change.After != null);
 
     private async Task<TurnPreview?> ShowTurnPreviewAsync(ConversationTurns history, int first, int last, CancellationToken ct)
     {
@@ -143,13 +178,13 @@ public partial class Repl
             var preview = await Archive().PreviewAsync(history, first, last, ct);
             foreach (var line in preview.Lines) _terminal.WriteLine(DisplayText.Safe(line));
             if (preview.Targets.Count == 0) _terminal.WriteLine("No eligible file changes recorded.");
-            foreach (var excluded in preview.Excluded.Order(StringComparer.Ordinal)) _terminal.WriteLine("  excluded " + DisplayText.OneLine(excluded));
-            foreach (var (path, reason) in preview.Conflicts) _terminal.WriteLine("  conflict " + DisplayText.OneLine($"{path}: {reason}"));
+            foreach (var excluded in preview.Excluded.Order(StringComparer.Ordinal)) _terminal.WriteLine("  excluded " + DisplayText.Safe(excluded));
+            foreach (var (path, reason) in preview.Conflicts) _terminal.WriteLine("  conflict " + DisplayText.Safe($"{path}: {reason}"));
             return preview;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _terminal.WriteError("No file coverage: " + DisplayText.OneLine(ex.Message));
+            _terminal.WriteError("No file coverage: " + DisplayText.Safe(ex.Message));
             return null;
         }
     }

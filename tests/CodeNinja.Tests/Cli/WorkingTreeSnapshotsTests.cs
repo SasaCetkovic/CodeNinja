@@ -11,7 +11,7 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
 
     private string Sessions => Path.Combine(_root, "sessions");
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose() => TestGit.DeleteTempTree(_root);
 
     private string NewRepository(string name = "repo", params string[] initOptions)
     {
@@ -51,8 +51,8 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
     public async Task RepositoryPathWithSeparatorsAndQuotesStillReachesItsObjects()
     {
         // Committed content is only in the repository's object directory, which reaches git as a quoted alternate:
-        // unquoted, the ':' would split the path, git would not find the committed objects and would copy them all.
-        string repo = NewRepository("re:po \"q\" \\x");
+        // unquoted, the ':' (';' on Windows) would split the path and git would copy the committed objects.
+        string repo = NewRepository(OperatingSystem.IsWindows() ? "re;po q" : "re:po \"q\" \\x");
         Write(repo, "a.txt", "a\n");
         TestGit.Commit(repo);
         string headTree = TestGit.Run(repo, "rev-parse", "HEAD^{tree}").Trim();
@@ -117,6 +117,31 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
             Assert.Equal(SnapshotResult.Ok("M a.txt\nA locked.txt"), changed);
         }
         finally { File.SetUnixFileMode(locked, mode); }
+    }
+
+    [Theory]
+    [InlineData("check-ignore", "project.txt")]
+    [InlineData("check-attr", "project.txt: project: set")]
+    public async Task PassiveViewsUseWorkspaceRulesNotImplicitUserDefaults(string command, string expected)
+    {
+        var repo = NewRepository();
+        Write(repo, ".gitignore", "project.txt\n");
+        Write(repo, ".gitattributes", "project.txt project\n");
+        var xdg = Path.Combine(_root, "xdg");
+        Write(xdg, "git/ignore", "user.txt\n");
+        Write(xdg, "git/attributes", "user.txt user\n");
+        string[] args = command == "check-ignore" ? [command, "--no-index", "user.txt", "project.txt"]
+            : [command, "-a", "--", "user.txt", "project.txt"];
+        using var view = new PassiveGit();
+        var start = PassiveGit.Start(repo);
+        start.Environment["XDG_CONFIG_HOME"] = xdg;
+        foreach (var (key, value) in view.Prepare(repo, Path.Combine(repo, ".git", "index"), Path.Combine(repo, ".git", "objects"), "sha1"))
+            start.Environment[key] = value;
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        var result = await CodeNinja.Config.ProcessRunner.RunAsync(start);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.StandardError);
+        Assert.Equal(expected, result.StandardOutput.Trim());
     }
 
     [Fact]

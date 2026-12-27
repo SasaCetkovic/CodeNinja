@@ -74,6 +74,13 @@ public sealed class ReplSteeringTests : IDisposable
             });
     }
 
+    // A live session has an exclusive Windows file lock. Release it before reading the persisted history.
+    private async Task RunAndCloseAsync(ScriptedChatClient client, ITerminal terminal, bool modelMeter = false)
+    {
+        await using var repl = await CreateReplAsync(client, terminal, modelMeter: modelMeter);
+        await repl.RunAsync();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -102,8 +109,7 @@ public sealed class ReplSteeringTests : IDisposable
             return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "Pivoted to JWT."));
         };
 
-        await using var repl = await CreateReplAsync(client, terminal, modelMeter: modelMeter);
-        await repl.RunAsync();
+        await RunAndCloseAsync(client, terminal, modelMeter);
 
         Assert.Equal(2, client.RequestsReceived.Count);
         var next = client.RequestsReceived[1];
@@ -154,8 +160,7 @@ public sealed class ReplSteeringTests : IDisposable
             return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "Short answer."));
         };
 
-        await using var repl = await CreateReplAsync(client, terminal);
-        await repl.RunAsync();
+        await RunAndCloseAsync(client, terminal);
 
         // Only one prompt was submitted at the REPL, yet two model calls ran because the unconsumed steer continued immediately.
         Assert.Equal(2, client.RequestsReceived.Count);
@@ -165,6 +170,29 @@ public sealed class ReplSteeringTests : IDisposable
         var transcript = SessionFiles.Transcript(SessionFiles.Single(Sessions));
         Assert.Equal(["draft an answer", "actually make it shorter", "use plain language"], Repl.ExtractPromptHistory(transcript));
         Assert.Equal(new Repl.ResumedExchange("use plain language", "Short answer."), Repl.ExtractLastExchange(transcript));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedSteerContinuation_RecoversOnlyBeforePromptCommit(bool beforePrompt)
+    {
+        var terminal = new SteeringTestTerminal(["start"]);
+        var client = new ScriptedChatClient();
+        client.OnGetStreamingResponse = (_, _) =>
+        {
+            if (client.RequestsReceived.Count > 1) return ThrowingStream(new IOException("after commit"));
+            terminal.EmitMidTurn(MidTurnInputKind.Steer, "late steer");
+            terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "next");
+            terminal.FailRegistration = beforePrompt;
+            return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "done"));
+        };
+
+        await RunAndCloseAsync(client, terminal);
+        Assert.Equal(beforePrompt ? 1 : 2, client.RequestsReceived.Count);
+        Assert.Equal(beforePrompt ? Array.Empty<string>() : ["late steer"], terminal.Delivered);
+        Assert.Contains(terminal.Errors, line => line.Contains(beforePrompt ? "2 unsent drafts." : "1 unsent draft.") &&
+            line.EndsWith(beforePrompt ? "[steer]: late steer" : "[follow-up]: next", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -248,8 +276,7 @@ public sealed class ReplSteeringTests : IDisposable
             return ThrowingStream(new OperationCanceledException());
         };
 
-        await using var repl = await CreateReplAsync(client, terminal);
-        await repl.RunAsync();
+        await RunAndCloseAsync(client, terminal);
 
         Assert.Equal(2, withdrawn?.Id);
         Assert.Null(afterDelivery);
@@ -358,6 +385,39 @@ public sealed class ReplSteeringTests : IDisposable
         Assert.Contains(terminal.Errors, line => line.Contains(canceled ? "goal check was canceled" : "goal check failed"));
     }
 
+    [Theory]
+    [InlineData("impossible", "ask> ")]
+    [InlineData("met", "edit> ")]
+    public async Task OnlyAnAchievedGoalReleasesQueuedModeChanges(string verdict, string expectedPrompt)
+    {
+        var terminal = new SteeringTestTerminal(["/goal finish the work"]);
+        var client = new ScriptedChatClient();
+        client.OnGetStreamingResponse = (_, _) =>
+        {
+            if (client.RequestsReceived.Count == 1)
+            {
+                terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "/edit");
+                return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "done"));
+            }
+
+            return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, $$"""{"verdict":"{{verdict}}","reason":"checked"}"""));
+        };
+        await using var repl = await CreateReplAsync(client, terminal);
+        await repl.RunAsync();
+
+        Assert.Equal(2, client.RequestsReceived.Count);
+        Assert.Equal(expectedPrompt, repl.Prompt);
+        if (verdict == "impossible")
+        {
+            Assert.Empty(terminal.Delivered);
+            Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", terminal.Errors);
+        }
+        else
+        {
+            Assert.Equal(["/edit"], terminal.Delivered);
+        }
+    }
+
     [Fact]
     public async Task WithdrawingBothCopies_SendsNothingAndAddsNothingToHistory()
     {
@@ -377,8 +437,7 @@ public sealed class ReplSteeringTests : IDisposable
             return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "done"));
         };
 
-        await using var repl = await CreateReplAsync(client, terminal);
-        await repl.RunAsync();
+        await RunAndCloseAsync(client, terminal);
 
         Assert.Single(client.RequestsReceived);
         Assert.Equal([2L, 3L, 1L, null], withdrawn.Select(input => input?.Id));
@@ -432,8 +491,7 @@ public sealed class ReplSteeringTests : IDisposable
             }
         };
 
-        await using var repl = await CreateReplAsync(client, terminal);
-        await repl.RunAsync();
+        await RunAndCloseAsync(client, terminal);
 
         Assert.Contains(canceled ? "Turn canceled." : "Error: provider exploded", terminal.Errors);
         Assert.Equal(3, prompts);
@@ -495,7 +553,7 @@ public sealed class ReplSteeringTests : IDisposable
         async Task<string?> Claim(int index)
         {
             await gates[index].Task;
-            if (index < 2) return inbox.TakeSteers(cancel.Token).Steers?.Single();
+            if (index < 2) return inbox.TakeSteers(cancel.Token)?.Inputs.Single();
             if (index == 2) return inbox.WithdrawNewest()?.Text;
             cancel.Cancel();
             inbox.SaveDrafts();
@@ -521,7 +579,7 @@ public sealed class ReplSteeringTests : IDisposable
     {
         var inbox = new MidTurnInbox();
         inbox.Enqueue(new(MidTurnInputKind.Steer, "first"));
-        Assert.Null(inbox.TakeSteers(new CancellationToken(canceled: true)).Steers);
+        Assert.Null(inbox.TakeSteers(new CancellationToken(canceled: true)));
         inbox.Enqueue(new(MidTurnInputKind.FollowUp, "second"));
         inbox.SaveDrafts();
         Assert.Equal("first", inbox.TakeDraft()?.Text);
@@ -649,6 +707,55 @@ public sealed class ReplSteeringTests : IDisposable
         Assert.Equal("half typed prompt", next.Line);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreemptedWakeAndFollowUpEditors_KeepSeparateDraftsAndCursorsUntilSessionChange(bool switchSession)
+    {
+        using var keys = new BlockingCollection<ConsoleKeyInfo>();
+        using var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter(), width: 80,
+            readKey: keys.Take, keyAvailable: () => keys.Count > 0);
+        var inbox = new MidTurnInbox();
+        var left = Key(ConsoleKey.LeftArrow, '\0');
+        var enter = Key(ConsoleKey.Enter, '\r');
+
+        // A wake interrupts the prompt. During that wake the user queues a follow-up and starts a second line.
+        Enqueue(keys, "first");
+        keys.Add(left);
+        Assert.True(terminal.ReadPromptLine(() => true).Preempted);
+        await using (terminal.BeginMidTurnInput(inbox.Enqueue, inbox.WithdrawNewest))
+        {
+            keys.Add(Key(ConsoleKey.Tab, '\t'));
+            Enqueue(keys, "next");
+            keys.Add(enter);
+            Enqueue(keys, "  ");
+            keys.Add(left);
+            await WaitUntilAsync(() => keys.Count == 0);
+        }
+
+        Assert.Equal("next", inbox.TakeFollowUp()?.Text);
+        inbox.Enqueue(new MidTurnInput(MidTurnInputKind.FollowUp, "/edit"));
+        await using (terminal.BeginMidTurnInput(inbox.Enqueue, inbox.WithdrawNewest))
+        {
+            keys.Add(Key(ConsoleKey.R, '\u0012'));
+            keys.Add(left);
+            await WaitUntilAsync(() => keys.Count == 0);
+        }
+
+        Assert.Null(inbox.TakeFollowUp());
+        Enqueue(keys, "!");
+        Assert.True(terminal.ReadPromptLine(() => true).Preempted); // A second wake must keep the active line first.
+        if (switchSession) terminal.ClearPromptDraft();
+        keys.Add(enter);
+        Assert.Equal("", terminal.ReadLine()); // Offers never consume prompt drafts.
+        foreach (var expected in new[] { "firs!?t", " ? ", "/edi?t", "?" })
+        {
+            Enqueue(keys, "?");
+            keys.Add(enter);
+            Assert.Equal(switchSession ? "?" : expected, terminal.ReadPromptLine(() => false).Line);
+        }
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(5);
@@ -750,8 +857,10 @@ public sealed class ReplSteeringTests : IDisposable
         public void WriteRetry(string reason) { }
         public void WriteError(string error) => _errors.Add(error);
         public void WriteToolActivity(string lines) { }
+        public bool FailRegistration { get; set; }
         public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)
         {
+            if (FailRegistration) throw new IOException("before commit");
             _activeTurn = cts;
             return new Scope(() => _activeTurn = null);
         }

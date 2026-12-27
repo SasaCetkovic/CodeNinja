@@ -300,7 +300,7 @@ public partial class Repl
     {
         var blocks = new List<string>();
         var plan = run.Plan;
-        var mode = ChildMode(plan.Call.Type);
+        var mode = NativeChildMode(plan.Call.Type);
         if (mode != plan.Gate.Mode)
         {
             plan.Gate.Mode = mode;
@@ -321,7 +321,7 @@ public partial class Repl
         var childDirs = plan.Gate.AdditionalDirectories;
         if (!AdditionalDirectoryPaths.SequenceEqual(childDirs, parentDirs))
         {
-            var previousSet = new HashSet<string>(childDirs, ProjectPaths.Comparer);
+            var previousSet = new HashSet<string>(childDirs, StringComparer.Ordinal);
             var newlyAdded = parentDirs.Where(d => !previousSet.Contains(d)).ToList();
             plan.Gate.SetAdditionalDirectories(parentDirs);
             blocks.Add(AdditionalDirectoryContext.BuildBlock(plan.Gate.AdditionalDirectories, newlyAdded, toolHints: _harness.ToolNames is null));

@@ -53,7 +53,7 @@ When the agent writes a plan, it asks whether to implement it. Run `/diff` after
 
 ### Modes
 
-Pick `--mode ask`, `--mode plan`, or `--mode edit` at startup, or switch inside a session with `/ask`, `/plan`, `/edit`, or `Shift+Tab`.
+Pick `--mode ask`, `--mode plan`, or `--mode edit` at startup, or switch inside a session with `/ask`, `/plan`, `/edit`, or `Shift+Tab`. If the harness excludes `Write`, `Shift+Tab` skips plan mode.
 
 | Mode | Where `Write`, `Edit`, and `Delete` can change files | Shell commands |
 |---|---|---|
@@ -76,7 +76,7 @@ At `Implement in edit mode?`, press Enter to accept (keeping later prompts in ed
 | Ctrl+C | Cancel the current turn or clear the line; at an empty prompt, exit with status `1`. |
 | Ctrl+D (empty line) or `/exit` | End the session and print the resume command if saved. |
 
-While a turn runs, start typing to steer at the next tool boundary (`steer>`) or press `Tab` to queue a follow-up (`queue>`). Press `Ctrl+R` on an empty line to recall undelivered messages, or to edit [unsent drafts](docs/interactive-input.md) after a cancelled or failed turn.
+While a turn runs, start typing to steer at the next tool boundary (`steer>`) or press `Tab` to queue a follow-up (`queue>`). A steer counts as delivered when its transcript entry is committed. Press `Ctrl+R` on an empty line to recall undelivered messages, or to edit [unsent drafts](docs/interactive-input.md) after a failed or cancelled turn or a paused or impossible goal. Interrupted edits return at successive prompts, oldest first.
 
 ### Scripts and one-shot runs
 
@@ -129,7 +129,7 @@ In a trusted project, grant each extra folder first (`codeninja trust grant ../s
 
 ### Context
 
-`/context` breaks down token usage (`~` means an estimate) and warns at `context.warnPercent` (default `60%` of `contextWindow`). Two opt-in settings require a restart: `context.modelMeter` shares per-agent usage with the model ([model meter](docs/model-meter.md), experimental), and `context.archive` enables the `Context` tool and `/context reset` in trusted `standard` sessions ([context archive](docs/context-archive.md)).
+`/context` breaks down token usage (`~` means an estimate) and warns at `context.warnPercent` (default `60%` of `contextWindow`). Two opt-in settings require a restart: `context.modelMeter` shares per-agent usage with the model ([model meter](docs/model-meter.md), experimental), and `context.archive` enables the `Context` tool and `/context reset` in trusted `standard` sessions ([context archive](docs/context-archive.md)). A reset affects future requests, not views already in use.
 
 ### Session usage
 
@@ -180,7 +180,7 @@ Run `/config` (or `/settings`) to view and edit keys in your user file, or add `
 /config search.respectIgnore --unset --project
 ```
 
-Most changes need a restart; `context.warnPercent`, `handoff.testCommands`, `hooks.maxStopContinuations`, and `editor.variable` apply live. Edit profiles, providers, and hook lists directly in the file.
+Most changes need a restart. `context.warnPercent` applies live; `handoff.testCommands`, `hooks.maxStopContinuations`, and `editor.variable` apply live only in trusted sessions. Edit profiles, providers, and hook lists directly in the file.
 
 ## Model profiles
 
@@ -265,7 +265,7 @@ Pass `--harness lean` or set `"harness": {"preset":"lean","repoMapTokens":256}` 
 
 ### Shell tool
 
-`tools.shell` picks `bash` or `powershell` at startup. Commands run in a fresh shell at the project root with stdin closed, and ask or plan mode checks `tools.bash.readOnlyPrefixes` or `tools.powershell.readOnlyPrefixes`. Per-call timeouts are in milliseconds (default `120000`), capped by `tools.bash.timeout` or `tools.powershell.timeout` in seconds (default `600`), and `Ctrl+C` cancels a running command ([shell timeouts](docs/shell-timeouts.md)). Other tools like MCP use `tools.timeoutSeconds` (default `120` s), and `tools.maxIterations` caps tool rounds per turn.
+`tools.shell` picks `bash` or `powershell` at startup. Commands run in a fresh shell at the project root with stdin closed, and ask or plan mode checks `tools.bash.readOnlyPrefixes` or `tools.powershell.readOnlyPrefixes`. Per-call timeouts are positive numbers in milliseconds, rounded up to whole milliseconds (default `120000`) and capped by `tools.bash.timeout` or `tools.powershell.timeout` in seconds (default `600`), and `Ctrl+C` cancels a running command ([shell timeouts](docs/shell-timeouts.md)). Other tools like MCP use `tools.timeoutSeconds` (default `120` s), and `tools.maxIterations` caps tool rounds per turn.
 
 ### Sensitive files
 

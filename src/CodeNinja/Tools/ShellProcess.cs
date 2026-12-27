@@ -19,7 +19,7 @@ internal static class ShellProcess
                                    "type": "object",
                                    "properties": {
                                      "command": { "type": "string", "description": "The command to execute" },
-                                     "timeout": { "type": "number", "exclusiveMinimum": 0, "description": "Optional timeout in milliseconds" }
+                                     "timeout": { "type": "number", "exclusiveMinimum": 0, "description": "Optional timeout in milliseconds, rounded up to a whole millisecond" }
                                    },
                                    "required": ["command"],
                                    "additionalProperties": false
@@ -37,7 +37,7 @@ internal static class ShellProcess
                string.Create(
                    CultureInfo.InvariantCulture,
                    $"If not specified, commands time out after {Math.Min(defaultCallTimeoutMs, capMs)} ms. ") +
-               "On timeout the whole process tree is killed and the partial output is returned. ";
+               "On timeout CodeNinja tries to stop the process tree and returns partial output. ";
     }
 
     public static ProcessStartInfo StartInfo(string fileName, string workingDirectory)
@@ -114,6 +114,7 @@ internal static class ShellProcess
             };
         }
 
-        return Math.Min(requestedMs, TimeoutCapMs(capSeconds));
+        // CancelAfter uses whole milliseconds. Never arm a zero timer for a positive override.
+        return Math.Ceiling(Math.Min(requestedMs, TimeoutCapMs(capSeconds)));
     }
 }

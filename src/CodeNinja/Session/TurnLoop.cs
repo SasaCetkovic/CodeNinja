@@ -141,7 +141,7 @@ public class TurnLoop
             if (_toolInvoker != null)
             {
                 _toolInvoker.PlanWritten -= onPlanWritten;
-                _toolInvoker.ClearUncommittedResultSteers();
+                _toolInvoker.RestoreUncommittedResultSteers();
                 _session.Archive?.DiscardPending();
             }
         }
@@ -456,6 +456,7 @@ public class TurnLoop
             assistantMessage.AdditionalProperties["cn.origin"] = round.Origin;
         }
 
+        Action? commitSteers = null;
         IReadOnlyList<ChatMessage>? functionResults = null;
         var notExecuted = committedCalls.Where(call => !round.Results.ContainsKey(call.CallId)).ToList();
         if (committedCalls.Count > 0)
@@ -471,7 +472,9 @@ public class TurnLoop
             if (_toolInvoker != null)
             {
                 var resultIds = committedCalls.Where(call => round.Results.ContainsKey(call.CallId)).Select(call => call.CallId);
-                PromptProvenance.RecordSteers(toolMessage, _toolInvoker.TakeResultSteers(resultIds));
+                var prepared = _toolInvoker.PrepareResultSteers(resultIds);
+                PromptProvenance.RecordSteers(toolMessage, prepared.Inputs);
+                commitSteers = prepared.Commit;
             }
 
             if (completedToolRound is { } number)
@@ -484,6 +487,7 @@ public class TurnLoop
         }
 
         _session.CommitAssistantExchange(assistantMessage, functionResults);
+        commitSteers?.Invoke();
         _session.Archive?.IndexCommitted();
 
         // Before ResponseCompleted, so the round's response is still the open one when its not-executed calls report.

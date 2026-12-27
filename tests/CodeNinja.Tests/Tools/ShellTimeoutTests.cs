@@ -16,6 +16,10 @@ public sealed class ShellTimeoutTests : IDisposable
     [Theory]
     [InlineData(null, null, 120_000)]
     [InlineData(30, null, 30_000)]
+    [InlineData(null, "0.00001", 1)]
+    [InlineData(null, "0.5", 1)]
+    [InlineData(null, "1000.25", 1_001)]
+    [InlineData(30, "30000.25", 30_000)]
     [InlineData(null, "2000", 2_000)]
     [InlineData(null, "300000", 300_000)]
     [InlineData(null, "900000", 600_000)]
@@ -91,6 +95,19 @@ public sealed class ShellTimeoutTests : IDisposable
     }
 
     [Fact]
+    public async Task SubMillisecondOverride_ReportsTheWholeMillisecondTimer()
+    {
+        var args = new AIFunctionArguments { ["command"] = "while ((SECONDS < 5)); do :; done", ["timeout"] = JsonElement.Parse("0.00001") };
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Assert.Equal("error: timed out after 0.001s", await InvokeAsync(Shell(BashTool.Name), args, guard.Token));
+        if (ExecutablePaths.Find(ExecutablePaths.Pwsh) is { } pwsh)
+        {
+            args["command"] = "Start-Sleep -Seconds 5";
+            Assert.Equal("error: timed out after 0.001s", await InvokeAsync(new PowerShellTool(_root, null, pwsh).Create(), args, guard.Token));
+        }
+    }
+
+    [Fact]
     public Task Bash_HugeOverrideAndCap_StartWithAValidTimer() =>
         AssertTimerAcceptedAsync(Shell(BashTool.Name, int.MaxValue));
 
@@ -104,7 +121,10 @@ public sealed class ShellTimeoutTests : IDisposable
         Assert.Equal("ok\nexit code: 0", await InvokeAsync(shell, args));
     }
 
-    private const string Child = "echo partial; sleep 30 & echo $! > pid; wait";
+    // MSYS exec can orphan an external sleep in the Windows process tree. Keep the child in Bash.
+    internal static readonly string Child = OperatingSystem.IsWindows()
+        ? "echo partial; coproc { read -r -t 30; }; echo $COPROC_PID > pid; wait"
+        : "echo partial; sleep 30 & echo $! > pid; wait";
 
     [Fact]
     public Task Bash_UsesShellCapInsteadOfGenericTimeout() =>

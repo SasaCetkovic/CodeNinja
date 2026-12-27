@@ -1,3 +1,4 @@
+using System.Globalization;
 using CodeNinja.Providers;
 
 namespace CodeNinja.Session;
@@ -30,6 +31,39 @@ internal sealed record UsageRecord(
             call.Repair ? "repair" : purpose, call.Outcome,
             Count(call.InputTokens), Count(call.CachedInputTokens), Count(call.CacheWriteTokens),
             Count(call.OutputTokens), Count(call.ReasoningTokens), cost, version, missingHistory);
+    }
+
+    public bool IsValidFor(string sessionId)
+    {
+        if (Version != 1 || SessionId != sessionId || RequestId == Guid.Empty || string.IsNullOrWhiteSpace(Profile) ||
+            InputTokens < 0 || CachedInputTokens < 0 || CacheWriteTokens < 0 || OutputTokens < 0 || ReasoningTokens < 0 || CostUsd < 0 ||
+            RateVersion is not null && (RateVersion <= 0 || CostUsd == null || InputTokens == null || OutputTokens == null || Model == null))
+        {
+            return false;
+        }
+
+        // The root has a null agent id. Accept only the positive, canonical child suffix allocated by this root.
+        if (AgentId != null)
+        {
+            if (!AgentId.StartsWith(sessionId + ".", StringComparison.Ordinal)) return false;
+            var suffix = AgentId.AsSpan(sessionId.Length + 1);
+            if (!long.TryParse(suffix, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number <= 0 ||
+                !suffix.SequenceEqual(number.ToString(CultureInfo.InvariantCulture))) return false;
+        }
+
+        if (Purpose == "external")
+        {
+            return Outcome == "unknown" && AgentId != null && InputTokens == null && CachedInputTokens == null &&
+                   CacheWriteTokens == null && OutputTokens == null && ReasoningTokens == null && CostUsd == null;
+        }
+
+        return Outcome is ProviderDiagnosticsChatClient.Ok or ProviderDiagnosticsChatClient.Error && Purpose switch
+        {
+            "turn" or "repair" => true,
+            "questionFork" => AgentId != null,
+            "goal" or "handoff" or "chatFork" => AgentId == null,
+            _ => false
+        };
     }
 
     internal static long? Count(long? value) => value is >= 0 ? value : null;

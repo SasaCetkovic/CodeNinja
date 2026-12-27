@@ -71,6 +71,31 @@ public sealed class ConversationTurnsTests : IDisposable
     }
 
     [Fact]
+    public void CutAndCopyRequireBothPinnedSpellingsAtTheirOriginalBoundaries()
+    {
+        // Deseret upper and lower case name separate NTFS directories, despite OrdinalIgnoreCase.
+        var first = Path.Combine(_folder, "\U00010400");
+        var second = Path.Combine(_folder, "\U00010428");
+        using var store = NewStore();
+        store.AppendDirsEvent([first]);
+        store.AppendUnit(Prompt("first"));
+        store.AppendUnit(Reply("ok"));
+        store.AppendDirsEvent([first, second]);
+        store.AppendUnit(Prompt("second"));
+        store.AppendUnit(Reply("done"));
+
+        var cut = store.ReadTurns().Cut(2);
+        Assert.Throws<InvalidOperationException>(() => store.PublishBranch(cut, Header(), null, AgentMode.Ask, dir => dir == first, default));
+        var copy = store.PublishBranch(cut, Header(), null, AgentMode.Ask, _ => true, default);
+        using var branch = copy.Store;
+        Assert.NotNull(copy.Session.DirectoryHistory);
+        Assert.Equal(2, copy.Session.DirectoryHistory.Count);
+        var dependencies = branch.ReadTurns().Cut(2).DirectoryDependencies;
+        Assert.Equal(first, Assert.Single(dependencies[0]));
+        Assert.Equal(second, Assert.Single(dependencies[2]));
+    }
+
+    [Fact]
     public void PreFirstCutIsAnEmptyResumableRootWithoutGrantsOrHistoricalEvents()
     {
         using var store = NewStore();
@@ -160,8 +185,8 @@ public sealed class ConversationTurnsTests : IDisposable
         Assert.False(store.IsCreated);
         store.AppendUnit(Prompt("first"));
         store.AppendUnit(Reply("answer"));
-        var before = LockedFile.Read(store.FilePath);
-        var cut = store.ReadTurns().Cut(1);
+        var before = store.ReadTurns();
+        var cut = before.Cut(1);
         using (store.BeginTurn())
         {
             Assert.Throws<InvalidOperationException>(() => store.ReadTurns());
@@ -170,7 +195,8 @@ public sealed class ConversationTurnsTests : IDisposable
 
         var collision = Header() with { SessionId = store.SessionId };
         Assert.ThrowsAny<IOException>(() => store.PublishBranch(cut, collision, null, AgentMode.Edit, _ => false, default));
-        Assert.Equal(before, LockedFile.Read(store.FilePath));
+        var after = store.ReadTurns();
+        Assert.Equal(before.Fingerprint(before.SourceLength), after.Fingerprint(after.SourceLength));
         Assert.Single(Directory.GetFiles(_folder));
         store.AppendUnit(Prompt("new"));
         Assert.Throws<InvalidOperationException>(() => store.PublishBranch(cut, Header(), null, AgentMode.Edit, _ => false, default));
@@ -205,13 +231,22 @@ public sealed class ConversationTurnsTests : IDisposable
     [Fact]
     public void DuplicateToolResultsAreNeverCopiedOrRepairedByThePicker()
     {
-        using var store = NewStore();
-        store.AppendUnit(Prompt("first"));
-        store.AppendUnit(Calls("a", "a", "b"));
-        store.AppendUnit(Reply("looks complete"));
-        var before = LockedFile.Read(store.FilePath);
-        Assert.Throws<SessionCorruptException>(() => store.ReadTurns());
-        Assert.Equal(before, LockedFile.Read(store.FilePath));
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(Prompt("first"));
+            store.AppendUnit(Calls("a", "a", "b"));
+            store.AppendUnit(Reply("looks complete"));
+            path = store.FilePath;
+        }
+
+        // The normal reader accepts this legacy transcript, but the strict picker must refuse it.
+        var before = File.ReadAllBytes(path);
+        using (var resumed = SessionStore.Open(path).Store)
+        {
+            Assert.Throws<SessionCorruptException>(() => resumed.ReadTurns());
+        }
+        Assert.Equal(before, File.ReadAllBytes(path));
         Assert.Single(Directory.GetFiles(_folder));
     }
 }

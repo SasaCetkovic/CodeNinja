@@ -1,5 +1,6 @@
 using CodeNinja.Hooks;
 using CodeNinja.Session;
+using CodeNinja.Tools;
 
 namespace CodeNinja.Cli;
 
@@ -21,11 +22,11 @@ public partial class Repl
     }
 
     // Local history needs the original steers and delivery order, before trimming and escaping.
-    private (string? Text, long Order, string[]? Steers) RootToolResultSuffix(CancellationToken cancellationToken)
+    private (string? Text, SteerBatch? Batch) RootToolResultSuffix(CancellationToken cancellationToken)
     {
         var chat = RootChatBlock();
-        var (steers, order) = _midTurn.TakeSteers(cancellationToken);
-        var steer = steers == null ? null : FormatSteerBlock(steers.Select(text => text.Trim()).ToArray());
+        var batch = _midTurn.TakeSteers(cancellationToken);
+        var steer = batch == null ? null : FormatSteerBlock(batch.Inputs.Select(text => text.Trim()).ToArray());
         var suffix = (steer, chat) switch
         {
             (null, _) => chat,
@@ -33,7 +34,7 @@ public partial class Repl
             _ => $"{steer}\n{chat}"
         };
 
-        return (suffix, order, steers);
+        return (suffix, batch);
     }
 
     private string? TakeFollowUp()
@@ -81,6 +82,7 @@ public partial class Repl
         var nextBlocks = contextBlocks;
         var nextLeading = leadingUnit;
         var nextProvenance = provenance;
+        SteerBatch? continuation = null;
         TurnResult result;
 
         while (true)
@@ -106,21 +108,27 @@ public partial class Repl
             RecordDeliveredSteers(start);
             if (!result.IsSuccess || result.IsCanceled)
             {
-                // Includes wake runs and continuations, after all listener callbacks have completed.
+                // A continuation's first commit is its user prompt. A later failure must not replay it.
+                if (Session.Transcript.Count == start)
+                {
+                    continuation?.Restore();
+                }
+
                 _midTurn.SaveDrafts();
                 break;
             }
 
-            if (_midTurn.TakeSteers(cancellationToken).Steers is not { } steers)
+            continuation = _midTurn.TakeSteers(cancellationToken);
+            if (continuation == null)
             {
                 break;
             }
 
             // Steers that missed the last tool result need a continuation turn.
-            nextPrompt = string.Join("\n\n", steers.Select(text => text.Trim()));
+            nextPrompt = string.Join("\n\n", continuation.Inputs.Select(text => text.Trim()));
             nextBlocks = BeginTurn().ToList();
             nextLeading = null;
-            nextProvenance = PromptProvenance.Steering(steers);
+            nextProvenance = PromptProvenance.Steering(continuation.Inputs);
         }
 
         return result with { PlanPath = planPath, ToolCalls = toolCalls };

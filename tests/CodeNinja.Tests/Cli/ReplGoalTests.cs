@@ -24,8 +24,8 @@ public sealed class ReplGoalTests : IDisposable
     private const string Elapsed = @"(\d+s|\d+m \d\ds|\d+h \d\dm)";
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-goal-").FullName;
-    private readonly StringWriter _stdout = new();
-    private readonly StringWriter _stderr = new();
+    private readonly StringWriter _stdout = new() { NewLine = "\n" };
+    private readonly StringWriter _stderr = new() { NewLine = "\n" };
 
     private string Project => Path.Combine(_root, "project");
     private string Sessions => Path.Combine(_root, "sessions");

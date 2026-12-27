@@ -42,7 +42,8 @@ class ExperimentTests(unittest.TestCase):
 
     def test_experiments_cannot_grant_trust_to_live_or_custom_pairs(self):
         with mock.patch.object(run, "binary_revision") as binary:
-            for args in (["live", "--isolated", "--proxy-port", "9"], ["offline", "--pair", "any.json"]):
+            for args in (["live", "--isolated", "--proxy-port", "9", "--pair", "any.json"],
+                         ["offline", "--pair", "any.json"]):
                 with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
                     run.main([*args, "--experiment", "harness", "--out", "unused"])
                 self.assertEqual(2, exc.exception.code)
@@ -77,7 +78,7 @@ class ExperimentTests(unittest.TestCase):
         row = dict(experiment="glm-lean", promptVariant="glm", harnessPreset="lean", modelMeter=False)
         body = {"tools": [{"function": {"name": n}} for n in names], "temperature": 1,
                 "messages": [{"role": "system", "content": experiments.MARKERS["glm"] +
-                              "\n\nThe project root is `/fixture`\n\nRepository files:\nfoo"},
+                              f"\n\nThe project root is `{repo}`\n\nRepository files:\nfoo"},
                              {"role": "user", "content": "mode: ask"},
                              {"role": "assistant", "tool_calls": [{"id": "one"}]},
                              {"role": "tool", "tool_call_id": "one", "content": "result"}]}
@@ -99,7 +100,7 @@ class ExperimentTests(unittest.TestCase):
     def test_harness_controls_keep_the_prompt_mode_and_project_instructions(self):
         repo = Path("/fixture")
         row = dict(experiment="harness", promptVariant="descriptive", harnessPreset="lean", modelMeter=False)
-        prompt = experiments.MARKERS["descriptive"] + "\n\nThe project root is `/fixture`. Use an absolute `file_path`; rules."
+        prompt = experiments.MARKERS["descriptive"] + f"\n\nThe project root is `{repo}`. Use an absolute `file_path`; rules."
         body = {"tools": [{"function": {"name": n}} for n in sorted(experiments.LEAN)],
                 "messages": [{"role": "system", "content": prompt + "\n\nInstructions.\n\nRepository files:\nfoo"},
                              {"role": "user", "content": '<cn-context kind="mode">ask: read-only.</cn-context>\nInspect'},
@@ -135,6 +136,12 @@ class ExperimentTests(unittest.TestCase):
                 if name == "archive":  # dedicated ledger task and process test
                     continue
                 with self.subTest(name=name):
+                    if run.os.name == "nt" and name != "meter":
+                        with redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as exc:
+                            run.main(["offline", "--experiment", name, "--out", str(Path(temp) / name)])
+                        self.assertEqual(2, exc.exception.code)
+                        self.assertIn(run.TRUSTED_POSIX_ONLY, error.getvalue())
+                        self.skipTest(run.TRUSTED_POSIX_ONLY)
                     out = Path(temp) / name
                     args = ["offline", "--experiment", name, "--task", "navigation", "--out", str(out)]
                     with redirect_stdout(io.StringIO()) as stdout:

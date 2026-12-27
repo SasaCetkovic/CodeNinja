@@ -52,8 +52,8 @@ internal sealed partial class CommandLineBuilder
             return true;
         }
 
-        // Never consume a piped prompt, or turn a one-shot or configuration command into a question.
-        if (!interactive || _streams.IsInputRedirected || _streams.IsOutputRedirected)
+        // The trust question goes to stderr. Don't consume an answer if the question isn't visible.
+        if (!interactive || _streams.IsInputRedirected || _streams.IsOutputRedirected || _streams.IsErrorRedirected)
         {
             return false;
         }

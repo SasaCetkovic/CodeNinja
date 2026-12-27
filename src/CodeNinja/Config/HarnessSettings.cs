@@ -20,8 +20,10 @@ public sealed record HarnessSettings(
 
     // A changed preset starts with its own defaults. A partial override of the same preset
     // inherits individual keys, with an explicit array replacing (never adding to) the old one.
+    internal bool ChangesPreset(string? previous) => Preset is not null && Preset != (previous ?? "standard");
+
     internal static HarnessSettings Merge(HarnessSettings lower, HarnessSettings higher) =>
-        higher.Preset is not null && higher.Preset != (lower.Preset ?? "standard")
+        higher.ChangesPreset(lower.Preset)
             ? higher
             : new(higher.Preset ?? lower.Preset, higher.RepoMapTokens ?? lower.RepoMapTokens, higher.Tools ?? lower.Tools);
 

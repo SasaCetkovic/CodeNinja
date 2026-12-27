@@ -12,7 +12,7 @@ internal static class AcpProtocol
 
     internal static AcpResult Initialize(JsonElement parameters)
     {
-        Fields(parameters, "protocolVersion", "clientCapabilities", "clientInfo");
+        Fields(parameters, "protocolVersion", "clientCapabilities", "clientInfo", "_meta");
         if (!parameters.TryGetProperty("protocolVersion", out var version) || version.ValueKind != JsonValueKind.Number ||
             !version.TryGetUInt16(out var requested) || requested < 1)
         {
@@ -22,7 +22,7 @@ internal static class AcpProtocol
         if (parameters.TryGetProperty("clientCapabilities", out var capabilities)) ValidateCapabilities(capabilities);
         if (Optional(parameters, "clientInfo", JsonValueKind.Object, out var info))
         {
-            Fields(info, "name", "version", "title");
+            Fields(info, "name", "version", "title", "_meta");
             RequiredString(info, "name");
             RequiredString(info, "version");
             Optional(info, "title", JsonValueKind.String, out _);
@@ -50,11 +50,28 @@ internal static class AcpProtocol
             Fields(auth, "terminal", "_meta");
             Boolean(auth, "terminal");
         }
-        // These are optional capability objects. We never use or forward their contents.
-        Optional(capabilities, "session", JsonValueKind.Object, out _);
-        Optional(capabilities, "subagents", JsonValueKind.Object, out _);
-        Optional(capabilities, "plan", JsonValueKind.Object, out _);
-        Optional(capabilities, "elicitation", JsonValueKind.Object, out _);
+        // Only these offers are nullable in v1.39.1. fs, auth and the booleans have
+        // defaults when absent, not a null type. Never interpret the contents of _meta.
+        if (Offer(capabilities, "session", out var session))
+        {
+            Offer(session, "compaction", out _);
+            Offer(session, "notices", out _);
+            if (Offer(session, "configOptions", out var config)) Offer(config, "boolean", out _);
+        }
+        Offer(capabilities, "subagents", out _);
+        Offer(capabilities, "plan", out _);
+        if (Offer(capabilities, "elicitation", out var elicitation))
+        {
+            Offer(elicitation, "form", out _);
+            Offer(elicitation, "url", out _);
+        }
+    }
+
+    private static bool Offer(JsonElement parent, string name, out JsonElement offer)
+    {
+        if (!Optional(parent, name, JsonValueKind.Object, out offer)) return false;
+        Optional(offer, "_meta", JsonValueKind.Object, out _);
+        return true;
     }
 
     internal static (string Cwd, string? SessionId) Open(JsonElement parameters, bool load)
@@ -87,7 +104,17 @@ internal static class AcpProtocol
         foreach (var block in prompt.EnumerateArray())
         {
             if (block.ValueKind != JsonValueKind.Object) throw AcpFault.Parameters();
-            Optional(block, "annotations", JsonValueKind.Object, out _);
+            if (Optional(block, "annotations", JsonValueKind.Object, out var annotations))
+            {
+                Fields(annotations, "audience", "lastModified", "priority");
+                Optional(annotations, "lastModified", JsonValueKind.String, out _);
+                Optional(annotations, "priority", JsonValueKind.Number, out _);
+                if (Optional(annotations, "audience", JsonValueKind.Array, out var audience) &&
+                    audience.EnumerateArray().Any(role => role.ValueKind != JsonValueKind.String || role.GetString() is not ("user" or "assistant")))
+                {
+                    throw AcpFault.Parameters();
+                }
+            }
             switch (RequiredString(block, "type"))
             {
                 case "text":
@@ -100,7 +127,10 @@ internal static class AcpProtocol
                     Optional(block, "description", JsonValueKind.String, out _);
                     Optional(block, "mimeType", JsonValueKind.String, out _);
                     Optional(block, "title", JsonValueKind.String, out _);
-                    if (Optional(block, "size", JsonValueKind.Number, out var size) && !size.TryGetInt64(out _)) throw AcpFault.Parameters();
+                    if (Optional(block, "size", JsonValueKind.Number, out var size) && (!size.TryGetInt64(out var bytes) || bytes < 0))
+                    {
+                        throw AcpFault.Parameters("Expected a nonnegative resource size in bytes.");
+                    }
                     // A link is a reference in the user's prompt, not permission to read/download
                     // anything. Actual access must go through the ordinary agent tools and gates.
                     var link = new AcpResourceReference(RequiredString(block, "name"), RequiredString(block, "uri"));

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using CodeNinja.Cli;
 using CodeNinja.Config;
@@ -51,13 +52,78 @@ public sealed class IsolationTests : IDisposable
     [InlineData("/home")]
     [InlineData("/home/operator")]
     [InlineData("/etc/config")]
+    [InlineData("/usr")]
+    [InlineData("/usr/local/bin")]
+    [InlineData("/boot")]
+    [InlineData("/root")]
+    [InlineData("/tmp")]
+    [InlineData("/var")]
+    [InlineData("/var/lib/docker")]
     [InlineData("/var/run")]
+    [InlineData("/private")]
+    [InlineData("/private/tmp")]
+    [InlineData("/private/var")]
+    [InlineData("/private/var/run")]
+    [InlineData("/Users")]
+    [InlineData("/System/Library")]
+    [InlineData("/home/operator/.ssh")]
+    [InlineData("/home/operator/.config/service")]
     [InlineData("/tmp/project,source=/")]
     [InlineData("/tmp/\"project")]
     [InlineData("/tmp/\nproject")]
     public void UnsafeBindSourcesAreRejected(string path)
     {
         Assert.False(DockerSession.SafeMount(path, "/home/operator"));
+    }
+
+    [Theory]
+    [InlineData("/tmp/project")]
+    [InlineData("/var/tmp/project")]
+    [InlineData("/private/var/folders/ab/cd/T/project")]
+    [InlineData("/home/operator/repos/project")]
+    [InlineData("/home/operator/.ssh-tools")]
+    [InlineData("/home/operator2/repos/project")]
+    [InlineData("/opt/project")]
+    public void DedicatedProjectsRemainMountable(string path)
+    {
+        Assert.True(DockerSession.SafeMount(path, "/home/operator"));
+    }
+
+    [Fact]
+    public void EmptyProjectOverrideUsesCurrentDirectoryWithoutSearchingParents()
+    {
+        Assert.Equal(_root, DockerSession.ProjectDirectory);
+        Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", "");
+        Assert.Equal(Directory.GetCurrentDirectory(), DockerSession.ProjectDirectory);
+    }
+
+    [Fact]
+    public async Task AlreadyCancelledSessionDoesNotStartDocker()
+    {
+        var session = new DockerSession(4422, "fake", false, AgentMode.Ask, "text", null);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session.RunAsync(new ConsoleStreams(), new CancellationToken(true)));
+    }
+
+    [Fact]
+    public async Task SupervisorIsStoppedBeforeContainerRemovalEvenWithABrokenInputPipe()
+    {
+        var start = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /q")
+            : new ProcessStartInfo("/bin/cat");
+        start.RedirectStandardInput = start.RedirectStandardOutput = true;
+        using var process = Process.Start(start)!;
+        try
+        {
+            // Buffered data can fail to flush on Close after killing the reader.
+            process.StandardInput.AutoFlush = false;
+            process.StandardInput.Write("pending");
+            await DockerSession.StopSupervisorAsync(process);
+            Assert.True(process.HasExited);
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill();
+        }
     }
 
     [Theory]
@@ -89,6 +155,28 @@ public sealed class IsolationTests : IDisposable
         Assert.Contains(expected, worker);
         Assert.Contains("HOME=/tmp/home", worker);
         Assert.DoesNotContain("secret prompt", worker);
+    }
+
+    [Fact]
+    public void WorkerMountPolicyAcceptsLinuxOptionalFieldsButNotExtraOrShadowedBinds()
+    {
+        string[] mounts =
+        [
+            "1 0 0:1 / / ro,relatime - overlay overlay rw,lowerdir=/layers",
+            "2 1 0:2 / /tmp rw,nodev,nosuid - tmpfs tmpfs rw,size=512m",
+            @"3 1 8:1 /tmp/project\040directory /workspace ro,relatime master:1 - ext4 /dev/sda1 rw",
+            "4 1 0:3 / /sys/fs/cgroup ro - cgroup2 cgroup rw",
+            "5 1 0:4 /null /proc/kcore rw - tmpfs tmpfs rw",
+            "6 1 0:5 / /dev/pts rw - devpts devpts rw",
+            "7 1 8:1 /container/hosts /etc/hosts ro - ext4 /dev/sda1 rw"
+        ];
+        Assert.True(ExecutionIsolation.VerifyMounts(mounts));
+        Assert.False(ExecutionIsolation.VerifyMounts([.. mounts, "invalid"]));
+        Assert.False(ExecutionIsolation.VerifyMounts([.. mounts, "8 1 8:1 /data /workspace/data rw - ext4 /dev/sda1 rw"]));
+        Assert.False(ExecutionIsolation.VerifyMounts([.. mounts, "8 1 8:1 /data /workspace rw - ext4 /dev/sda1 rw"]));
+        Assert.False(ExecutionIsolation.VerifyMounts(mounts.Skip(1)));
+        mounts[0] = "1 0 0:1 / / rw,relatime - overlay overlay rw";
+        Assert.False(ExecutionIsolation.VerifyMounts(mounts));
     }
 
     [Theory]

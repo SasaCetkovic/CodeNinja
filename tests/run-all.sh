@@ -17,6 +17,7 @@ Runs from the repository root and stops at the first failing step:
            skipped, with a note on stderr (pwsh is not a prerequisite)
   evals    python3 -B -m unittest discover -s tests/evals -v (Python 3.11+ with SQLite). Uses the Debug build
            and a loopback fake provider, including with --no-tool; never runs live evaluations.
+  gateway  run the in-memory isolation gateway tests (no Docker or network required)
   tool     pack src/CodeNinja and install it into e2e-out/tools (emptied first; local package only); fails unless
            the installed tool's CodeNinja.runtimeconfig.json turns reflection-based System.Text.Json off
   harness  python3 -m unittest discover -s tests/e2e/harness -v, with CODENINJA_CMD set to the installed tool; the
@@ -125,6 +126,9 @@ dotnet test CodeNinja.slnx
 
 begin evals "python3 -B -m unittest discover -s tests/evals -v"
 python3 -B -m unittest discover -s tests/evals -v
+
+begin gateway "python3 -B -m unittest discover -s tests/isolation -v"
+python3 -B -m unittest discover -s tests/isolation -v
 
 if [[ $no_tool -eq 1 ]]; then
   echo

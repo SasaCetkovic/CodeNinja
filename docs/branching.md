@@ -4,7 +4,7 @@ Run `/fork` at the prompt to list turns in the current session, showing each tur
 
 If you know the number, run `/fork 3` directly. In a five-turn session, that saves turns 1–3 under a new session ID, switches to it, and prints both the new ID and `/resume <original-id>`. Your next prompt goes only to the branch, leaving the original session untouched. Reopen either session with `/resume <id>` or `codeninja --resume <id>` in the same project and trust context.
 
-**Files are shared.** If turn 5 changed a file, both sessions see that change. Forking doesn't switch Git branches, change the Git index, run tools, invoke hooks, or ask the model for a summary. In a trusted Git project, `/diff` on the branch uses a new baseline of the current workspace, and a missing baseline won't block branching. Restricted sessions keep their restricted store, tool policy, and lack of a Git baseline.
+**Files are shared.** If turn 5 changed a file, both sessions see that change. Forking doesn't switch Git branches, change the Git index, run tools, invoke hooks, or ask the model for a summary. Both `/fork` and `/fork 3` wait for active child wake runs before branching, including runs started while you picked the turn. In a trusted Git project, `/diff` on the branch uses the resulting workspace as its baseline. A missing baseline won't block branching. Restricted sessions keep their restricted store, tool policy, and lack of a Git baseline.
 
 | If you want… | Use |
 | --- | --- |

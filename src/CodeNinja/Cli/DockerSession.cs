@@ -16,9 +16,13 @@ internal sealed partial class DockerSession(int port, string model, bool trusted
         "DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_NOLOGO=1", "TERM=xterm-256color"
     ];
 
+    internal static string ProjectDirectory => Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT") is { Length: > 0 } path
+        ? path : Directory.GetCurrentDirectory();
+
     internal async Task<int> RunAsync(IStandardStreams streams, CancellationToken token)
     {
-        var root = CanonicalPath(Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT") ?? Directory.GetCurrentDirectory());
+        token.ThrowIfCancellationRequested();
+        var root = CanonicalPath(ProjectDirectory);
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var uid = GetEffectiveUserId();
         var executable = DockerLocations.FirstOrDefault(File.Exists);
@@ -72,19 +76,33 @@ internal sealed partial class DockerSession(int port, string model, bool trusted
             }
             finally
             {
+                Stop(worker);
                 await active.CancelAsync();
                 try { await relay; }
                 catch (OperationCanceledException) when (active.IsCancellationRequested) { }
-                finally { Stop(worker); }
             }
         }
         finally
         {
-            // Never use the session cancellation token for teardown. No host paths are removed.
-            supervisor.StandardInput.Close();
-            await RemoveAsync(executable, name, streams.Error);
-            Stop(supervisor);
+            // Stop the creator first: an early cancellation can otherwise race a successful
+            // "No such container" cleanup against a still-starting docker run.
+            try { await StopSupervisorAsync(supervisor); }
+            finally { await RemoveAsync(executable, name, streams.Error); }
         }
+    }
+
+    internal static async Task StopSupervisorAsync(Process supervisor)
+    {
+        // Never use the session cancellation token for teardown. Even a failed pipe close must
+        // not skip removal or hide the original startup/cancellation error.
+        Stop(supervisor);
+        using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            await supervisor.WaitForExitAsync(wait.Token);
+            supervisor.StandardInput.Close();
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException) { }
     }
 
     internal string[] ContainerArgs(string name, string user, string root) =>
@@ -122,11 +140,23 @@ internal sealed partial class DockerSession(int port, string model, bool trusted
         return info;
     }
 
+    private static readonly string[] SystemTrees =
+    [
+        "/run", "/dev", "/proc", "/sys", "/etc", "/boot", "/root", "/usr", "/bin", "/sbin", "/lib", "/lib64",
+        "/var/run", "/var/lib", "/var/log", "/private/etc", "/private/var/run", "/private/var/root", "/private/var/db",
+        "/System", "/Library", "/Applications"
+    ];
+
     internal static bool SafeMount(string path, string home) =>
         path.Length > 1 && path[0] == '/' && !path.Any(c => c is ',' or '"' || char.IsControl(c))
+        // A dedicated project under a shared directory is fine; the shared root itself isn't.
+        && path is not ("/home" or "/Users" or "/tmp" or "/private/tmp" or "/var/tmp" or "/private/var/tmp"
+            or "/opt" or "/mnt" or "/media" or "/Volumes" or "/srv")
         && ProjectPaths.TryRelative(path, home) is null
-        && !new[] { "/run", "/dev", "/proc", "/sys", "/etc", "/var/run", "/private/etc", "/private/var/run" }
-            .Any(sensitive => ProjectPaths.TryRelative(sensitive, path) is not null);
+        && ProjectPaths.TryRelative(home, path)?.Split('/')[0] is not
+            (".ssh" or ".aws" or ".gnupg" or ".docker" or ".kube" or ".config" or ".local" or "Library")
+        // Also reject ancestors: mounting /var would include /var/lib, for example.
+        && !SystemTrees.Any(tree => ProjectPaths.TryRelative(tree, path) is not null || ProjectPaths.TryRelative(path, tree) is not null);
 
     private static async Task RemoveAsync(string executable, string name, TextWriter error)
     {

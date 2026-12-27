@@ -22,7 +22,7 @@ public class Session
         ProjectRoot = projectRoot;
         SessionId = sessionId ?? store?.SessionId ?? Guid.CreateVersion7().ToString();
         Store = store;
-        Usage = new UsageLedger(SessionId, store?.FilePath, store?.IsResumed == true);
+        Usage = new UsageLedger(SessionId, store?.FilePath, resume: store?.IsResumed == true, expectUsage: store?.HasLocalHistory == true);
         RepoMap = repoMap ?? RepoMapSnapshot.Empty;
     }
 

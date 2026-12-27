@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run paired CodeNinja outcome trials or compare previously recorded results."""
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -25,6 +25,8 @@ import report
 import scripts
 
 HERE = Path(__file__).resolve().parent
+BINARY = HERE.parents[1] / "src/CodeNinja/bin/Debug/net11.0" / ("CodeNinja.exe" if os.name == "nt" else "CodeNinja")
+TRUSTED_POSIX_ONLY = "Trusted experiments require POSIX: Windows can load user hooks despite a private USERPROFILE."
 sys.path.insert(0, str(HERE.parent / "e2e" / "harness"))
 import diagnostics_summary  # noqa: E402
 import fake_provider  # noqa: E402
@@ -78,6 +80,9 @@ def environment(root):
            "CODENINJA_PROJECT_ROOT": str(root / "repo"), "GIT_CEILING_DIRECTORIES": str(root),
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "DOTNET_NOLOGO": "1",
            "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "NO_PROXY": "*"}
+    if os.name == "nt":
+        # Windows needs SystemRoot to start programs. Keep the profile and temp files private.
+        env.update(SystemRoot=os.environ["SystemRoot"], USERPROFILE=env["HOME"], TMP=str(root), TEMP=str(root))
     if dotnet := shutil.which("dotnet", path=env["PATH"]):
         env["DOTNET_ROOT"] = str(Path(dotnet).resolve().parent)
     return env
@@ -98,9 +103,9 @@ class Workspace(scenario.Scenario):
 
     def diagnostics(self):
         events = []
-        for folder in self.session_folders():
-            for log in Path(folder).glob("*.log.jsonl"):
-                events.extend(records(log))
+        for entry in self._session_files():
+            if entry.name.endswith(".log.jsonl"):
+                events.extend(records(entry.path))
         return events
 
 
@@ -153,6 +158,8 @@ def turn(work, prompt, mode, session, timeout):
     trust = "--restricted"
     if work.trusted_fixture:
         experiments.review_fixture(Path(work.repo), ledger=work.ledger)  # includes every resume
+        if os.name == "nt":
+            raise ValueError(TRUSTED_POSIX_ONLY)
         trust = "--trust-project"
     argv = work.command + [trust, "--mode", mode, "--output-format", "jsonl", "-p", prompt]
     if session:
@@ -165,7 +172,10 @@ def turn(work, prompt, mode, session, timeout):
             code = proc.wait(timeout=timeout)
         except BaseException:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                if os.name == "nt":
+                    proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             proc.wait()
@@ -187,7 +197,7 @@ def evaluate(row, task, work, timeout):
     if before != checks.snapshot(checks.FIXTURE):
         raise ValueError("fixture copy mismatch")
     if row.get("experiment") == "archive":
-        with (repo / "ledger.sql").open("x", encoding="utf-8") as file:
+        with (repo / "ledger.sql").open("x", encoding="utf-8", newline="\n") as file:
             file.write(archive_ledger.LEDGER)
         work.ledger = True
         before = checks.snapshot(repo)
@@ -204,10 +214,16 @@ def evaluate(row, task, work, timeout):
                     session = event["to"]
             if exchange[-1]["type"] == "error":
                 break
+    except (KeyboardInterrupt, subprocess.TimeoutExpired):
+        # A killed process may leave torn logs or a partial workspace. Keep only completed
+        # turns, and never let bad evidence replace the interruption (Ctrl+C stops the run).
+        with suppress(KeyError, TypeError, ValueError, OverflowError):
+            row.update(report.metrics(events, []))
+        raise
     finally:
         row["elapsedMs"] = round((time.monotonic() - started) * 1000)
-        row["unrelatedChanges"] = checks.unrelated(before, checks.snapshot(repo), task["permittedChanges"])
-        row.update(report.metrics(events, work.diagnostics()))
+    row["unrelatedChanges"] = checks.unrelated(before, checks.snapshot(repo), task["permittedChanges"])
+    row.update(report.metrics(events, work.diagnostics()))
     last = events[-1]
     if last["type"] == "error":
         if last.get("canceled"):
@@ -329,14 +345,15 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="source", required=True)
     for source in ("offline", "live"):
         p = commands.add_parser(source)
-        p.add_argument("--codeninja", type=Path, default=HERE.parents[1] / "src/CodeNinja/bin/Debug/net11.0/CodeNinja")
+        p.add_argument("--codeninja", type=Path, default=BINARY)
         p.add_argument("--out", type=Path, required=True, help="new results directory")
-        variants = p.add_mutually_exclusive_group()
-        variants.add_argument("--pair", type=Path, default=HERE / "pair.json")
         if source == "offline":
+            variants = p.add_mutually_exclusive_group()
+            variants.add_argument("--pair", type=Path, default=HERE / "pair.json")
             variants.add_argument("--experiment", choices=experiments.NAMES,
                                   help="fixed rehearsal; harness/prompt/archive runs trust only a pinned fixture")
         else:
+            p.add_argument("--pair", type=Path, required=True, help="explicit settings for the approved model")
             p.set_defaults(experiment=None)
         p.add_argument("--task", action="append", help="task ID, repeatable; default: all")
         p.add_argument("--repeat", type=int, default=1)
@@ -349,6 +366,8 @@ def main(argv=None):
     compare = commands.add_parser("compare")
     compare.add_argument("files", nargs="+", type=Path)
     args = parser.parse_args(argv)
+    if os.name == "nt" and args.source == "offline" and args.experiment not in (None, "meter"):
+        parser.error(TRUSTED_POSIX_ONLY)
     try:
         if args.source == "compare":
             rows = []

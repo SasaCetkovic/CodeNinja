@@ -33,6 +33,11 @@ public sealed partial class SessionStore
         }
 
         var prefix = reader.ToLoadedSession();
+        if (string.IsNullOrWhiteSpace(prefix.Header.Profile))
+        {
+            throw new InvalidDataException("Missing profile name in session header.");
+        }
+
         if (prefix.Units.FirstOrDefault() is not UserExchangeUnit || !prefix.Units.Any(u => u is AssistantExchangeUnit))
         {
             throw new InvalidDataException("No complete exchange before the damage.");

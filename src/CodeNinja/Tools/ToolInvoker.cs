@@ -12,11 +12,19 @@ using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Tools;
 
+// The result owns these submissions until it commits or returns them to the inbox.
+internal sealed record SteerBatch(long Order, string[] Inputs, Action Restore);
+
 /// <summary>
 ///     A failed or blocked call must return a result to the model without throwing into FICC or terminating the turn.
 /// </summary>
 public sealed class ToolInvoker
 {
+    // Local transcript metadata: neither the provider's McpCall envelope nor an ordinary
+    // tool result with a PostToolUse denial appended can identify these facts on replay.
+    internal const string ResolvedMcpAlias = "cn.resolvedMcpAlias";
+    internal const string PostToolUseBlocked = "cn.postToolUseBlocked";
+
     // A tool's schema never changes, so each function's is built once, for every invoker.
     private static readonly ConditionalWeakTable<AIFunction, JsonSchema> _schemas = new();
     private static readonly EvaluationOptions _listOutput = new() { OutputFormat = Json.Schema.OutputFormat.List };
@@ -25,7 +33,7 @@ public sealed class ToolInvoker
     private readonly DisplayReadBudget _displayReads;
     private readonly ILogger<ToolInvoker> _logger;
     private readonly RepeatedCallGuard _repeats = new();
-    private readonly ConcurrentDictionary<string, (long Order, string[] Inputs)> _resultSteers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SteerBatch> _resultSteers = new(StringComparer.Ordinal);
     private readonly string _sessionFolder;
     private readonly string _sessionId;
     private readonly ToolSettings _settings;
@@ -98,33 +106,49 @@ public sealed class ToolInvoker
     // chat or steering in the portion that can be set aside by a request projection.
     internal Action<string, string, string, AIFunctionArguments>? SuccessfulOutput { get; set; }
 
-    internal Func<CancellationToken, (string? Text, long Order, string[]? Steers)>? ResultSuffixWithSteers { get; set; }
+    internal Func<CancellationToken, (string? Text, SteerBatch? Batch)>? ResultSuffixWithSteers { get; set; }
 
-    // Parallel calls can finish in a different order than the editor submissions they deliver.
-    internal string[] TakeResultSteers(IEnumerable<string> callIds)
+    // Preparing the transcript can fail and be retried. Only a successful commit consumes a batch.
+    internal (string[] Inputs, Action? Commit) PrepareResultSteers(IEnumerable<string> callIds)
     {
         if (_resultSteers.IsEmpty)
         {
-            return [];
+            return ([], null);
         }
 
-        var batches = new List<(long Order, string[] Inputs)>();
+        var batches = new List<KeyValuePair<string, SteerBatch>>();
         foreach (var id in callIds)
         {
-            if (_resultSteers.TryRemove(id, out var batch))
+            if (_resultSteers.TryGetValue(id, out var batch))
             {
-                batches.Add(batch);
+                batches.Add(new(id, batch));
             }
         }
 
-        return batches.OrderBy(batch => batch.Order).SelectMany(batch => batch.Inputs).ToArray();
+        // Parallel calls can finish in a different order than the editor submissions they deliver.
+        var inputs = batches.OrderBy(pair => pair.Value.Order).SelectMany(pair => pair.Value.Inputs).ToArray();
+        return (inputs, () =>
+        {
+            foreach (var pair in batches)
+            {
+                _resultSteers.TryRemove(pair);
+            }
+        });
     }
 
-    internal void ClearUncommittedResultSteers()
+    internal void RestoreUncommittedResultSteers()
     {
-        if (!_resultSteers.IsEmpty)
+        if (_resultSteers.IsEmpty)
         {
-            _resultSteers.Clear();
+            return;
+        }
+
+        foreach (var pair in _resultSteers)
+        {
+            if (_resultSteers.TryRemove(pair))
+            {
+                pair.Value.Restore();
+            }
         }
     }
 
@@ -178,14 +202,21 @@ public sealed class ToolInvoker
 
     private object? AppendSuffix(FunctionInvocationContext context, object? result, CancellationToken cancellationToken)
     {
-        (string? Text, long Order, string[]? Steers) suffix;
+        (string? Text, SteerBatch? Batch) suffix;
         try
         {
-            suffix = ResultSuffixWithSteers?.Invoke(cancellationToken) ?? (ResultSuffix?.Invoke(), 0, null);
+            suffix = ResultSuffixWithSteers?.Invoke(cancellationToken) ?? (ResultSuffix?.Invoke(), null);
         }
         catch
         {
             // A chat delivery failure must not discard the tool result.
+            return result;
+        }
+
+        if (suffix.Batch is { } batch && (string.IsNullOrEmpty(suffix.Text) ||
+            context.CallContent?.CallId is not { } callId || !_resultSteers.TryAdd(callId, batch)))
+        {
+            batch.Restore();
             return result;
         }
 
@@ -195,10 +226,6 @@ public sealed class ToolInvoker
         }
 
         var text = ResultToString(result);
-        if (suffix.Steers is { Length: > 0 } steers && context.CallContent?.CallId is { } callId)
-        {
-            _resultSteers[callId] = (suffix.Order, steers);
-        }
 
         return text.Length == 0 ? suffix.Text : text.EndsWith('\n') ? text + suffix.Text : text + "\n" + suffix.Text;
     }
@@ -427,6 +454,10 @@ public sealed class ToolInvoker
             arguments.Add(property.Name, property.Value);
         }
 
+        if (context.CallContent is { } call)
+        {
+            (call.AdditionalProperties ??= new AdditionalPropertiesDictionary())[ResolvedMcpAlias] = JsonValues.FromString(target.Name);
+        }
         context.Function = target;
         context.Arguments = arguments;
         return null;
@@ -461,6 +492,10 @@ public sealed class ToolInvoker
         if (postResult?.IsBlocked == true)
         {
             MarkBlocked(call.Report, ToolCallOutcome.BlockedByHook, BlockReason(postResult));
+            if (call.Context.CallContent is { } rejectedCall)
+            {
+                (rejectedCall.AdditionalProperties ??= new AdditionalPropertiesDictionary())[PostToolUseBlocked] = JsonValues.True;
+            }
         }
 
         var composed = ComposeResult(output, call.PreToolUse, postResult);

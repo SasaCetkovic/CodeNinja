@@ -30,7 +30,7 @@ internal sealed class AcpConnection(Stream input, Stream output, CancellationTok
         var token = lifetime.Token;
         // Console pipes can block synchronously even in ReadAsync/WriteAsync. Keep them off
         // the dispatch thread; don't depend on cancellation interrupting a native pipe read.
-        var writer = Task.Run(() => WriteAsync(cancellationToken), cancellationToken);
+        var writer = Task.Run(() => WriteAsync(token), token);
         var reader = Task.Run(() => ReadAsync(receive, token), token);
         try
         {
@@ -41,7 +41,11 @@ internal sealed class AcpConnection(Stream input, Stream output, CancellationTok
         {
             await lifetime.CancelAsync();
             _outgoing.Writer.TryComplete();
-            await writer.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
+            // EOF is a disconnect, not a drain request. A native pipe write may ignore
+            // cancellation; don't hold session locks waiting for the editor to read.
+            try { await writer.WaitAsync(TimeSpan.FromMilliseconds(250), cancellationToken); }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+            catch (TimeoutException) when (!writer.IsFaulted) { }
         }
     }
 
@@ -50,6 +54,8 @@ internal sealed class AcpConnection(Stream input, Stream output, CancellationTok
         ReadOnlyMemory<byte> newline = new byte[] { (byte)'\n' };
         await foreach (var frame in _outgoing.Reader.ReadAllAsync(cancellationToken))
         {
+            // ReadAllAsync can still yield buffered frames after cancellation.
+            cancellationToken.ThrowIfCancellationRequested();
             await output.WriteAsync(frame, cancellationToken);
             await output.WriteAsync(newline, cancellationToken);
             await output.FlushAsync(cancellationToken);

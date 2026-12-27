@@ -4,7 +4,9 @@ These evals compare baseline/candidate pairs on the final workspace or answer (f
 
 ## Offline reproduction
 
-You need a POSIX host, Python 3.11+ with SQLite, and CodeNinja's usual prereqs (`git`, Bash, `rg` 15+). No extra Python packages, API keys, or user settings are needed. Build Debug first (`dotnet build CodeNinja.slnx`), then run from the checkout root:
+You need Python 3.11+ with SQLite and CodeNinja's usual prereqs (`git`, Bash, `rg` 15+). No extra Python packages, API keys, or user settings are needed. Native Windows supports restricted offline trials, including `meter`. Trusted experiments require POSIX: .NET on Windows can load user hooks and instructions from the system profile despite an isolated `USERPROFILE`. The Windows tests skip those process trials and need permission to create symlinks.
+
+Build Debug first (`dotnet build CodeNinja.slnx`), then run from the checkout root:
 
 ```sh
 python3 -B tests/evals/run.py offline --out tests/evals/out/demo
@@ -122,7 +124,7 @@ The runner only records requested settings; older binaries can ignore unsupporte
 
 - **Outcomes:** `pass` and `fail` are graded (`incorrect`, `unrelated` edits, and completed CLI `error`/`turn` all fail). Timeouts and Ctrl+C are `canceled`; setup, config, verifier, bad CLI evidence, or exhausted scripts (`script`) are `evaluator_error`. Check `reason` in `results.json` (prompts, model or command output, raw errors, and request bodies are omitted). See the [mixed example](fixtures/mixed.md) and its [input](fixtures/mixed.json).
 - **Pairing and medians:** A pair needs one baseline and one candidate per task and rep with matching task hash, source, model, and effort. Missing, duplicate, mismatched, or ungraded pairs are flagged and excluded from pass rates. Medians use graded pairs (including failures) where **both** sides are known, with a per-metric sample count.
-- **Timing and usage:** Elapsed ms covers CLI runtime (startup and resume included), not setup or grading. Repair retries come from diagnostics; failed tool calls, mode/hook denials, and per-request `usage` come from [one-shot JSONL](../../docs/jsonl-output.md) (`usage.root`, `children`, and `total` summarize that stream). Canceled trials may only include completed turns.
+- **Timing and usage:** Elapsed ms covers CLI runtime (startup and resume included), not setup or grading. `retries` counts `retry` diagnostics plus `emptyReply` recovery events with disposition `retry`, not the final disposition. Failed tool calls, mode/hook denials, and per-request `usage` come from [one-shot JSONL](../../docs/jsonl-output.md) (`usage.root`, `children`, and `total` summarize that stream). After a timeout or Ctrl+C during a turn, the runner keeps only completed turns and leaves retries and unrelated changes unknown: the process may have stopped mid-write.
 - **Tokens and cost:** Unknown or inconsistent counts stay `null` (`unknown` in Markdown) and are never inferred. Fresh input is `inputTokens` minus `cachedInputTokens` and any separately reported `cacheWriteTokens` per request (missing input/cache reads or inconsistent counts leave it unknown). Reasoning is not added to output; `costUsd` is only the API's reported estimate. Any missing request count invalidates that total, and turns or children without usage make combined coverage incomplete.
 - **Metadata:** `results.json` stores `--version`, fixture revision, SHA-256 task hash, config hash, and requested settings. Keep the pair file and checkout revision too; `--version` alone misses uncommitted changes.
 - **Exit codes:** `run` exits `0` (all pass), `1` (failure or incomplete pair), `2` (arg/setup error), or `130` (Ctrl+C). `compare` exits `0` (complete graded pairs, even with failures), `1` (incomplete), or `2` (invalid input).
@@ -130,5 +132,7 @@ The runner only records requested settings; older binaries can ignore unsupporte
 ## Live evaluations are opt-in
 
 No test or CI job runs live evals. `live` refuses to start when `CI`, `GITHUB_ACTIONS`, `TF_BUILD`, or `GITLAB_CI` is set, and requires `--isolated`, `--proxy-port PORT`, and a separate `--pair` file for the approved model. Run it only with operator approval in a disposable, externally isolated environment with your own authenticated gateway at `http://127.0.0.1:PORT/v1` (none is included). The runner sends a placeholder key and never imports credentials, so the gateway must supply upstream auth and enforce model, egress, and spend limits.
+
+Live pairs always run with `--restricted`, including on resume. They cannot measure trusted startup, the repository map, context archiving, shell tools, or delegation. In particular, standard exposes `Read`, `Edit`, `Write`, and `Delete`; lean drops `Delete` and does not add Bash or Grep. Use the fixed offline rehearsals above to check trusted settings, not to infer model quality.
 
 **A private home and `--restricted` are not a sandbox.** `--isolated` is just an acknowledgment flag; it does not launch `codeninja isolated` or create a container. Keep developer files, credentials, writable verifier sources, and unrelated networks out of reach, and do not run live trials from a normal dev checkout.

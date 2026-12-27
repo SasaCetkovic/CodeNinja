@@ -1,4 +1,5 @@
 using System.Globalization;
+using CodeNinja.Tools;
 
 namespace CodeNinja.Cli;
 
@@ -34,26 +35,35 @@ internal sealed class MidTurnInbox : IInputDrafts
         }
     }
 
-    public (string[]? Steers, long Order) TakeSteers(CancellationToken cancellationToken)
+    public SteerBatch? TakeSteers(CancellationToken cancellationToken)
     {
         lock (_midTurnLock)
         {
             // Even a canceled tool returns a result. Don't deliver instructions with that result.
             if (_pending.Count == 0 || cancellationToken.IsCancellationRequested)
             {
-                return (null, 0);
+                return null;
             }
 
             var steers = _pending.FindAll(input => input.Kind == MidTurnInputKind.Steer);
             if (steers.Count == 0)
             {
-                return (null, 0);
+                return null;
             }
 
             _pending.RemoveAll(input => input.Kind == MidTurnInputKind.Steer);
 
-            // The first ID orders batches even when parallel tool calls return in reverse order.
-            return (steers.Select(input => input.Text).ToArray(), steers[0].Id);
+            // Keep the original IDs: follow-ups can be interleaved even within one batch.
+            return new SteerBatch(steers[0].Id, steers.Select(input => input.Text).ToArray(), () => Restore(steers));
+        }
+    }
+
+    private void Restore(List<MidTurnInput> steers)
+    {
+        lock (_midTurnLock)
+        {
+            _pending.AddRange(steers);
+            _pending.Sort((a, b) => a.Id.CompareTo(b.Id));
         }
     }
 

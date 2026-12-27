@@ -214,9 +214,8 @@ public partial class ConsoleTerminal
 
         if (result.Outcome == LineEditorOutcome.Preempted && !string.IsNullOrEmpty(result.Line))
         {
-            // The turn ended while the user was still typing.
-            _draft = result.Line;
-            _draftCursor = result.Cursor;
+            // Only a prompt can resume this edit. Never enqueue it for delivery, even after a successful turn.
+            _promptDrafts.AddLast((result.Line, result.Cursor));
 
             return;
         }

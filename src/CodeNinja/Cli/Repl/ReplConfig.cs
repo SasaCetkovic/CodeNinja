@@ -116,16 +116,27 @@ public partial class Repl
 
     private void ReportChange(string line, SettingsChange change)
     {
-        var applied = change.Key.Live && change.Effective is { } effective && ApplyLiveSetting(change.Key, effective);
-        _terminal.WriteLine(DisplayText.Safe(line + (applied ? " Applied now." : " Applies from the next start.")));
+        // Never put integrations stripped by LoadRestricted back into the running session.
+        var notice = " Applies from the next start.";
+        if (change.Key.Live && _settings.Restricted && change.Key.Name != "context.warnPercent")
+        {
+            notice = " Disabled in restricted sessions. Applies on the next trusted start.";
+        }
+        else if (change.Key.Live && change.Effective is { } effective)
+        {
+            ApplyLiveSetting(change.Key, effective);
+            notice = " Applied now.";
+        }
+
+        _terminal.WriteLine(DisplayText.Safe(line + notice));
         if (change.OverriddenBy is { } path)
         {
-            _terminal.WriteError(DisplayText.Safe($"note: {path} also sets {change.Key.Name}, and its value applies."));
+            _terminal.WriteError(DisplayText.Safe($"note: {path} overrides {change.Key.Name}."));
         }
     }
 
     // Replacing all settings would also pick up profile changes that must wait until restart.
-    private bool ApplyLiveSetting(SettingsKey key, Settings effective)
+    private void ApplyLiveSetting(SettingsKey key, Settings effective)
     {
         _settings = key.Name switch
         {
@@ -152,8 +163,6 @@ public partial class Repl
         {
             RearmContextWarningBelowThreshold();
         }
-
-        return true;
     }
 
     private Settings ConfigSuggestionSettings()

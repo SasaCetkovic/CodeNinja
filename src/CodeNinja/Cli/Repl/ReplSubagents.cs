@@ -308,7 +308,7 @@ public partial class Repl
 
     private ChildPlan PlanChild(ChildCall call, ChildParent parent, ChildProfileResolution resolution, string[]? scope)
     {
-        var mode = ChildMode(call.Type);
+        var mode = NativeChildMode(call.Type);
         var gate = new ModeGate(
             _projectRoot,
             Gate.ReadOnlyPrefixes,
@@ -346,6 +346,19 @@ public partial class Repl
         var typeMode = AgentModes.TryParse(type?.Mode, out var parsedMode) ? parsedMode : AgentMode.Edit;
 
         return (AgentMode)Math.Min((int)Gate.Mode, (int)typeMode);
+    }
+
+    // A named type may further narrow the harness. A wake cannot grant plan's Edit permissions
+    // when Write is missing, even if the parent has moved from ask to edit since delegation.
+    private AgentMode NativeChildMode(AgentTypeDefinition? type)
+    {
+        var mode = ChildMode(type);
+        if (mode == AgentMode.Plan && (!_harness.Includes(WriteTool.Name) || type?.Tools?.Contains(WriteTool.Name, StringComparer.Ordinal) == false))
+        {
+            return AgentMode.Ask;
+        }
+
+        return mode;
     }
 
     private async Task<string> RunCodeNinjaChildAsync(ChildPlan plan, CancellationToken cancellationToken)

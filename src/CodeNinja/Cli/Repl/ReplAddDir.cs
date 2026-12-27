@@ -8,7 +8,7 @@ public partial class Repl
 
     private readonly Func<string, bool> _additionalDirectoryTrusted;
     private readonly List<string> _additionalDirectories = [];
-    private readonly HashSet<string> _loadedInstructionDirs = new(ProjectPaths.Comparer);
+    private readonly HashSet<string> _loadedInstructionDirs = new(StringComparer.Ordinal);
 
     // A directory change can reach the session file before the model sees it on the next turn.
     private bool _resetCopiedDirs;
@@ -101,15 +101,14 @@ public partial class Repl
             return;
         }
 
-        var normalizedRoot = AdditionalDirectoryPaths.Normalize(_projectRoot);
-        if (ProjectPaths.Comparer.Equals(fullPath, normalizedRoot))
+        if (fullPath == ProjectTrust.Canonical(_projectRoot))
         {
             _terminal.WriteLine($"{DisplayText.Safe(fullPath)} is already the project root.");
 
             return;
         }
 
-        if (_additionalDirectories.Any(d => ProjectPaths.Comparer.Equals(d, fullPath)))
+        if (_additionalDirectories.Any(d => d == fullPath))
         {
             _terminal.WriteLine($"Directory already added: {DisplayText.Safe(fullPath)}");
 
@@ -137,15 +136,14 @@ public partial class Repl
             return;
         }
 
-        var normalizedRoot = AdditionalDirectoryPaths.Normalize(_projectRoot);
-        if (ProjectPaths.Comparer.Equals(fullPath, normalizedRoot))
+        if (fullPath == ProjectTrust.Canonical(_projectRoot))
         {
             _terminal.WriteLine("Cannot remove the project root.");
 
             return;
         }
 
-        var index = _additionalDirectories.FindIndex(d => ProjectPaths.Comparer.Equals(d, fullPath));
+        var index = _additionalDirectories.FindIndex(d => d == fullPath);
         if (index < 0)
         {
             _terminal.WriteLine($"Directory not in session: {DisplayText.Safe(fullPath)}");

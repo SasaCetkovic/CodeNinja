@@ -670,8 +670,17 @@ public partial class Repl : IAsyncDisposable
             prompt = skillPrompt;
         }
 
-        using var checkpoints = await BeginCheckpointsAsync(cancellationToken);
-        return await RunPromptAsync(prompt, skillName, directive, goal?.Input ?? line, cancellationToken);
+        try
+        {
+            using var checkpoints = await BeginCheckpointsAsync(cancellationToken);
+            return await RunPromptAsync(prompt, skillName, directive, goal?.Input ?? line, cancellationToken);
+        }
+        catch (WakeDrainCanceledException)
+        {
+            _midTurn.SaveDrafts();
+            _terminal.WriteError("Turn canceled.");
+            return InputOutcome.Continue;
+        }
     }
 
     private async Task<InputOutcome> RunSlashCommandAsync(string input, CancellationToken cancellationToken)
@@ -721,17 +730,16 @@ public partial class Repl : IAsyncDisposable
         {
             result = await HandleStopHooksAsync(result, cancellationToken);
             result = await PursueGoalAsync(result, cancellationToken);
-            await CompleteCheckpointAsync(result, cancellationToken);
+            var completed = await CompleteCheckpointAsync(result, cancellationToken);
 
             if (!result.IsSuccess || result.PlanPath is not { } plan)
             {
                 break;
             }
 
-            var handoff = await OfferPlanHandoffAsync(plan, cancellationToken);
+            var handoff = await OfferPlanHandoffAsync(plan, completed, cancellationToken);
             if (handoff.Command is { } command)
             {
-                EndCheckpoints();
                 outcome = await AnswerPlanOfferAsync(command, cancellationToken);
                 break;
             }
@@ -1110,10 +1118,10 @@ public partial class Repl : IAsyncDisposable
         return result with { PlanPath = planPath, ToolCalls = toolCalls };
     }
 
-    private async Task<PlanHandoff> OfferPlanHandoffAsync(string planPath, CancellationToken cancellationToken)
+    private async Task<PlanHandoff> OfferPlanHandoffAsync(string planPath, TurnArchive.Capture? completed, CancellationToken cancellationToken)
     {
         // Unlike the main prompt, the plan offer cannot be preempted.
-        await WaitForChildWakeRunsAsync();
+        if (await WaitForChildWakeRunsAsync()) throw new WakeDrainCanceledException();
         _terminal.Write(_PlanOffer + " ");
         var answer = ReadOfferLine(_PlanQuestion);
 
@@ -1129,6 +1137,7 @@ public partial class Repl : IAsyncDisposable
 
         var (prompt, provenance) = accepted;
         if (provenance.IsOperatorPrompt) await StartCheckpointAsync(cancellationToken);
+        else if (completed != null) await StartCheckpointAsync(cancellationToken, completed);
 
         var relative = Path.GetRelativePath(Gate.ProjectRoot, planPath).Replace(Path.DirectorySeparatorChar, '/');
         if (ReadPlan(planPath, relative) is not { } content)

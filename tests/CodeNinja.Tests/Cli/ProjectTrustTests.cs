@@ -1,9 +1,12 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Session;
 using CodeNinja.Tests.Contracts;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -44,7 +47,7 @@ public sealed class ProjectTrustTests : IDisposable
     {
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _originalProject);
         Environment.SetEnvironmentVariable(SecretName, _originalSecret);
-        Directory.Delete(_root, recursive: true);
+        TestGit.DeleteTempTree(_root);
     }
 
     private static void Write(string path, string content)
@@ -154,6 +157,158 @@ public sealed class ProjectTrustTests : IDisposable
         Assert.Equal(2, (await RunAsync(["--trust-project", "--restricted", "-p", "refuse"])).ExitCode);
     }
 
+    private sealed class RedirectedErrorStreams(TextReader input) : IStandardStreams
+    {
+        public TextReader In => input;
+        public TextWriter Out => Console.Out;
+        public TextWriter Error => Console.Error;
+        public bool IsInputRedirected => false;
+        public bool IsOutputRedirected => false;
+        public bool IsErrorRedirected => true;
+        public Stream OpenStandardInput() => throw new InvalidOperationException();
+        public Stream OpenStandardOutput() => throw new InvalidOperationException();
+    }
+
+    [Fact]
+    public async Task RedirectedErrorNeverConsumesAnInvisibleTrustAnswer()
+    {
+        using var input = new StringReader("trust\n");
+        var result = await ProgramHarness.RunAsync([], typedLines: ["/context", "/exit"], clientFactory: _ => _client,
+            stateHome: State, userRoot: User, trustProject: false,
+            configureServices: services => services.AddSingleton<IStandardStreams>(new RedirectedErrorStreams(input)));
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.DoesNotContain("Unknown project:", result.Stderr);
+        Assert.Contains("Project trust: restricted", result.Stdout);
+        Assert.Equal("trust", input.ReadLine());
+        Assert.Contains("restricted", (await RunAsync(["trust"])).Stdout);
+    }
+
+    [Theory]
+    [InlineData("Mixed", "mixed")]
+    [InlineData("\U00010400", "\U00010428")] // Deseret upper/lower: distinct on NTFS despite OrdinalIgnoreCase.
+    public async Task GrantAndRevocationUseActualDirectorySpelling(string first, string second)
+    {
+        var actual = Directory.CreateDirectory(Path.Combine(_root, first, "Checkout")).FullName;
+        var variant = Path.Combine(_root, second, "CHECKOUT");
+        if (Directory.Exists(variant))
+        {
+            if (OperatingSystem.IsWindows()) variant = char.ToLowerInvariant(variant[0]) + variant[1..];
+            Assert.Equal(ProjectTrust.Canonical(actual), ProjectTrust.Canonical(variant));
+            Assert.Equal(SessionPaths.GetSessionFolder(actual, State), SessionPaths.GetSessionFolder(variant, State));
+            Assert.Equal(0, (await RunAsync(["trust", "grant", variant])).ExitCode);
+            Assert.Contains("Trust: trusted", (await RunAsync(["trust", "status", actual])).Stdout);
+            Assert.Equal(0, (await RunAsync(["trust", "grant", actual])).ExitCode);
+            Assert.Single(Directory.GetFiles(Path.Combine(State, "codeninja", "trust")));
+            Assert.Equal(0, (await RunAsync(["trust", "revoke", variant])).ExitCode);
+            Assert.Contains("restricted", (await RunAsync(["trust", "status", actual])).Stdout);
+        }
+        else
+        {
+            Directory.CreateDirectory(variant);
+            Assert.NotEqual(ProjectTrust.Canonical(actual), ProjectTrust.Canonical(variant));
+            Assert.Equal(0, (await RunAsync(["trust", "grant", actual])).ExitCode);
+            Assert.Contains("restricted", (await RunAsync(["trust", "status", variant])).Stdout);
+            Assert.Equal(0, (await RunAsync(["trust", "grant", variant])).ExitCode);
+            Assert.Equal(0, (await RunAsync(["trust", "revoke", actual])).ExitCode);
+            Assert.Contains("Trust: trusted", (await RunAsync(["trust", "status", variant])).Stdout);
+        }
+    }
+
+    [Theory]
+    [InlineData("Extra", "EXTRA")]
+    [InlineData("\U00010400", "\U00010428")]
+    public async Task AdditionalRootSpellingDoesNotBypassRevocationOnResume(string first, string second)
+    {
+        var extra = Directory.CreateDirectory(Path.Combine(_root, first)).FullName;
+        var variant = Path.Combine(_root, second);
+        var same = Directory.Exists(variant);
+        Assert.Equal(0, (await RunAsync(["trust", "grant", extra])).ExitCode);
+        if (!same)
+        {
+            Directory.CreateDirectory(variant);
+            Assert.Equal(2, (await RunAsync(["--trust-project", "--add-dir", extra, "--add-dir", variant, "-p", "fail"])).ExitCode);
+            Assert.Equal(0, (await RunAsync(["trust", "grant", variant])).ExitCode);
+        }
+        Write(Path.Combine(variant, "AGENTS.md"), Poison);
+        var result = await RunAsync(["--trust-project", "--add-dir", extra, "--add-dir", variant, "-p", "first"]);
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Contains(Poison, LastRequest);
+        Assert.Equal(0, (await RunAsync(["--trust-project", "--resume", "-p", "second"])).ExitCode);
+        Assert.Equal(0, (await RunAsync(["trust", "revoke", variant])).ExitCode);
+        Assert.Equal(2, (await RunAsync(["--trust-project", "--resume", "-p", "denied"])).ExitCode);
+        Assert.Equal(2, _client.RequestsReceived.Count);
+    }
+
+    [Fact]
+    public void InstructionsRequireAnExactMatchToAnActivePinnedDirectory()
+    {
+        var active = Path.Combine(_root, "\U00010400");
+        var removed = Path.Combine(_root, "\U00010428");
+        Write(Path.Combine(removed, "AGENTS.md"), Poison);
+        Assert.DoesNotContain(Poison, AdditionalDirectoryContext.BuildBlock([active], [removed]));
+        Assert.Contains(Poison, AdditionalDirectoryContext.BuildBlock([removed], [removed]));
+    }
+
+    [Fact]
+    public void AllPinnedSpellingsSurviveDeduplicationAndTranscriptLoading()
+    {
+        var first = Path.Combine(_root, "Dir");
+        var second = Path.Combine(_root, "dir");
+        Assert.Equal([first, second], AdditionalDirectoryPaths.Deduplicate([first, second, first]));
+        Assert.False(AdditionalDirectoryPaths.SequenceEqual([first], [second]));
+        var id = Guid.CreateVersion7().ToString();
+        var prefix = PrefixHashes.Compute([], new PrefixParts("variant", "recorded"));
+        using (var store = SessionStore.Create(State, id, () => new SessionHeader(id, Project, "safe", prefix)))
+        {
+            store.AppendDirsEvent([first]);
+            store.AppendDirsEvent([second]);
+            store.AppendDirsEvent([]);
+        }
+        var opened = SessionStore.Open(SessionStore.PathFor(State, id));
+        using var session = opened.Store;
+        Assert.NotNull(opened.Session.DirectoryHistory);
+        Assert.True(opened.Session.DirectoryHistory.SetEquals([first, second]));
+        Assert.Equal(2, opened.Session.DirectoryHistory.Count);
+    }
+
+    [Fact]
+    public async Task WindowsExtendedDosNamesMustRoundTripWithoutChangingTheDirectory()
+    {
+        if (!OperatingSystem.IsWindows() || !Path.GetPathRoot(Project)!.EndsWith(":\\")) return;
+        var extended = @"\\?\" + Project;
+        Assert.Equal(ProjectTrust.Canonical(Project), ProjectTrust.Canonical(extended));
+        Assert.Equal(0, (await RunAsync(["trust", "grant", extended])).ExitCode);
+        Assert.Contains("Trust: trusted", (await RunAsync(["trust", "status", Project])).Stdout);
+        // A trailing dot is significant for an extended path, but would disappear in a DOS path.
+        var distinct = extended + ".";
+        Directory.CreateDirectory(distinct);
+        try
+        {
+            Assert.Equal(2, (await RunAsync(["trust", "revoke", distinct])).ExitCode);
+            Assert.Contains("Trust: trusted", (await RunAsync(["trust", "status", Project])).Stdout);
+        }
+        finally { Directory.Delete(distinct); }
+    }
+
+    [Fact]
+    public async Task GrantMustMatchCanonicalUtf8BytesExactlyAndNameAnExistingDirectory()
+    {
+        var path = Directory.CreateDirectory(Path.Combine(_root, "legitimate-\uFFFD")).FullName;
+        Assert.Equal(0, (await RunAsync(["trust", "grant", path])).ExitCode);
+        var file = Assert.Single(Directory.GetFiles(Path.Combine(State, "codeninja", "trust")));
+        var bytes = File.ReadAllBytes(file);
+        // A truncated four-byte sequence has the same length and replacement-decoded text as U+FFFD.
+        File.WriteAllBytes(file, [.. bytes[..^3], 0xf0, 0x9f, 0x98]);
+        Assert.Contains("restricted", (await RunAsync(["trust", "status", path])).Stdout);
+        File.WriteAllBytes(file, [.. bytes, 0]);
+        Assert.Contains("restricted", (await RunAsync(["trust", "status", path])).Stdout);
+        File.WriteAllBytes(file, bytes);
+        Assert.Contains("Trust: trusted", (await RunAsync(["trust", "status", path])).Stdout);
+        Directory.Delete(path);
+        Assert.Contains("restricted", (await RunAsync(["trust", "status", path])).Stdout);
+        Assert.False(ProjectTrust.IsGrantedIdentity("invalid\0path"));
+    }
+
     [Fact]
     public async Task InspectionAndResponseFilesCannotActivateProjectIntegrations()
     {
@@ -202,11 +357,11 @@ public sealed class ProjectTrustTests : IDisposable
     [Fact]
     public async Task RetargetedAdditionalDirectoryCannotReplayRevokedInstructions()
     {
-        if (OperatingSystem.IsWindows()) return;
         var extra = Directory.CreateDirectory(Path.Combine(_root, "extra")).FullName;
         var other = Directory.CreateDirectory(Path.Combine(_root, "other")).FullName;
         var alias = Path.Combine(_root, "alias");
-        Directory.CreateSymbolicLink(alias, extra);
+        try { Directory.CreateSymbolicLink(alias, extra); }
+        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows()) { return; }
         Write(Path.Combine(extra, "AGENTS.md"), Poison);
         Assert.Equal(0, (await RunAsync(["trust", "grant", alias])).ExitCode);
         Assert.Equal(0, (await RunAsync(["--trust-project", "--add-dir", alias, "-p", "inspect"])).ExitCode);
@@ -215,6 +370,9 @@ public sealed class ProjectTrustTests : IDisposable
         Assert.Equal(0, (await RunAsync(["trust", "grant", other])).ExitCode);
         Directory.Delete(alias);
         Directory.CreateSymbolicLink(alias, other);
+        // Both the alias the user entered and the actual pinned path now point to a trusted root.
+        Directory.Delete(extra, recursive: true);
+        Directory.CreateSymbolicLink(extra, other);
         var replay = await RunAsync(["--trust-project", "--resume", "-p", "again"]);
         Assert.Equal(2, replay.ExitCode);
         Assert.Single(_client.RequestsReceived);
@@ -223,10 +381,12 @@ public sealed class ProjectTrustTests : IDisposable
     [Fact]
     public async Task AProjectOwnedLinkCannotSupplyTheTrustStore()
     {
-        if (OperatingSystem.IsWindows()) return;
         var state = Path.Combine(Project, "state");
         Directory.CreateDirectory(State);
-        Directory.CreateSymbolicLink(state, State);
+        try { Directory.CreateSymbolicLink(state, State); }
+        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows()) { return; }
+        var alternate = Path.Combine(_root, "PROJECT", "STATE");
+        if (Directory.Exists(alternate)) state = alternate;
         Assert.Equal(0, (await RunAsync(["trust", "grant"])).ExitCode);
         var status = await ProgramHarness.RunAsync(["trust"], userRoot: User, stateHome: state, trustProject: false);
         Assert.Contains("restricted", status.Stdout);

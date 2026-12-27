@@ -141,7 +141,7 @@ public sealed class JsonLinesOutput
     {
         ArgumentNullException.ThrowIfNull(record);
         Write(new JsonLineUsageEvent(
-            record.Model,
+            usage?.Model ?? record.Model,
             record.Outcome,
             record.FinishReason,
             UsageRecord.Count(record.InputTokens),

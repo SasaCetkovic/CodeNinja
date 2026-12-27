@@ -78,8 +78,10 @@ public static class AdditionalDirectoryPaths
     public static List<string> Deduplicate(IEnumerable<string> directories, string? excludeProjectRoot = null)
     {
         ArgumentNullException.ThrowIfNull(directories);
-        var root = string.IsNullOrWhiteSpace(excludeProjectRoot) ? null : Normalize(excludeProjectRoot);
-        var seen = new HashSet<string>(ProjectPaths.Comparer);
+        // Entries are pinned physical names. Never re-resolve them (a link may have changed)
+        // or fold case, even on Windows. The primary root may still have its display spelling.
+        string? root = null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         var result = new List<string>();
         foreach (var dir in directories)
         {
@@ -89,7 +91,7 @@ public static class AdditionalDirectoryPaths
             }
 
             var normalized = Normalize(dir);
-            if (root is not null && ProjectPaths.Comparer.Equals(normalized, root))
+            if (!string.IsNullOrWhiteSpace(excludeProjectRoot) && normalized == (root ??= ProjectTrust.Canonical(excludeProjectRoot)))
             {
                 continue;
             }
@@ -114,7 +116,7 @@ public static class AdditionalDirectoryPaths
 
         for (var i = 0; i < left.Count; i++)
         {
-            if (!ProjectPaths.Comparer.Equals(left[i], right[i]))
+            if (left[i] != right[i])
             {
                 return false;
             }

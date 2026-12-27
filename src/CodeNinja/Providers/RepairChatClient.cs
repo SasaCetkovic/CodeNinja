@@ -155,7 +155,7 @@ public sealed class RepairChatClient : DelegatingChatClient
                     yield return update;
                 }
 
-                disposition = "accepted";
+                disposition = reason == null ? "accepted" : "invalidToolCall";
                 yield break;
             }
         }

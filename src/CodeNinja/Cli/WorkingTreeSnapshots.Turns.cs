@@ -60,11 +60,23 @@ public static partial class WorkingTreeSnapshots
     internal static bool SafeRelative(string path) => path.Length is > 0 and <= 4096 && path.AsSpan().Count('/') < 128 &&
         !path.Any(c => c is '\\' or ':' or '\ufffd' || char.IsControl(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format) &&
         path.Split('/').All(p => p is not ("" or "." or "..") && !p.EndsWith(' ') && !p.EndsWith('.') &&
-            !p.Equals(".git", StringComparison.OrdinalIgnoreCase) && !p.Equals("git~1", StringComparison.OrdinalIgnoreCase));
+            !p.Equals(".git", StringComparison.OrdinalIgnoreCase) && !p.Equals("git~1", StringComparison.OrdinalIgnoreCase) &&
+            (!OperatingSystem.IsWindows() || SafeWindowsName(p)));
+
+    private static bool SafeWindowsName(string name)
+    {
+        if (name.AsSpan().ContainsAny("<>\"|?*")) return false;
+        // Devices are reserved even before an extension, including the superscript port aliases.
+        var dot = name.IndexOf('.');
+        var stem = (dot < 0 ? name : name[..dot]).TrimEnd(' ').ToUpperInvariant();
+        if (stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$") return false;
+        return !(stem.Length == 4 && stem[..3] is "COM" or "LPT" && stem[3] is >= '1' and <= '9' or '¹' or '²' or '³');
+    }
 
     internal static bool SensitivePath(SensitiveFiles sensitive, string path)
     {
-        if (sensitive.IsSensitive(path)) return true;
+        // SessionChat stores messages, questions and cursor updates here. Its .gitignore may be user-supplied.
+        if (path.Equals(".codeninja/chats", StringComparison.OrdinalIgnoreCase) || sensitive.IsSensitiveForCheckpoint(path)) return true;
         var slash = path.LastIndexOf('/');
         if (slash >= 0 && SensitivePath(sensitive, path[..slash])) return true;
         var name = Path.GetFileName(path).ToLowerInvariant();
@@ -80,6 +92,7 @@ public static partial class WorkingTreeSnapshots
         IReadOnlyDictionary<string, string>? directories = null)
     {
         if (!SafeRelative(path) || ProjectTrust.Canonical(root) != root) throw new IOException($"Unsafe path: {path}.");
+        if (SensitivePath(sensitive, path)) throw new IOException($"Sensitive path: {path}.");
         if (directories != null && (TurnNode.Inspect(root) is not { Directory: true } workspace ||
                                     directories.GetValueOrDefault(string.Empty) != workspace.Id))
             throw new IOException($"Workspace changed: {path}.");
@@ -88,7 +101,6 @@ public static partial class WorkingTreeSnapshots
         foreach (var part in path.Split('/'))
         {
             relative = relative.Length == 0 ? part : relative + "/" + part;
-            if (SensitivePath(sensitive, relative)) throw new IOException($"Sensitive path: {path}.");
             if (TurnNode.Inspect(Path.Combine(parent, ".gitignore")) is { Regular: false }) throw new IOException("Unsafe .gitignore.");
             parent = Path.Combine(parent, part);
             var node = TurnNode.Inspect(parent);

@@ -59,7 +59,17 @@ public sealed class SensitiveFiles
             return false;
         }
 
-        return MatchesDefault(name) || MatchesExtraName(name) || MatchesExtraPath(full);
+        return MatchesDefault(name) || MatchesExtra(_extraNamePatterns, name) ||
+            _extraPathPatterns.Length != 0 && RelativeToRoot(full) is { } relative && MatchesExtra(_extraPathPatterns, relative);
+    }
+
+    // Checkpoints supply validated, slash-separated relative paths. For exclusions (never for
+    // identity), err on the side of withholding case and Unicode aliases even on mixed volumes.
+    internal bool IsSensitiveForCheckpoint(string relative)
+    {
+        var name = Path.GetFileName(relative);
+        return MatchesDefault(name) || MatchesExtra(_extraNamePatterns, name, includeAliases: true) ||
+            MatchesExtra(_extraPathPatterns, relative, includeAliases: true);
     }
 
     public static string WithheldNotice(int count)
@@ -95,32 +105,18 @@ public sealed class SensitiveFiles
         return false;
     }
 
-    private bool MatchesExtraName(string name)
+    private static bool MatchesExtra(string[] patterns, string text, bool includeAliases = false)
     {
-        foreach (var pattern in _extraNamePatterns)
+        string? normalized = null;
+        foreach (var pattern in patterns)
         {
-            if (Matches(pattern, name))
-            {
+            // Check the original spelling too: normalization can change how many '?' wildcards match.
+            if (FileSystemName.MatchesSimpleExpression(pattern, text, includeAliases || ProjectPaths.IgnoreCase)) return true;
+            if (!includeAliases) continue;
+            normalized ??= text.Normalize();
+            var canonical = pattern.Normalize();
+            if ((normalized != text || canonical != pattern) && FileSystemName.MatchesSimpleExpression(canonical, normalized, ignoreCase: true))
                 return true;
-            }
-        }
-
-        return false;
-    }
-
-    private bool MatchesExtraPath(string full)
-    {
-        if (_extraPathPatterns.Length == 0 || RelativeToRoot(full) is not { } relative)
-        {
-            return false;
-        }
-
-        foreach (var pattern in _extraPathPatterns)
-        {
-            if (Matches(pattern, relative))
-            {
-                return true;
-            }
         }
 
         return false;

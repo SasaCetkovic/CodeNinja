@@ -1,6 +1,7 @@
 """Fixed offline comparisons. No user-supplied settings, endpoints or fixture paths."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -10,7 +11,7 @@ import checks
 NAMES = ("harness", "glm-standard", "glm-lean", "kimi-standard", "kimi-lean", "meter", "archive")
 MARKERS = {"glm": "never drift into Chinese on your own.", "kimi": "never inside reasoning or text.",
            "descriptive": "A reply without tool calls ends the turn."}
-LEAN = {"Bash", "Read", "Grep", "Edit", "Write"}
+LEAN = {"PowerShell" if os.name == "nt" else "Bash", "Read", "Grep", "Edit", "Write"}
 # Names and contents of the reviewed inventory-v1 copy. Do not refresh without reviewing the new fixture.
 FIXTURE_HASH = "c00d0ec7ca54bfd0699d6ff9b7f2d90545bbc310ae39efb173c19baea5ee563b"
 
@@ -108,6 +109,13 @@ def check_meter(messages, enabled):
     return len(actual)
 
 
+def normalize_paths(text, repo):
+    # The prompt contains the literal path; fake tool arguments contain JSON inside JSON.
+    for path in (str(repo), json.dumps(str(repo))[1:-1]):
+        text = text.replace(json.dumps(path, ensure_ascii=False)[1:-1], "{fixture}")
+    return text
+
+
 def evidence(row, bodies, repo):
     """Keep a digest of paired controls, never the requests. Ignore only the intended variable."""
     name = row["experiment"]
@@ -154,7 +162,6 @@ def evidence(row, bodies, repo):
         controls.append(dict(control, messages=history))
     if not any(m["role"] == "tool" for m in previous):
         raise ValueError("script did not exercise tools")
-    # Paths appear in tool arguments as well as messages. Their trial-specific spelling is not a variable.
-    normalized = json.dumps(controls, ensure_ascii=False, separators=(",", ":")).replace(str(repo), "{fixture}")
+    normalized = normalize_paths(json.dumps(controls, ensure_ascii=False, separators=(",", ":")), repo)
     return {"controlHash": digest(normalized), "toolCount": len(names), "meterAppearances": blocks,
             "prefixReuses": len(bodies) - 1}

@@ -34,7 +34,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         layers.Add(user);
         layers.Add(cliOverrides);
         var settings = layers.Merged;
-        settings.Harness?.ValidateEffective(userPath, settings.Tools);
+        CheckHarness(settings, [(userPath, user), ("--harness", cliOverrides)]);
         CheckProfileProviders(settings, [(userPath, user)]);
 
         // Even a user-defined integration may resolve executables or load configuration in the cwd.
@@ -102,7 +102,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         layers.Add(cliOverrides);
 
         var current = layers.Merged;
-        current.Harness?.ValidateEffective(localSettings?.Harness is not null ? localConfigPath : projectSettings?.Harness is not null ? projectConfigPath : userConfigPath, current.Tools);
+        CheckHarness(current, [(userConfigPath, userSettings), (projectConfigPath, projectSettings), (localConfigPath, localSettings), ("--harness", cliOverrides)]);
         CheckProfileProviders(current, [(userConfigPath, userSettings), (projectConfigPath, projectSettings), (localConfigPath, localSettings)]);
         var mcpPath = Path.Combine(projectRoot, ".mcp.json");
         var projectMcp = ApplyProjectMcpFile(current.Mcp, projectRoot, stderr);
@@ -122,6 +122,28 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
 
         return current;
+    }
+
+    private static void CheckHarness(Settings merged, IEnumerable<(string Path, Settings? Settings)> layers)
+    {
+        if (merged.Harness is not { } harness) return;
+
+        try
+        {
+            harness.ValidateEffective("effective settings", merged.Tools);
+        }
+        catch (SettingsValidationException ex)
+        {
+            // A missing list belongs to the custom preset, not a discarded list or an unrelated override.
+            var (path, _) = layers.LastOrDefault(layer => ex.Key switch
+            {
+                "harness.tools" when harness.Tools is not null => layer.Settings?.Harness?.Tools is not null,
+                "harness.repoMapTokens" => layer.Settings?.Harness?.RepoMapTokens is not null,
+                _ => layer.Settings?.Harness?.Preset is not null
+            });
+            if (path is null) throw;
+            throw new SettingsValidationException(path, ex.Key, ex.Reason);
+        }
     }
 
     // Validate after merging because a different layer may define the profile's provider.

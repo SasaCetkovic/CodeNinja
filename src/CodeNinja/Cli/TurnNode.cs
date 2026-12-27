@@ -40,6 +40,13 @@ internal readonly partial record struct TurnNode(string Id, string Revision, lon
         new(id, $"{seconds}:{nanos}", size, mode & 511, (mode & 0xf000) == 0x4000,
             (mode & 0xfe00) == 0x8000 && links == 1); // No set-id or sticky bits.
 
+    // Mode stores only metadata we can reproduce on a replacement. Archive/Normal are incidental;
+    // never clear ReadOnly or silently drop compression, encryption or other unsupported attributes.
+    private const FileAttributes _WindowsMode = FileAttributes.Hidden | FileAttributes.NotContentIndexed;
+
+    internal static bool ValidMode(int mode) => OperatingSystem.IsWindows()
+        ? ((FileAttributes)mode & ~_WindowsMode) == 0 : mode is >= 0 and <= 511;
+
     private static TurnNode? InspectWindows(string path)
     {
         // Metadata only; OPEN_REPARSE_POINT | BACKUP_SEMANTICS also handles directories and dangling links.
@@ -47,8 +54,10 @@ internal readonly partial record struct TurnNode(string Id, string Revision, lon
         if (handle.IsInvalid || GetInfo(handle, out var s) == 0) return MissingOrThrow(path);
         var safe = (s.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) == 0;
         var dir = (s.Attributes & FileAttributes.Directory) != 0;
-        return new TurnNode($"{s.Volume}:{s.High}:{s.Low}", $"{s.Written}", ((long)s.SizeHigh << 32) + s.SizeLow, 0,
-            safe && dir, safe && !dir && s.Links == 1 && (s.Attributes & ~FileAttributes.Archive & ~FileAttributes.Normal) == 0);
+        var mode = dir ? 0 : (int)(s.Attributes & _WindowsMode);
+        var unsupported = s.Attributes & ~(FileAttributes.Archive | FileAttributes.Normal | _WindowsMode);
+        return new TurnNode($"{s.Volume}:{s.High}:{s.Low}", $"{s.Written}", ((long)s.SizeHigh << 32) + s.SizeLow, mode,
+            safe && dir, safe && !dir && s.Links == 1 && unsupported == 0);
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 256)]

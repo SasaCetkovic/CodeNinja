@@ -22,6 +22,7 @@ public sealed partial class ReplAutoHandoffTests
         var input = new { file_path = Marker, content = "committed" };
         return (protocol, kind) switch
         {
+            (Chat, "doneOnly") => ChatStream(),
             (Chat, "write") => ChatStream(ToolCall("saved", "Write", input), Usage(10)),
             (Chat, "placeholder") => ChatStream("""{"choices":[{"delta":{"refusal":""}}]}""", ToolCall("saved", "Write", input)),
             (Chat, "max_tokens" or "max_output_tokens" or "model_context_window_exceeded" or "REFUSAL") =>
@@ -168,6 +169,21 @@ public sealed partial class ReplAutoHandoffTests
         Assert.DoesNotContain("body-private", log);
         Assert.DoesNotContain("body-private", _stdout.ToString());
         Assert.DoesNotContain("body-private", _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task DoneOnlyThenToolCall_FollowUpHasOnlyTheAcceptedAssistantMessage()
+    {
+        var (exit, events, handler, writes) = await RunScript(Chat, "doneOnly", "write", "Done");
+        Assert.True(exit == 0, _stderr.ToString());
+        Assert.Equal(1, writes);
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal(handler.Requests[0].Body, handler.Requests[1].Body);
+        var messages = handler.Requests[^1].Messages();
+        Assert.Equal(["system", "user", "assistant", "tool"], messages.Select(m => m.GetProperty("role").GetString()));
+        Assert.Equal("saved", messages[2].GetProperty("tool_calls")[0].GetProperty("id").GetString());
+        Assert.Equal("saved", messages[3].GetProperty("tool_call_id").GetString());
+        Assert.Equal(["turn", "repair", "turn"], events.Where(e => Type(e) == "usage").Select(e => e.GetProperty("purpose").GetString()));
     }
 
     [Fact]

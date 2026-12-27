@@ -11,6 +11,7 @@ namespace CodeNinja.Cli;
 // spinners, discarded responses or private thoughts and are deliberately not forwarded.
 internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerminal
 {
+    private const int TextLimit = 16384;
     private string? _sessionId;
 
     internal void Bind(string id) => _sessionId = id;
@@ -35,8 +36,7 @@ internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerm
         var clean = Clean(text);
         for (var start = 0; start < clean.Length;)
         {
-            var end = Math.Min(clean.Length, start + 16384);
-            if (end < clean.Length && char.IsHighSurrogate(clean[end - 1])) end--;
+            var end = SafeEnd(clean, start + TextLimit);
             var block = new AcpText(clean[start..end]);
             Emit(user ? new AcpUserMessage(block) : new AcpAgentMessage(block));
             start = end;
@@ -76,12 +76,17 @@ internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerm
     {
         // Error strings can carry verbatim exception details or hook instructions.
         var text = success ? Clean(result) : "Tool blocked, skipped or failed.";
-        if (text.Length > 16384) text = text[..16384] + "\n[truncated]";
+        const string suffix = "\n[truncated]";
+        if (text.Length > TextLimit) text = text[..SafeEnd(text, TextLimit - suffix.Length)] + suffix;
         Emit(new AcpToolUpdate(WireId(id), success ? "completed" : "failed", [new(new(text))]));
     }
 
+    private static int SafeEnd(string text, int limit) =>
+        limit >= text.Length ? text.Length : char.IsHighSurrogate(text[limit - 1]) ? limit - 1 : limit;
+
     internal void Replay(IReadOnlyList<ChatMessage> transcript, CancellationToken cancellationToken)
     {
+        var denied = new HashSet<string>(StringComparer.Ordinal);
         foreach (var message in transcript)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -94,7 +99,11 @@ internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerm
                 foreach (var content in message.Contents)
                 {
                     if (content is TextContent text) Message(text.Text, user: false);
-                    if (content is FunctionCallContent call) Start(call.CallId, call.Name);
+                    if (content is FunctionCallContent call)
+                    {
+                        if (call.AdditionalProperties?.ContainsKey(ToolInvoker.PostToolUseBlocked) == true) denied.Add(call.CallId);
+                        Start(call.CallId, ReplayName(call));
+                    }
                 }
             }
             else if (message.Role == ChatRole.Tool)
@@ -107,7 +116,10 @@ internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerm
                         JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
                         _ => null
                     };
-                    Finish(result.CallId, text ?? "", text != null && !text.StartsWith("error:", StringComparison.OrdinalIgnoreCase));
+                    var success = !denied.Remove(result.CallId) && result.Exception == null && text != null &&
+                        !text.StartsWith("error:", StringComparison.OrdinalIgnoreCase) &&
+                        !text.StartsWith("tool call blocked:", StringComparison.OrdinalIgnoreCase);
+                    Finish(result.CallId, text ?? "", success);
                 }
             }
             if (message.Role == ChatRole.User || message.Role == ChatRole.Tool)
@@ -116,6 +128,11 @@ internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerm
             }
         }
     }
+
+    // Only a resolved operation is a title. Do not copy raw arguments from a failed envelope.
+    private static string ReplayName(FunctionCallContent call) =>
+        call.Name == McpTools.CallName && call.AdditionalProperties?.TryGetValue(ToolInvoker.ResolvedMcpAlias, out var alias) == true &&
+        alias is JsonElement { ValueKind: JsonValueKind.String } resolved ? resolved.GetString()! : call.Name;
 
     // Preserve normal call IDs verbatim. Escape control characters without collisions on replay.
     private static string WireId(string id) => id.StartsWith('~') || id.Any(char.IsControl)

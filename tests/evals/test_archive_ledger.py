@@ -19,7 +19,7 @@ class ArchiveLedgerTests(unittest.TestCase):
             repo = Path(temp) / "repo"
             shutil.copytree(checks.FIXTURE, repo)
             path = repo / "ledger.sql"
-            path.write_text(ledger.LEDGER)
+            path.write_text(ledger.LEDGER, encoding="utf-8", newline="\n")
             experiments.review_fixture(repo, ledger=True)
             with self.assertRaises(ValueError):
                 experiments.review_fixture(repo)
@@ -74,6 +74,7 @@ class ArchiveLedgerTests(unittest.TestCase):
         self.assertEqual((1, 1), ledger.audit(messages, original, calls))
         self.assertFalse(checks.verify("ledger", None, '{"sku-1100":816,"sku-1192":767}'))
 
+    @unittest.skipIf(run.os.name == "nt", run.TRUSTED_POSIX_ONLY)
     def test_cli_measures_both_paths_and_replays_without_ledger_content(self):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "archive"
@@ -98,7 +99,7 @@ class ArchiveLedgerTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as replay:
                 self.assertEqual(0, run.main(["compare", str(path)]))
             self.assertEqual(original.getvalue(), replay.getvalue())
-            self.assertEqual(replay.getvalue(), (out / "comparison.md").read_text())
+            self.assertEqual(replay.getvalue(), (out / "comparison.md").read_text(encoding="utf-8"))
             self.assertIn("| checkpointCostUsd | 0 | unknown | unknown |", replay.getvalue())
             self.assertNotIn("sku-1100", path.read_text() + replay.getvalue())
             self.assertNotIn("INSERT INTO", path.read_text() + replay.getvalue())

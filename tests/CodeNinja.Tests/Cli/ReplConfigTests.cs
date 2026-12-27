@@ -63,7 +63,7 @@ public sealed class ReplConfigTests : IDisposable
         }
     }
 
-    private async Task<Handler> Run(string input, params long[] promptTokens)
+    private async Task<Handler> Run(string input, long[]? promptTokens = null, bool restricted = false)
     {
         var settings = new Settings(
             DefaultProfile: "p",
@@ -72,8 +72,8 @@ public sealed class ReplConfigTests : IDisposable
                     ContextWindow: 100_000)
             ],
             Tools: new ToolSettings(MaxIterations: 10),
-            Jev: new JevSettings(ApiKey: ""));
-        var handler = new Handler(promptTokens);
+            Jev: new JevSettings(ApiKey: "")) { Restricted = restricted };
+        var handler = new Handler(promptTokens ?? []);
         await using var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"),
             new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 200),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
@@ -95,7 +95,7 @@ public sealed class ReplConfigTests : IDisposable
         // 54% of the window: under the default 60, over the 50 set first. The warning then disarms until the unset
         // raises the threshold back above the fill: 58% stays under the default, 65% warns again.
         var handler = await Run("/config context.warnPercent 50\nhi\n/config context.warnPercent --unset\nagain\nonce more\n/exit\n",
-            54_000, 58_000, 65_000);
+            [54_000, 58_000, 65_000]);
 
         Assert.Equal(3, handler.Bodies.Count);
         Assert.Collection(StderrLines.Where(line => line.StartsWith("warning:", StringComparison.Ordinal)),
@@ -105,16 +105,34 @@ public sealed class ReplConfigTests : IDisposable
     }
 
     [Fact]
+    public async Task RestrictedSessionsSaveIntegrationChangesButOnlyApplyTheWarningThreshold()
+    {
+        await Run("/config editor.variable VISUAL\n/config hooks.maxStopContinuations 2\n" +
+                  "/config handoff.testCommands [\"make test\"]\n/config editor.variable --unset\n" +
+                  "/config context.warnPercent 50\nhi\n/exit\n", [54_000], restricted: true);
+
+        Assert.Equal(4, StdoutLines.Count(line => line.Contains("Disabled in restricted sessions")));
+        Assert.Contains("context.warnPercent", Assert.Single(StdoutLines, line => line.Contains("Applied now.")));
+        Assert.Contains(StderrLines, line => line.Contains("54%"));
+        var saved = SettingsLoader.LoadAndValidateSettingsFile(UserPath);
+        Assert.Null(saved.Editor);
+        Assert.Equal(2, saved.Hooks!.MaxStopContinuations);
+        Assert.Equal(["make test"], saved.Handoff!.TestCommands);
+    }
+
+    [Fact]
     public async Task SettingAStartupKey_SavesIt_ForTheNextStart()
     {
         await Run("/config tools.maxIterations\n/config tools.maxIterations 60\n/config tools.maxIterations\n" +
-                  "/settings hooks.askDefault deny --local\n/exit\n");
+                  "/config mcp.exposure discovery\n/settings hooks.askDefault deny --local\n/exit\n");
 
         Assert.Contains("tools.maxIterations = unlimited (default)", StdoutLines);
         Assert.Contains("tools.maxIterations = 60 (user)", StdoutLines);
         Assert.Contains(StdoutLines, line => line.Contains(UserPath) && line.Contains("next start"));
         Assert.Contains(StdoutLines, line => line.Contains(LocalPath) && line.Contains("next start"));
-        Assert.Equal(60, SettingsLoader.LoadAndValidateSettingsFile(UserPath).Tools!.MaxIterations);
+        var saved = SettingsLoader.LoadAndValidateSettingsFile(UserPath);
+        Assert.Equal(60, saved.Tools!.MaxIterations);
+        Assert.Equal(McpSettings.Discovery, saved.Mcp!.Exposure);
         Assert.Equal("deny", SettingsLoader.LoadAndValidateSettingsFile(LocalPath).Hooks!.AskDefault);
     }
 

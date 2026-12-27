@@ -63,7 +63,9 @@ def metrics(events, diagnostics):
     children_complete = children_complete and not (pending - {None})
     tools = Counter(e["outcome"] for e in events if e["type"] == "toolResult")
     return {
-        "retries": sum(e["kind"] == "retry" for e in diagnostics) if diagnostics else None,
+        "retries": sum(e["kind"] == "retry" or (e["kind"] == "recovery" and e.get("cause") == "emptyReply"
+                                               and e.get("disposition") == "retry")
+                       for e in diagnostics) if diagnostics else None,
         "toolFailures": tools["failed"],
         "policyDenials": tools["blockedByGate"] + tools["blockedByHook"],
         "usage": {

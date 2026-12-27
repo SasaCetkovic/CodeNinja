@@ -26,8 +26,16 @@ internal sealed partial class TurnArchive
         using var view = new PassiveGit();
         var identity = await TurnIdentityAsync(root, view, ct);
         var preview = new TurnPreview(first, last, identity, [], [], [], [], []);
+        var reported = new HashSet<(string Path, string Reason)>();
+        void Conflict(string path, string reason)
+        {
+            if (!reported.Add((path, reason))) return;
+            if (!preview.Conflicts.TryAdd(path, reason)) preview.Conflicts[path] += "; " + reason;
+        }
+
         var targets = new Dictionary<string, TurnChange>(StringComparer.Ordinal);
         var gaps = new HashSet<string>(StringComparer.Ordinal);
+        var unverifiedRewrites = new HashSet<string>(StringComparer.Ordinal);
         var excludedPaths = new TurnTree([], []);
         TurnTree? previous = null;
         for (var number = first; number <= last; number++)
@@ -62,25 +70,34 @@ internal sealed partial class TurnArchive
             previous = manifest.After;
             preview.Directories = manifest.After.Directories;
             if (render) preview.Lines.Add($"Turn {number}:");
-            foreach (var path in Changes(manifest).Order(StringComparer.Ordinal))
+            foreach (var change in Revisions(manifest).OrderBy(c => c.Path, StringComparer.Ordinal))
             {
-                var change = new TurnChange(path, manifest.Before.Files.GetValueOrDefault(path), manifest.After.Files.GetValueOrDefault(path));
+                var path = change.Path;
+                // An identical rewrite needs no patch or new blob. Only an observed write can advance
+                // a target's expected stamp; remember unobserved gaps even before its first real edit.
+                var verified = manifest.Verified.Contains(path);
+                if (!change.NetChange)
+                {
+                    if (!verified) unverifiedRewrites.Add(path);
+                    if (!verified || !targets.ContainsKey(path)) continue;
+                }
                 if (!SafeRelative(path) || manifest.Before.Exclusion(path) != null || manifest.After.Exclusion(path) != null)
                 {
-                    preview.Conflicts[path] = "coverage changed or unsafe path";
+                    Conflict(path, "coverage changed or unsafe path");
                     continue;
                 }
-                if (!manifest.Verified.Contains(path)) preview.Conflicts[path] = "ambiguous ownership";
+                if (!verified) Conflict(path, "ambiguous ownership");
                 if (targets.TryGetValue(path, out var earlier))
                 {
                     if (earlier.After != change.Before) gaps.Add(path);
                     targets[path] = earlier with { After = change.After };
                 }
                 else targets.Add(path, change);
+                if (!change.NetChange) continue;
                 if (render) preview.Lines.Add($"  {change.Kind} {path}");
                 if (SensitivePath(sensitive, path))
                 {
-                    preview.Conflicts[path] = "now sensitive";
+                    Conflict(path, "now sensitive");
                     continue;
                 }
                 var before = ReadObject(change.Before);
@@ -88,27 +105,29 @@ internal sealed partial class TurnArchive
                 if (render) Render(change, before, after, preview.Lines);
             }
         }
-        if (TurnNode.Inspect(Recovery) != null) preview.Conflicts[Recovery] = "unresolved recovery journal";
+        if (TurnNode.Inspect(Recovery) != null) Conflict(Recovery, "unresolved recovery journal");
         var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var ignoreChecks = new List<string>();
         foreach (var change in targets.Values.OrderBy(c => c.Path, StringComparer.Ordinal))
         {
             var path = change.Path;
             preview.Targets.Add(change);
-            if (gaps.Contains(path) || excludedPaths.Exclusion(path) != null) preview.Conflicts[path] = "gap between checkpoints";
-            if (!aliases.Add(path.Normalize())) preview.Conflicts[path] = "ambiguous path alias";
+            if (unverifiedRewrites.Contains(path)) Conflict(path, "ambiguous ownership");
+            if (gaps.Contains(path)) Conflict(path, "gap between checkpoints");
+            if (excludedPaths.Exclusion(path) is { } reason) Conflict(path, reason);
+            if (!aliases.Add(path.Normalize())) Conflict(path, "ambiguous path alias");
             try
             {
                 var node = CheckPath(root, path, sensitive, directories: preview.Directories);
                 ignoreChecks.Add(path);
-                if (node?.Stamp != change.After?.Stamp) preview.Conflicts[path] = "workspace changed";
+                if (node?.Stamp != change.After?.Stamp) Conflict(path, "workspace changed");
             }
             catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
             {
-                preview.Conflicts[path] = ex.Message;
+                Conflict(path, ex.Message);
             }
         }
-        foreach (var path in await view.IgnoredAsync(root, ignoreChecks, ct)) preview.Conflicts[path] = "now ignored";
+        foreach (var path in await view.IgnoredAsync(root, ignoreChecks, ct)) Conflict(path, "now ignored");
         return preview;
     }
 

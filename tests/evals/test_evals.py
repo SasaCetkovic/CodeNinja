@@ -1,9 +1,10 @@
 """Offline unit and process tests. Use unittest discovery from this directory."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -14,7 +15,6 @@ import run
 import scripts
 
 HERE = Path(__file__).resolve().parent
-BINARY = HERE.parents[1] / "src/CodeNinja/bin/Debug/net11.0/CodeNinja"
 
 
 class ReportTests(unittest.TestCase):
@@ -61,6 +61,12 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(dict(requests=3, inputTokens=300, cachedInputTokens=120, freshInputTokens=165,
                               outputTokens=30, reasoningTokens=12, cacheWriteTokens=15, costUsd=0.03), usage["total"])
         self.assertNotIn("secret", json.dumps(metrics))
+
+    def test_retries_include_empty_reply_recovery_but_not_its_final_disposition(self):
+        empty = dict(kind="recovery", cause="emptyReply", disposition="retry")
+        diagnostics = [dict(kind="retry"), empty, empty, dict(empty, disposition="accepted"),
+                       dict(empty, disposition="exhausted"), dict(empty, cause="contextOverflow")]
+        self.assertEqual(3, report.metrics([], diagnostics)["retries"])
 
     def test_resumed_turn_missing_usage_and_invalid_cache_counts_do_not_hide_in_totals(self):
         request = dict(type="usage", inputTokens=100, cachedInputTokens=30, costUsd=0.01)
@@ -133,7 +139,7 @@ class ContractTests(unittest.TestCase):
                 (root / name).write_bytes(b"old")
             before = checks.snapshot(root)
             (root / "removed").unlink()
-            (root / "mode").chmod(0o755)
+            (root / "mode").chmod(0o444)  # Windows supports only the read-only attribute.
             (root / "modified").write_bytes(b"new")
             (root / ".ignored").touch()
             (root / "allowed").write_bytes(b"new")
@@ -155,15 +161,69 @@ class ContractTests(unittest.TestCase):
                 path.write_text(json.dumps(dict(pair, candidate={name: "bad"})))
                 with self.assertRaises(ValueError):
                     run.load_pair(path)
-            with mock.patch.dict(os.environ, {k: "CANARY" for k in ("HOME", "CODEX_HOME", "HTTP_PROXY",
+            with mock.patch.dict(os.environ, {k: "CANARY" for k in ("HOME", "CODEX_HOME", "HTTP_PROXY", "USERPROFILE",
+                                                                  "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
                                                                   "CODENINJA_PROJECT_ROOT", "TYPESAFE_API_KEY")}):
                 env = run.environment(root)
                 self.assertNotIn("CANARY", json.dumps(env))
                 self.assertEqual(str(root / "repo"), env["CODENINJA_PROJECT_ROOT"])
 
+    def test_diagnostics_read_only_regular_session_logs_and_reject_malformed_records(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = run.Workspace(Path(temp), "unused", {})
+            folder = Path(work.sessions_root()) / "project"
+            folder.mkdir(parents=True)
+            sid = "12345678-1234-1234-1234-123456789abc"
+            log = folder / f"{sid}.log.jsonl"
+            log.write_text('{"kind":"provider"}\n')
+            (folder / f"{sid}.1.log.jsonl").write_text('{"kind":"retry"}\n')
+            other = folder / "other.log.jsonl"
+            other.write_text('invalid')
+            (folder / f"{sid}.2.log.jsonl").symlink_to(other)
+            (folder / f"{sid}.3.log.jsonl").hardlink_to(other)
+            (folder / f"{sid}.4.log.jsonl").mkdir()
+            self.assertCountEqual([{"kind": "provider"}, {"kind": "retry"}], work.diagnostics())
+            log.write_text('{"kind":')
+            with self.assertRaises(ValueError):
+                work.diagnostics()
+
+    def test_torn_diagnostics_cannot_mask_interrupt_or_timeout_during_resume(self):
+        def stop_on_resume(work, prompt, mode, session, timeout):
+            if not session:
+                return [dict(type="start", sessionId="12345678-1234-1234-1234-123456789abc"),
+                        dict(type="usage", inputTokens=42), dict(type="result", text="first")]
+            folder = Path(work.sessions_root()) / "project"
+            folder.mkdir(parents=True)
+            (folder / f"{session}.log.jsonl").write_text('{"kind":"retry"}\n{"kind":')
+            raise error
+
+        for error, reason, code, trials in ((KeyboardInterrupt(), "interrupt", 130, 1),
+                                            (subprocess.TimeoutExpired("unused", 1), "timeout", 1, 2)):
+            with (self.subTest(reason=reason), tempfile.TemporaryDirectory() as temp, redirect_stdout(io.StringIO()),
+                  mock.patch.object(run, "binary_revision", return_value="1.0.0"),
+                  mock.patch.object(run, "offline", return_value=nullcontext((9, None))),
+                  mock.patch.object(run, "turn", stop_on_resume)):
+                out = Path(temp) / "results"
+                self.assertEqual(code, run.main(["offline", "--out", str(out), "--codeninja", __file__,
+                                                 "--task", "long-conversation"]))
+                rows = run.read_json(out / "results.json")["trials"]
+                self.assertEqual(trials, len(rows))
+                for row in rows:
+                    self.assertEqual(("canceled", reason), (row["verdict"], row["reason"]))
+                    self.assertIsNone(row["retries"])
+                    self.assertEqual(42, row["usage"]["total"]["inputTokens"])
+
+    def test_live_requires_explicit_pair_even_outside_ci(self):
+        with (mock.patch.object(run, "run") as execute, redirect_stderr(io.StringIO()),
+              self.assertRaises(SystemExit) as exc):
+            run.main(["live", "--isolated", "--proxy-port", "9", "--out", "unused"])
+        self.assertEqual(2, exc.exception.code)
+        execute.assert_not_called()
+
     def test_live_cannot_run_in_ci_or_accidentally_in_offline_mode(self):
         with mock.patch.dict(os.environ, {"CI": "true"}), mock.patch.object(run, "binary_revision") as binary:
-            for args in (["live"], ["live", "--isolated", "--proxy-port", "9"], ["offline", "--proxy-port", "9"]):
+            for args in (["live"], ["live", "--isolated", "--proxy-port", "9", "--pair", str(HERE / "pair.json")],
+                         ["offline", "--proxy-port", "9"]):
                 with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
                     run.main([*args, "--out", "unused"])
                 self.assertEqual(2, exc.exception.code)
@@ -173,7 +233,7 @@ class ContractTests(unittest.TestCase):
 class ProcessTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.command = str(BINARY.resolve(strict=True))
+        cls.command = str(run.BINARY.resolve(strict=True))
         cls.revision = run.binary_revision(cls.command)
         cls.pair = run.load_pair(HERE / "pair.json")
         cls.tasks = run.tasks()
@@ -219,6 +279,18 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual("canceled", row["verdict"])
         self.assertEqual("timeout", row["reason"])
         self.assertIsNone(row["usage"]["total"]["inputTokens"])
+
+    def test_empty_reply_retry_counts_both_requests_but_only_one_repair(self):
+        usage = {"prompt_tokens": 30, "completion_tokens": 2}
+        script = [{"reasoning": "private thought", "usage": usage},
+                  {"content": "schema.sql:by_dept", "usage": usage}]
+        with mock.patch.object(scripts, "responses", return_value=script):
+            row = self.trial("navigation")
+        self.assertEqual("pass", row["verdict"])
+        self.assertEqual(1, row["retries"])
+        self.assertEqual(2, row["usage"]["total"]["requests"])
+        self.assertEqual(60, row["usage"]["total"]["inputTokens"])
+        self.assertNotIn("private thought", json.dumps(row))
 
     def test_reported_cache_writes_and_cost_cross_the_cli_boundary(self):
         usage = {"prompt_tokens": 100, "completion_tokens": 10, "cost_usd": 0.012,

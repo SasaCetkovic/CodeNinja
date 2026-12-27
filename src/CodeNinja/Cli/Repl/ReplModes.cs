@@ -28,7 +28,9 @@ public partial class Repl
             return null;
         }
 
-        RequestMode(Mode.Next());
+        // An unavailable plan mode must not trap Shift+Tab in ask. Explicit /plan still reports why.
+        var next = Mode.Next();
+        RequestMode(_harness.ModeError(next) is null ? next : next.Next());
 
         return Prompt;
     }

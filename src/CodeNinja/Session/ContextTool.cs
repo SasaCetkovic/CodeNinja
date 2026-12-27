@@ -9,6 +9,7 @@ internal static class ContextTool
     public const string Name = "Context";
     private const int _MaxPage = 4096;
     private const int _MaxResults = 20;
+    private const string _TooSmall = "error: tools.maxResultChars is too small for this Context response";
     private const string _Schema = """
         {"type":"object","properties":{
           "operation":{"type":"string","enum":["list","archive","recall"]},
@@ -28,28 +29,15 @@ internal static class ContextTool
         (args, token) =>
         {
             token.ThrowIfCancellationRequested();
-            var archive = current();
-            var operation = ToolArgs.GetString(args, "operation");
-            var limit = ToolArgs.GetInt(args, "limit") ?? (operation == "list" ? _MaxResults : _MaxPage);
-            // Return a smaller complete page rather than allowing ordinary tool truncation to cut
-            // through JSON or turn a recall into a spill. Escaping can expand the text considerably.
-            while (true)
-            {
-                var page = Run(archive, operation, args, limit);
-                if (page.Length <= maxResultChars || page.StartsWith("error:", StringComparison.Ordinal))
-                {
-                    return Task.FromResult(page);
-                }
-                if (operation == "archive" || limit <= 1)
-                {
-                    return Task.FromResult("error: tools.maxResultChars is too small for this Context response");
-                }
-                limit /= 2;
-            }
+            return Task.FromResult(Run(current(), args, maxResultChars));
         });
 
-    private static string Run(ContextArchive archive, string? operation, AIFunctionArguments args, int limit)
+    // Fit the serialized page: escaping can expand the text considerably, and ordinary tool
+    // truncation could cut through JSON or turn a recall into a spill.
+    private static string Run(ContextArchive archive, AIFunctionArguments args, int maxResultChars)
     {
+        var operation = ToolArgs.GetString(args, "operation");
+        var limit = ToolArgs.GetInt(args, "limit") ?? (operation == "list" ? _MaxResults : _MaxPage);
         var id = ToolArgs.GetString(args, "id");
         var offset = ToolArgs.GetInt(args, "offset") ?? 0;
         if (offset < 0 || limit is < 1 or > _MaxPage)
@@ -63,15 +51,7 @@ internal static class ContextTool
             {
                 return "error: invalid list page (max 20 entries)";
             }
-            var count = Math.Min(archive.Entries.Count - offset, limit);
-            var page = new Summary[count];
-            for (var i = 0; i < count; i++)
-            {
-                var item = archive.Entries[^(offset + i + 1)];
-                page[i] = new Summary(item.Id, item.Tool, item.Length, item.Text[..SafeEnd(item.Text, 96)], archive.Archived(item.Id), item.Truncated);
-            }
-            var next = offset + page.Length;
-            return JsonSerializer.Serialize(new ListPage(page, next < archive.Entries.Count ? next : null), SessionJsonContext.Default.ListPage);
+            return List(archive, offset, limit, maxResultChars);
         }
 
         if (id == null || archive.Find(id) is not { } entry)
@@ -81,7 +61,8 @@ internal static class ContextTool
 
         if (operation == "archive" && !args.ContainsKey("offset") && !args.ContainsKey("limit"))
         {
-            return archive.Archived(id) ? $"Already archived {id}." : $"Requested archive of {id} on the next provider request.";
+            var reply = archive.Archived(id) ? $"Already archived {id}." : $"Requested archive of {id} on the next provider request.";
+            return reply.Length <= maxResultChars ? reply : _TooSmall;
         }
 
         if (operation != "recall" || offset >= entry.Length || char.IsLowSurrogate(entry.Text[offset]))
@@ -89,15 +70,47 @@ internal static class ContextTool
             return "error: invalid operation or offset; use nextOffset for recall";
         }
 
-        var end = SafeEnd(entry.Text, offset + Math.Min(limit, entry.Length - offset));
-        if (end == offset)
+        var minimum = char.IsHighSurrogate(entry.Text[offset]) ? 2 : 1;
+        if (limit < minimum)
         {
             return "error: increase limit to include a full Unicode character";
         }
 
-        return JsonSerializer.Serialize(new RecallPage(id, entry.Text[offset..end], entry.Truncated, end < entry.Length ? end : null),
-            SessionJsonContext.Default.RecallPage);
+        var length = Math.Min(limit, entry.Length - offset);
+        while (true)
+        {
+            var end = SafeEnd(entry.Text, offset + length);
+            var page = JsonSerializer.Serialize(new RecallPage(id, entry.Text[offset..end], entry.Truncated, end < entry.Length ? end : null),
+                SessionJsonContext.Default.RecallPage);
+            if (page.Length <= maxResultChars) return page;
+            if (length == minimum) return _TooSmall;
+            // Halving 3 directly to 1 could skip the only page that fits a leading surrogate pair.
+            length = Math.Max(minimum, length / 2);
+        }
     }
 
-    private static int SafeEnd(string text, int end) => char.IsHighSurrogate(text[end - 1]) ? end - 1 : end;
+    private static string List(ContextArchive archive, int offset, int limit, int maxResultChars)
+    {
+        var entries = archive.Entries;
+        var count = Math.Min(entries.Count - offset, limit);
+        var preview = 96;
+        while (true)
+        {
+            var results = new Summary[count];
+            for (var i = 0; i < count; i++)
+            {
+                var item = entries[^(offset + i + 1)];
+                results[i] = new Summary(item.Id, item.Tool, item.Length, item.Text[..SafeEnd(item.Text, preview)], archive.Archived(item.Id), item.Truncated);
+            }
+            var next = offset + count;
+            var page = JsonSerializer.Serialize(new ListPage(results, next < entries.Count ? next : null), SessionJsonContext.Default.ListPage);
+            if (page.Length <= maxResultChars) return page;
+            // Keep the ID discoverable even if a single escaped preview would overflow the cap.
+            if (count > 1) count /= 2;
+            else if (count == 1 && preview > 0) preview /= 2;
+            else return _TooSmall;
+        }
+    }
+
+    private static int SafeEnd(string text, int end) => end > 0 && char.IsHighSurrogate(text[end - 1]) ? end - 1 : end;
 }

@@ -187,6 +187,7 @@ public class ChatCompletionsClientTests
     [InlineData("malformed_with_tool_deltas", false, "fail:json", "", 0)]
     [InlineData("error_payload", false, "fail", "", 0)]
     [InlineData("error_event", false, "fail", "", 0)]
+    [InlineData("plain_error_event", false, "fail:plain error", "", 0)]
     public async Task Streaming_EndsCleanlyOnItsTerminalSignal_AndOtherwiseFailsTheTurn_WithoutARetry(string kind, bool drop,
         string outcome, string text, int calls)
     {
@@ -215,6 +216,7 @@ public class ChatCompletionsClientTests
             "malformed_with_tool_deltas" => Answer(call, "{bad json}"),
             "error_payload" => Answer("""{"error":{"message":"Rate limit exceeded","type":"requests"}}"""),
             "error_event" => "event: error\ndata: {\"message\":\"Internal cluster error\"}\n\n",
+            "plain_error_event" => "event: error\ndata: plain error\n\n",
             // Anything else is a tool-call delta with an invalid index, after some text and before the finish reason.
             _ => Answer(Content("Hi"), """{"choices":[{"delta":{"tool_calls":[""" + kind + "]}}]}", Finish("tool_calls"))
         };
@@ -240,6 +242,9 @@ public class ChatCompletionsClientTests
                     break;
                 case "fail:json":
                     Assert.IsAssignableFrom<JsonException>(ex.InnerException);
+                    break;
+                case "fail:plain error":
+                    Assert.Equal("SSE stream error event received: plain error", ex.Message);
                     break;
             }
 

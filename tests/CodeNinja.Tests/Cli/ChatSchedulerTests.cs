@@ -173,6 +173,37 @@ public sealed class ChatSchedulerTests
     }
 
     [Fact]
+    public async Task ChildWakePauseRequiresIdleAndPreservesMentionsUntilReleasedOrClosed()
+    {
+        var scheduler = New(maxWakeRuns: 2);
+        var child = AddIdleChild(scheduler);
+        scheduler.OnMessage(Message("main", "agent-1"));
+        Assert.True(await child.Started.WaitAsync(Wait));
+        Assert.Null(scheduler.TryPauseChildWakes());
+        child.Release();
+        await scheduler.WaitForChildWakesAsync().WaitAsync(Wait);
+
+        using (var pause = scheduler.TryPauseChildWakes())
+        {
+            Assert.NotNull(pause);
+            scheduler.OnMessage(Message("main", "agent-1"));
+            scheduler.OnMessage(Message("main", "agent-1"));
+            Assert.False(scheduler.ChildWakeRunning);
+        }
+        Assert.True(await child.Started.WaitAsync(Wait));
+        Assert.Equal([1L, 3L], child.Runs);
+        child.Release();
+        await scheduler.WaitForChildWakesAsync().WaitAsync(Wait);
+
+        using (scheduler.TryPauseChildWakes())
+        {
+            scheduler.OnMessage(Message("operator", "agent-1"));
+            await scheduler.CloseAsync().WaitAsync(Wait);
+        }
+        Assert.Equal([1L, 3L], child.Runs);
+    }
+
+    [Fact]
     public void AMessageWithoutMentions_WakesNoOne()
     {
         var scheduler = New();

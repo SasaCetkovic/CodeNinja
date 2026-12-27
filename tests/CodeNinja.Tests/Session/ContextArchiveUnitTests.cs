@@ -45,11 +45,12 @@ public sealed class ContextArchiveUnitTests
         _archive.IndexCommitted();
     }
 
-    private static async Task<string> Invoke(ContextArchive archive, string operation, string? id = null, int offset = 0, int limit = 4096)
+    private static async Task<string> Invoke(ContextArchive archive, string operation, string? id = null, int offset = 0, int limit = 4096,
+        int maxResultChars = ToolSettings.DefaultMaxResultChars)
     {
         var args = new AIFunctionArguments { ["operation"] = operation, ["offset"] = offset, ["limit"] = limit };
         if (id != null) args["id"] = id;
-        return Assert.IsType<string>(await ContextTool.Create(() => archive).InvokeAsync(args));
+        return Assert.IsType<string>(await ContextTool.Create(() => archive, maxResultChars).InvokeAsync(args));
     }
 
     private static string[] Values(IEnumerable<ChatMessage> messages) => messages.SelectMany(m => m.Contents)
@@ -82,6 +83,23 @@ public sealed class ContextArchiveUnitTests
         Assert.Equal(projected, Values(_archive.Project(_session.Transcript)));
         Assert.True(_archive.Reset());
         Assert.Equal(original, Values(_archive.Project(_session.Transcript))[..3]);
+    }
+
+    [Fact]
+    public void DeferredReadersKeepTheSelectionPublishedWhenTheirProjectionWasCreated()
+    {
+        Commit(("one", "Read", Body, ""), ("two", "Grep", Body + "more", ""));
+        var before = _archive.Project(_session.Transcript);
+        var proposal = _archive.Entries.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+        _archive.Accept(proposal);
+        var accepted = _archive.Project(_session.Transcript);
+
+        Assert.Equal(Values(_session.Transcript), Values(before));
+        proposal.Clear();
+        Assert.All(_archive.Entries, entry => Assert.True(_archive.Archived(entry.Id)));
+        Assert.True(_archive.Reset());
+        Assert.Equal(_archive.Entries.Select(e => e.Reference), Values(accepted));
+        Assert.Equal(Values(_session.Transcript), Values(_archive.Project(_session.Transcript)));
     }
 
     [Fact]
@@ -135,6 +153,44 @@ public sealed class ContextArchiveUnitTests
         var next = page.GetProperty("nextOffset").GetInt32();
         Assert.InRange(next, 1, 511);
         Assert.Equal(text[..next], page.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task SmallRecallCapStillReturnsAWholeSurrogatePairWhenItFits()
+    {
+        var text = "🐦a" + Body;
+        Commit(("source", "Read", text, ""));
+        var id = Assert.Single(_archive.Entries).Id;
+        var exact = await Invoke(_archive, "recall", id, limit: 2);
+        var bounded = await Invoke(_archive, "recall", id, limit: 3, maxResultChars: exact.Length);
+        Assert.Equal(exact, bounded);
+        var page = JsonElement.Parse(bounded);
+        Assert.Equal("🐦", page.GetProperty("text").GetString());
+        var next = page.GetProperty("nextOffset").GetInt32();
+        Assert.Equal(2, next);
+        Assert.Equal(text[next..], JsonElement.Parse(await Invoke(_archive, "recall", id, offset: next)).GetProperty("text").GetString());
+        Assert.Contains("maxResultChars", await Invoke(_archive, "recall", id, maxResultChars: exact.Length - 1));
+        Assert.Contains("increase limit", await Invoke(_archive, "recall", id, limit: 1));
+    }
+
+    [Fact]
+    public async Task ListKeepsIdsDiscoverableWhenAnEscapedUnicodePreviewExceedsTheCap()
+    {
+        var text = string.Concat(Enumerable.Repeat("🐦", 256));
+        Commit(("first", "Read", text, ""), ("second", "Read", text, ""));
+        for (var offset = 0; offset < 2; offset++)
+        {
+            var json = await Invoke(_archive, "list", offset: offset, limit: 20, maxResultChars: 256);
+            Assert.True(json.Length <= 256);
+            var page = JsonElement.Parse(json);
+            var entry = Assert.Single(page.GetProperty("results").EnumerateArray());
+            Assert.Equal(_archive.Entries[1 - offset].Id, entry.GetProperty("id").GetString());
+            var preview = entry.GetProperty("preview").GetString()!;
+            Assert.NotEmpty(preview);
+            Assert.StartsWith(preview, text);
+            Assert.Equal(offset == 0 ? "1" : "null", page.GetProperty("nextOffset").GetRawText());
+        }
+        Assert.Contains("maxResultChars", await Invoke(_archive, "list", limit: 1, maxResultChars: 64));
     }
 
     [Fact]

@@ -53,6 +53,48 @@ public sealed class ProviderUsageTests
         Assert.DoesNotContain("pricing", Assert.Single(handler.Requests).Body);
     }
 
+    [Theory]
+    [InlineData("event: error\n", "error")]
+    [InlineData("", "error")]
+    [InlineData("", "ok")]
+    public async Task ChatUsage_MergesCumulativeFieldsEvenOnAnError(string eventHeader, string outcome)
+    {
+        var payload = outcome == "ok" ? "\"choices\":[]" : "\"error\":{\"message\":\"failed\"}";
+        var sse = $$$"""
+            data: {"choices":[],"usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":800,"cache_write_tokens":100},"completion_tokens":1}}
+
+            {{{eventHeader}}}data: { {{{payload}}},"usage":{"completion_tokens":100,"completion_tokens_details":{"reasoning_tokens":25},"cost_usd":0.002}}
+
+            data: [DONE]
+            """ + "\n\n";
+        using var handler = ResponsesHandler.Streams(sse);
+        using var http = new HttpClient(handler);
+        var calls = new List<ProviderCallRecord>();
+        using var client = new ProviderDiagnosticsChatClient(new ChatCompletionsClient(http, Priced),
+            NullLogger<ProviderDiagnosticsChatClient>.Instance, calls.Add);
+        var response = client.GetResponseAsync([new ChatMessage(ChatRole.User, "fixture")]);
+        if (outcome == "error")
+        {
+            var failure = await Assert.ThrowsAsync<TurnFailureException>(() => response);
+            Assert.Contains("failed", failure.Message);
+        }
+        else
+        {
+            var usage = (await response).Usage;
+            Assert.Equal(1000, usage?.InputTokenCount);
+            Assert.Equal(100, usage?.OutputTokenCount);
+        }
+
+        var call = Assert.Single(calls);
+        Assert.Equal(outcome, call.Outcome);
+        Assert.Equal(1000, call.InputTokens);
+        Assert.Equal(800, call.CachedInputTokens);
+        Assert.Equal(100, call.CacheWriteTokens);
+        Assert.Equal(100, call.OutputTokens);
+        Assert.Equal(25, call.ReasoningTokens);
+        Assert.Equal(0.002m, call.ReportedCostUsd);
+    }
+
     [Fact]
     public async Task FailedResponsesEventRetainsExplicitUsdAndUsageWithoutCommittingAResponse()
     {
@@ -91,7 +133,11 @@ public sealed class ProviderUsageTests
         Assert.Equal("error", call.Outcome);
         Assert.Equal(50, call.InputTokens);
         Assert.Equal(2, call.OutputTokens);
+        Assert.Null(call.CachedInputTokens);
+        Assert.Null(call.CacheWriteTokens);
         Assert.Equal(0.002m, call.ReportedCostUsd);
+        // Missing cache categories cannot be priced at the profile's distinct read/write rates.
+        Assert.Null(new UsageLedger("s").Record(profile, call with { ReportedCostUsd = null }).CostUsd);
     }
 
     [Fact]

@@ -174,7 +174,7 @@ def evidence(row, bodies, repo, script, sizes, events):
             continue
         history.append(dict(message, content=original) if message.get("tool_call_id") == "ledger" else message)
     fixed["tools"] = [t for t in tools if t["function"]["name"] != "Context"]
-    controls = json.dumps(dict(fixed, messages=history), ensure_ascii=False).replace(str(repo), "{fixture}")
+    controls = experiments.normalize_paths(json.dumps(dict(fixed, messages=history), ensure_ascii=False), repo)
     calls = {call["id"]: call["arguments"] for call in actual}
     archive_failures, recall_failures = audit(previous, original, calls) if enabled else (0, 0)
     if enabled and (not breaks or sizes[post] >= sizes[post - 1]):

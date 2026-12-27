@@ -168,7 +168,7 @@ public static class PromptAssembler
         {
             var name = spans[i];
             if (!toolNames.Contains(name) && (HarnessSettings.KnownTools.Contains(name) || name.StartsWith("mcp__", StringComparison.Ordinal) ||
-                                             name is McpTools.DiscoverName or McpTools.CallName or InvalidToolCallTool.Name))
+                                             name is McpTools.DiscoverName or McpTools.CallName or InvalidToolCallTool.Name or ContextTool.Name))
             {
                 return name;
             }

@@ -22,6 +22,13 @@ public sealed class ReplBranchTests : IDisposable
     private readonly StringWriter _error = new();
     private string Project => Path.Combine(_root, "project");
     private string Sessions => Path.Combine(_root, "sessions");
+    private Repl _active = null!;
+
+    private string TranscriptHash()
+    {
+        var history = _active.ReadTurns();
+        return history.Fingerprint(history.SourceLength);
+    }
 
     public ReplBranchTests()
     {
@@ -37,7 +44,7 @@ public sealed class ReplBranchTests : IDisposable
         _home.Dispose();
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _previousProject);
         Environment.SetEnvironmentVariable("XDG_STATE_HOME", _previousState);
-        Directory.Delete(_root, recursive: true);
+        TestGit.DeleteTempTree(_root);
     }
 
     private static async IAsyncEnumerable<ChatResponseUpdate> Reply(string text)
@@ -69,6 +76,7 @@ public sealed class ReplBranchTests : IDisposable
             AdditionalDirectoryTrusted = trusted ?? (_ => false), UserHomeOverride = _home.Home, XdgConfigHomeOverride = _home.ConfigHome,
             HookExecutor = hooks
         });
+        _active = repl;
         if (resume != null)
         {
             Assert.Equal(!refuseResume, await repl.ResumeAsync(SessionFiles.IdOf(resume), profile));
@@ -97,11 +105,11 @@ public sealed class ReplBranchTests : IDisposable
         {
             if (line != "/fork 3") return;
             source = SessionFiles.Single(Sessions);
-            snapshot = LockedFile.Read(source);
+            snapshot = TranscriptHash();
             File.WriteAllText(file, "current unstaged");
         });
         var branch = Other(source);
-        Assert.Equal(snapshot, File.ReadAllText(source));
+        Assert.Equal(snapshot, WorkingTreeSnapshots.Digest(File.ReadAllBytes(source)));
         Assert.Equal(fingerprint, TestGit.Fingerprint(Project));
         Assert.Equal("current unstaged", File.ReadAllText(file));
         Assert.Contains("Both sessions share the current files", _out.ToString());
@@ -120,7 +128,7 @@ public sealed class ReplBranchTests : IDisposable
         var outbound = _client.RequestsReceived[^1];
         Assert.Equal(["one", "two", "three", "branch six"], History(outbound));
         Assert.Equal(["answer-1", "answer-2", "answer-3"], outbound.Where(m => m.Role == ChatRole.Assistant).Select(m => m.Text));
-        Assert.Contains(AgentMode.Ask.ContextBlock(), outbound[^1].Text);
+        Assert.Contains(AgentMode.Ask.ContextBlock(BuiltInTools.ShellToolName(new ToolSettings())), outbound[^1].Text);
         Assert.Single(File.ReadLines(Path.ChangeExtension(branch, ".usage")));
         var copyBytes = File.ReadAllBytes(branch);
         await Run("original six\n", source);
@@ -143,11 +151,11 @@ public sealed class ReplBranchTests : IDisposable
             if (line == "/fork" && source.Length == 0)
             {
                 source = SessionFiles.Single(Sessions);
-                before = LockedFile.Read(source);
+                before = TranscriptHash();
             }
             if (line != "1") return;
             Assert.Equal(source, SessionFiles.Single(Sessions));
-            Assert.Equal(before, LockedFile.Read(source));
+            Assert.Equal(before, TranscriptHash());
             Assert.Equal(2, _client.RequestsReceived.Count);
             Assert.Contains("1  complete  first", _out.ToString());
         });
@@ -195,9 +203,9 @@ public sealed class ReplBranchTests : IDisposable
         {
             if (++bindings == 1) return _client;
             Assert.Single(SessionStore.ListRecent(Sessions, null, 10)); // No unbound session visible to --resume.
-            throw new InvalidOperationException("failed bind");
+            throw new InvalidOperationException("failed bind\n\u001b[31mred\u202e");
         });
-        Assert.Contains("Cannot fork: failed bind", _error.ToString());
+        Assert.Contains("Cannot fork: failed bind _[31mred_", _error.ToString());
         var source = SessionFiles.Single(Sessions);
         Assert.Equal(["first", "second"], History(SessionFiles.Transcript(source)));
         Assert.Equal(["first", "second"], History(_client.RequestsReceived[^1]));

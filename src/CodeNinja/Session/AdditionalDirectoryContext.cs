@@ -49,7 +49,7 @@ public static class AdditionalDirectoryContext
             builder.Append("- ").Append(HookModels.EscapeContextTags(dir)).Append('\n');
         }
 
-        var activeSet = new HashSet<string>(activeDirectories, ProjectPaths.Comparer);
+        var activeSet = new HashSet<string>(activeDirectories, StringComparer.Ordinal);
         foreach (var dir in loadInstructionsFor)
         {
             if (!activeSet.Contains(dir) || ReadInstructions(dir) is not var (filePath, content))

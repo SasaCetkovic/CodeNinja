@@ -102,6 +102,28 @@ public sealed class ModelMeterTests : IDisposable
         Assert.Equal(messages.Skip(3).Take(3).Select(Content), stored[0].Contents.Cast<FunctionResultContent>().Select(r => r.Result!.ToString()));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChatTemplateRequiringAToolTail_RejectsTheOptInBlockWithoutReplayingTheTool(bool enabled)
+    {
+        if (!enabled) Configure("{}");
+        using var handler = ResponsesHandler.Streams(Read("a"));
+        handler.Enqueue(() => handler.Requests[^1].Messages()[^1].GetProperty("role").GetString() == "tool"
+            ? ResponsesHandler.Sse(Answer())
+            : ResponsesHandler.Status(400, "expected tool result at end of batch"));
+        var run = await ProgramHarness.RunAsync(["-p", "read a.txt"],
+            clientFactory: p => Repl.CreateDefaultClient(p, new HashSet<string>(), handler), userRoot: User);
+        Assert.Equal(enabled ? 1 : 0, run.ExitCode);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Single(SessionFiles.Transcript(Transcript), m => m.Role == ChatRole.Tool);
+        if (enabled)
+        {
+            Assert.Equal([FirstBlock], Meters(handler.Requests[1]));
+            Assert.Contains("expected tool result at end of batch", run.Stderr);
+        }
+    }
+
     [Fact]
     public async Task ResumeReplaysExactPrefix_ProfileSwitchAndMissingUsageCannotReuseLastWindowOrCounts_OptOutStopsProjection()
     {

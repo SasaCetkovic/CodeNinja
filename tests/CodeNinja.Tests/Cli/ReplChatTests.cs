@@ -22,9 +22,9 @@ namespace CodeNinja.Tests.Cli;
 public sealed class ReplChatTests : IDisposable
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(15);
-    private readonly string _root = Directory.CreateTempSubdirectory("cn-chat-repl-").FullName;
-    private readonly StringWriter _stdout = new();
-    private readonly StringWriter _stderr = new();
+    private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-chat-repl-").FullName);
+    private readonly StringWriter _stdout = new() { NewLine = "\n" };
+    private readonly StringWriter _stderr = new() { NewLine = "\n" };
 
     private string Project => Path.Combine(_root, "project");
     private string Home => Path.Combine(_root, "home");
@@ -37,7 +37,7 @@ public sealed class ReplChatTests : IDisposable
         Directory.CreateDirectory(Home);
     }
 
-    public void Dispose() => Directory.Delete(_root, true);
+    public void Dispose() => TestGit.DeleteTempTree(_root);
 
     private const string TooLongBody = "{\"error\":{\"message\":\"This model's maximum context length is 1000 tokens\"}}";
 
@@ -1260,6 +1260,40 @@ public sealed class ReplChatTests : IDisposable
         Assert.Equal(["edit", "ask"], SessionFiles.Events(childPath, "mode").Select(e => e.GetProperty("mode").GetString()));
     }
 
+    [Theory]
+    [InlineData(false, true, AgentMode.Ask)]
+    [InlineData(true, false, AgentMode.Ask)]
+    [InlineData(true, false, AgentMode.Edit)]
+    [InlineData(true, true, AgentMode.Ask)]
+    public async Task APlanChildWakingAfterEdit_CanOnlyEnterPlanIfWriteIsAvailable(bool harnessWrite, bool typeWrite, AgentMode initialMode)
+    {
+        var agents = Directory.CreateDirectory(Path.Combine(Project, ".agents", "agents"));
+        File.WriteAllText(Path.Combine(agents.FullName, "planner.md"),
+            $"---\nname: planner\ndescription: Plan work\nmode: plan\ntools: [{(typeWrite ? "Edit, Write" : "Edit")}]\n---\nPlan work.");
+        var plans = Directory.CreateDirectory(Path.Combine(Project, ".agents", "plans"));
+        var target = Path.Combine(plans.FullName, "task.md");
+        File.WriteAllText(target, "before");
+        var tools = new List<string> { "Agent", "Edit", "ChatPost", "ChatRead" };
+        if (harnessWrite) tools.Add("Write");
+        var settings = Settings() with { Harness = new HarnessSettings("custom", Tools: tools) };
+        var parent = new Handler(Call("Agent", new { description = "planner", prompt = "prepare", subagent_type = "planner" }, "spawn"),
+            Text("spawned"), Call("ChatPost", new { text = "update", mentions = new[] { "agent-1" } }, "ping"), Text("pinged"));
+        var child = new Handler(Text("ready"), Call("Edit", new { file_path = target, old_string = "before", new_string = "after" }, "edit"), Text("done"));
+        using var terminal = new ConsoleTerminal(new StringReader("spawn\n/edit\nping\n"), _stdout, _stderr, width: 200);
+        await using (var repl = await CreateAsync([parent, child], terminal, settings: settings, mode: initialMode))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        bool canPlan = harnessWrite && typeWrite;
+        var childPath = Path.Combine(Sessions, ParentId + ".1.jsonl");
+        Assert.StartsWith("<cn-context kind=\"mode\">ask", LastUser(child.Requests[0]));
+        Assert.Equal(canPlan, LastUser(child.Requests[1]).Contains("kind=\"mode\">plan", StringComparison.Ordinal));
+        Assert.Equal(canPlan ? ["ask", "plan"] : new[] { "ask" }, SessionFiles.Events(childPath, "mode").Select(e => e.GetProperty("mode").GetString()));
+        Assert.Equal(canPlan ? "after" : "before", File.ReadAllText(target));
+        if (!canPlan) Assert.StartsWith("tool call blocked: not available in ask mode", ToolResult(child.Requests[2], "edit"));
+    }
+
     [Fact]
     public async Task AWakeRun_CountsOnlyItsOwnToolCalls()
     {
@@ -1397,6 +1431,225 @@ public sealed class ReplChatTests : IDisposable
         Assert.Contains("\r\u001b[J", _stdout.ToString());
     }
 
+    // A child has its own terminal. Once its wake starts, the root's next cancellation registration
+    // is the wait for that wake. Keep the write behind that barrier, not a timing delay.
+    private sealed class WakeBarrierTerminal(TextReader input, TextWriter output, TextWriter error)
+        : ConsoleTerminal(input, output, error, onExit: _ => { }, width: 200), ITerminal
+    {
+        public TaskCompletionSource Woken { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string? FollowUp { get; set; }
+
+        IAsyncDisposable ITerminal.BeginMidTurnInput(Action<MidTurnInput> onInput, Func<MidTurnInput?> withdraw)
+        {
+            if (FollowUp is { } text)
+            {
+                FollowUp = null;
+                onInput(new MidTurnInput(MidTurnInputKind.FollowUp, text));
+            }
+            return base.BeginMidTurnInput(onInput, withdraw);
+        }
+
+        IDisposable ITurnTerminal.RegisterTurnCancellation(CancellationTokenSource cts)
+        {
+            var registration = base.RegisterTurnCancellation(cts);
+            if (Woken.Task.IsCompleted) Waiting.TrySetResult();
+            return registration;
+        }
+    }
+
+    // Finish the root response only once the child is in its wake. Otherwise the root can register
+    // its wait before the child signals Woken, leaving both sides waiting for the barrier.
+    private static Handler WakingParent(WakeBarrierTerminal terminal, string tools, string reply) => new(async (number, _, token) =>
+    {
+        if (number == 1) return Agent();
+        if (number == 2) return tools;
+        await terminal.Woken.Task.WaitAsync(Wait, token);
+        return reply;
+    });
+
+    private Handler WakeWriter(WakeBarrierTerminal terminal, string path, Action? onWake = null) => new(async (number, _, token) =>
+    {
+        if (number == 1) return Text("ready");
+        if (number != 2) return Text("written");
+        terminal.Woken.TrySetResult();
+        onWake?.Invoke();
+        await terminal.Waiting.Task.WaitAsync(Wait, token);
+        return Call("Write", new { file_path = path, content = "from child wake" }, "wake-write");
+    });
+
+    [Fact]
+    public async Task UnignoredChildChatAndResolvedQuestionStayOutOfCheckpointsAndUndo()
+    {
+        TestGit.Run(Project, "init", "-q");
+        Directory.CreateDirectory(Chats);
+        // SessionChat respects an existing ignore file, even one that doesn't ignore its JSONL.
+        File.WriteAllText(Path.Combine(Chats, ".gitignore"), "# local rules\n");
+        var target = Path.Combine(Project, ".codeninja", "chats-notes.txt");
+        var parent = new Handler(Agent(), Text("ANSWER: private-answer"), Text("done"));
+        var child = new Handler(Call("ChatPost", new { text = "private-post" }, "post"),
+            Call("RequestInput", new { question = "private-question" }, "ask"),
+            Call("Write", new { file_path = target, content = "work" }, "write"), Text("finished"));
+        using var terminal = new ConsoleTerminal(new StringReader("spawn\n/diff last\n/undo\nfiles\n"), _stdout, _stderr, width: 200);
+        await using (var repl = await CreateAsync([parent, child], terminal, mode: AgentMode.Edit))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        var chat = File.ReadAllText(SessionChat.PathFor(Chats, ParentId));
+        Assert.Contains("private-post", chat);
+        Assert.Contains("private-question", chat);
+        Assert.Contains("private-answer", chat);
+        var output = _stdout.ToString();
+        Assert.Contains("Preview turns", output);
+        var previews = output[output.IndexOf("Preview turns", StringComparison.Ordinal)..];
+        Assert.True(previews.Contains("added .codeninja/chats-notes.txt", StringComparison.Ordinal), previews + _stderr);
+        Assert.Contains("excluded .codeninja/chats (sensitive)", previews);
+        Assert.DoesNotContain("private-", previews);
+        Assert.Contains("Restored verified files", previews);
+        Assert.False(File.Exists(target));
+        var folder = Assert.Single(Directory.GetDirectories(Sessions, "*.undo"));
+        Assert.All(Directory.GetFiles(folder), file => Assert.DoesNotContain("private-", File.ReadAllText(file)));
+    }
+
+    [Fact]
+    public async Task InteractiveCheckpointWaitsForChildWakeAndCoversItsLateWrite()
+    {
+        TestGit.Run(Project, "init", "-q");
+        File.WriteAllText(Path.Combine(Project, ".gitignore"), ".codeninja/\n");
+        var path = Path.Combine(Project, "wake.txt");
+        using var terminal = new WakeBarrierTerminal(new StringReader("spawn\n/undo\nfiles\n"), _stdout, _stderr);
+        var parent = WakingParent(terminal, Call("ChatPost", new { text = "go", mentions = new[] { "agent-1" } }, "ping"), Text("answered"));
+        await using var repl = await CreateAsync([parent, WakeWriter(terminal, path)], terminal, mode: AgentMode.Edit);
+        var after = false;
+        repl.CheckpointFault = (stage, _) =>
+        {
+            if (stage == "after") after = File.Exists(path);
+        };
+        Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        Assert.True(terminal.Waiting.Task.IsCompleted, _stderr.ToString());
+        Assert.True(after, _stderr.ToString());
+        Assert.Contains("added wake.txt", _stdout.ToString());
+        Assert.Contains("Restored verified files", _stdout.ToString());
+        Assert.False(File.Exists(path));
+    }
+
+    private static Handler BlockedWake(WakeBarrierTerminal terminal) => new(async (number, _, token) =>
+    {
+        if (number == 1) return Text("ready");
+        terminal.Woken.TrySetResult();
+        await Task.Delay(Wait, token);
+        return Text("unexpected completion");
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CtrlCDuringCheckpointCompletionSavesFollowUpAndSkipsOffers(bool overflow)
+    {
+        TestGit.Run(Project, "init", "-q");
+        using var terminal = new WakeBarrierTerminal(new StringReader("spawn\n"), _stdout, _stderr) { FollowUp = "/edit" };
+        var plan = Path.Combine(Project, ".agents", "plans", "p.md");
+        var tools = Batch(("Write", new { file_path = plan, content = "# Plan" }, "w"),
+            ("ChatPost", new { text = "go", mentions = new[] { "agent-1" } }, "ping"));
+        var parent = WakingParent(terminal, tools, overflow ? Reject : Text("planned"));
+        await using var repl = await CreateAsync([parent, BlockedWake(terminal)], terminal, mode: AgentMode.Plan);
+        var run = repl.RunAsync();
+        await terminal.Waiting.Task.WaitAsync(Wait);
+        terminal.HandleCancelKey();
+        Assert.Equal(0, await run.WaitAsync(Wait));
+
+        Assert.True(File.Exists(plan), _stderr.ToString());
+        Assert.DoesNotContain("Implement in edit mode?", _stdout.ToString());
+        Assert.DoesNotContain("Context too long. Write /handoff", _stderr.ToString());
+        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", _stderr.ToString());
+        Assert.Equal("plan> ", repl.Prompt);
+        Assert.Empty(Directory.GetDirectories(Sessions, "*.undo"));
+        using var exclusive = File.Open(Path.Combine(Sessions, "undo.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    [Theory]
+    [InlineData(false, "next prompt")]
+    [InlineData(true, "yes")]
+    [InlineData(true, "apply the plan")]
+    public async Task CtrlCDuringCheckpointStartAbortsThePromptOrPlanEdit(bool offer, string answer)
+    {
+        TestGit.Run(Project, "init", "-q");
+        var tmux = new FakeTmux();
+        using var input = new GatedInput("spawn");
+        using var terminal = new WakeBarrierTerminal(input, _stdout, _stderr);
+        var plan = Path.Combine(Project, ".agents", "plans", "p.md");
+        var parent = offer ? new Handler(Agent(), Call("Write", new { file_path = plan, content = "# Plan" }, "w"), Text("planned"))
+                           : new Handler(Agent(), Text("spawned"));
+        await using var repl = await CreateAsync([parent, BlockedWake(terminal)], terminal, settings: Settings(tmux: true), tmux: tmux, mode: AgentMode.Plan);
+        var run = Task.Run(() => repl.RunAsync());
+        await input.Reading(2).WaitAsync(Wait);
+        var split = await tmux.ChatSplit().WaitAsync(Wait);
+        File.AppendAllText(split[Array.IndexOf(split, "tmux-chat") + 2], "@agent-1 go\n");
+        await terminal.Woken.Task.WaitAsync(Wait);
+        input.Give(answer);
+        await terminal.Waiting.Task.WaitAsync(Wait);
+        terminal.HandleCancelKey();
+        input.Give(null);
+        Assert.Equal(0, await run.WaitAsync(Wait));
+
+        Assert.Equal(offer, _stdout.ToString().Contains("Implement in edit mode?", StringComparison.Ordinal));
+        Assert.Equal(offer ? 3 : 2, parent.Requests.Length);
+        Assert.Equal("plan> ", repl.Prompt);
+        using var exclusive = File.Open(Path.Combine(Sessions, "undo.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ForkWaitsForChildWakeBeforeTakingTheBranchBaseline(bool picker)
+    {
+        TestGit.Run(Project, "init", "-q");
+        var path = Path.Combine(Project, "wake.txt");
+        var tmux = new FakeTmux();
+        using var wakeStarted = new ManualResetEventSlim();
+        var submit = picker ? "1" : "/fork 1";
+        string[] lines = picker ? ["spawn", "/fork", submit, "/diff"] : ["spawn", submit, "/diff"];
+        using var input = new ScriptedInput(lines, line =>
+        {
+            if (line != submit) return;
+            // Wake at the prompt or inside the picker. Release the read directly from the child:
+            // a delayed test continuation must not turn a timed-out input gate into EOF.
+            var split = tmux.Commands.Single(args => args.Contains("tmux-chat"));
+            File.AppendAllText(split[Array.IndexOf(split, "tmux-chat") + 2], "@agent-1 go\n");
+            Assert.True(wakeStarted.Wait(Wait), _stderr.ToString());
+        });
+        using var terminal = new WakeBarrierTerminal(input, _stdout, _stderr);
+        var handlers = new[] { new Handler(Agent(), Text("spawned")), WakeWriter(terminal, path, wakeStarted.Set), new Handler() };
+        await using var repl = await CreateAsync(handlers, terminal, settings: Settings(tmux: true), tmux: tmux, mode: AgentMode.Edit);
+        var run = Task.Run(() => repl.RunAsync());
+        await terminal.Woken.Task.WaitAsync(Wait);
+        Assert.Equal(0, await run.WaitAsync(Wait));
+        Assert.True(terminal.Waiting.Task.IsCompleted, _stderr.ToString());
+        Assert.Equal("from child wake", File.ReadAllText(path));
+        Assert.Contains("Forked through turn 1", _stdout.ToString());
+        Assert.Contains("No changes since the session started.", _stdout.ToString());
+    }
+
+    [Fact]
+    public async Task OverflowOfferReleasesFailedTurnLeaseBeforeAsking()
+    {
+        TestGit.Run(Project, "init", "-q");
+        var offered = false;
+        using var input = new ScriptedInput(["prompt", "no"], line =>
+        {
+            if (line != "no") return;
+            using var exclusive = File.Open(Path.Combine(Sessions, "undo.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            offered = true;
+        });
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using var repl = await CreateAsync([new Handler(Reject)], terminal);
+        Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        Assert.True(offered);
+        Assert.Contains("Context too long. Write /handoff", _stderr.ToString());
+        Assert.Empty(Directory.GetDirectories(Sessions, "*.undo"));
+    }
+
     [Fact]
     public async Task TheHandoffOffer_WaitsForAChildsWakeRun()
     {
@@ -1436,7 +1689,7 @@ public sealed class ReplChatTests : IDisposable
         int offer = output.IndexOf("Start a fresh session from it?", StringComparison.Ordinal);
         Assert.True(offer > output.IndexOf("woken by chat message #1", StringComparison.Ordinal), output);
         Assert.True(offer > output.LastIndexOf("completed (0 tool calls)", StringComparison.Ordinal), output);
-        Assert.Equal(2, output.Split('\n').Count(l => l.EndsWith("completed (0 tool calls)", StringComparison.Ordinal)));
+        Assert.Equal(2, output.ReplaceLineEndings("\n").Split('\n').Count(l => l.EndsWith("completed (0 tool calls)", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -1463,7 +1716,7 @@ public sealed class ReplChatTests : IDisposable
         int offer = output.IndexOf("Implement in edit mode?", StringComparison.Ordinal);
         Assert.True(offer > 0, output);
         Assert.True(offer > output.LastIndexOf("completed (0 tool calls)", StringComparison.Ordinal), output);
-        Assert.Equal(2, output.Split('\n').Count(l => l.EndsWith("completed (0 tool calls)", StringComparison.Ordinal)));
+        Assert.Equal(2, output.ReplaceLineEndings("\n").Split('\n').Count(l => l.EndsWith("completed (0 tool calls)", StringComparison.Ordinal)));
     }
 
     [Fact]

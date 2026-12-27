@@ -6,7 +6,8 @@ namespace CodeNinja.Session;
 internal sealed class ConversationEvents
 {
     internal readonly HashSet<int> Interrupted = [];
-    internal readonly Dictionary<string, int> Directories = new(ProjectPaths.Comparer);
+    // Pinned names can be distinct on Windows even when OrdinalIgnoreCase considers them equal.
+    internal readonly Dictionary<string, int> Directories = new(StringComparer.Ordinal);
 
     internal void RecordDirectories(int position, IReadOnlyList<string> directories)
     {

@@ -40,8 +40,8 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     // The line editor needs the prompt already written to stdout for redraws.
     private string _currentLine = string.Empty;
 
-    private string _draft = string.Empty;
-    private int _draftCursor;
+    // A wake or an automatic follow-up can have its own unfinished edit before the prompt resumes.
+    private readonly LinkedList<(string Text, int Cursor)> _promptDrafts = new();
 
     // Exit and signal handlers can interrupt a read and must know whether to restore the terminal.
     private volatile bool _pasteModeOn;
@@ -496,7 +496,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     // A blocking read can't check for preemption while it waits for a key.
     public PromptRead ReadPromptLine(Func<bool> preempt) => ReadPromptLine(preempt, null);
 
-    public void ClearPromptDraft() => (_draft, _draftCursor) = (string.Empty, 0);
+    public void ClearPromptDraft() => _promptDrafts.Clear();
 
     public PromptRead ReadPromptLine(Func<bool> preempt, IInputDrafts? drafts)
     {
@@ -603,7 +603,13 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
         };
 
         // A non-prompt read mustn't consume the user's unfinished prompt.
-        var (draft, cursor) = preempt is null ? (string.Empty, 0) : (_draft, _draftCursor);
+        var (draft, cursor) = (string.Empty, 0);
+        if (preempt is not null && _promptDrafts.First is { } first)
+        {
+            (draft, cursor) = first.Value;
+            _promptDrafts.RemoveFirst();
+        }
+
         LineEditorResult result;
         try
         {
@@ -620,16 +626,16 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
             EndRead(treatControlCAsInput);
         }
 
-        if (preempt is not null)
-        {
-            (_draft, _draftCursor) = result.Outcome == LineEditorOutcome.Preempted ? (result.Line ?? string.Empty, result.Cursor) : (string.Empty, 0);
-        }
-
         switch (result.Outcome)
         {
             case LineEditorOutcome.Interrupted:
                 throw new SessionInterruptedException();
             case LineEditorOutcome.Preempted:
+                if (!string.IsNullOrEmpty(result.Line))
+                {
+                    _promptDrafts.AddFirst((result.Line, result.Cursor));
+                }
+
                 return new PromptRead(null, Preempted: true);
         }
 

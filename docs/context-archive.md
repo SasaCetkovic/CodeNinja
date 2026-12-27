@@ -6,7 +6,7 @@ Off by default. Enable `context.archive` in [settings](../README.md#settings) or
 { "context": { "archive": true } }
 ```
 
-Only trusted, standard root sessions get the `Context` tool. It is unavailable during restricted startup, in lean, minimal, or custom harnesses, and in native child agents (even with a snapshot of the parent conversation). Enabling it grants no new file access, and normal mode checks, tool hooks, repeat guards, and round limits still apply.
+Only trusted, standard root sessions get the `Context` tool. It is unavailable during restricted startup, in lean, minimal, or custom harnesses, and in native child agents (even with a snapshot of the parent conversation). Nonstandard harnesses reject edited prompts naming `Context` in backticks; adding it to `harness.tools` is not supported. Enabling it grants no new file access, and normal mode checks, tool hooks, repeat guards, and round limits still apply.
 
 ## Operator controls
 
@@ -19,7 +19,9 @@ There is no automatic threshold. For example, after a long investigation, ask th
 
 ## Model operations
 
-`Context` accepts only session result IDs from `list`, never filenames, spill paths, or provider call IDs, and rejects stale, fabricated, or foreign IDs. Pagination starts at `0`; pass each returned `nextOffset` until it is `null`. Pages may be shortened to stay within `tools.maxResultChars`, returning an error if nothing fits.
+`Context` accepts only session result IDs from `list`, never filenames, spill paths, or provider call IDs, and rejects stale, fabricated, or foreign IDs. Pagination starts at `0`; pass each returned `nextOffset` until it is `null`. List offsets count entries. Recall offsets, limits and result sizes count UTF-16 code units; an emoji such as 🐦 takes two. Recall never splits a surrogate pair. If `limit: 1` is too small for the first character, increase it.
+
+Pages shrink to stay within `tools.maxResultChars` after JSON escaping. Even a single list entry may have a shorter or empty preview. If the cap cannot fit one entry or one whole character with the required JSON fields, the tool returns an error.
 
 | Arguments | Result |
 | --- | --- |
@@ -38,6 +40,8 @@ Recall reads only the stored output; it never reopens files, reruns commands, or
 Archiving replaces only archived tool outputs; message structure, reasoning, the system prefix, and tool definitions stay intact. The optional [usage meter](model-meter.md) stays separate. Turning the tool on or off changes the tool schema, and archiving an older result can invalidate prompt cache entries from that point on.
 
 A proposed archive is sent only after its tool batch is saved, and is not committed until the next provider response succeeds. Until then, the previous accepted view stays the fallback: if the provider rejects the updated history as an invalid tool result before output arrives (such as HTTP 400 or 422), that single request is retried once with the last accepted view, without rerunning completed tools. Both attempts count toward usage (the retry has purpose `repair`), and a second rejection ends the turn with recovery options. Auth errors, unrelated parameter errors, context overflow, interrupted streams, and cancellation do not trigger this rollback; normal repair, overflow, and handoff rules still apply.
+
+Each request or history estimate takes a snapshot of the selection. Accepting a change or resetting the archive affects later snapshots, not ones already in use.
 
 The session JSONL keeps all stored results. Accepted archive IDs are saved in a separate `<session-id>.context` file beside the transcript, with no result text. Failed saves leave the prior selection intact, and missing or invalid metadata falls back to showing the full history. Branched and recovered copies start unarchived with new IDs; a branch cannot recall anything outside its copied history.
 

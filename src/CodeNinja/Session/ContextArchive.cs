@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -22,7 +23,8 @@ internal sealed class ContextArchive
     // /context estimates and side requests may read this concurrently with publication of the next batch.
     private readonly ConcurrentDictionary<FunctionResultContent, Entry> _byResult = new(ReferenceEqualityComparer.Instance);
     private readonly List<Entry> _ordered = [];
-    private HashSet<string> _accepted = new(StringComparer.Ordinal);
+    // Only the root loop publishes. Readers may retain a selection across subsequent saves or resets.
+    private volatile FrozenSet<string> _accepted = FrozenSet<string>.Empty;
     private HashSet<string>? _proposal;
     private int _indexed;
 
@@ -202,9 +204,12 @@ internal sealed class ContextArchive
 
     // FICC reuses the result instances yielded to TurnLoop, but not the enclosing ChatMessage.
     // Match by identity to avoid replacing another exchange if a provider reused a call id.
-    public IEnumerable<ChatMessage> Project(IEnumerable<ChatMessage> messages, IReadOnlySet<string>? proposal = null)
+    public IEnumerable<ChatMessage> Project(IEnumerable<ChatMessage> messages, IReadOnlySet<string>? proposal = null) =>
+        ProjectSnapshot(messages, proposal ?? _accepted);
+
+    // Capture the selection before returning the iterator: the provider may enumerate later or more than once.
+    private IEnumerable<ChatMessage> ProjectSnapshot(IEnumerable<ChatMessage> messages, IReadOnlySet<string> ids)
     {
-        var ids = proposal ?? _accepted;
         foreach (var message in messages)
         {
             ChatMessage? copy = null;
@@ -234,12 +239,12 @@ internal sealed class ContextArchive
         }
     }
 
-    public void Accept(HashSet<string> proposal) => Save(proposal);
+    public void Accept(HashSet<string> proposal) => Save(proposal.ToFrozenSet(StringComparer.Ordinal));
 
     public bool Reset()
     {
         DiscardPending();
-        return _session.Store?.IsCreated == false || Save(new HashSet<string>(StringComparer.Ordinal));
+        return _session.Store?.IsCreated == false || Save(FrozenSet<string>.Empty);
     }
 
     private static void RefuseLink(string path)
@@ -264,7 +269,7 @@ internal sealed class ContextArchive
                 JsonSerializer.Deserialize(stream, SessionJsonContext.Default.ArchiveState) is { Version: 1, Archived: not null } state &&
                 state.SessionId == _session.SessionId && state.Archived.All(id => id != null && _entries.ContainsKey(id)))
             {
-                _accepted.UnionWith(state.Archived);
+                _accepted = state.Archived.ToFrozenSet(StringComparer.Ordinal);
                 return;
             }
         }
@@ -275,7 +280,7 @@ internal sealed class ContextArchive
         _warn("Ignoring invalid context archive metadata; using full history.");
     }
 
-    private bool Save(HashSet<string> ids)
+    private bool Save(FrozenSet<string> ids)
     {
         if (_path != null)
         {

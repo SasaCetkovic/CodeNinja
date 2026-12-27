@@ -20,10 +20,12 @@ A **steer** goes to the main agent when its next tool finishes, or right after a
 
 ## After cancellation or failure
 
-Undelivered messages become drafts instead of running automatically; this also applies when a `/goal` check pauses, including after Ctrl+C. The next prompt shows the draft count and previews the **oldest** one (`steer` or `follow-up`), keeping submission order across both.
+Undelivered messages become drafts instead of running automatically. This also applies if a `/goal` check pauses (including after Ctrl+C) or declares the goal impossible. The next prompt shows the draft count and previews the **oldest** one (`steer` or `follow-up`), keeping submission order across both.
 
 - **Ctrl+R** on an empty prompt loads that draft as a normal prompt. Edit it, submit with Enter, or clear with Ctrl+C. Even a queued `/edit` will not change mode until you submit it.
 - **Ctrl+X** on an empty prompt discards that draft and shows what remains. Repeat to discard more.
-- Ignore the notice to do other work; drafts stay available in this session. Text you were typing when the turn ended stays at the prompt with your cursor in place. Finish or clear it before recovering a draft.
+- Ignore the notice to do other work; drafts stay available in this session.
+
+If a chat wake interrupts your prompt or a turn ends while you’re typing, the next prompt restores your text and cursor. If several edits were interrupted, they return on successive prompts, oldest first. Finish or clear the current line before recovering a draft with Ctrl+R.
 
 Up/Down still browse prompt history. Pending, recalled, and discarded messages stay out of history, and only delivered messages enter the session transcript. Drafts live in memory only: they are never sent to child agents, are not restored by `/resume`, and are cleared when you exit or switch sessions (including `/clear` and handoff). Queue and draft previews can still remain in terminal scrollback or captured output.

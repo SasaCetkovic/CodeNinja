@@ -138,6 +138,8 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         Assert.Equal("mock", events[0].GetProperty("profile").GetString());
         Assert.Equal("ask", events[0].GetProperty("mode").GetString());
 
+        // This client supplies no metadata. The stream and the usage ledger still know the requested profile's model.
+        Assert.Equal("mock-model", events[1].GetProperty("model").GetString());
         Assert.Equal("ok", events[1].GetProperty("outcome").GetString());
         Assert.Equal("tool_calls", events[1].GetProperty("finishReason").GetString());
         Assert.Equal(100, events[1].GetProperty("inputTokens").GetInt64());
@@ -175,7 +177,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         Assert.True(noFlag.ExitCode == 0, noFlag.Stderr);
         Assert.Equal(0, text.ExitCode);
         Assert.Equal(0, jsonl.ExitCode);
-        Assert.Equal("done\n", noFlag.Stdout);
+        Assert.Equal("done" + Environment.NewLine, noFlag.Stdout);
         Assert.Equal(noFlag.Stdout, text.Stdout);
         Assert.Equal(noFlag.Stderr, text.Stderr);
         Assert.Equal(noFlag.Stderr, jsonl.Stderr);
@@ -234,7 +236,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     [Fact]
     public async Task CanceledDuringAHook_ExceptionEscapingTheRun_StillEndsWithCanceledError_Exit1()
     {
-        string marker = Path.Combine(_root, "hook-started");
+        string marker = Path.Combine(_root, "hook-started").Replace(Path.DirectorySeparatorChar, '/');
         WriteSettings($$"""
         ,
             "hooks": {
@@ -283,7 +285,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     [Fact]
     public async Task BlockingStopHook_ContinuationAppearsAsAnotherTurn_ResultIsItsAnswer_Exit0()
     {
-        string marker = Path.Combine(_root, "stop-blocked");
+        string marker = Path.Combine(_root, "stop-blocked").Replace(Path.DirectorySeparatorChar, '/');
         WriteSettings($$"""
         ,
             "hooks": {
@@ -395,7 +397,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         }
         else
         {
-            Assert.Equal(stdout, result.Stdout);
+            Assert.Equal(stdout.ReplaceLineEndings(), result.Stdout);
         }
         if (exitCode != 0) Assert.NotEqual("", result.Stderr);
     }

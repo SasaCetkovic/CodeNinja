@@ -12,10 +12,16 @@ internal sealed class PassiveGit : IDisposable
 
     public static ProcessStartInfo Start(string root)
     {
+        // GIT_CONFIG_GLOBAL does not disable Git's implicit $XDG_CONFIG_HOME/git/{ignore,attributes}.
+        var empty = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
         var start = new ProcessStartInfo(ExecutablePaths.Require(ExecutablePaths.Git))
         {
             WorkingDirectory = root,
-            ArgumentList = { "--no-pager", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false" }
+            ArgumentList =
+            {
+                "--no-pager", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+                "-c", $"core.excludesFile={empty}", "-c", $"core.attributesFile={empty}"
+            }
         };
         foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray())
         {
@@ -23,7 +29,7 @@ internal sealed class PassiveGit : IDisposable
         }
 
         start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
-        start.Environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
+        start.Environment["GIT_CONFIG_GLOBAL"] = empty;
         start.Environment["GIT_ATTR_NOSYSTEM"] = "1";
         start.Environment["GIT_NO_LAZY_FETCH"] = "1";
         start.Environment["GIT_ALLOW_PROTOCOL"] = "";

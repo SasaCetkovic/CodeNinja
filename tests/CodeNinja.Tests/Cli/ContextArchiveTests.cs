@@ -73,25 +73,22 @@ public sealed class ContextArchiveTests : IDisposable
     [Fact]
     public async Task ArchiveShrinksNextRequestWithoutChangingPrefixOrCanonicalRecord_ResumeReadsOnlyStoredPage_ResetAndOptOut()
     {
-        using var handler = ArchiveRequest();
-        byte[]? before = null;
-        handler.OnRequest = n =>
+        // Snapshot the canonical bytes between runs. On Windows the session has an exclusive file lock.
+        using var handler = ResponsesHandler.Streams(Read(), Context(new { operation = "list" }, List), Answer());
+        await RunAsync(handler, ["read and list"]);
+        var session = SessionFiles.IdOf(Transcript);
+        var before = File.ReadAllBytes(Transcript);
+        handler.Enqueue(() => ResponsesHandler.Sse(Context(new { operation = "archive", id = ListedId(handler.Requests[^1]) }, "archive-1")));
+        handler.Enqueue(() =>
         {
-            if (n == 3)
-            {
-                before = Encoding.UTF8.GetBytes(LockedFile.Read(Transcript));
-            }
-            if (n == 4)
-            {
-                Assert.False(File.Exists(Sidecar));
-            }
-        };
-        handler.Enqueue(() => ResponsesHandler.Sse(Answer()));
-        var run = await RunAsync(handler, ["read and set aside", "/context"]);
+            Assert.False(File.Exists(Sidecar));
+            return ResponsesHandler.Sse(Answer());
+        });
+        var run = await RunAsync(handler, ["set aside", "/context"], "--resume", session);
         Assert.DoesNotContain("Error:", run.Stderr);
-        Assert.Equal(4, handler.Requests.Count);
-        var full = handler.Requests[2];
-        var compact = handler.Requests[3];
+        Assert.Equal(5, handler.Requests.Count);
+        var full = handler.Requests[3];
+        var compact = handler.Requests[4];
         var list = Tool(full, List);
         var id = ListedId(full);
         var text = Tool(full, "source");
@@ -104,7 +101,6 @@ public sealed class ContextArchiveTests : IDisposable
         Assert.True(Encoding.UTF8.GetByteCount(compact.Body) + 8500 < Encoding.UTF8.GetByteCount(full.Body));
         Assert.Equal(full.Json().GetProperty("tools").GetRawText(), compact.Json().GetProperty("tools").GetRawText());
         Assert.Equal(full.Messages().Take(3).Select(m => m.GetRawText()), compact.Messages().Take(3).Select(m => m.GetRawText()));
-        Assert.NotNull(before);
         Assert.Equal(SHA256.HashData(before), SHA256.HashData(File.ReadAllBytes(Transcript).AsSpan(0, before.Length)));
         Assert.Contains(Secret, File.ReadAllText(Transcript));
         Assert.DoesNotContain(Secret, File.ReadAllText(Sidecar));
@@ -112,12 +108,11 @@ public sealed class ContextArchiveTests : IDisposable
         Assert.Equal(1, JsonElement.Parse(File.ReadAllText(Sidecar)).GetProperty("version").GetInt32());
 
         File.WriteAllText(Target, "replacement");
-        var session = SessionFiles.IdOf(Transcript);
         handler.Enqueue(() => ResponsesHandler.Sse(Context(new { operation = "recall", id, offset = text.Length - 100 }, "recall-1")));
         handler.Enqueue(() => ResponsesHandler.Sse(Answer()));
         await RunAsync(handler, ["/profile second", "what was the tail?"], "--resume", session);
-        Assert.Equal(Tool(compact, "source"), Tool(handler.Requests[4], "source"));
-        var page = JsonElement.Parse(Tool(handler.Requests[5], "recall-1"));
+        Assert.Equal(Tool(compact, "source"), Tool(handler.Requests[^2], "source"));
+        var page = JsonElement.Parse(Tool(handler.Requests[^1], "recall-1"));
         Assert.Equal(text[^100..], page.GetProperty("text").GetString());
         Assert.Equal(JsonValueKind.Null, page.GetProperty("nextOffset").ValueKind);
 

@@ -7,8 +7,10 @@ using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Session;
 using CodeNinja.Tests.Contracts;
+using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -49,13 +51,19 @@ public sealed class AcpTests : IDisposable
     private sealed class Hooks : IHookProcessExecutor
     {
         public List<string> Calls { get; } = [];
-        public Task<HookProcessOutput> ExecuteAsync(string command, string cwd, string stdinPayload, int? timeoutSeconds,
+        public TaskCompletionSource<CancellationToken> Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<HookProcessOutput> ExecuteAsync(string command, string cwd, string stdinPayload, int? timeoutSeconds,
             CancellationToken cancellationToken = default)
         {
             Calls.Add(command);
-            var block = command == "submit" && stdinPayload.Contains("reject", StringComparison.Ordinal);
+            var block = command == "deny" || command == "submit" && stdinPayload.Contains("reject", StringComparison.Ordinal);
             var stdout = command == "stop" && Calls.Count(c => c == "stop") == 1 ? "{\"decision\":\"block\",\"reason\":\"continue\"}" : "";
-            return Task.FromResult(new HookProcessOutput(block ? 2 : 0, stdout, block ? Secret : "", false, TimeSpan.Zero));
+            if (command == "wait")
+            {
+                Waiting.TrySetResult(cancellationToken);
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            return new HookProcessOutput(block ? 2 : 0, stdout, block ? Secret : "", false, TimeSpan.Zero);
         }
     }
 
@@ -184,6 +192,28 @@ public sealed class AcpTests : IDisposable
     }
 
     [Theory]
+    [InlineData("""{"protocolVersion":1,"clientInfo":null,"_meta":null,"clientCapabilities":{"session":null,"subagents":null,"plan":null,"elicitation":null}}""")]
+    [InlineData("""{"protocolVersion":1,"clientInfo":{"name":"editor","version":"1","title":null,"_meta":{"extra":1}},"_meta":{"trace":true},"clientCapabilities":{"session":{"_meta":{"opaque":[]},"configOptions":{"boolean":null}}}}""")]
+    public async Task InitializeAcceptsNullableFieldsAndOpaqueMetadata(string parameters)
+    {
+        await Run(async wire =>
+        {
+            await wire.Send(1, "initialize", JsonElement.Parse(parameters));
+            Assert.Empty((await wire.Result(1)).GetProperty("authMethods").EnumerateArray());
+        }, initialize: false);
+        Assert.Empty(_models);
+    }
+
+    [Theory]
+    [InlineData("""{"protocolVersion":1,"clientCapabilities":null}""")]
+    [InlineData("""{"protocolVersion":1,"clientCapabilities":{"fs":null}}""")]
+    [InlineData("""{"protocolVersion":1,"clientCapabilities":{"auth":null}}""")]
+    [InlineData("""{"protocolVersion":1,"clientCapabilities":{"terminal":null}}""")]
+    [InlineData("""{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":null}}}""")]
+    [InlineData("""{"protocolVersion":1,"clientCapabilities":{"auth":{"terminal":null}}}""")]
+    [InlineData("""{"protocolVersion":1,"clientCapabilities":{"plan":{"_meta":[]}}}""")]
+    [InlineData("""{"protocolVersion":1,"clientCapabilities":{"session":{"configOptions":{"_meta":false}}}}""")]
+    [InlineData("""{"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{"_meta":1}}}}""")]
     [InlineData("{}")]
     [InlineData("{\"protocolVersion\":0}")]
     [InlineData("{\"protocolVersion\":-1}")]
@@ -341,6 +371,39 @@ public sealed class AcpTests : IDisposable
         Assert.EndsWith("/edit", last);
     }
 
+    [Fact]
+    public async Task ValidateResourceSizesAndAnnotationMetadataBeforeStartingATurn()
+    {
+        await Run(async wire =>
+        {
+            var sessionId = await wire.New();
+            Task Send(object? size, object? annotations = null) => wire.Send(3, "session/prompt", new
+            {
+                sessionId,
+                prompt = new[] { new { type = "resource_link", name = "doc", uri = "file:///outside", size, annotations } }
+            });
+            foreach (var invalid in new object[] { -1, 1.5, 9223372036854775808UL, "1" })
+            {
+                await Send(invalid);
+                await wire.ErrorReply(3, -32602);
+            }
+            foreach (var invalid in new object[] { new { _meta = false }, new { _meta = new { isolation = "docker" } },
+                         new { audience = new[] { "system" } }, new { priority = "1" } })
+            {
+                await Send(0, invalid);
+                await wire.ErrorReply(3, -32602);
+            }
+            foreach (var size in new long?[] { null, 0, long.MaxValue })
+            {
+                await Send(size, new { _meta = new { }, priority = 0.5, audience = new[] { "assistant" }, lastModified = (string?)null });
+                await wire.Text(sessionId, "ok");
+                await wire.End();
+            }
+        });
+        Assert.Equal(3, _client.RequestsReceived.Count);
+        Assert.All(_client.RequestsReceived, messages => Assert.EndsWith("""{"name":"doc","uri":"file:///outside","type":"resource_link"}""", messages.Last().Text));
+    }
+
     private static async IAsyncEnumerable<ChatResponseUpdate> Answer(string text)
     {
         await Task.Yield();
@@ -390,6 +453,117 @@ public sealed class AcpTests : IDisposable
         Assert.DoesNotContain(Secret, _client.RequestsReceived.First().First().Text);
         Assert.False(Directory.Exists(Folder));
         Assert.True(File.Exists(SessionFiles.Single(Folder + ".restricted")));
+    }
+
+    [Theory]
+    [InlineData("gate")]
+    [InlineData("preToolUse")]
+    [InlineData("postToolUse")]
+    public async Task BlockedToolIsFailedAndRedactedBothLiveAndOnLoad(string decision)
+    {
+        if (decision != "gate")
+        {
+            File.WriteAllText(ProjectFile, TestJson.Serialize(new
+            {
+                hooks = new Dictionary<string, object> { [decision] = new[] { new { matcher = "Write", hooks = new[] { new { type = "command", command = "deny" } } } } }
+            }));
+        }
+        var file = Path.Combine(Project, "output.txt");
+        var id = "";
+        _client.OnGetStreamingResponse = (messages, _) => messages.Last().Role == ChatRole.Tool ? Answer("done") : WriteCall(file);
+        async Task Failed(Wire wire)
+        {
+            Assert.Equal("Write", (await wire.Update(id, "tool_call")).GetProperty("title").GetString());
+            var finish = await wire.Update(id, "tool_call_update");
+            Assert.Equal("failed", finish.GetProperty("status").GetString());
+            Assert.Equal("Tool blocked, skipped or failed.", finish.GetProperty("content")[0].GetProperty("content").GetProperty("text").GetString());
+            await wire.Text(id, "done");
+        }
+        await Run(async wire =>
+        {
+            id = await wire.New();
+            await wire.Prompt(id);
+            await Failed(wire);
+            await wire.End();
+        }, ["--trust-project", "--mode", decision == "gate" ? "ask" : "edit"]);
+        Assert.Equal(decision == "postToolUse", File.Exists(file));
+        if (decision != "gate")
+        {
+            var toolResult = _client.RequestsReceived.Last().Last().Contents.OfType<FunctionResultContent>().Single();
+            Assert.Contains(Secret, toolResult.Result?.ToString());
+        }
+        File.Delete(ProjectFile);
+        await Run(async wire =>
+        {
+            await wire.Load(id);
+            await wire.Text(id, "hi", "user_message_chunk");
+            await Failed(wire);
+            await wire.Result(2);
+        }, ["--trust-project"]);
+        Assert.Equal(decision == "gate" ? 0 : 1, _hooks.Calls.Count);
+        Assert.Equal(2, _client.RequestsReceived.Count);
+    }
+
+    [Theory]
+    [InlineData("mcp__test__echo", "mcp__test__echo")]
+    [InlineData(Secret, "McpCall")]
+    public async Task DiscoveryReplayUsesOnlyTheResolvedOperationName(string alias, string expected)
+    {
+        var catalog = new McpCatalog([new("test", "echo", "mcp__test__echo", "test",
+            JsonElement.Parse("""{"type":"object"}"""), ToolAccess.Read, (_, _) => Task.FromResult("ok"))]);
+        var args = new Dictionary<string, object?> { ["alias"] = alias, ["arguments"] = JsonElement.Parse("{}") };
+        var call = new FunctionCallContent("call", McpTools.CallName, args);
+        var invoker = new ToolInvoker(_root, "session", new ToolSettings(), new DisplayReadBudget(), NullLogger<ToolInvoker>.Instance);
+        var updates = new List<AcpSessionUpdate>();
+        var terminal = new AcpTerminal(updates.Add);
+        terminal.Bind("session");
+        invoker.CallStarted += terminal.Started;
+        invoker.CallCompleted += terminal.Completed;
+        var result = await invoker.InvokeAsync(new FunctionInvocationContext
+        {
+            Function = catalog.Wrappers().Single(t => t.Name == McpTools.CallName),
+            Arguments = new(args), CallContent = call
+        }, CancellationToken.None);
+        Assert.Equal(expected, Assert.IsType<AcpToolCall>(updates[0].Update).Title);
+        Assert.Equal(McpTools.CallName, call.Name);
+        var id = "";
+        await Run(async wire => id = await wire.New());
+        using (var store = SessionStore.Open(SessionStore.PathFor(Folder + ".restricted", id)).Store)
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "older unmarked input")));
+            store.AppendUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, [call]),
+                [new ChatMessage(ChatRole.Tool, [new FunctionResultContent("call", result)])]));
+        }
+        await Run(async wire =>
+        {
+            await wire.Load(id);
+            Assert.Equal(expected, (await wire.Update(id, "tool_call")).GetProperty("title").GetString());
+            await wire.Update(id, "tool_call_update");
+            await wire.Result(2);
+        });
+    }
+
+    [Fact]
+    public void ToolPreviewCapIncludesMarkerAndNeverSplitsSurrogatePairs()
+    {
+        const string suffix = "\n[truncated]";
+        var prefix = new string('x', 16384 - suffix.Length - 1);
+        var updates = new List<AcpSessionUpdate>();
+        var terminal = new AcpTerminal(updates.Add);
+        terminal.Bind("session");
+        terminal.Replay([new ChatMessage(ChatRole.Tool, [
+            new FunctionResultContent("excess", prefix + "🐈" + new string('x', 10) + "🐈"),
+            new FunctionResultContent("exact", new string('x', 16382) + "🐈")])], CancellationToken.None);
+        Assert.Equal(prefix + suffix, Assert.IsType<AcpToolUpdate>(updates[0].Update).Content[0].Content.Text);
+        Assert.Equal(new string('x', 16382) + "🐈", Assert.IsType<AcpToolUpdate>(updates[1].Update).Content[0].Content.Text);
+    }
+
+    [Fact]
+    public async Task TrustedStartupWarningsRespectAcpDiagnosticSink()
+    {
+        File.WriteAllText(ProjectFile, """{"jev":{"enabled":true}}""");
+        await Run(async wire => await wire.New(), ["--trust-project"]);
+        Assert.Single(_models);
     }
 
     [Fact]
@@ -624,6 +798,63 @@ public sealed class AcpTests : IDisposable
             await wire.Text(id, "again");
             await wire.End();
         });
+    }
+
+    [Theory]
+    [InlineData("sessionStart")]
+    [InlineData("userPromptSubmit")]
+    public async Task DisconnectCancelsOpenOrTurnAndReleasesSessionLock(string eventName)
+    {
+        File.WriteAllText(ProjectFile, TestJson.Serialize(new
+        {
+            hooks = new Dictionary<string, object> { [eventName] = new[] { new { hooks = new[] { new { type = "command", command = "wait" } } } } }
+        }));
+        await Run(async wire =>
+        {
+            if (eventName == "sessionStart") await wire.Send(2, "session/new", new { cwd = Project, mcpServers = Array.Empty<string>() });
+            else await wire.Prompt(await wire.New());
+            var token = await _hooks.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(token.IsCancellationRequested);
+            Assert.Throws<SessionInUseException>(() => SessionStore.Open(SessionFiles.Single(Folder)));
+        }, ["--trust-project"]);
+        Assert.True((await _hooks.Waiting.Task).IsCancellationRequested);
+        using var unlocked = SessionStore.Open(SessionFiles.Single(Folder)).Store;
+        Assert.Empty(_client.RequestsReceived);
+    }
+
+    private sealed class StalledOutput(bool cooperative) : MemoryStream
+    {
+        internal TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Started.TrySetResult(cancellationToken);
+            await Release.Task.WaitAsync(cooperative ? cancellationToken : CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DisconnectCancelsStalledOutputWithoutWaitingForAFlush(bool cooperative)
+    {
+        var pipe = new Pipe();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        using var input = pipe.Reader.AsStream();
+        using var output = new StalledOutput(cooperative);
+        var connection = new AcpConnection(input, output, lifetime);
+        var running = connection.RunAsync(_ => { }, timeout.Token);
+        try
+        {
+            connection.Reply(new(null, new AcpResult()));
+            var write = await output.Started.Task.WaitAsync(timeout.Token);
+            await pipe.Writer.CompleteAsync();
+            await running.WaitAsync(timeout.Token);
+            Assert.True(write.IsCancellationRequested);
+            Assert.False(timeout.IsCancellationRequested);
+        }
+        finally { output.Release.TrySetResult(); }
     }
 
     [Fact]

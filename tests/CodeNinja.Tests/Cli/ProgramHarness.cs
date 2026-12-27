@@ -161,6 +161,7 @@ internal static class ProgramHarness
         public TextWriter Error => Console.Error;
         public bool IsInputRedirected => inputRedirected;
         public bool IsOutputRedirected => !interactiveTrust && Console.IsOutputRedirected;
+        public bool IsErrorRedirected => !interactiveTrust && Console.IsErrorRedirected;
         public Stream OpenStandardInput() => new MemoryStream(System.Text.Encoding.UTF8.GetBytes(Console.In.ReadToEnd()));
         public Stream OpenStandardOutput() => rawStdout;
     }

@@ -50,13 +50,7 @@ public sealed class CommandLineAddDirTests : IDisposable
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _originalProjectRoot);
-        try
-        {
-            Directory.Delete(_root, recursive: true);
-        }
-        catch
-        {
-        }
+        TestGit.DeleteTempTree(_root);
     }
 
     private async Task<ProgramHarness.Result> RunAsync(string[] args,
@@ -115,7 +109,7 @@ public sealed class CommandLineAddDirTests : IDisposable
             });
 
         Assert.True(run.ExitCode == 0, run.Stderr);
-        Assert.Equal("done\n", run.Stdout);
+        Assert.Equal("done" + Environment.NewLine, run.Stdout);
         Assert.Equal("ok\n", File.ReadAllText(target));
         Assert.NotNull(seenUser);
         Assert.Contains("<cn-context kind=\"dirs\">", seenUser);

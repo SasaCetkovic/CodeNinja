@@ -15,6 +15,35 @@ internal static class ExecutionIsolation
             or "/proc" or "/sys" or "/dev" or "/dev/pts" or "/dev/shm" or "/dev/mqueue"
         || path.StartsWith("/proc/", StringComparison.Ordinal) || path.StartsWith("/sys/", StringComparison.Ordinal);
 
+    internal static bool VerifyMounts(IEnumerable<string> lines)
+    {
+        var root = false;
+        var tmp = false;
+        var workspace = false;
+        foreach (var line in lines)
+        {
+            // mountinfo has optional propagation fields between the mount options and "-".
+            var fields = line.Split(' ');
+            if (fields.Length < 10 || fields[^4] != "-" || !ExpectedMount(fields[4])) return false;
+            switch (fields[4])
+            {
+                case "/":
+                    if (root || !fields[5].Split(',').Contains("ro")) return false;
+                    root = true;
+                    break;
+                case "/tmp":
+                    if (tmp || fields[^3] != "tmpfs") return false;
+                    tmp = true;
+                    break;
+                case "/workspace":
+                    if (workspace) return false;
+                    workspace = true;
+                    break;
+            }
+        }
+        return root && tmp && workspace;
+    }
+
     private static bool VerifyWorker()
     {
         if (!OperatingSystem.IsLinux() || AppContext.BaseDirectory != "/opt/codeninja/" || !File.Exists("/.dockerenv"))
@@ -31,15 +60,11 @@ internal static class ExecutionIsolation
             }
 
             var status = File.ReadAllLines("/proc/self/status");
-            var mounts = File.ReadLines("/proc/self/mountinfo").Select(line => line.Split(' ')).ToArray();
             return status.Contains("NoNewPrivs:\t1") && status.Contains("Seccomp:\t2")
                 && status.Contains("CapBnd:\t0000000000000000")
                 && status.Any(line => line.StartsWith("Uid:\t", StringComparison.Ordinal) && !line.StartsWith("Uid:\t0\t", StringComparison.Ordinal))
                 && Directory.GetFileSystemEntries("/sys/class/net").SequenceEqual(["/sys/class/net/lo"])
-                && mounts.Any(m => m[4] == "/" && m[5].Split(',').Contains("ro"))
-                && mounts.Any(m => m[4] == "/tmp" && m[^3] == "tmpfs")
-                && mounts.Any(m => m[4] == "/workspace")
-                && mounts.All(m => ExpectedMount(m[4]));
+                && VerifyMounts(File.ReadLines("/proc/self/mountinfo"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

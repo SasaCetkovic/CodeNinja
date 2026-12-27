@@ -69,7 +69,7 @@ Unknown keys fail validation in settings files. In `.mcp.json`, a server with an
 { "mcp": { "exposure": "discovery" } }
 ```
 
-Set it in a settings file or run `/config set mcp.exposure discovery`, then restart (`direct` switches back; those are the only valid values). Servers still connect and load their tool lists the same way.
+Set it in a settings file or run `/config mcp.exposure discovery`, then restart (`/config mcp.exposure direct` switches back; those are the only valid values). Servers still connect and load their tool lists the same way.
 
 With `discovery`, `McpDiscover` and `McpCall` replace all individual MCP tool schemas (if no MCP tools are available, neither appears). For example, to find and run a `search` tool on `remote`:
 

@@ -86,6 +86,7 @@ public sealed partial class SessionStore : IDisposable
     public string? BaselineTree { get; private set; }
     // A validated copy also owns a prewritten header, but has no prior usage or archive state.
     internal bool IsResumed { get; private init; }
+    internal bool HasLocalHistory { get; private init; }
 
     public bool IsCreated
     {
@@ -214,7 +215,12 @@ public sealed partial class SessionStore : IDisposable
     private static OpenedSession BindLoaded(FileStream stream, LoadedSession loaded, bool resumed)
     {
         // The file exists, so this store never writes a header or a baseline line.
-        var store = new SessionStore(loaded.FilePath, loaded.Header.SessionId, null, stream, loaded.BaselineTree) { IsResumed = resumed };
+        var store = new SessionStore(loaded.FilePath, loaded.Header.SessionId, null, stream, loaded.BaselineTree)
+        {
+            IsResumed = resumed,
+            // Copied exchanges belong to the source until the first local prompt clears the copy marker.
+            HasLocalHistory = loaded.Units.Count != 0 && !loaded.PendingCopy
+        };
         return new OpenedSession(store, loaded);
     }
 
@@ -841,7 +847,8 @@ public sealed partial class SessionStore : IDisposable
 
         private readonly HashSet<string> _seenCallIds = new(StringComparer.Ordinal);
         private readonly List<ExchangeUnit> _units = new();
-        private readonly HashSet<string> _directoryHistory = new(ProjectPaths.Comparer);
+        // Every pinned spelling must pass trust checks, even on a case-sensitive Windows directory.
+        private readonly HashSet<string> _directoryHistory = new(StringComparer.Ordinal);
         private List<string>? _additionalDirectories;
         private string? _baselineTree;
         private bool _dirsAnnounced = true;

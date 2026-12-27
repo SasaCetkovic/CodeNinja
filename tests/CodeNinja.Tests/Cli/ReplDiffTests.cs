@@ -29,7 +29,7 @@ public sealed class ReplDiffTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_root, "config"));
     }
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose() => TestGit.DeleteTempTree(_root);
 
     internal sealed class ScriptedHandler(params string[][] responses) : HttpMessageHandler
     {
@@ -95,7 +95,7 @@ public sealed class ReplDiffTests : IDisposable
     private async Task<Repl> CreateReplAsync(ScriptedHandler handler, TextReader input, TextWriter? stdout = null) =>
         await CreateReplAsync(p => new ChatCompletionsClient(new HttpClient(handler), p), input, stdout);
 
-    private static string[] Lines(string text) =>
+    internal static string[] Lines(string text) =>
         text.Replace("\r\n", "\n").Split('\n')
             .Select(Prompts.StripOne).ToArray();
 
@@ -146,6 +146,13 @@ public sealed class ReplDiffTests : IDisposable
             lock (handlers) return new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile);
         }
 
+        // Read through the owner while its Windows lock excludes other processes.
+        Repl active = null!;
+        string TranscriptHash()
+        {
+            var history = active.ReadTurns();
+            return history.Fingerprint(history.SourceLength);
+        }
         int before = 0, after = 0;
         string fileBefore = "", fileAfter = "", sessionFile = "";
         var input = new ScriptedInput("one", "two",
@@ -156,17 +163,17 @@ public sealed class ReplDiffTests : IDisposable
                 WriteFile(Path.Combine("ign", "x"), "ignored\n");
                 before = _stdout.ToString().Length;
                 sessionFile = SessionFiles.Single(Sessions);
-                fileBefore = LockedFile.Read(sessionFile);
+                fileBefore = TranscriptHash();
             },
             "/diff",
             () =>
             {
                 after = _stdout.ToString().Length;
-                fileAfter = LockedFile.Read(sessionFile);
+                fileAfter = TranscriptHash();
             },
             "three", "/exit");
         await using var repl = await CreateReplAsync(Clients, input);
-
+        active = repl;
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal("from the child\n", File.ReadAllText(Path.Combine(Project, "c.txt")));
@@ -244,8 +251,10 @@ public sealed class ReplDiffTests : IDisposable
         int beforeResume = 0, afterResume = 0;
         var input = new ScriptedInput("/diff", () => { beforeResume = _stdout.ToString().Length; }, $"/resume {id}",
             () => { afterResume = _stdout.ToString().Length; }, "/diff", "/exit");
-        await using var second = await CreateReplAsync(new ScriptedHandler(), input);
-        Assert.Equal(0, await second.RunAsync());
+        await using (var second = await CreateReplAsync(new ScriptedHandler(), input))
+        {
+            Assert.Equal(0, await second.RunAsync());
+        }
 
         Assert.Empty(DiffHeaders(Lines(_stdout.ToString()[..beforeResume])));
         var resumed = Lines(_stdout.ToString()[afterResume..]);
@@ -298,7 +307,7 @@ public sealed class ProgramDiffTests : IDisposable
     {
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _originalProjectRoot);
         Environment.SetEnvironmentVariable("XDG_STATE_HOME", _originalStateHome);
-        Directory.Delete(_root, recursive: true);
+        TestGit.DeleteTempTree(_root);
     }
 
     [Fact]
@@ -312,14 +321,14 @@ public sealed class ProgramDiffTests : IDisposable
             profile => new ChatCompletionsClient(new HttpClient(handler), profile), stateHome: StateHome);
         Assert.True(first.ExitCode == 0, first.Stderr);
         Assert.Equal("ONE\n", File.ReadAllText(file));
-        Assert.Contains("+ONE", first.Stdout.Split('\n'));
+        Assert.Contains("+ONE", ReplDiffTests.Lines(first.Stdout));
 
         var resumed = await ProgramHarness.RunAsync(["--resume"], ["/diff", "/exit"],
             profile => new ChatCompletionsClient(new HttpClient(new ReplDiffTests.ScriptedHandler()), profile),
             stateHome: StateHome);
 
         Assert.True(resumed.ExitCode == 0, resumed.Stderr);
-        var lines = resumed.Stdout.Split('\n').Select(Prompts.StripOne).ToArray();
+        var lines = ReplDiffTests.Lines(resumed.Stdout);
         Assert.Contains("diff --git a/a.txt b/a.txt", lines);
         Assert.Contains("-one", lines);
         Assert.Contains("+ONE", lines);
@@ -352,7 +361,7 @@ public sealed class ProgramDiffTests : IDisposable
 
         Assert.True(run.ExitCode == 0, run.Stderr);
         Assert.Equal("ONE\n", File.ReadAllText(file));
-        var lines = run.Stdout.Split('\n').Select(Prompts.StripOne).ToArray();
+        var lines = ReplDiffTests.Lines(run.Stdout);
         Assert.Contains("diff --git a/a.txt b/a.txt", lines);
         Assert.Contains("-one", lines);
         Assert.Contains("+ONE", lines);

@@ -203,8 +203,8 @@ public partial class Repl
 
             if (step.Kind != GoalStepKind.Continue)
             {
-                // The root turn succeeded, but a paused check must not release queued commands.
-                if (step.Kind == GoalStepKind.Paused)
+                // A successful root turn alone must not release commands queued during an unfulfilled goal.
+                if (step.Kind != GoalStepKind.Achieved)
                 {
                     _midTurn.SaveDrafts();
                 }

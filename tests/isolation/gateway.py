@@ -21,14 +21,29 @@ def check_tree(directory):
                 raise SystemExit("Isolation requires a workspace without special files or hard links.")
 
 
-def number():
-    raw = sys.stdin.buffer.read(4)
-    if len(raw) != 4:
+def read_exact(size):
+    try:
+        data = sys.stdin.buffer.read(size)
+    except OSError:
         raise SystemExit(1)
-    return struct.unpack('!I', raw)[0]
+    if len(data) != size:
+        raise SystemExit(1)
+    return data
+
+
+def number():
+    return struct.unpack('!I', read_exact(4))[0]
+
+
+def response_chunks():
+    while size := number():
+        yield read_exact(size)
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Don't let an idle worker socket block every subsequent request on this serial server.
+    timeout = 10
+
     # Serial, HTTP/1.0, connection close delimits the response. No request lines, headers, paths
     # or error messages cross the boundary. All responses come from the host as framed SSE bytes.
     def log_message(self, *_):
@@ -48,15 +63,18 @@ class Handler(BaseHTTPRequestHandler):
         sys.stdout.buffer.write(payload)
         sys.stdout.buffer.flush()
         status = number()
+        chunks = response_chunks()
         try:
             self.send_response(status)
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
-            while size := number():
-                self.wfile.write(sys.stdin.buffer.read(size))
+            for chunk in chunks:
+                self.wfile.write(chunk)
         except OSError:
-            # Never reuse a partially consumed response for another request.
-            raise SystemExit(1)
+            # Cancelling one turn closes its HTTP socket, not the session. Consume exactly
+            # the abandoned response before handling another request on the shared pipe.
+            for _ in chunks:
+                pass
 
 
 def main(model, mode):

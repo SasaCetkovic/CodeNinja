@@ -300,7 +300,7 @@ internal sealed partial class CommandLineBuilder
 
         diagnostics ??= _streams.Error;
         UserSettingsFile.Seed(diagnostics);
-        var settings = trusted ? _settingsLoader.Load(projectRoot, cliOverrides) : _settingsLoader.LoadRestricted(cliOverrides);
+        var settings = trusted ? _settingsLoader.Load(projectRoot, cliOverrides, stderr: diagnostics) : _settingsLoader.LoadRestricted(cliOverrides);
         if (_fileLog.Configure(settings.Logging, out var warning) is { } problem)
         {
             diagnostics.WriteLine(DisplayText.Safe($"warning: logging.file '{settings.Logging?.File}': {problem}; not writing a log file"));

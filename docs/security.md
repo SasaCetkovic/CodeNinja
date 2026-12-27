@@ -4,7 +4,7 @@
 
 ## Opening a project
 
-In a terminal, `codeninja` asks before loading an unknown project: **Enter** stays restricted, **once** trusts this run only, and **trust** saves it. Anything else, including EOF, stays restricted. Piped prompts, `-p`, JSONL, redirected output, help, and configuration commands never prompt or read trust answers. Without an explicit or saved grant, sessions start restricted. No project setting or environment variable grants trust.
+In a terminal, `codeninja` asks before loading an unknown project: **Enter** stays restricted, **once** trusts this run only, and **trust** saves it. Anything else, including EOF, stays restricted. Piped prompts, `-p`, JSONL, help, configuration commands and sessions with stdin, stdout or stderr redirected never prompt or read trust answers. Without an explicit or saved grant, sessions start restricted. No project setting or environment variable grants trust.
 
 ```sh
 codeninja trust status                 # or just: codeninja trust
@@ -18,7 +18,7 @@ codeninja --add-dir ../other           # requires trust for both roots
 
 `trust status`, `grant`, and `revoke` take an optional directory. Without one, `codeninja` walks up from the working directory (or `CODENINJA_PROJECT_ROOT`) to the nearest `.git` marker, or uses the starting directory. This lookup never runs Git and ignores `core.worktree`, `GIT_DIR`, remote URLs, and `.git` files pointing elsewhere. Passing a directory targets that exact path without searching parents. Check the printed physical path before granting trust.
 
-Grants live under `$XDG_STATE_HOME/codeninja/trust` (default `~/.local/state/codeninja/trust`). Each grant is bound to the project's canonical path, with parent and leaf links resolved so redirecting a link to another checkout never transfers trust. Missing, unreadable, malformed, or linked grant files are ignored, and grant directories inside a project are refused. On Unix, grant files use owner-only permissions. Keep this directory private: do not check it in, share it between accounts, or let repositories manage it.
+Grants live under `$XDG_STATE_HOME/codeninja/trust` (default `~/.local/state/codeninja/trust`). Each grant is bound to the project's canonical path, with parent and leaf links resolved so redirecting a link to another checkout never transfers trust. Grant, lookup and revocation use the filesystem's spelling of the physical path, not a lowercased key. Different names remain distinct on case-sensitive volumes. Legacy grants under other spellings aren't migrated; inspect `trust status` and grant again only after review. Missing, unreadable, malformed or symlinked grant files are ignored, and grant directories inside a project are refused. On Unix, grant files use owner-only permissions. Keep this directory private: do not check it in, share it between accounts, or let repositories manage it.
 
 A grant trusts **a path, not a commit**. Switching branches, pulling new code, or replacing the directory at that physical path will not re-prompt. Revoke trust before reusing a path for different content. Revocation does not stop a running session or undo programs that already ran. `--restricted` overrides a saved grant without deleting it and cannot be combined with a trust flag. Top-level trust flags apply only to a session or `--list-profiles` and fail before subcommands. For Docker, put `isolated` first, then its flags.
 
@@ -57,7 +57,7 @@ The interactive banner and `/context` show project trust, mode, and isolation in
 
 ### Passive Git inspection
 
-Trusted `/diff`, change summaries, and child status inspect the working tree using a temporary Git directory and private index, ignoring system, global, repository, and environment Git config. Configured clean/process filters, external diff, and textconv drivers do not run, and Git metadata probes disable hooks, fsmonitor, lazy network fetches, and optional locks. Because this view reconstructs only HEAD, it can differ from normal Git with LFS, custom excludes, line endings, submodules, split indexes, or partial clones. Failures never fall back to unprotected Git. Explicit Git operations such as trusted worktree checkout/removal and operator or model shell commands are **not** passive; review hooks and filters before enabling them.
+Trusted `/diff`, change summaries, and child status inspect the working tree using a temporary Git directory and private index, ignoring system, global, repository and environment Git config as well as implicit user ignore and attributes files. Configured clean/process filters, external diff, and textconv drivers do not run, and Git metadata probes disable hooks, fsmonitor, lazy network fetches, and optional locks. Because this view reconstructs only HEAD, it can differ from normal Git with LFS, custom excludes, line endings, submodules, split indexes, or partial clones. Failures never fall back to unprotected Git. Explicit Git operations such as trusted worktree checkout/removal and operator or model shell commands are **not** passive; review hooks and filters before enabling them.
 
 ## Migration and limits
 

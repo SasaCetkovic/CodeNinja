@@ -62,7 +62,7 @@ public sealed class ReplModeTests : IDisposable
         Profiles: [
             new Profile("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm")
         ],
-        Tools: new ToolSettings(MaxIterations: 5, Bash: readOnlyPrefixes == null ? null : new BashToolSettings(ReadOnlyPrefixes: readOnlyPrefixes)));
+        Tools: new ToolSettings(MaxIterations: 5, Shell: "bash", Bash: readOnlyPrefixes == null ? null : new BashToolSettings(ReadOnlyPrefixes: readOnlyPrefixes)));
 
     private async Task<Repl> CreateReplAsync(ScriptedHandler handler, string input, AgentMode mode = AgentMode.Ask, Settings? settings = null)
     {
@@ -96,6 +96,30 @@ public sealed class ReplModeTests : IDisposable
         SessionFiles.Transcript(path)
             .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
             .Single(r => r.CallId == callId).Result?.ToString() ?? string.Empty;
+
+    [Fact]
+    public async Task ShiftTabWithoutWrite_SkipsPlanInBothPromptAndSession()
+    {
+        var settings = CreateSettings() with { Harness = new HarnessSettings("custom", Tools: ["Read", "Edit"]) };
+        var handler = new ScriptedHandler([Content("one")], [Content("two")]);
+        var rotate = new ConsoleKeyInfo('\t', ConsoleKey.Tab, true, false, false);
+        var enter = new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false);
+        var keys = new Queue<ConsoleKeyInfo>([new('a', ConsoleKey.A, false, false, false), rotate, enter,
+            new('b', ConsoleKey.B, false, false, false), rotate, enter, new('\u0004', ConsoleKey.D, false, false, true)]);
+        var output = new StringWriter();
+        var errors = new StringWriter();
+        using var terminal = new ConsoleTerminal(outWriter: output, errorWriter: errors, width: 80, readKey: keys.Dequeue);
+        await using (var repl = await TestRepl.CreateAsync(_projectRoot, settings, settings.ProfileNamed("p"), terminal,
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, ProfileName = "p" }))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Contains("edit> a", output.ToString());
+        Assert.Contains("ask> b", output.ToString());
+        Assert.DoesNotContain("without Write", errors.ToString());
+        Assert.Equal(["edit", "ask"], ModeEvents(SessionFiles.Single(_sessionFolder)));
+    }
 
     [Fact]
     public async Task SlashPlanAndEdit_AnnounceTheModeInTheUserMessageOnlyOnChange_PersistModeEvents_AndKeepTheToolsJson()

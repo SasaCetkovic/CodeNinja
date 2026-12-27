@@ -30,7 +30,6 @@ import argparse
 import codecs
 import datetime
 import errno
-import fcntl
 import json
 import os
 import re
@@ -42,7 +41,6 @@ import stat
 import struct
 import subprocess
 import sys
-import termios
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -111,6 +109,10 @@ class Session:
     """One codeninja process attached to a pty (stdin and stdout) with stderr redirected to a file."""
 
     def __init__(self, index, argv, cwd, env, out_dir):
+        # Noninteractive evals reuse the workspace and evidence helpers without a POSIX pty.
+        import fcntl
+        import termios
+
         self.index = index
         self.argv = argv
         self.pty_log_path = os.path.join(out_dir, f"session-{index}.pty.log")
@@ -533,7 +535,8 @@ class Scenario:
                 for entry in sorted(entries, key=lambda e: e.name):
                     if not _SESSION_ARTIFACT.fullmatch(entry.name):
                         continue
-                    info = entry.stat(follow_symlinks=False)
+                    # Windows DirEntry.stat() may return zero instead of the link count.
+                    info = os.stat(entry.path, follow_symlinks=False)
                     if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                         yield entry
 

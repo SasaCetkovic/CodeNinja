@@ -150,6 +150,87 @@ public sealed class ToolInvokerTests : IDisposable
         Assert.Equal("error: timed out after 1s", results[2].Result);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AbortedToolBatch_RecoversOnlySteersWithoutCommittedResults(bool partialCommit)
+    {
+        var inbox = new MidTurnInbox();
+        var invoker = CreateInvoker();
+        invoker.ResultSuffixWithSteers = token =>
+        {
+            var batch = inbox.TakeSteers(token);
+            return (Repl.FormatSteerBlock(batch!.Inputs), batch);
+        };
+        var tool = Tool("Probe", (_, _) => Task.FromResult("ok"));
+        var first = Context(tool, "a");
+        var second = Context(tool, "b");
+        var outputs = new List<object?>();
+
+        // The invoker has run both calls, but the result stream ends before it yields one or both.
+        async IAsyncEnumerable<ChatResponseUpdate> Abort()
+        {
+            yield return new ChatResponseUpdate(ChatRole.Assistant, [first.CallContent, second.CallContent]);
+            inbox.Enqueue(new(MidTurnInputKind.Steer, "  first\nline  "));
+            inbox.Enqueue(new(MidTurnInputKind.FollowUp, "next"));
+            inbox.Enqueue(new(MidTurnInputKind.Steer, "duplicate"));
+            outputs.Add(await invoker.InvokeAsync(first, CancellationToken.None));
+            inbox.Enqueue(new(MidTurnInputKind.FollowUp, "later"));
+            inbox.Enqueue(new(MidTurnInputKind.Steer, "duplicate"));
+            outputs.Add(await invoker.InvokeAsync(second, CancellationToken.None));
+            inbox.Enqueue(new(MidTurnInputKind.Steer, "pending"));
+            if (partialCommit)
+            {
+                yield return new ChatResponseUpdate(ChatRole.Tool, [new FunctionResultContent("b", outputs[1])]);
+                throw new IOException("stream failed");
+            }
+            throw new OperationCanceledException();
+        }
+
+        var client = new ScriptedChatClient { OnGetStreamingResponse = (_, _) => Abort() };
+        var session = new CodeNinja.Session.Session(_bashRoot, new Profile(Model: "m"));
+        using var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter());
+        var result = await new TurnLoop(session, client, terminal, [tool], invoker).RunTurnAsync("go", new ChatMessage(ChatRole.System, "sys"));
+        Assert.False(result.IsSuccess);
+        Assert.Equal(!partialCommit, result.IsCanceled);
+        Assert.Equal(2, outputs.Count);
+        Assert.All(outputs, output => Assert.Contains("duplicate", Assert.IsType<string>(output)));
+        Assert.Equal(partialCommit ? ["duplicate"] : Array.Empty<string>(), session.Transcript.SelectMany(PromptProvenance.GetSteers));
+
+        inbox.SaveDrafts();
+        Assert.Equal("  first\nline  ", inbox.TakeDraft()?.Text);
+        Assert.Equal("next", inbox.TakeDraft()?.Text);
+        Assert.Equal(3, inbox.TakeDraft()?.Id);
+        Assert.Equal("later", inbox.TakeDraft()?.Text);
+        if (!partialCommit) Assert.Equal(5, inbox.TakeDraft()?.Id);
+        Assert.Equal("pending", inbox.TakeDraft()?.Text);
+        Assert.Null(inbox.TakeDraft());
+    }
+
+    [Fact]
+    public async Task PreparingResultSteers_CanBeRetriedUntilTheTranscriptIsCommitted()
+    {
+        var inbox = new MidTurnInbox();
+        var invoker = CreateInvoker();
+        invoker.ResultSuffixWithSteers = token => ("suffix", inbox.TakeSteers(token));
+        var tool = Tool("Probe", (_, _) => Task.FromResult("ok"));
+        inbox.Enqueue(new(MidTurnInputKind.Steer, "first"));
+        await invoker.InvokeAsync(Context(tool, "b"), CancellationToken.None);
+        inbox.Enqueue(new(MidTurnInputKind.Steer, "second"));
+        await invoker.InvokeAsync(Context(tool, "a"), CancellationToken.None);
+        Assert.Null(inbox.WithdrawNewest());
+
+        // The first save fails. A partial retry commits only the result for a.
+        Assert.Equal(["first", "second"], invoker.PrepareResultSteers(["a", "b"]).Inputs);
+        var retry = invoker.PrepareResultSteers(["a"]);
+        Assert.Equal(["second"], retry.Inputs);
+        retry.Commit!();
+        invoker.RestoreUncommittedResultSteers();
+        Assert.Equal("first", inbox.WithdrawNewest()?.Text);
+        Assert.Null(inbox.WithdrawNewest());
+        Assert.Empty(invoker.PrepareResultSteers(["a", "b"]).Inputs);
+    }
+
     // The arguments are checked against the tool's schema before it runs: a missing property, a wrong type and an enum
     // mismatch each give a one-line error that names the property or the allowed values.
     [Theory]
@@ -230,7 +311,7 @@ public sealed class ToolInvokerTests : IDisposable
     {
         using var cts = new CancellationTokenSource();
         var call = CreateInvoker().InvokeAsync(Context(new BashTool(_bashRoot, null).Create(), "c1",
-            Command("sleep 30 & echo $! > pid; wait")), cts.Token).AsTask();
+            Command(ShellTimeoutTests.Child)), cts.Token).AsTask();
         int pid = await BashToolTests.ReadPidAsync(_bashRoot, "pid");
 
         cts.Cancel();
@@ -791,6 +872,7 @@ public sealed class ToolInvokerTests : IDisposable
             Assert.Equal(results[3], call.Result);
             Assert.Equal("a.txt", call.Arguments["path"]?.ToString());
         });
+        diagnostics.Dispose(); // File.ReadAllLines cannot share a live writer on Windows.
         string[] loop = LoopLines(diagnostics.FilePath);
         Assert.Equal(2, loop.Length);
         for (int i = 0; i < loop.Length; i++)

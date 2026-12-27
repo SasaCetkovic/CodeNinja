@@ -83,6 +83,41 @@ public sealed class SettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void Harness_ChangingPresetResetsTheSourceAsWellAsTheValue()
+    {
+        Write(UserPath, """{"harness":{"preset":"custom","tools":["Read"],"repoMapTokens":42}}""");
+        Write(ProjectPath, """{"harness":{"preset":"lean"}}""");
+        foreach (var name in new[] { "harness.tools", "harness.repoMapTokens" })
+        {
+            var row = Row(name);
+            Assert.Equal(("(none)", SettingsLayer.Default), (row.Value, row.Source));
+            var shown = Editor.Show(row.Key);
+            Assert.Equal(row, shown.Effective);
+            Assert.Equal(SettingsLayer.User, Assert.Single(shown.Layers).Layer);
+        }
+
+        var change = Editor.Set(SettingsLayer.User, "harness.repoMapTokens", "64");
+        Assert.Equal(ProjectPath, change.OverriddenBy);
+        Assert.Null(change.Effective!.Harness!.RepoMapTokens);
+        Write(ProjectPath, """{"harness":{"preset":"custom"}}""");
+        Assert.Equal(SettingsLayer.User, Row("harness.tools").Source);
+        Assert.Null(Editor.Set(SettingsLayer.User, "harness.repoMapTokens", "96").OverriddenBy);
+        Assert.Equal("96", Row("harness.repoMapTokens").Value);
+    }
+
+    [Theory]
+    [InlineData("""{"preset":"custom","tools":["Read","PowerShell"]}""")]
+    [InlineData("""{"preset":"custom"}""")]
+    public void Harness_AnUnrelatedBudgetDoesNotGetBlamedForAnInvalidToolList(string userHarness)
+    {
+        Write(UserPath, """{"tools":{"shell":"bash"},"harness": """ + userHarness + "}");
+        Write(ProjectPath, """{"harness":{"repoMapTokens":32}}""");
+        var error = Assert.Throws<SettingsValidationException>(() => SinkLoggers.UnloggedSettings.Load(Project, null, Xdg, Home, TextWriter.Null));
+        Assert.Equal("harness.tools", error.Key);
+        Assert.Equal(UserPath, error.FilePath);
+    }
+
+    [Fact]
     public void Harness_AHigherPresetCannotMaskAnInvalidUserEdit()
     {
         Write(ProjectPath, """{"harness":{"preset":"lean"}}""");

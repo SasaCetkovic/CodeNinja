@@ -17,6 +17,7 @@ internal sealed class ChatScheduler
     private readonly Dictionary<string, Slot> _slots = new(StringComparer.Ordinal);
     private readonly List<Task> _wakeTasks = [];
     private bool _closed;
+    private int _childWakePauses;
     private bool _dropReported;
     private bool _rootWakes;
     private int _windowQuestions;
@@ -308,6 +309,39 @@ internal sealed class ChatScheduler
         return false;
     }
 
+    // A check followed by a snapshot would race a new mention from the operator's inbox.
+    // Reserve the idle interval under the same lock as TryStart, without holding it across I/O.
+    public IDisposable? TryPauseChildWakes()
+    {
+        lock (_lock)
+        {
+            if (_wakeTasks.Count != 0) return null;
+            _childWakePauses++;
+            return new ChildWakePause(this);
+        }
+    }
+
+    private sealed class ChildWakePause(ChatScheduler scheduler) : IDisposable
+    {
+        private ChatScheduler? _owner = scheduler;
+        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.ResumeChildWakes();
+    }
+
+    private void ResumeChildWakes()
+    {
+        var notices = new List<Action>();
+        lock (_lock)
+        {
+            if (--_childWakePauses != 0 || _closed) return;
+            foreach (var slot in _slots.Values)
+            {
+                if (slot is { WakeRun: not null, Running: false, Pending: true }) TryStart(slot, notices);
+            }
+        }
+
+        Raise(notices);
+    }
+
     public async Task WaitForChildWakesAsync()
     {
         // A child can start another wake run while we wait.
@@ -404,6 +438,9 @@ internal sealed class ChatScheduler
 
             return;
         }
+
+        // Leave the mention pending, including an operator's unanswered question, without spending budget.
+        if (_childWakePauses != 0) return;
 
         var operatorMentionId = slot.OperatorMentionId;
         var hasUnread = _hasUnread(slot.Agent);

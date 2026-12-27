@@ -217,7 +217,7 @@ public class PromptAssemblerTests
             var path = library.EnsureUserCopy("descriptive");
             File.WriteAllText(path, "team override: `Bash` and `Read`");
             Assert.Equal("team override: `PowerShell` and `Read`", PromptAssembler.ResolveVariant(profile, library, "PowerShell", names));
-            foreach (var missing in new[] { "LSP", "McpCall", "mcp__a__b", "InvalidToolCall" })
+            foreach (var missing in new[] { "LSP", "McpCall", "mcp__a__b", "InvalidToolCall", "Context" })
             {
                 File.WriteAllText(path, $"team override: `{missing}`");
                 var error = Assert.Throws<PromptException>(() => PromptAssembler.ResolveVariant(profile, library, "PowerShell", names));
@@ -268,8 +268,9 @@ public class PromptAssemblerTests
             KnownToolNames.Contains(name) || name == "mcp__<server>__<tool>",
             $"Prompt variant '{variant}' mentions unknown tool '{name}'"));
 
-        // The built-in set is the real one.
-        var builtIn = CodeNinja.Tools.BuiltInTools.Create(Path.GetTempPath(), DefaultSettings.Get())
+        // Compare the unmodified shipped prompt against its Bash tool set even on Windows.
+        var settings = DefaultSettings.Get() with { Tools = new ToolSettings(Shell: "bash") };
+        var builtIn = CodeNinja.Tools.BuiltInTools.Create(Path.GetTempPath(), settings)
             .Select(t => t.Name).ToHashSet();
         Assert.Subset(KnownToolNames, builtIn);
         string[] sessionTools = ["Skill", "Agent", CodeNinja.Cli.ChatTools.PostName, CodeNinja.Cli.ChatTools.ReadName, CodeNinja.Tools.RequestInputTool.Name];
