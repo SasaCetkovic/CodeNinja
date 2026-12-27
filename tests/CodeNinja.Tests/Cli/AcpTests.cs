@@ -23,7 +23,7 @@ public sealed class AcpTests : IDisposable
          "profiles":[{"name":"safe","type":"main","provider":"mock","model":"default-model"},
                      {"name":"other","type":"main","provider":"mock","model":"operator-model"}]}
         """;
-    private readonly string _root = Directory.CreateTempSubdirectory("cn-acp-").FullName;
+    private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-acp-").FullName);
     private readonly string? _originalProject = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
     private readonly ScriptedChatClient _client = new() { OnGetStreamingResponse = (_, _) => Answer("ok") };
     private readonly List<string?> _models = [];

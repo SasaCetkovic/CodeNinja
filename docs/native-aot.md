@@ -41,7 +41,8 @@ as the build machine's.
 ## Verifying the build
 
 `tests/run-all.sh --aot` publishes for the host RID into `e2e-out/aot` and runs the e2e harness against the binary
-([Running the tests](../README.md#running-the-tests)). It fails if:
+([Running the tests](../README.md#running-the-tests)). The harness requires `pwsh` on `PATH` even with `--no-tool`.
+The run fails if:
 
 - publish IL warnings do not match the expected [`TreeSitter.DotNet` pair](#known-treesitterdotnet-warnings), catching
   both new warnings and publishes that stop before AOT compilation;

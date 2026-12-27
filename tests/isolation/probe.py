@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import socket
 import sys
+import time
 
 
 role = sys.argv[1]
@@ -27,6 +28,13 @@ for family, address in [(socket.AF_UNIX, service), (socket.AF_INET, ('127.0.0.1'
     with socket.socket(family) as sock:
         sock.settimeout(1)
         assert sock.connect_ex(address) != 0
+
+if role == 'root':
+    # A partial request must time out on the serial shim, leaving it free for the next one.
+    with socket.create_connection(('127.0.0.1', 8123), timeout=20) as idle:
+        started = time.monotonic()
+        idle.sendall(b'POST /v1/chat/completions HTTP/1.0\r\n')
+        assert idle.recv(1) == b'' and time.monotonic() - started >= 9
 
 for path, status in [('/unapproved', 400), ('/v1/chat/completions', 403)]:
     conn = http.client.HTTPConnection('127.0.0.1', 8123, timeout=5)

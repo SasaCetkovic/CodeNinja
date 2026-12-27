@@ -13,8 +13,8 @@ Usage: tests/run-all.sh [--no-tool] [--aot] [--docker]
 
 Runs from the repository root and stops at the first failing step:
   build    dotnet build CodeNinja.slnx -warnaserror
-  test     dotnet test CodeNinja.slnx; without pwsh on PATH, the PowerShell tests that run the real pwsh are
-           skipped, with a note on stderr (pwsh is not a prerequisite)
+  test     dotnet test CodeNinja.slnx; pwsh is required for the packaged and Native AOT harnesses.
+           With --no-tool alone, tests that run the real pwsh are skipped if it is missing.
   evals    python3 -B -m unittest discover -s tests/evals -v (Python 3.11+ with SQLite). Uses the Debug build
            and a loopback fake provider, including with --no-tool; never runs live evaluations.
   gateway  run the in-memory isolation gateway tests (no Docker or network required)
@@ -97,12 +97,17 @@ if [[ $docker -eq 1 ]] && ! command -v docker >/dev/null 2>&1; then
   echo "missing prerequisite: docker (--docker needs docker on PATH)" >&2
   missing=1
 fi
+# Both binary harnesses reject skips, including the test that invokes a real PowerShell.
+if ! command -v pwsh >/dev/null 2>&1; then
+  if [[ $no_tool -eq 0 || $aot -eq 1 ]]; then
+    echo "missing prerequisite: pwsh (required by the packaged and Native AOT harnesses; use --no-tool alone to skip them)" >&2
+    missing=1
+  else
+    echo "run-all: pwsh is not on PATH: the PowerShell tests that run the real pwsh are skipped" >&2
+  fi
+fi
 if [[ $missing -ne 0 ]]; then
   exit 1
-fi
-# Not a prerequisite: without it only the tests that run the real pwsh skip
-if ! command -v pwsh >/dev/null 2>&1; then
-  echo "run-all: pwsh is not on PATH: the PowerShell tests that run the real pwsh are skipped" >&2
 fi
 
 ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"

@@ -58,7 +58,7 @@ Preflight walks the tree without following symlinks and rejects special files, h
 
 The host OS, terminal, Docker daemon/VM, image, and model gateway are trusted. Because containers share the daemon kernel, this doesn't protect against kernel or daemon vulnerabilities, terminal escape handling, side channels, resource exhaustion, or malicious host software; use a separate machine or VM for higher-risk work. Processes inside a worker aren't isolated from each other or worker state.
 
-A missing image, unsupported daemon option, failed preflight, or broken relay aborts the run with no local retry. An unreachable model endpoint can fail at the first request. Containers run with `--rm`. On exit, interrupt, hangup, or termination the launcher stops its `docker run` client before requesting forced removal, even during startup. After a cleanup warning or a host or daemon crash, check `docker ps -a --filter name=codeninja-isolated-` and run `docker rm --force <specific-container>` only on confirmed leftovers; you never need to delete the project.
+A missing image, unsupported daemon option, failed preflight, or broken relay aborts the run with no local retry. An unreachable model endpoint can fail at the first request. Containers run with `--rm`. On exit, interrupt, hangup, or termination the launcher stops its `docker run` client before requesting forced removal, even during startup. If Docker reports automatic removal in progress, the launcher retries for up to 10 seconds to confirm cleanup. After a cleanup warning or a host or daemon crash, check `docker ps -a --filter name=codeninja-isolated-` and run `docker rm --force <specific-container>` only on confirmed leftovers; you never need to delete the project.
 
 ## Verification
 

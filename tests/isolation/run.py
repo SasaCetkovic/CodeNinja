@@ -41,13 +41,22 @@ def call(tool, **args):
 
 
 @contextmanager
-def gateway(tmp, script, redirect=None):
+def gateway(tmp, script, redirect=None, *, hold_headers=None):
     fake = fake_provider.FakeProvider(script, tmp / 'requests.jsonl')
     requests = []
 
     class Handler(fake_provider.make_handler(fake)):
         def log_message(self, *_):
             pass
+
+        def send_response(self, code, message=None):
+            # Pause after reading the first request, without racing a sleep against cancellation.
+            if hold_headers and len(requests) == 1:
+                received, release = hold_headers
+                received.set()
+                if not release.wait(60):
+                    raise TimeoutError('no release for scripted response headers')
+            super().send_response(code, message)
 
         def do_POST(self):
             requests.append((self.path, self.headers.get('Authorization'), self.headers.get('Cookie')))
@@ -66,6 +75,8 @@ def gateway(tmp, script, redirect=None):
         try:
             yield server.server_port, requests
         finally:
+            if hold_headers:
+                hold_headers[1].set()
             server.shutdown()
             worker.join()
             assert all(request == ('/v1/chat/completions', None, None) for request in requests), requests
@@ -109,20 +120,22 @@ def run(tmp, env, cli, unix, tcp):
         assert marker.read_text() == 'synthetic host marker'
         assert not select.select([unix, tcp], [], [], 0)[0], 'host service contacted'
 
-    def start(port, *options):
+    def start(port, *options, root=repo):
         argv = cli + ['isolated', '--proxy-port', str(port), '--model', 'fake-model', '--output-format', 'jsonl',
                       '-p', 'run fixture', *options]
-        return subprocess.Popen(argv, cwd=repo, env=runtime, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, start_new_session=True, text=True)
+        return subprocess.Popen(argv, cwd=repo, env=dict(runtime, CODENINJA_PROJECT_ROOT=str(root)),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True, text=True)
 
-    def finish(proc, success=True):
+    def finish(proc, success=True, *, diagnostic='', timeout=60):
         try:
-            out, err = proc.communicate(timeout=60)
+            out, err = proc.communicate(timeout=timeout)
         except BaseException:
             proc.terminate()
             proc.communicate(timeout=15)
             raise
         assert (proc.returncode == 0) == success, (proc.returncode, err, out[-3000:])
+        assert diagnostic in err and 'Could not confirm Docker cleanup' not in err, err
         assert 'fake-secret' not in out + err
         check_cleanup()
         return [json.loads(line) for line in out.splitlines()]
@@ -139,29 +152,53 @@ def run(tmp, env, cli, unix, tcp):
     check_cleanup()
     print('PASS: ask refuses a mismatched writable mount before startup', flush=True)
 
+    alias = tmp / 'config-link'
+    alias.symlink_to(config)
+    with gateway(tmp, []) as (port, requests):
+        for path in (home, alias):
+            proc = start(port, root=path)
+            assert not finish(proc, success=False, diagnostic='dedicated project directory')
+            assert proc.returncode == 2 and not requests
+    print('PASS: launcher rejects a temporary home and a link into its private config', flush=True)
+
     done = {'content': 'fixture done'}
-    with gateway(tmp, [done]) as (port, requests):
+    received, release = threading.Event(), threading.Event()
+    with gateway(tmp, [{'content': 'abandoned reply'}, done], hold_headers=(received, release)) as (port, requests):
         argv = cli + ['isolated', '--proxy-port', str(port), '--model', 'fake-model']
         session = scenario.Session(1, argv, repo, runtime, tmp)
         try:
             session.expect(30, 0.2)
             assert 'Project trust: restricted | Mode: ask | Isolation: docker' in session.since_mark()
-            session.send('interactive probe')
+            session.send('cancel this turn')
+            assert received.wait(30)
+            session.write(b'\x03')  # Ctrl+C at the worker's terminal, not a signal to the launcher.
             session.expect(30, 0.2)
-            assert 'fixture done' in session.since_mark() and len(requests) == 1
+            assert 'Turn canceled.' in session.since_mark(), session.since_mark()
+            session.send('interactive probe')
+            release.set()
+            session.expect(30, 0.2)
+            assert 'fixture done' in session.since_mark() and 'abandoned reply' not in session.since_mark()
+            assert len(requests) == 2
         finally:
+            release.set()
             session.close()
         assert session.exit_code == 0 and '--resume' not in session.since_mark()
         check_cleanup()
-    print('PASS: interactive status, response and disposable exit', flush=True)
+    print('PASS: interactive status, canceled turn drained before next reply, disposable exit', flush=True)
+
+    # The worker's 10-second idle socket timeout must not become a deadline for upstream headers.
+    with gateway(tmp, [dict(done, delay=12)]) as (port, requests):
+        events = finish(start(port, '--mode', 'plan'))
+        assert events[0]['mode'] == 'plan' and events[-1]['text'] == 'fixture done' and len(requests) == 1, events
+    print('PASS: plan mount and a single response with headers delayed beyond 10 seconds', flush=True)
 
     permitted = call('Write', file_path='/workspace/permitted.txt', content='allowed')
     with gateway(tmp, [permitted, done]) as (port, requests):
-        events = finish(start(port, '--mode', 'edit'))
+        events = finish(start(port, '--mode', 'edit', root=''))
         assert events[0]['mode'] == 'edit' and events[-1]['type'] == 'result' and len(requests) == 2, events
         assert (repo / 'permitted.txt').read_text() == 'allowed'
         assert not (repo / 'hook.passed').exists()
-    print('PASS: restricted edit through the approved gateway', flush=True)
+    print('PASS: restricted edit in cwd with an empty project override', flush=True)
 
     denied = call('Write', file_path='/workspace/denied.txt', content='blocked')
     with gateway(tmp, [denied, done]) as (port, requests):
@@ -215,14 +252,25 @@ def run(tmp, env, cli, unix, tcp):
     (repo / 'hardlink').unlink()
     print('PASS: unsafe workspace fails before tools with no local fallback', flush=True)
 
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        received, release = threading.Event(), threading.Event()
+        with gateway(tmp, [done], hold_headers=(received, release)) as (port, requests):
+            proc = start(port)
+            pending = received.wait(30)
+            proc.send_signal(sig)
+            finish(proc, success=False, timeout=20)
+            assert pending and proc.returncode == 130 and len(requests) == 1, (sig, proc.returncode)
+    print('PASS: hangup and termination remove the container while waiting for headers', flush=True)
+
     with gateway(tmp, [call('Bash', command='touch running; sleep 120')]) as (port, requests):
         proc = start(port, '--mode', 'edit', '--trust-project')
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and proc.poll() is None and not (repo / 'running').exists():
             time.sleep(0.05)
         proc.send_signal(signal.SIGINT)
-        finish(proc, success=False)
-        assert (repo / 'running').is_file() and (repo / 'permitted.txt').read_text() == 'allowed'
+        finish(proc, success=False, timeout=20)
+        assert proc.returncode == 130 and (repo / 'running').is_file()
+        assert (repo / 'permitted.txt').read_text() == 'allowed'
     print('PASS: interrupted shell, disposable container removed, user files retained', flush=True)
 
 

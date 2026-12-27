@@ -143,7 +143,9 @@ internal sealed partial class DockerSession(int port, string model, bool trusted
     private static readonly string[] SystemTrees =
     [
         "/run", "/dev", "/proc", "/sys", "/etc", "/boot", "/root", "/usr", "/bin", "/sbin", "/lib", "/lib64",
-        "/var/run", "/var/lib", "/var/log", "/private/etc", "/private/var/run", "/private/var/root", "/private/var/db",
+        "/var/run", "/var/lib", "/var/log",
+        // macOS realpath resolves /var to /private/var before the mount check.
+        "/private/etc", "/private/var/run", "/private/var/lib", "/private/var/log", "/private/var/root", "/private/var/db",
         "/System", "/Library", "/Applications"
     ];
 
@@ -158,24 +160,32 @@ internal sealed partial class DockerSession(int port, string model, bool trusted
         // Also reject ancestors: mounting /var would include /var/lib, for example.
         && !SystemTrees.Any(tree => ProjectPaths.TryRelative(tree, path) is not null || ProjectPaths.TryRelative(path, tree) is not null);
 
-    private static async Task RemoveAsync(string executable, string name, TextWriter error)
+    internal static async Task RemoveAsync(string executable, string name, TextWriter error)
     {
         using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var remove = StartInfo(executable, ["rm", "--force", name]);
         remove.RedirectStandardOutput = remove.RedirectStandardError = true;
         try
         {
-            using var process = Process.Start(remove) ?? throw new IOException();
-            try
+            while (!cleanup.IsCancellationRequested)
             {
-                var detail = await process.StandardError.ReadToEndAsync(cleanup.Token);
-                await process.WaitForExitAsync(cleanup.Token);
-                if (process.ExitCode == 0 || detail.Contains("No such container", StringComparison.Ordinal))
+                using var process = Process.Start(remove) ?? throw new IOException();
+                try
                 {
-                    return;
+                    var detail = await process.StandardError.ReadToEndAsync(cleanup.Token);
+                    await process.WaitForExitAsync(cleanup.Token);
+                    if (process.ExitCode == 0 || detail.Contains("No such container", StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+
+                    // --rm can already be removing the container after docker run exits.
+                    // Confirm completion within the same cleanup deadline, not just the start of removal.
+                    if (!detail.Contains($"removal of container {name} is already in progress", StringComparison.Ordinal)) break;
                 }
+                finally { Stop(process); }
+                await Task.Delay(100, cleanup.Token);
             }
-            finally { Stop(process); }
         }
         catch (Exception ex) when (ex is IOException or Win32Exception or OperationCanceledException) { }
         error.WriteLine($"Could not confirm Docker cleanup; check docker rm --force {name}.");

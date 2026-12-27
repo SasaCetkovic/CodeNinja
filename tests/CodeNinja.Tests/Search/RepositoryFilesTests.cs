@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CodeNinja.Config;
 using CodeNinja.Exceptions;
 using CodeNinja.Search;
 
@@ -10,7 +11,8 @@ namespace CodeNinja.Tests.Search;
 /// </summary>
 public sealed class RepositoryFilesTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("cn-repo-files-").FullName;
+    // Match ProjectRootResolver's physical Git root so rg anchors scope globs to that same path.
+    private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-repo-files-").FullName);
 
     public RepositoryFilesTests()
     {

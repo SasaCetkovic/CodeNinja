@@ -28,7 +28,7 @@ internal sealed class FakeLspServer : IDisposable
 
     public FakeLspServer(Dictionary<string, object?>? options = null)
     {
-        Root = Directory.CreateTempSubdirectory("cn-lsp-root-").FullName;
+        Root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-lsp-root-").FullName);
         SetOptions(options ?? []);
         File.WriteAllText(Script, ScriptText);
     }

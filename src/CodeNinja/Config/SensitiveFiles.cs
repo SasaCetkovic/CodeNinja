@@ -1,8 +1,40 @@
 using System.Globalization;
 using System.IO.Enumeration;
+using System.Runtime.InteropServices;
 using System.Security;
+using System.Text;
 
 namespace CodeNinja.Config;
+
+// A conservative alias check for checkpoints, never a file identity. APFS can fold a single
+// character to several (e.g. Straße/STRASSE), which OrdinalIgnoreCase and glob matching cannot.
+internal static partial class CheckpointNames
+{
+    internal static string Alias(string value)
+    {
+        if (Ascii.IsValid(value)) return value;
+        if (!OperatingSystem.IsMacOS()) return value.Normalize();
+
+        // Canonical caseless matching: decompose before folding, then return to NFC. ICU's
+        // full case fold expands a code point to at most three. Never use a partial result.
+        var source = value.Normalize(NormalizationForm.FormD);
+        Span<char> buffer = source.Length <= 256 ? stackalloc char[source.Length * 3] : new char[checked(source.Length * 3)];
+        var error = 0;
+        try
+        {
+            var length = Fold(buffer, buffer.Length, source, source.Length, 0, ref error);
+            if (error > 0 || length <= 0 || length > buffer.Length) throw new IOException("Cannot fold checkpoint name.");
+            return new string(buffer[..length]).Normalize();
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            throw new IOException("Cannot match checkpoint names without macOS Unicode support.", ex);
+        }
+    }
+
+    [LibraryImport("/usr/lib/libicucore.dylib", EntryPoint = "u_strFoldCase", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int Fold(Span<char> destination, int capacity, string source, int length, uint options, ref int error);
+}
 
 // This filter limits accidental disclosure in search results and Jev requests.
 // It cannot enforce access control: Read and shell tools bypass it.
@@ -107,7 +139,7 @@ public sealed class SensitiveFiles
 
     private static bool MatchesExtra(string[] patterns, string text, bool includeAliases = false)
     {
-        string? normalized = null;
+        string? normalized = null, alias = null;
         foreach (var pattern in patterns)
         {
             // Check the original spelling too: normalization can change how many '?' wildcards match.
@@ -115,11 +147,25 @@ public sealed class SensitiveFiles
             if (!includeAliases) continue;
             normalized ??= text.Normalize();
             var canonical = pattern.Normalize();
-            if ((normalized != text || canonical != pattern) && FileSystemName.MatchesSimpleExpression(canonical, normalized, ignoreCase: true))
-                return true;
+            if ((normalized != text || canonical != pattern) && MatchesAlias(pattern, text, canonical, normalized)) return true;
+            if (!OperatingSystem.IsMacOS() || Ascii.IsValid(pattern) && Ascii.IsValid(text)) continue;
+            alias ??= CheckpointNames.Alias(text);
+            if (MatchesAlias(pattern, text, CheckpointNames.Alias(pattern), alias)) return true;
         }
 
         return false;
+    }
+
+    private static bool MatchesAlias(string pattern, string text, string aliasPattern, string aliasText)
+    {
+        if (FileSystemName.MatchesSimpleExpression(aliasPattern, aliasText, ignoreCase: true)) return true;
+        // A directory may need folding while '?' needs the original leaf width (Straße/ß.txt).
+        // Try one mixed spelling, keeping the same whole-path glob and its slash semantics.
+        var slash = pattern.LastIndexOf('/');
+        if (slash < 0 || !pattern.AsSpan(slash + 1).Contains('?')) return false;
+        static string WithRawLeaf(string alias, string raw) =>
+            string.Concat(alias.AsSpan(0, alias.LastIndexOf('/') + 1), raw.AsSpan(raw.LastIndexOf('/') + 1));
+        return FileSystemName.MatchesSimpleExpression(WithRawLeaf(aliasPattern, pattern), WithRawLeaf(aliasText, text), ignoreCase: true);
     }
 
     private static bool IsTemplate(string name)

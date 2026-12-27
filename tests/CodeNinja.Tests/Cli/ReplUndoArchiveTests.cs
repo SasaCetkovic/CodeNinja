@@ -74,6 +74,7 @@ public sealed partial class ReplUndoTests
     [Theory]
     [InlineData("Item.txt", "ITEM.TXT")]
     [InlineData("caf\u00e9.txt", "cafe\u0301.txt")]
+    [InlineData("Stra\u00dfe.txt", "STRASSE.TXT")]
     public async Task OwnershipFollowsActualFileSpellingWithoutMergingDistinctFiles(string original, string requested)
     {
         Setup();
@@ -87,6 +88,7 @@ public sealed partial class ReplUndoTests
         Assert.Contains("Restored verified files", Output);
         Assert.Equal("original", Read(original));
         Assert.Equal(same ? "original" : "distinct", Read(requested));
+        Assert.Contains(FileAt(original), Directory.GetFiles(Project));
     }
 
     [Fact]

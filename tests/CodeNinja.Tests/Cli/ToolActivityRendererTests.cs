@@ -5,19 +5,16 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
 
-public sealed class ToolActivityRendererTests : IDisposable
+public sealed class ToolActivityRendererTests
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("cn-activity-").FullName;
+    // Rendering is lexical. Keep even the absolute paths within the 80-column fixture.
+    private static readonly string Root = OperatingSystem.IsWindows() ? @"C:\cn-activity" : "/cn-activity";
+    private static readonly string Project = Path.Combine(Root, "project");
     private readonly RecordingTerminal _terminal = new();
-
-    public void Dispose() => Directory.Delete(_root, recursive: true);
-
-    private string Project => Path.Combine(_root, "project");
 
     private ToolActivityRenderer Renderer(int width = 80)
     {
         _terminal.TerminalWidth = width;
-        Directory.CreateDirectory(Project);
         return new ToolActivityRenderer(_terminal, Project);
     }
 
@@ -67,7 +64,7 @@ public sealed class ToolActivityRendererTests : IDisposable
     public void TheCallLineShowsTheToolAndItsMainArgument_PathsRelativeInsideTheRootAndAsGivenOutside()
     {
         Assert.Equal("Read src/a.cs", Line("Read", new Dictionary<string, object?> { ["file_path"] = Path.Combine(Project, "src", "a.cs") }));
-        string outside = Path.Combine(_root, "elsewhere", "hosts");
+        string outside = Path.Combine(Root, "elsewhere", "hosts");
         Assert.Equal("Read " + outside, Line("Read", new Dictionary<string, object?> { ["file_path"] = outside }));
         Assert.Equal("Write relative.txt", Line("Write", new Dictionary<string, object?> { ["file_path"] = "relative.txt" }));
         // A sibling folder whose name starts with the root's name is outside too.

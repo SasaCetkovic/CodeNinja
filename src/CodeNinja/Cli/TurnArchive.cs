@@ -152,7 +152,8 @@ internal sealed partial class TurnArchive(string root, SessionStore source, Sens
     {
         var physical = ProjectTrust.Canonical(full);
         if (ProjectPaths.TryRelative(root, physical) is not { Length: > 0 } actual || Path.GetFullPath(actual, root) != physical ||
-            actual != path && (!actual.Normalize().Equals(path.Normalize(), StringComparison.OrdinalIgnoreCase) || Stamp(actual) != stamp))
+            actual != path && (Stamp(actual) != stamp ||
+                !CheckpointNames.Alias(actual).Equals(CheckpointNames.Alias(path), StringComparison.OrdinalIgnoreCase)))
             throw new IOException("Unverified write target.");
         return actual;
     }

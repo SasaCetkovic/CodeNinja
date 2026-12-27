@@ -15,18 +15,20 @@ from test_scenario import FakeProvider, TempDirTestCase, codeninja_cmd, require_
 
 
 class Editor:
-    def __init__(self, case, *args):
+    def __init__(self, case, *args, read_limit=-1):
         self.case = case
         self.proc = subprocess.Popen(case.command + ["acp", *args], cwd=case.project, env=case.env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.lines = Queue()
-        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader = threading.Thread(target=self._read, args=(read_limit,), daemon=True)
         self.reader.start()
         case.addCleanup(self.close)
 
-    def _read(self):
-        for line in self.proc.stdout:
+    def _read(self, limit):
+        while line := self.proc.stdout.readline(limit):
             self.lines.put(line)
+            if not line.endswith(b"\n"):
+                break  # Stop mid-frame at the requested limit, leaving the pipe open.
         self.lines.put(None)
 
     def close(self):
@@ -246,6 +248,28 @@ class AcpTests(TempDirTestCase):
         editor.text(session, "ok")
         editor.reply(3)
         self.assertEqual(len(provider.bodies()), 1)
+
+    def test_stalled_stdout_does_not_hold_lock_after_stdin_eof(self):
+        self.provider()
+        editor = Editor(self, "--restricted", read_limit=4096).initialize()
+        session = editor.new()
+        if sys.platform == "linux":
+            import fcntl
+            # With 64 KiB pages the default pipe can hold 1 MiB. Request a single page.
+            fcntl.fcntl(editor.proc.stdout, fcntl.F_SETPIPE_SZ, 4096)
+        # The error echoes the ID in one frame, larger than the pipe but below the input cap.
+        editor.send("x" * (512 * 1024), "session/set_mode")
+        self.assertIn(b"x" * 1024, editor.lines.get(timeout=15))
+        other = Editor(self, "--restricted").initialize()
+        other.load(session)
+        self.assertIn("busy", other.reply(2, -32001))
+
+        # Keep the read end open and drain only after the process has exited. No complete reply fit.
+        with os.fdopen(os.dup(editor.proc.stdout.fileno()), "rb") as pipe:
+            editor.close()
+            self.assertNotIn(b"\n", pipe.read())
+        other.load(session)
+        self.assertEqual(other.reply(2), {})
 
     def test_busy_cancel_followup_and_disconnect_during_http(self):
         provider = self.provider(self.read, {"delay": 60}, {"content": "ok"}, {"delay": 60}, {"content": "resumed"})

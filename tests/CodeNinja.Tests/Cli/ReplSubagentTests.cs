@@ -20,7 +20,7 @@ namespace CodeNinja.Tests.Cli;
 /// </summary>
 public sealed class ReplSubagentTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("cn-subagent-").FullName;
+    private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-subagent-").FullName);
     private string Project => Path.Combine(_root, "project");
     private string Home => Path.Combine(_root, "home");
     private string Sessions => Path.Combine(_root, "sessions");

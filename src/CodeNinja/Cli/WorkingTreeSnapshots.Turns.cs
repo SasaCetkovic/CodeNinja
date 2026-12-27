@@ -75,10 +75,21 @@ public static partial class WorkingTreeSnapshots
 
     internal static bool SensitivePath(SensitiveFiles sensitive, string path)
     {
-        // SessionChat stores messages, questions and cursor updates here. Its .gitignore may be user-supplied.
-        if (path.Equals(".codeninja/chats", StringComparison.OrdinalIgnoreCase) || sensitive.IsSensitiveForCheckpoint(path)) return true;
+        // Check the raw prefix first: NFC can compose its last letter with a following accent.
+        if (BuiltInSensitivePath(path) || sensitive.IsSensitiveForCheckpoint(path)) return true;
+        if (OperatingSystem.IsMacOS())
+        {
+            var alias = CheckpointNames.Alias(path);
+            if (alias != path && BuiltInSensitivePath(alias)) return true;
+        }
         var slash = path.LastIndexOf('/');
-        if (slash >= 0 && SensitivePath(sensitive, path[..slash])) return true;
+        return slash >= 0 && SensitivePath(sensitive, path[..slash]);
+    }
+
+    private static bool BuiltInSensitivePath(string path)
+    {
+        // SessionChat stores messages, questions and cursor updates here. Its .gitignore may be user-supplied.
+        if (path.Equals(".codeninja/chats", StringComparison.OrdinalIgnoreCase)) return true;
         var name = Path.GetFileName(path).ToLowerInvariant();
         return name is ".ssh" or ".aws" or ".gnupg" or ".netrc" or ".mcp.json" or "credentials" or "credentials.json" or "auth.json" or ".npmrc" ||
             name.StartsWith(".env", StringComparison.Ordinal) || name.StartsWith("id_", StringComparison.Ordinal) ||

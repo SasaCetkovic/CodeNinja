@@ -52,13 +52,26 @@ class ExperimentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run.trial("unused", "unused", {}, pair, "baseline", 1, 1, proxy, "harness")
 
+    def test_offline_refuses_a_temp_directory_inside_a_checkout(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(run, "run") as execute:
+            root = Path(temp)
+            (root / ".git").mkdir()
+            scratch = root / "tmp"
+            scratch.mkdir()
+            with (mock.patch.object(tempfile, "gettempdir", return_value=str(scratch)),
+                  redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as exc):
+                run.main(["offline", "--out", str(root / "out")])
+            self.assertEqual(2, exc.exception.code)
+            self.assertIn("outside a Git checkout", error.getvalue())
+            execute.assert_not_called()
+
     def test_trust_checks_copy_again_before_every_turn_and_limits_script(self):
         with tempfile.TemporaryDirectory() as temp:
             repo = Path(temp) / "repo"
             shutil.copytree(checks.FIXTURE, repo)
             experiments.review_fixture(repo)
-            work = mock.Mock(repo=repo, trusted_fixture=True)
-            for path in (repo / ".mcp.json", repo / "schema.sql"):
+            work = mock.Mock(repo=repo, trusted_fixture=True, ledger=False)
+            for path in (repo.parent / ".git", repo / ".mcp.json", repo / "schema.sql"):
                 path.write_bytes(b"not reviewed")
                 with self.assertRaisesRegex(ValueError, "unreviewed fixture"), mock.patch("subprocess.Popen") as popen:
                     run.turn(work, "unused", "ask", "resume", 1)

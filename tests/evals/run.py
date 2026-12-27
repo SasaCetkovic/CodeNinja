@@ -154,9 +154,17 @@ def offline(root, task, trusted_fixture=False, archive_variant=None):
             worker.join()
 
 
+def inside_checkout(path):
+    # ProjectRootResolver walks to the nearest .git marker even above GIT_CEILING_DIRECTORIES.
+    root = Path(path).resolve(strict=True)
+    return any(os.path.lexists(parent / ".git") for parent in (root, *root.parents))
+
+
 def turn(work, prompt, mode, session, timeout):
     trust = "--restricted"
     if work.trusted_fixture:
+        if inside_checkout(work.repo):
+            raise ValueError("unreviewed fixture: enclosing Git checkout")
         experiments.review_fixture(Path(work.repo), ledger=work.ledger)  # includes every resume
         if os.name == "nt":
             raise ValueError(TRUSTED_POSIX_ONLY)
@@ -379,6 +387,8 @@ def main(argv=None):
             text, matched = report.compare(rows)
             print(text, end="")
             return 0 if matched else 1
+        if args.source == "offline" and inside_checkout(tempfile.gettempdir()):
+            parser.error("choose a temporary directory outside a Git checkout (TMPDIR)")
         return run(args)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         parser.error(f"{type(error).__name__}: check binary, settings, selection, CI guard and fresh output path")

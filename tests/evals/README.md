@@ -6,6 +6,8 @@ These evals compare baseline/candidate pairs on the final workspace or answer (f
 
 You need Python 3.11+ with SQLite and CodeNinja's usual prereqs (`git`, Bash, `rg` 15+). No extra Python packages, API keys, or user settings are needed. Native Windows supports restricted offline trials, including `meter`. Trusted experiments require POSIX: .NET on Windows can load user hooks and instructions from the system profile despite an isolated `USERPROFILE`. The Windows tests skip those process trials and need permission to create symlinks.
 
+Use a temporary directory outside any Git checkout (set `TMPDIR` if needed). CodeNinja looks for `.git` in parent directories, so a checkout above the fixture would become the project. This restriction applies to temporary workspaces, not `--out`.
+
 Build Debug first (`dotnet build CodeNinja.slnx`), then run from the checkout root:
 
 ```sh

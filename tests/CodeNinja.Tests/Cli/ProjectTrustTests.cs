@@ -185,6 +185,7 @@ public sealed class ProjectTrustTests : IDisposable
 
     [Theory]
     [InlineData("Mixed", "mixed")]
+    [InlineData("Cafe\u0301", "Caf\u00e9")]
     [InlineData("\U00010400", "\U00010428")] // Deseret upper/lower: distinct on NTFS despite OrdinalIgnoreCase.
     public async Task GrantAndRevocationUseActualDirectorySpelling(string first, string second)
     {
@@ -216,6 +217,7 @@ public sealed class ProjectTrustTests : IDisposable
 
     [Theory]
     [InlineData("Extra", "EXTRA")]
+    [InlineData("Caf\u00e9", "Cafe\u0301")]
     [InlineData("\U00010400", "\U00010428")]
     public async Task AdditionalRootSpellingDoesNotBypassRevocationOnResume(string first, string second)
     {

@@ -19,8 +19,9 @@ public sealed class SearchToolTests : IDisposable
 
     public SearchToolTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "cn-search-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_root);
+        // Use the physical Git root, as ProjectRootResolver does: rg anchors globs to its physical cwd.
+        var root = Path.Combine(Path.GetTempPath(), "cn-search-" + Guid.NewGuid().ToString("N"));
+        _root = ProjectTrust.Canonical(Directory.CreateDirectory(root).FullName);
         TestGit.Run(_root, "init", "-q");
         Write(".gitignore", "ignored.txt\n");
         Write("b.txt", "needle in b\n");

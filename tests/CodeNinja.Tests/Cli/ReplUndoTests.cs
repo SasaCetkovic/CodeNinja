@@ -341,6 +341,33 @@ public sealed partial class ReplUndoTests : IDisposable
         Assert.Throws<IOException>(() => WorkingTreeSnapshots.CheckPath(Project, ".codeninja/chats/new.jsonl", sensitive, allowMissingParents: true));
         Assert.False(Excluded("sub/.codeninja/chats/file"));
         Assert.False(Excluded(".codeninja/chats-notes.txt"));
+        if (OperatingSystem.IsMacOS())
+        {
+            Assert.True(Excluded(".\u017fsh/config")); // APFS folds long s to s.
+            var folded = new SensitiveFiles(Project, ["Stra\u00dfe.*"]);
+            Assert.True(WorkingTreeSnapshots.SensitivePath(folded, "STRASSE.txt"));
+            Assert.False(folded.IsSensitive("STRASSE.txt")); // Search is unchanged.
+        }
+    }
+
+    [Theory]
+    [InlineData(".ENV\u0303.prod")]
+    [InlineData(".codeninja/settings\u0301.json")]
+    public void CheckpointBuiltInsStillMatchBeforeNormalization(string path)
+    {
+        Assert.True(WorkingTreeSnapshots.SensitivePath(new SensitiveFiles(Project), path));
+    }
+
+    [Theory]
+    [InlineData("/Caf\u00e9/??.txt", "Cafe\u0301/e\u0301.txt", "Cafe\u0301/abc.txt", false)]
+    [InlineData("/STRASSE/?.txt", "Stra\u00dfe/\u00df.txt", "Stra\u00dfe/ab.txt", true)]
+    public void CheckpointDirectoryAliasesKeepRawWildcardWidths(string pattern, string path, string tooLong, bool needsMacFold)
+    {
+        var sensitive = new SensitiveFiles(Project, [pattern]);
+        Assert.Equal(!needsMacFold || OperatingSystem.IsMacOS(), WorkingTreeSnapshots.SensitivePath(sensitive, path));
+        Assert.False(WorkingTreeSnapshots.SensitivePath(sensitive, tooLong));
+        Assert.False(WorkingTreeSnapshots.SensitivePath(sensitive, "sub/" + path));
+        Assert.False(sensitive.IsSensitive(path));
     }
 
     [Theory]
@@ -349,8 +376,10 @@ public sealed partial class ReplUndoTests : IDisposable
     public async Task CheckpointSensitivePatternAliasesApplyAtCaptureAndOnResume(bool atCapture)
     {
         Setup();
-        const string path = "Config/Cafe\u0301.txt";
-        string[] patterns = ["/config/caf\u00e9.*"];
+        const string path = "Config/Stra\u00dfe/Cafe\u0301.txt";
+        Directory.CreateDirectory(FileAt("Config/Stra\u00dfe"));
+        var spelling = Directory.Exists(FileAt("Config/strasse")) ? "strasse" : "stra\u00dfe";
+        string[] patterns = [$"/config/{spelling}/caf\u00e9.*"];
         Write(path, "withheld-record");
         Write("a.txt", "changed");
         Answer();

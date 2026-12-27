@@ -222,11 +222,13 @@ public sealed class TurnArchiveRestoreTests : IDisposable
     }
 
     [Fact]
-    public async Task WindowsAttributeEditAfterConfirmationBlocksTheWholeRestore()
+    public async Task MetadataEditAfterConfirmationBlocksTheWholeRestore()
     {
-        if (!OperatingSystem.IsWindows()) return;
         var preview = await Capture(("a", [1]), ("b", [2]));
-        File.SetAttributes(At("b"), File.GetAttributes(At("b")) ^ FileAttributes.NotContentIndexed);
+        if (OperatingSystem.IsWindows())
+            File.SetAttributes(At("b"), File.GetAttributes(At("b")) ^ FileAttributes.NotContentIndexed);
+        else
+            File.SetUnixFileMode(At("b"), File.GetUnixFileMode(At("b")) ^ UnixFileMode.UserExecute);
         var error = await Assert.ThrowsAsync<IOException>(() => Restore(preview));
         Assert.Contains("Conflict: b", error.Message);
         Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(At("a")));

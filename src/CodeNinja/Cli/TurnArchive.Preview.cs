@@ -115,7 +115,7 @@ internal sealed partial class TurnArchive
             if (unverifiedRewrites.Contains(path)) Conflict(path, "ambiguous ownership");
             if (gaps.Contains(path)) Conflict(path, "gap between checkpoints");
             if (excludedPaths.Exclusion(path) is { } reason) Conflict(path, reason);
-            if (!aliases.Add(path.Normalize())) Conflict(path, "ambiguous path alias");
+            if (!aliases.Add(CheckpointNames.Alias(path))) Conflict(path, "ambiguous path alias");
             try
             {
                 var node = CheckPath(root, path, sensitive, directories: preview.Directories);

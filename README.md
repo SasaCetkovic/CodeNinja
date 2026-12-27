@@ -31,7 +31,7 @@ Pass `--source` instead of `--add-source` so `dotnet` only pulls from `./nupkg`.
 
 Unfamiliar checkouts start restricted: press Enter to stay restricted, type `once` for this run, or type `trust` to remember the directory. In scripts, pass `--trust-project` only for reviewed repos, or `--restricted` to override a saved grant. Manage saved grants with `codeninja trust [status|grant|revoke] [directory]`.
 
-Restricted sessions only expose local file tools and ignore project settings and instructions. Trusted projects can redirect credentials or run programs even in ask mode ([security guide](docs/security.md)). To keep execution off your host, build the [Docker worker](docs/isolation.md) and run `codeninja isolated --proxy-port 8080 --model local-coder` against an approved local gateway and a dedicated, secret-free workspace; setup failures never fall back to local execution.
+Restricted sessions only expose local file tools and ignore project settings and instructions. Trusted projects can redirect credentials or run programs even in ask mode ([security guide](docs/security.md)). To keep execution off your host, build the [Docker worker](docs/isolation.md) and run `codeninja isolated --proxy-port 8080 --model local-coder` against an approved local gateway and a dedicated, secret-free workspace. The launcher checks mount paths after resolving links, including macOS system directories under `/private/var`. Setup failures never fall back to local execution.
 
 Run `codeninja profiles` to check which credentials each model needs. Export a provider key (like `ANTHROPIC_API_KEY`) or [sign in with ChatGPT](#sign-in-with-chatgpt), then start a session:
 
@@ -108,7 +108,7 @@ If resume reports damage, run `codeninja session recover <id>` in the same proje
 
 ### Session diff
 
-In a trusted Git repo, `/diff` compares the working tree against session start (including untracked files, excluding ignored ones), and `/diff last` or `/diff 3` shows a single turn.
+In a trusted Git repo, `/diff` compares the working tree against session start (including untracked files, excluding ignored ones), and `/diff last` or `/diff 3` shows a single turn. Turn checkpoints exclude sensitive paths, including Unicode spelling variants and, on macOS, aliases such as `Straße` and `STRASSE`. These extra exclusions don't apply to search or bare `/diff`.
 
 `/undo` previews undoing the latest turn and `/rewind 3` previews turns 3 onward: restore `files`, branch `conversation`, do `both`, or press Enter to cancel. File restore requires trusted edit mode, stops on conflicting edits, and only reverses built-in writes, never shell commands or external side effects. Stop other writers first and read the [undo guide](docs/undo.md).
 
@@ -397,11 +397,15 @@ Jev is an optional TypeSafe service that ranks search results and picks sub-agen
 
 ## Logging
 
-Sessions live under `~/.local/state/codeninja/sessions/` (or `$XDG_STATE_HOME/codeninja/sessions/`), grouped by project, with `<id>.jsonl` transcripts and an always-on `<id>.log.jsonl` diagnostics log (filter by `kind`; all kinds are listed in [DiagnosticEvents.cs](src/CodeNinja/Config/DiagnosticEvents.cs)). Set `logging.file` (absolute path or `~/...`) in user settings for one log across runs (`logging.logLevel.default` defaults to `Information`). Treat logs, transcripts, and saved tool outputs as private since they can contain prompts, code, and secrets; saved tool output isn't deleted automatically.
+Sessions live under `~/.local/state/codeninja/sessions/` (or `$XDG_STATE_HOME/codeninja/sessions/`), grouped by project. Each session has a transcript (`<id>.jsonl`) and a diagnostics log (`<id>.log.jsonl`). Treat both files and saved tool outputs as private: they can contain prompts, code, and secrets. Saved tool output isn't deleted automatically.
+
+The **session diagnostics log** is always on. Filter by `kind`: `settings-warning`, `baseline-warning`, `startupLoadFailed`, `startup-note`, `repoMapFailed`, `skill-warning`, `agent-warning`, `agent-resolution`, `agent-runner`, `agent-route`, `provider`, `cache`, `retry`, `recovery`, `loop`, `hook`, `mcp`, `jev`, `tmux`, `chat`, `herdr` and `question`, each described where its feature is logged in [DiagnosticEvents.cs](src/CodeNinja/Config/DiagnosticEvents.cs).
+
+For one log across runs, set `logging.file` (absolute path or `~/...`) in user settings. `logging.logLevel.default` defaults to `Information`.
 
 ## Running the tests
 
-Along with the [prerequisites](#prerequisites), install `jq`, Python 3.11+ with SQLite, and `pwsh` for full coverage, then run from the repo root:
+Along with the [prerequisites](#prerequisites), install `jq`, Python 3.11+ with SQLite, and PowerShell 7.6+ (`pwsh`), then run from the repo root. Without `pwsh`, use `--no-tool` without `--aot` for a reduced run.
 
 ```bash
 tests/run-all.sh

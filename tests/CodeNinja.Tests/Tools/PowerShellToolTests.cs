@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CodeNinja.Config;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -10,14 +11,8 @@ namespace CodeNinja.Tests.Tools;
 /// </summary>
 public sealed class PowerShellToolTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "cn-pwsh-" + Guid.NewGuid().ToString("N"));
-    private readonly string _bin = Path.Combine(Path.GetTempPath(), "cn-pwsh-bin-" + Guid.NewGuid().ToString("N"));
-
-    public PowerShellToolTests()
-    {
-        Directory.CreateDirectory(_root);
-        Directory.CreateDirectory(_bin);
-    }
+    private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-pwsh-").FullName);
+    private readonly string _bin = Directory.CreateTempSubdirectory("cn-pwsh-bin-").FullName;
 
     public void Dispose()
     {

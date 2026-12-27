@@ -64,6 +64,8 @@ public sealed class IsolationTests : IDisposable
     [InlineData("/private/tmp")]
     [InlineData("/private/var")]
     [InlineData("/private/var/run")]
+    [InlineData("/private/var/lib/docker")]
+    [InlineData("/private/var/log")]
     [InlineData("/Users")]
     [InlineData("/System/Library")]
     [InlineData("/home/operator/.ssh")]
@@ -124,6 +126,30 @@ public sealed class IsolationTests : IDisposable
         {
             if (!process.HasExited) process.Kill();
         }
+    }
+
+    [Theory]
+    [InlineData("No such container", false)]
+    [InlineData("daemon unavailable", true)]
+    public async Task AutoRemovalInProgressRequiresConfirmation(string nextError, bool expectWarning)
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var docker = Path.Combine(_root, "docker");
+        TestScripts.WriteExecutable(docker, $$"""
+            #!/bin/sh
+            if [ -e "$0.calls" ]; then
+                echo "Error response from daemon: {{nextError}}" >&2
+            else
+                echo "Error response from daemon: removal of container $4 is already in progress" >&2
+            fi
+            echo "$2 $3 $4" >> "$0.calls"
+            exit 1
+            """);
+        using var errors = new StringWriter();
+        await DockerSession.RemoveAsync(docker, "fixture", errors);
+        Assert.Equal(["rm --force fixture", "rm --force fixture"], File.ReadAllLines(docker + ".calls"));
+        Assert.Equal(expectWarning, errors.ToString().Contains("Could not confirm Docker cleanup"));
     }
 
     [Theory]

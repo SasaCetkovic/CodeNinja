@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using CodeNinja.Config;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -7,12 +8,7 @@ namespace CodeNinja.Tests.Tools;
 
 public sealed class BashToolTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "cn-bash-" + Guid.NewGuid().ToString("N"));
-
-    public BashToolTests()
-    {
-        Directory.CreateDirectory(_root);
-    }
+    private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-bash-").FullName);
 
     public void Dispose()
     {

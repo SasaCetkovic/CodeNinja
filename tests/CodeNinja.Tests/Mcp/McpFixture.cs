@@ -8,7 +8,7 @@ namespace CodeNinja.Tests.Mcp;
 
 internal sealed class StdioMcpFixture : IDisposable
 {
-    public string Root { get; } = Directory.CreateTempSubdirectory("cn-mcp-stdio-").FullName;
+    public string Root { get; } = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-mcp-stdio-").FullName);
     public string Log => Path.Combine(Root, "wire.jsonl");
     public string Pid => Path.Combine(Root, "pid");
     public string ToolFile => Path.Combine(Root, "tools.json");

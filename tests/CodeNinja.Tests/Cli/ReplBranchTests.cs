@@ -13,7 +13,7 @@ namespace CodeNinja.Tests.Cli;
 public sealed class ReplBranchTests : IDisposable
 {
     private static readonly Profile Primary = new("p", Model: "m", Endpoint: "https://example.invalid", ApiKey: "fixture", PromptVariant: "glm");
-    private readonly string _root = Directory.CreateTempSubdirectory("cn-branch-").FullName;
+    private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-branch-").FullName);
     private readonly string? _previousProject = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
     private readonly string? _previousState = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
     private readonly HermeticUserConfig _home;
