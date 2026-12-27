@@ -177,7 +177,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         Assert.True(noFlag.ExitCode == 0, noFlag.Stderr);
         Assert.Equal(0, text.ExitCode);
         Assert.Equal(0, jsonl.ExitCode);
-        Assert.Equal("done" + Environment.NewLine, noFlag.Stdout);
+        Assert.Equal("done\n", noFlag.Stdout);
         Assert.Equal(noFlag.Stdout, text.Stdout);
         Assert.Equal(noFlag.Stderr, text.Stderr);
         Assert.Equal(noFlag.Stderr, jsonl.Stderr);
@@ -397,7 +397,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         }
         else
         {
-            Assert.Equal(stdout.ReplaceLineEndings(), result.Stdout);
+            Assert.Equal(stdout, result.Stdout);
         }
         if (exitCode != 0) Assert.NotEqual("", result.Stderr);
     }

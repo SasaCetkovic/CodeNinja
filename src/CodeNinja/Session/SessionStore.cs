@@ -698,6 +698,26 @@ public sealed partial class SessionStore : IDisposable
         buffer.WriteByte((byte)'\n');
     }
 
+    // A turn may still be in progress. Read the persisted bytes through the owner's exclusive
+    // handle, without creating an unused file, validating a partial turn or moving the append point.
+    internal byte[] ReadOwnedSnapshot()
+    {
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var stream = _stream ?? throw new InvalidOperationException("The session file has not been created.");
+            var position = stream.Position;
+            try
+            {
+                return ReadSnapshot(stream);
+            }
+            finally
+            {
+                stream.Position = position;
+            }
+        }
+    }
+
     private static byte[] ReadSnapshot(FileStream stream)
     {
         // The exclusive lock keeps the length stable during the read.

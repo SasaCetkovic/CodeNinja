@@ -63,15 +63,6 @@ public sealed partial class ReplQuestionPaneTests : IDisposable
         _ => null
     };
 
-    private static string? InsideHerdr(string name) => name switch
-    {
-        "HERDR_ENV" => "1",
-        "HERDR_PANE_ID" => "w1:p7",
-        "HERDR_BIN_PATH" => "/opt/homebrew/bin/herdr",
-        "HERDR_SOCKET_PATH" => "/tmp/herdr.sock",
-        _ => null
-    };
-
     private async Task<Repl> CreateAsync(Handler[] handlers, FakeTmux? tmux, ITerminal terminal, Settings? settings = null,
         TimeSpan? minute = null, FakeHerdr? herdr = null, RecordingDecisionEngine? engine = null)
     {
@@ -86,7 +77,7 @@ public sealed partial class ReplQuestionPaneTests : IDisposable
                 },
                 SessionFolder = Sessions, ProfileName = "parent", InitialMode = AgentMode.Ask,
                 UserHomeOverride = Home, XdgConfigHomeOverride = Path.Combine(_root, "config"),
-                ResolveExecutable = name => name == "tmux" && tmux is not null ? "/usr/bin/tmux" : null,
+                ResolveExecutable = name => name == "tmux" && tmux is not null ? Path.Combine(_root, "tmux") : null,
                 TmuxRunner = tmux,
                 TmuxEnvironment = tmux is null ? _ => null : InsideTmux,
                 QuestionMinute = minute,
@@ -179,7 +170,7 @@ public sealed partial class ReplQuestionPaneTests : IDisposable
 
     private static JsonElement[] LogLines(string path, string kind) => !File.Exists(path)
         ? []
-        : File.ReadLines(path).Select(line => JsonDocument.Parse(line).RootElement.Clone())
+        : SessionFiles.Lines(path)
             .Where(line => line.GetProperty("kind").GetString() == kind).ToArray();
 
     private JsonElement[] QuestionLog() => LogLines(Path.Combine(Sessions, ParentId + ".log.jsonl"), "question");

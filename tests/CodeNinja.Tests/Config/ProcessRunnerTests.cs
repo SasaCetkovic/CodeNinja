@@ -3,6 +3,7 @@ using System.Text;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
+using CodeNinja.Tests.Tools;
 
 namespace CodeNinja.Tests.Config;
 
@@ -18,7 +19,7 @@ public sealed class ProcessRunnerTests : IDisposable
 
     private ProcessStartInfo Bash(string command)
     {
-        var start = new ProcessStartInfo("bash") { WorkingDirectory = _root };
+        var start = new ProcessStartInfo(ExecutablePaths.Require(ExecutablePaths.Bash)) { WorkingDirectory = _root };
         start.ArgumentList.Add("-c");
         start.ArgumentList.Add(command);
 
@@ -53,7 +54,7 @@ public sealed class ProcessRunnerTests : IDisposable
         Assert.True(run.StderrCapped);
 
         // 200,000 bytes of stderr fill its pipe while stdout is still empty; reading stdout first would hang forever.
-        var probe = await new DefaultProcessRunner().RunAsync("bash",
+        var probe = await new DefaultProcessRunner().RunAsync(ExecutablePaths.Require(ExecutablePaths.Bash),
             "-c \"head -c 200000 /dev/zero | tr '\\0' e >&2; echo version 1\"", _root, CancellationToken.None);
 
         Assert.Equal(0, probe.ExitCode);
@@ -91,14 +92,14 @@ public sealed class ProcessRunnerTests : IDisposable
     [Fact]
     public async Task Run_GrandchildHoldingThePipe_ReturnsWithinTheReaderGrace()
     {
-        // The shell exits at once; its background child keeps stdout open for 3 s.
-        var watch = Stopwatch.StartNew();
-        var run = await ProcessRunner.RunAsync(Bash("echo done; sleep 3 &"), new ProcessRunOptions(TimeSpan.FromSeconds(20)));
+        // The shell exits at once; its background child keeps stdout open until released.
+        var (run, elapsed) = await BashToolTests.WithPipeHolderAsync(_root, holder =>
+            ProcessRunner.RunAsync(Bash($"echo done; {holder}"), new ProcessRunOptions(TimeSpan.FromSeconds(20))));
 
         Assert.Equal(0, run.ExitCode);
         Assert.False(run.TimedOut);
         Assert.Equal("done\n", run.StandardOutput);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), $"took {watch.Elapsed}");
+        Assert.True(elapsed < TimeSpan.FromSeconds(3), $"took {elapsed}");
     }
 
     [Fact]
@@ -132,13 +133,12 @@ public sealed class ProcessRunnerTests : IDisposable
     [Fact]
     public async Task HookExecutor_TimeoutWithGrandchildHoldingThePipe_ReturnsWithinTheGrace()
     {
-        // A daemonised grandchild (orphaned by its subshell, so outside the killed tree) keeps stdout open for 8 s.
-        var watch = Stopwatch.StartNew();
-        var output = await new DefaultHookProcessExecutor().ExecuteAsync(
-            "(sleep 8 &); sleep 30", _root, string.Empty, 1);
+        // A daemonised grandchild (orphaned by its subshell, so outside the killed tree) keeps stdout open.
+        var (output, elapsed) = await BashToolTests.WithPipeHolderAsync(_root, holder =>
+            new DefaultHookProcessExecutor().ExecuteAsync($"( {holder} ); sleep 30", _root, string.Empty, 1));
 
         Assert.True(output.TimedOut);
         Assert.Equal(-1, output.ExitCode);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(4), $"took {watch.Elapsed}");
+        Assert.True(elapsed < TimeSpan.FromSeconds(4), $"took {elapsed}");
     }
 }

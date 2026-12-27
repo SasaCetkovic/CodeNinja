@@ -39,7 +39,7 @@ public sealed class SessionLogProviderTests : IDisposable
     private string LogPath(string sessionId) => Path.Combine(_folder, sessionId + ".log.jsonl");
 
     private JsonElement[] Lines(string sessionId) => File.Exists(LogPath(sessionId))
-        ? File.ReadAllLines(LogPath(sessionId)).Select(l => JsonDocument.Parse(l).RootElement).ToArray()
+        ? LockedFile.ReadAllLines(LogPath(sessionId)).Select(l => JsonDocument.Parse(l).RootElement).ToArray()
         : [];
 
     private JsonElement Single(string sessionId) => Assert.Single(Lines(sessionId));

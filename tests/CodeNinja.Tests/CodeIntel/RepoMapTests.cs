@@ -204,11 +204,7 @@ public sealed class RepoMapTests : IDisposable
     [Fact]
     public async Task ControlCharactersInNamesAreEscapedOnOneLine()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
+        // The builder formats paths without opening them, even on hosts that forbid tabs in filenames.
         var map = await new RepoMapBuilder().BuildAsync(_root, [P("dir/tab\tname.txt")], 1024);
         Assert.Contains("dir/: tab\\tname.txt\n", map.Text);
         Assert.Equal(2, map.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
@@ -276,21 +272,24 @@ public sealed class RepoMapTests : IDisposable
     }
 
     [Fact]
-    public async Task UnixLiteralBackslashDoesNotCollideWithSubdirectorySeparator()
+    public async Task BackslashIsASeparatorOnWindowsAndALiteralOnUnix()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        // Finding 7 regression: `a\b.cs` is a root file with a literal backslash, distinct from `a/b.cs`.
-        string[] files = [Path.Combine(_root, @"a\b.cs"), Path.Combine(_root, "a", "b.cs")];
-
+        string[] files = [P(@"a\b.cs"), P("a/b.cs")];
         var map = await new RepoMapBuilder().BuildAsync(_root, files, 4096);
 
-        Assert.Equal(2, map.TotalFiles);
-        Assert.Equal(2, map.TotalDirectories);
-        Assert.Equal("Repository files:\n./: a\\\\b.cs\na/: b.cs\n", map.Text);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(1, map.TotalFiles);
+            Assert.Equal(1, map.TotalDirectories);
+            Assert.Equal("Repository files:\na/: b.cs\n", map.Text);
+        }
+        else
+        {
+            // Finding 7 regression: `a\b.cs` is a root file with a literal backslash, distinct from `a/b.cs`.
+            Assert.Equal(2, map.TotalFiles);
+            Assert.Equal(2, map.TotalDirectories);
+            Assert.Equal("Repository files:\n./: a\\\\b.cs\na/: b.cs\n", map.Text);
+        }
     }
 
     [Fact]

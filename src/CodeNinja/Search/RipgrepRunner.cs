@@ -51,6 +51,81 @@ public static class RipgrepRunner
         argv.Add("!.git/");
     }
 
+    // CreateProcessW accepts 32,767 UTF-16 units including the terminating NUL. Keep the
+    // original Unix limits: Grep batches by file count, Search also bounds argument size.
+    internal static IEnumerable<IReadOnlyList<string>> BatchArguments(
+        IReadOnlyList<string> baseArguments,
+        IReadOnlyList<string> files,
+        int maxFiles,
+        int unixCharacterLimit = int.MaxValue)
+    {
+        var executable = ExecutablePaths.Find(ExecutablePaths.Ripgrep) ?? ExecutablePaths.Ripgrep;
+        var limit = OperatingSystem.IsWindows() ? 32_767 : unixCharacterLimit;
+        // ProcessStartInfo quotes the executable unconditionally. Reserve both quotes and the NUL.
+        var fixedLength = OperatingSystem.IsWindows() ? executable.Length + 3L : ArgumentLength(executable);
+        fixedLength += baseArguments.Sum(ArgumentLength);
+
+        var batch = new List<string>(baseArguments);
+        var length = fixedLength;
+        foreach (var file in files)
+        {
+            var fileLength = ArgumentLength(file);
+            if (fixedLength + fileLength > limit)
+            {
+                throw new SearchException("search arguments are too long");
+            }
+
+            if (batch.Count - baseArguments.Count == maxFiles || length + fileLength > limit)
+            {
+                yield return batch;
+                batch = new List<string>(baseArguments);
+                length = fixedLength;
+            }
+
+            batch.Add(file);
+            length += fileLength;
+        }
+
+        if (batch.Count > baseArguments.Count)
+        {
+            yield return batch;
+        }
+    }
+
+    private static long ArgumentLength(string argument)
+    {
+        return OperatingSystem.IsWindows() ? WindowsArgumentLength(argument) : argument.Length * 2L + 3;
+    }
+
+    // Mirror ArgumentList's Windows escaping, including the space before this argument.
+    internal static long WindowsArgumentLength(string argument)
+    {
+        var length = argument.Length + 1L;
+        var quote = argument.Length == 0;
+        var slashes = 0;
+        foreach (var c in argument)
+        {
+            if (c == '\\')
+            {
+                slashes++;
+                continue;
+            }
+
+            if (c == '"')
+            {
+                // Double any preceding backslashes, then escape the literal quote.
+                length += slashes + 1L;
+                quote = true;
+            }
+
+            quote |= char.IsWhiteSpace(c);
+            slashes = 0;
+        }
+
+        // Trailing backslashes are doubled only before a closing quote.
+        return quote ? length + 2 + slashes : length;
+    }
+
     // Callers must start with BuildBaseArguments to apply the shared ignore rules.
     public static async Task<RipgrepResult> RunAsync(
         IReadOnlyList<string> arguments,

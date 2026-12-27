@@ -25,7 +25,7 @@ public sealed class SessionLogContextTests : IDisposable
         var path = Path.Combine(_folder, sessionId + ".log.jsonl");
 
         return File.Exists(path)
-            ? File.ReadAllLines(path).Select(line => line[line.IndexOf(",\"session\"", StringComparison.Ordinal)..]).ToArray()
+            ? LockedFile.ReadAllLines(path).Select(line => line[line.IndexOf(",\"session\"", StringComparison.Ordinal)..]).ToArray()
             : [];
     }
 

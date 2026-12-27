@@ -119,12 +119,11 @@ public sealed class UsageLedgerTests : IDisposable
         Assert.False(fork.Report().Total.MissingHistory);
     }
 
-    [Fact]
+    [Search.SymlinkFact]
     public void NewLedgersArePrivateAndResumingDoesNotReadOrAppendThroughASymlink()
     {
-        if (OperatingSystem.IsWindows()) return;
         new UsageLedger("root", Transcript).Record(Priced, Call);
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Sidecar));
+        if (!OperatingSystem.IsWindows()) Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Sidecar));
         var moved = Sidecar + ".moved";
         File.Move(Sidecar, moved);
         File.CreateSymbolicLink(Sidecar, moved);

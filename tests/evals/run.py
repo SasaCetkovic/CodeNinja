@@ -82,7 +82,10 @@ def environment(root):
            "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "NO_PROXY": "*"}
     if os.name == "nt":
         # Windows needs SystemRoot to start programs. Keep the profile and temp files private.
-        env.update(SystemRoot=os.environ["SystemRoot"], USERPROFILE=env["HOME"], TMP=str(root), TEMP=str(root))
+        # The Windows OS profile can outlive a redirected HOME/USERPROFILE. Pin the sign-in store explicitly.
+        env.update(SystemRoot=os.environ["SystemRoot"], USERPROFILE=env["HOME"], TMP=str(root), TEMP=str(root),
+                   CODEX_HOME=str(root / "home/.codex"), APPDATA=str(root / "home/AppData/Roaming"),
+                   LOCALAPPDATA=str(root / "home/AppData/Local"))
     if dotnet := shutil.which("dotnet", path=env["PATH"]):
         env["DOTNET_ROOT"] = str(Path(dotnet).resolve().parent)
     return env

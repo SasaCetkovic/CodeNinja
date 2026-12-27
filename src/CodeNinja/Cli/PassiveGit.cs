@@ -23,6 +23,14 @@ internal sealed class PassiveGit : IDisposable
                 "-c", $"core.excludesFile={empty}", "-c", $"core.attributesFile={empty}"
             }
         };
+        // A loose object under a session's path-derived folder can exceed MAX_PATH. Otherwise
+        // `git add --ignore-errors` can silently leave an edit out of the private index.
+        if (OperatingSystem.IsWindows())
+        {
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add("core.longpaths=true");
+        }
+
         foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray())
         {
             start.Environment.Remove(key);

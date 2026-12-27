@@ -25,7 +25,7 @@ public sealed class DiagnosticsLogTests : IDisposable
             for (var i = 0; i < 200; i++) log.Write("loop", new JsonObject { ["worker"] = worker, ["i"] = i, ["padding"] = new string('p', worker * 37) });
         })));
 
-        var lines = File.ReadAllLines(first.FilePath);
+        var lines = LockedFile.ReadAllLines(first.FilePath);
         Assert.Equal(1600, lines.Length);
         var seen = lines.Select(line => JsonDocument.Parse(line).RootElement)
             .Select(e => (e.GetProperty("worker").GetInt32(), e.GetProperty("i").GetInt32())).ToHashSet();
@@ -48,7 +48,7 @@ public sealed class DiagnosticsLogTests : IDisposable
             ["none"] = null
         });
 
-        var line = Assert.Single(File.ReadAllLines(log.FilePath));
+        var line = Assert.Single(LockedFile.ReadAllLines(log.FilePath));
         var root = JsonDocument.Parse(line).RootElement;
         Assert.Equal(["ts", "session", "kind", "zeta", "alpha", "nested", "none"], root.EnumerateObject().Select(p => p.Name));
         Assert.True(DateTime.TryParse(root.GetProperty("ts").GetString(), out _));
@@ -65,7 +65,7 @@ public sealed class DiagnosticsLogTests : IDisposable
         log.Write("provider", new ProviderCallRecord("m", "ok", "stop", 300, 256, 40, null));
         log.Write("provider", new ProviderCallRecord("m", "error", null, null, null, null, null, Error: "boom"));
 
-        var lines = File.ReadAllLines(log.FilePath);
+        var lines = LockedFile.ReadAllLines(log.FilePath);
         Assert.Equal(2, lines.Length);
         Assert.All(lines, l => Assert.StartsWith("{\"ts\":\"", l));
         Assert.EndsWith(
@@ -84,7 +84,7 @@ public sealed class DiagnosticsLogTests : IDisposable
         log.Write("retry", new DiscardedAttempt("msg_1", 1, "unknown tool 'Nope'", "tool_calls", "text", "thought",
             [new DiscardedCall("call_0", "Nope", """{"x":1}""")]));
 
-        var line = Assert.Single(File.ReadAllLines(log.FilePath));
+        var line = Assert.Single(LockedFile.ReadAllLines(log.FilePath));
         Assert.StartsWith("{\"ts\":\"", line);
         Assert.EndsWith(
             ""","session":"s1","kind":"retry","messageId":"msg_1","attempt":1,"reason":"unknown tool \u0027Nope\u0027","finishReason":"tool_calls","text":"text","reasoning":"thought","calls":[{"callId":"call_0","name":"Nope","arguments":"{\u0022x\u0022:1}"}]}""",
@@ -99,7 +99,7 @@ public sealed class DiagnosticsLogTests : IDisposable
         log.Write("provider", (IDiagnosticFields)null!);
         log.Write("loop", new JsonObject { ["after"] = true });
 
-        var line = Assert.Single(File.ReadAllLines(log.FilePath));
+        var line = Assert.Single(LockedFile.ReadAllLines(log.FilePath));
         Assert.EndsWith(""","kind":"loop","after":true}""", line);
     }
 }

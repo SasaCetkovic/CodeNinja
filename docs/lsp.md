@@ -16,6 +16,8 @@ CodeNinja doesn't install or check for servers at startup. They start on demand;
 | Rust (`rust`) | `.rs` | `rust-analyzer` | `rustup component add rust-analyzer` (Cargo projects also need `cargo`) |
 | TypeScript / JS (`typescript`) | `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`, `.cjs`, `.jsx` | `tsc --lsp --stdio` | `npm install --global typescript` (TypeScript 7+) |
 
+For C#, run `csharp-ls --diagnose` to check MSBuild discovery. A runtime alone isn't enough. If the server requires an older SDK than you have installed, install the matching SDK or test `DOTNET_ROLL_FORWARD=LatestMajor` in a temporary shell before starting CodeNinja. CodeNinja inherits that environment; it doesn't set a roll-forward policy. The Windows live test uses this workaround when no policy is set.
+
 `tsc --lsp` requires TypeScript 7 or later. On TypeScript 6 or earlier, configure `typescript-language-server` instead:
 
 ```json
@@ -77,7 +79,7 @@ outgoingCalls:
 ```
 
 - `findReferences` includes the declaration.
-- `incomingCalls` and `outgoingCalls` use the first `prepareCallHierarchy` item at that position.
+- `incomingCalls` and `outgoingCalls` use the first `prepareCallHierarchy` item at that position. For C#, if a server returns the requested file's display URI with literal spaces or Unicode, CodeNinja sends the original escaped document URI on the follow-up. `csharp-ls` 0.22.0 returns no outgoing calls even when the code contains calls.
 - Non-`file:` URIs (virtual or decompiled documents) show the URI and position without a source line.
 - Output over 200 lines is truncated with `… <n> more`.
 - Empty results return a plain line like `No references found at /r/x.go:4:6`.

@@ -94,8 +94,7 @@ public sealed class ReplSkillHintTests : IDisposable
     private List<JsonElement> JevEvents(string name) =>
         Directory.Exists(Sessions(name))
             ? Directory.EnumerateFiles(Sessions(name), "*.log.jsonl")
-                .SelectMany(File.ReadLines)
-                .Select(line => JsonDocument.Parse(line).RootElement.Clone())
+                .SelectMany(SessionFiles.Lines)
                 .Where(e => e.GetProperty("kind").GetString() == "jev")
                 .ToList()
             : [];

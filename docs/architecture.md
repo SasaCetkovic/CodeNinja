@@ -68,7 +68,7 @@ Modes don't sandbox the process. `Read` accepts paths outside the project, and p
 
 ### Search, language servers and MCP
 
-`Grep` and `Glob` wrap ripgrep, and [`Search`](../src/CodeNinja/Search/SearchEngine.cs) combines ripgrep matches with definitions from the [Tree-sitter](tree-sitter-grammars.md) index used by `Symbols`. Ripgrep searches include ignored files by default, whereas symbol discovery always respects ignore rules.
+`Grep` and `Glob` wrap ripgrep, and [`Search`](../src/CodeNinja/Search/SearchEngine.cs) combines ripgrep matches with definitions from the [Tree-sitter](tree-sitter-grammars.md) index used by `Symbols`. Ripgrep searches include ignored files by default, whereas symbol discovery always respects ignore rules. When a search passes an explicit list of files to ripgrep, CodeNinja batches the arguments in listing order. On Windows the quoted command, including the executable and terminating NUL, must fit in 32,767 UTF-16 code units. Grep applies the output cap across batches, counting context separators and keeping only complete records when truncated.
 
 When navigation depends on what a name refers to, the [LSP tool](lsp.md) queries a language server, started on demand and reused across calls.
 

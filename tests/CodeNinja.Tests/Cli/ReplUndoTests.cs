@@ -406,7 +406,12 @@ public sealed partial class ReplUndoTests : IDisposable
     }
 
     [Fact]
-    public async Task NoFilterExecutionOrIgnoredSensitiveNestedOrLinkedContentInCheckpoints()
+    public Task NoFilterExecutionOrIgnoredSensitiveNestedContentInCheckpoints() => VerifyExclusionsAsync(link: false);
+
+    [Search.SymlinkFact]
+    public Task NoFilterExecutionOrIgnoredSensitiveNestedOrLinkedContentInCheckpoints() => VerifyExclusionsAsync(link: true);
+
+    private async Task VerifyExclusionsAsync(bool link)
     {
         Setup();
         var nested = Directory.CreateDirectory(FileAt("nested")).FullName;
@@ -419,13 +424,14 @@ public sealed partial class ReplUndoTests : IDisposable
         foreach (var key in new[] { "filter.marker.clean", "filter.marker.process", "diff.marker.textconv", "diff.external", "core.fsmonitor" })
             TestGit.Run(Project, "config", key, "touch should-not-run");
         Put(".env.prod", "before-secret");
-        if (!OperatingSystem.IsWindows()) File.CreateSymbolicLink(FileAt("link"), FileAt(".env.prod"));
+        if (link) File.CreateSymbolicLink(FileAt("link"), FileAt(".env.prod"));
         var git = TestGit.Fingerprint(Project);
         foreach (var name in new[] { "ignored/x", "private.xyz", "info.txt", ".env.prod", "nested/a" }) Write(name, "withheld-secret");
         Write("a.txt", "undo me");
         Answer();
         await Run("do work\n/undo\nfiles\n");
         Assert.Contains("excluded .env.prod (sensitive)", Output);
+        if (link) Assert.Contains("excluded link (link or special file)", Output);
         Assert.Contains("excluded private.xyz (sensitive)", Output);
         Assert.Contains("excluded nested (nested repository)", Output);
         Assert.Contains("excluded info.txt (ignored)", Output);
@@ -443,10 +449,9 @@ public sealed partial class ReplUndoTests : IDisposable
         });
     }
 
-    [Fact]
+    [Search.SymlinkFact]
     public async Task SymbolicLinkSubstitutionOfMissingParentTargetCannotEscapeOrPartiallyRestore()
     {
-        if (OperatingSystem.IsWindows()) return;
         Setup();
         Directory.CreateDirectory(FileAt("sub"));
         Put("sub/x", "original");
@@ -529,18 +534,23 @@ public sealed partial class ReplUndoTests : IDisposable
     }
 
     [Fact]
-    public async Task HardLinksAndFifosAreNeverOpenedForCheckpointData()
+    public async Task HardLinksAreNeverOpenedForCheckpointData()
     {
-        if (OperatingSystem.IsWindows()) return;
         Setup();
-        var other = Path.Combine(_root, "other");
-        Assert.True(AtomicFile.PublishNew(FileAt("a.txt"), other));
+        File.CreateHardLink(Path.Combine(_root, "other"), FileAt("a.txt"));
         Assert.True(File.Exists(FileAt("a.txt")));
+        var snapshot = await WorkingTreeSnapshots.CaptureTurnAsync(Project, new SensitiveFiles(Project), default);
+        Assert.Equal("link or special file", snapshot.Tree.Excluded["a.txt"]);
+        Assert.DoesNotContain(snapshot.Objects.Values, contents => Encoding.UTF8.GetString(contents) == "dirty\n");
+    }
+
+    [Session.PlatformFact(Session.Needs.Unix)] // A filesystem FIFO is a Unix special file.
+    public async Task FifosAreNeverOpenedForCheckpointData()
+    {
+        Setup();
         await TestFifo.CreateAsync(FileAt("pipe"));
         var snapshot = await WorkingTreeSnapshots.CaptureTurnAsync(Project, new SensitiveFiles(Project), default);
         Assert.Equal("link or special file", snapshot.Tree.Excluded["pipe"]);
-        Assert.Equal("link or special file", snapshot.Tree.Excluded["a.txt"]);
-        Assert.DoesNotContain(snapshot.Objects.Values, contents => Encoding.UTF8.GetString(contents) == "dirty\n");
     }
 
     [Theory]
@@ -752,7 +762,6 @@ public sealed partial class ReplUndoTests : IDisposable
     [Fact]
     public async Task RollbackCannotRecreateAnAdditionInsideAReplacedRoot()
     {
-        if (OperatingSystem.IsWindows()) return;
         Setup();
         Write("added", "new");
         Write("b.txt", "also changed");

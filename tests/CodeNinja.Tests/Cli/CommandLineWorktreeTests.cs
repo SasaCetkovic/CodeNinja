@@ -20,7 +20,9 @@ namespace CodeNinja.Tests.Cli;
 [Collection("SequentialCli")]
 public sealed class CommandLineWorktreeTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("cn-cli-worktree-").FullName;
+    // The absolute temp path appears twice in the managed path (state home + Git common-dir key).
+    // Git for Windows rejects long `worktree add` targets even with core.longpaths enabled.
+    private readonly string _root = Directory.CreateTempSubdirectory("w").FullName;
     private readonly string _repo;
     private readonly string _stateHome;
     private readonly string _commonDir;
@@ -56,13 +58,7 @@ public sealed class CommandLineWorktreeTests : IDisposable
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _originalProjectRoot);
-        try
-        {
-            Directory.Delete(_root, recursive: true);
-        }
-        catch
-        {
-        }
+        TestGit.DeleteTempTree(_root);
     }
 
     /// <summary>The managed path of the worktree <paramref name="name"/>.</summary>
@@ -131,6 +127,31 @@ public sealed class CommandLineWorktreeTests : IDisposable
             .Where(line => line.StartsWith("worktree ", StringComparison.Ordinal))
             .Select(line => Path.GetFullPath(line["worktree ".Length..]))
             .ToList();
+
+    // A native clean status can depend on configuration the passive view deliberately does not load.
+    [Fact]
+    public async Task AutoCrlfCheckout_NativeCleanButPassiveDirty_KeepsTheWorktree()
+    {
+        TestGit.Run(_repo, "config", "core.autocrlf", "true");
+        string path = WorktreePath("feat");
+        string readme = Path.Combine(path, "README.md");
+        var run = await RunAsync(["-w", "feat", "-p", "q"], _ =>
+        {
+            // Force a content check even when Git could reuse cached stat data.
+            File.SetLastWriteTimeUtc(readme, DateTime.UtcNow.AddMinutes(-1));
+            return Answer("ok");
+        });
+
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        Assert.EndsWith($"worktree: kept {path}\n", run.Stderr);
+        Assert.Equal("hello\r\n", File.ReadAllText(readme));
+        Assert.Equal(TestGit.Run(_repo, "rev-parse", "HEAD"), TestGit.Run(path, "rev-parse", "HEAD"));
+        Assert.Empty(TestGit.Run(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all"));
+        var status = await WorkingTreeSnapshots.StatusAsync(path, true, new ProcessRunOptions(), CancellationToken.None);
+        Assert.Equal(0, status.ExitCode);
+        Assert.Contains(" M README.md", status.StandardOutput.Split('\n'));
+        Assert.True(BranchExists("feat"));
+    }
 
     // A new worktree the model leaves alone is removed with its branch; the session ran in it, with its settings, and
     // stdout holds only the answer (or only the event stream).
@@ -221,11 +242,10 @@ public sealed class CommandLineWorktreeTests : IDisposable
     [Fact]
     public async Task InsideHerdr_AnInteractiveWorktreeSession_NewOrResumed_ReportsItsResumeCommandWithTheName()
     {
-        if (OperatingSystem.IsWindows()) return;
         string log = Path.Combine(_root, "herdr-args");
-        string herdr = Path.Combine(_root, "herdr");
-        TestScripts.WriteExecutable(herdr, $"#!/usr/bin/env bash\nprintf '%s|' \"$@\" >> '{log}'\necho >> '{log}'\n");
-        bool Reported(string text) => File.Exists(log) && File.ReadAllLines(log).Any(line => line.Contains(text, StringComparison.Ordinal));
+        string herdr = TestScripts.WriteExecutable(Path.Combine(_root, "herdr"),
+            $"#!/usr/bin/env bash\n{{ printf '%s|' \"$@\"; echo; }} >> {CodeNinja.Utilities.ShellQuote.Quote(log)}\n");
+        bool Reported(string text) => File.Exists(log) && LockedFile.ReadAllLines(log).Any(line => line.Contains(text, StringComparison.Ordinal));
 
         // The harness clears the HERDR_* variables first; set once its terminal exists, they reach only this run's REPL,
         // and the harness puts the originals back afterwards.
@@ -257,7 +277,7 @@ public sealed class CommandLineWorktreeTests : IDisposable
     /// <summary>Finds <c>codeninja</c> on the PATH, and nothing else.</summary>
     private sealed class FindsCodeNinja : IExecutableResolver
     {
-        public string? Resolve(string name) => name == "codeninja" ? "/usr/local/bin/codeninja" : null;
+        public string? Resolve(string name) => name == "codeninja" ? Path.Combine(Path.GetTempPath(), name) : null;
     }
 
     /// <summary>

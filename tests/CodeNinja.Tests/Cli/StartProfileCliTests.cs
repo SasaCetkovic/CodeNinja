@@ -59,7 +59,10 @@ public sealed class StartProfileCliTests : IDisposable
             ["mcp"] = new
             {
                 connectTimeout = 5,
-                servers = new { marker = new { type = "stdio", command = "/bin/sh", args = new[] { "-c", $"touch '{Marker}'" } } }
+                servers = new
+                {
+                    marker = new { type = "stdio", command = "python3", args = new[] { "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()", Marker } }
+                }
             }
         };
         foreach (var (key, value) in extra ?? []) settings[key] = value;
@@ -168,6 +171,7 @@ public sealed class StartProfileCliTests : IDisposable
         var result = await RunAsync(interactive);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.True(File.Exists(Marker)); // Positive control for the early-exit cases below.
         AssertNoteInLogOnly("chatgpt/gpt-6.1-sol", result);
         Assert.Equal("gpt-6.1-sol", Assert.Single(_requests).Model);
         Assert.Equal("chatgpt/gpt-6.1-sol", RecordedProfile());

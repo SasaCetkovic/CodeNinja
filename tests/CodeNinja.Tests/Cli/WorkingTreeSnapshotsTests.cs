@@ -1,4 +1,5 @@
 using CodeNinja.Cli;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -92,31 +93,26 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
         Assert.Equal(["M edit.txt", "D gone.txt", "A src/moved.cs", "A src/new.cs", "D src/old.cs"], result.Text.Split('\n'));
     }
 
-    [Fact]
+    [Session.PlatformFact(Session.Needs.Unprivileged)]
     public async Task UnreadableFileIsLeftOutOfTheSnapshotAndDiffStillWorks()
     {
-        if (OperatingSystem.IsWindows()) return;
         string repo = NewRepository();
         Write(repo, "a.txt", "a\n");
         Write(repo, "locked.txt", "secret\n");
-        string locked = Path.Combine(repo, "locked.txt");
-        UnixFileMode mode = File.GetUnixFileMode(locked);
-        try
+        string baseline;
+        using (new UnreadableFixturePath(Path.Combine(repo, "locked.txt")))
         {
-            File.SetUnixFileMode(locked, UnixFileMode.None);
-            string baseline = await CaptureAsync(repo);
+            baseline = await CaptureAsync(repo);
 
             Write(repo, "a.txt", "b\n");
             var lines = WorkingTreeSnapshots.DisplayLines(await DiffAsync(repo, baseline));
             Assert.Equal(["diff --git a/a.txt b/a.txt"], lines.Where(line => line.StartsWith("diff --git ", StringComparison.Ordinal)));
             Assert.Contains("+b", lines);
-
-            // Readable again, the file shows as added: the baseline left it out.
-            File.SetUnixFileMode(locked, mode);
-            var changed = await WorkingTreeSnapshots.ChangedFilesAsync(repo, Sessions, baseline);
-            Assert.Equal(SnapshotResult.Ok("M a.txt\nA locked.txt"), changed);
         }
-        finally { File.SetUnixFileMode(locked, mode); }
+
+        // Readable again, the file shows as added: the baseline left it out.
+        var changed = await WorkingTreeSnapshots.ChangedFilesAsync(repo, Sessions, baseline);
+        Assert.Equal(SnapshotResult.Ok("M a.txt\nA locked.txt"), changed);
     }
 
     [Theory]
@@ -147,19 +143,18 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
     [Fact]
     public async Task PassiveSnapshotsAndChildStatusNeverRunLocalFiltersOrFsmonitor()
     {
-        if (OperatingSystem.IsWindows()) return;
         var repo = NewRepository();
         Write(repo, ".gitattributes", "*.txt filter=check\n");
         Write(repo, "a.txt", "before\n");
         TestGit.Commit(repo);
         var marker = Path.Combine(_root, "ran");
-        var command = $"touch '{marker}'; cat";
-        TestGit.Run(repo, "config", "filter.check.clean", command);
+        var touch = $"touch {ShellQuote.Quote(marker)}";
+        TestGit.Run(repo, "config", "filter.check.clean", $"{touch}; cat");
         TestGit.Run(repo, "config", "filter.check.required", "true");
-        TestGit.Run(repo, "config", "core.fsmonitor", $"touch '{marker}'");
+        TestGit.Run(repo, "config", "core.fsmonitor", touch);
         Write(repo, "a.txt", "changed\n");
         var baseline = await CaptureAsync(repo);
-        TestGit.Run(repo, "config", "filter.check.process", $"touch '{marker}'; exit 1");
+        TestGit.Run(repo, "config", "filter.check.process", $"{touch}; exit 1");
         Write(repo, "a.txt", "new text\n");
         Assert.Contains("+new text", await DiffAsync(repo, baseline));
         Assert.Equal(SnapshotResult.Ok("M a.txt"), await WorkingTreeSnapshots.ChangedFilesAsync(repo, Sessions, baseline));
@@ -177,12 +172,12 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
     [Fact]
     public async Task RepositoryHooksDoNotRun()
     {
-        if (OperatingSystem.IsWindows()) return;
         string repo = NewRepository();
         string marker = Path.Combine(_root, "hook-ran");
         string hook = Path.Combine(repo, ".git", "hooks", "post-index-change");
-        File.WriteAllText(hook, $"#!/bin/sh\ntouch '{marker}'\n");
-        File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        // Git for Windows runs extensionless hooks through the interpreter named in the shebang.
+        File.WriteAllText(hook, $"#!/bin/sh\ntouch {ShellQuote.Quote(marker)}\n");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         Write(repo, "a.txt", "a\n");
 
         string baseline = await CaptureAsync(repo);
@@ -198,7 +193,6 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
     [Fact]
     public async Task SubmoduleShowsAsSubprojectCommitLinesAndNoDiffRunsInsideIt()
     {
-        if (OperatingSystem.IsWindows()) return;
         string source = NewRepository("subsrc");
         Write(source, ".gitattributes", "*.txt diff=tc\n");
         Write(source, "s.txt", "one\n");

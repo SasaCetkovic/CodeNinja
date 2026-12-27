@@ -70,9 +70,10 @@ public sealed class ReplAnthropicTests : IDisposable
         var handler = ResponsesHandler.Streams(Stream("tool-loop-1"), Stream("tool-loop-2"), Stream("answer"));
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        await using var repl = await CreateReplAsync(handler, "read a.txt\nand now?\n/exit\n", stdout, stderr);
-
-        Assert.Equal(0, await repl.RunAsync());
+        await using (var repl = await CreateReplAsync(handler, "read a.txt\nand now?\n/exit\n", stdout, stderr))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
 
         Assert.DoesNotContain("Error", stderr.ToString());
         Assert.Equal(3, handler.Requests.Count);
@@ -91,7 +92,9 @@ public sealed class ReplAnthropicTests : IDisposable
             Assert.Contains(body.GetProperty("tools").EnumerateArray(), t =>
                 t.GetProperty("name").GetString() == "Read" && t.GetProperty("input_schema").GetProperty("type").GetString() == "object");
             // The Claude prompt travels as system, never as a message.
-            Assert.StartsWith(PromptLibrary.BuiltIn.Resolve("claude").Text.Trim() + "\n\n", body.GetProperty("system").GetString());
+            string prompt = PromptLibrary.BuiltIn.Resolve("claude").Text.Trim()
+                .Replace("`Bash`", OperatingSystem.IsWindows() ? "`PowerShell`" : "`Bash`", StringComparison.Ordinal);
+            Assert.StartsWith(prompt + "\n\n", body.GetProperty("system").GetString());
             Assert.All(request.Messages(), m => Assert.Contains(m.GetProperty("role").GetString(), new[] { "user", "assistant" }));
         });
 
@@ -107,7 +110,8 @@ public sealed class ReplAnthropicTests : IDisposable
         var toolUse = Assert.Single(second.Blocks("tool_use"));
         Assert.Equal("toolu_fixture_read_a", toolUse.GetProperty("id").GetString());
         Assert.Equal("Read", toolUse.GetProperty("name").GetString());
-        Assert.Equal(Path.Combine(Project, "a.txt"), toolUse.GetProperty("input").GetProperty("file_path").GetString());
+        // The recorded SSE fixture uses forward slashes even on Windows; replay the exact argument.
+        Assert.Equal(Project.Replace('\\', '/') + "/a.txt", toolUse.GetProperty("input").GetProperty("file_path").GetString());
         var result = Assert.Single(second.Blocks("tool_result"));
         Assert.Equal("toolu_fixture_read_a", result.GetProperty("tool_use_id").GetString());
         Assert.Contains("alpha", result.GetProperty("content").GetString());

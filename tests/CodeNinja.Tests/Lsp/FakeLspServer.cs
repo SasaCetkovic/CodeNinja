@@ -42,9 +42,9 @@ internal sealed class FakeLspServer : IDisposable
     public LspServerSettings ServerSettings => new("python3", [Script, Log, OptionsFile]);
 
     /// <summary>Every message the fake received, in order, and its own events (<c>event</c>).</summary>
-    public JsonElement[] Messages => !File.Exists(Log)
-        ? []
-        : File.ReadAllLines(Log).Where(l => l.Length > 0).Select(l => JsonDocument.Parse(l).RootElement.Clone()).ToArray();
+    // Python may still be appending the last row; only a newline commits it.
+    public JsonElement[] Messages => !File.Exists(Log) ? [] : LockedFile.Read(Log).Split('\n').SkipLast(1)
+        .Select(l => JsonDocument.Parse(l).RootElement.Clone()).ToArray();
 
     public JsonElement[] Received(string method) =>
         Messages.Where(m => m.TryGetProperty("method", out var name) && name.GetString() == method).ToArray();

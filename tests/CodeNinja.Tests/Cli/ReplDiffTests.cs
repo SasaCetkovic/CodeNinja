@@ -311,21 +311,33 @@ public sealed class ProgramDiffTests : IDisposable
     }
 
     [Fact]
-    public async Task DiffAfterResumeStillShowsTheFirstSessionsEdit()
+    public Task DiffAfterResumeStillShowsTheFirstSessionsEdit() => AssertDiffAfterResumeAsync(StateHome);
+
+    [Fact]
+    public Task DiffWithLongObjectPathsDoesNotSilentlyLoseEdits()
+    {
+        // Git for Windows must discover the object directory before it honors core.longpaths.
+        // Target 230 characters for that directory, but over MAX_PATH for its loose objects.
+        string store = Path.Combine(SessionPaths.GetSessionFolder(_projectRoot, _root), "baseline-objects");
+        int padding = Math.Max(1, 230 - store.Length - 1);
+        return AssertDiffAfterResumeAsync(Path.Combine(_root, new string('s', padding)));
+    }
+
+    private async Task AssertDiffAfterResumeAsync(string stateHome)
     {
         string file = Path.Combine(_projectRoot, "a.txt");
         var handler = new ReplDiffTests.ScriptedHandler(
             [ReplDiffTests.ToolCall("e1", "Edit", new { file_path = file, old_string = "one", new_string = "ONE" })],
             [ReplDiffTests.Content("done")]);
         var first = await ProgramHarness.RunAsync(["--mode", "edit"], ["edit it", "/diff", "/exit"],
-            profile => new ChatCompletionsClient(new HttpClient(handler), profile), stateHome: StateHome);
+            profile => new ChatCompletionsClient(new HttpClient(handler), profile), stateHome: stateHome);
         Assert.True(first.ExitCode == 0, first.Stderr);
         Assert.Equal("ONE\n", File.ReadAllText(file));
         Assert.Contains("+ONE", ReplDiffTests.Lines(first.Stdout));
 
         var resumed = await ProgramHarness.RunAsync(["--resume"], ["/diff", "/exit"],
             profile => new ChatCompletionsClient(new HttpClient(new ReplDiffTests.ScriptedHandler()), profile),
-            stateHome: StateHome);
+            stateHome: stateHome);
 
         Assert.True(resumed.ExitCode == 0, resumed.Stderr);
         var lines = ReplDiffTests.Lines(resumed.Stdout);

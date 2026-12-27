@@ -72,7 +72,7 @@ public sealed class ReplTmuxTests : IDisposable
                 SessionFolder = sessions ?? Sessions, InitialMode = mode, ProfileName = "parent", JsonLines = jsonLines,
                 UserHomeOverride = Home, XdgConfigHomeOverride = Xdg,
                 // Hermetic: tmux resolves (the fake runs it), claude and agy only when a test supplies a fake runner.
-                ResolveExecutable = name => name == "tmux" ? "/usr/bin/tmux" : resolveExecutable?.Invoke(name),
+                ResolveExecutable = name => name == "tmux" ? Path.Combine(_root, "tmux") : resolveExecutable?.Invoke(name),
                 TmuxRunner = tmux,
                 TmuxEnvironment = environment ?? InsideTmux
             });
@@ -179,7 +179,7 @@ public sealed class ReplTmuxTests : IDisposable
 
     private static JsonElement[] LogLines(string path, string kind) => !File.Exists(path)
         ? []
-        : File.ReadLines(path).Select(line => JsonDocument.Parse(line).RootElement.Clone())
+        : SessionFiles.Lines(path)
             .Where(line => line.GetProperty("kind").GetString() == kind).ToArray();
 
     private string RootLog() => Path.Combine(Sessions, ParentId() + ".log.jsonl");
@@ -251,7 +251,7 @@ public sealed class ReplTmuxTests : IDisposable
         Assert.Equal(2, agentLines.Count);
         Assert.Contains("Agent 1: started: inspect repository (profile 'parent')", agentLines[0]);
         Assert.Contains("Agent 1: completed (2 tool calls)", agentLines[1]);
-        Assert.DoesNotContain("tool call\n", _stderr.ToString().Replace("tool calls)", "").Replace("tool call)", ""));
+        Assert.DoesNotContain("tool call\n", _stderr.ToString().Replace("\r\n", "\n").Replace("tool calls)", "").Replace("tool call)", ""));
     }
 
     [Fact]
@@ -403,9 +403,7 @@ public sealed class ReplTmuxTests : IDisposable
     [Fact]
     public async Task RunnerChildPane_ShowsTheHeader_ACountLineRewrittenInPlace_TheAnswer_AndTheFinishLineInPlaceOfTheCount()
     {
-        if (OperatingSystem.IsWindows()) return;
-        string runner = Path.Combine(_root, "fake-claude");
-        TestScripts.WriteExecutable(runner, """
+        string runner = TestScripts.WriteExecutable(Path.Combine(_root, "fake-claude"), """
             #!/usr/bin/env bash
             echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{}}]}}'
             echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Grep","input":{}}]}}'
@@ -421,7 +419,8 @@ public sealed class ReplTmuxTests : IDisposable
         }
 
         string feed = tmux.Snapshots["%1"];
-        Assert.Contains($"Agent 1: 1 tool call\n{Replace}Agent 1: 2 tool calls\n", feed);
+        // The first status uses WriteLine; the terminal's replacement sequence always ends in LF.
+        Assert.Contains($"Agent 1: 1 tool call{Environment.NewLine}{Replace}Agent 1: 2 tool calls\n", feed);
         Assert.Equal(
             ["Agent 1: started: ask claude (profile 'claude')", "", "explain the map", "", "claude answer", "second line", "Agent 1: completed (2 tool calls)"],
             Screen(feed));
@@ -430,7 +429,7 @@ public sealed class ReplTmuxTests : IDisposable
         Assert.DoesNotContain("claude answer", _stderr.ToString());
 
         // The pane keeps its count line; stderr gets only the start and finish lines.
-        Assert.DoesNotContain("tool call\n", _stderr.ToString().Replace("tool calls)", "").Replace("tool call)", ""));
+        Assert.DoesNotContain("tool call\n", _stderr.ToString().Replace("\r\n", "\n").Replace("tool calls)", "").Replace("tool call)", ""));
         Assert.Contains("Agent 1: completed (2 tool calls)", _stderr.ToString());
     }
 
@@ -1220,16 +1219,28 @@ public sealed class ReplTmuxTests : IDisposable
         var tmux = new FakeTmux();
         using var input = new GatedInput(null);
         using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
-        string? beforeResume;
+        string? beforeResume = null;
         string? afterResume;
         await using (var repl = await CreateAsync([new Handler(), new Handler()], tmux, terminal, Settings(tmux: null, statusPane: true), mode: AgentMode.Edit))
         {
             var running = Task.Run(() => repl.RunAsync());
             await input.Reading(1).WaitAsync(TimeSpan.FromSeconds(10));
 
-            // The ticker moves the clock past two seconds.
-            await Until(() => Status()?.StartsWith("Session 00:00:02", StringComparison.Ordinal) == true);
-            beforeResume = Status();
+            // The ticker samples elapsed time, so a delayed tick can skip 00:00:02 entirely. Require an
+            // advance while idle and a clock beyond the resumed session's 0–1 second range.
+            static TimeSpan Clock(string? frame)
+            {
+                Assert.StartsWith("Session ", frame);
+                return TimeSpan.ParseExact(frame.AsSpan("Session ".Length, 8), "c", System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            var first = Clock(Status());
+            await Until(() =>
+            {
+                beforeResume = Status();
+                var elapsed = Clock(beforeResume);
+                return elapsed > first && elapsed >= TimeSpan.FromSeconds(2);
+            });
             input.Give("/resume " + id);
             await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
             afterResume = Status();
@@ -1237,7 +1248,7 @@ public sealed class ReplTmuxTests : IDisposable
             Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
         }
 
-        Assert.Matches(@"  ·  Mode edit  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 0  ·  Agents 0\n$", beforeResume);
+        Assert.Matches(@"^Session \d\d:\d\d:\d\d  ·  Profile parent  ·  Mode edit  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 0  ·  Agents 0\n$", beforeResume);
         Assert.Matches(@"^Session 00:00:0[01]  ·  Profile parent  ·  Mode ask  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 0\n$", afterResume);
     }
 

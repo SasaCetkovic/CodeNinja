@@ -22,7 +22,6 @@ namespace CodeNinja.Tests.Cli;
 /// <c>xdg-open</c> on <c>PATH</c>.
 /// </summary>
 [Collection("SequentialCli")]
-[UnsupportedOSPlatform("windows")]
 public sealed class LoginCommandTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("cn-login-").FullName;
@@ -44,9 +43,12 @@ public sealed class LoginCommandTests : IDisposable
     public void Dispose()
     {
         System.Environment.SetEnvironmentVariable("PATH", _originalPath);
-        foreach (string folder in Directory.EnumerateDirectories(_root, "*", SearchOption.AllDirectories).Prepend(_root))
+        if (!OperatingSystem.IsWindows())
         {
-            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            foreach (string folder in Directory.EnumerateDirectories(_root, "*", SearchOption.AllDirectories).Prepend(_root))
+            {
+                File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
         }
 
         Directory.Delete(_root, recursive: true);
@@ -98,7 +100,7 @@ public sealed class LoginCommandTests : IDisposable
     /// Runs Main and checks what every run must hold: no secret leaked (AC), the Codex file's bytes, last-write time and
     /// mode unchanged (AC), and, for every <c>login chatgpt</c> that got past the parser, a warning as stderr line 1.
     /// </summary>
-    private async Task<ProgramHarness.Result> RunAsync(CancellationToken cancellationToken, params string[] args)
+    private async Task<ProgramHarness.Result> RunAsync(CancellationToken cancellationToken, string[] args, FileStream? heldLock = null)
     {
         var codexBefore = File.Exists(CodexAuthPath) ? FileSnapshot.Of(CodexAuthPath) : null;
 
@@ -106,7 +108,7 @@ public sealed class LoginCommandTests : IDisposable
         var result = await ProgramHarness.RunAsync(args, userRoot: UserRoot, cancellationToken: cancellationToken,
             configureServices: services => services.AddSingleton(_ => _environment));
 
-        AssertNoSecretLeaked(result);
+        AssertNoSecretLeaked(result, heldLock);
         if (codexBefore is not null) codexBefore.AssertUnchanged(CodexAuthPath);
         else Assert.False(File.Exists(CodexAuthPath));
         if (args is ["login", "chatgpt", ..] && result.ExitCode != 2)
@@ -124,7 +126,7 @@ public sealed class LoginCommandTests : IDisposable
     /// AC: no fixture token, code or verifier in stdout, stderr or any file under the root except CodeNinja's
     /// <c>auth.json</c>; seeded Codex tokens appear in Codex's own file only.
     /// </summary>
-    private void AssertNoSecretLeaked(ProgramHarness.Result result)
+    private void AssertNoSecretLeaked(ProgramHarness.Result result, FileStream? heldLock)
     {
         var fixtureSecrets = _handlers.SelectMany(h => h.Secrets).Concat(_browser.Codes).Concat(_seeded.Own).Distinct().ToList();
         var allSecrets = fixtureSecrets.Concat(_seeded.Codex).ToList();
@@ -137,20 +139,14 @@ public sealed class LoginCommandTests : IDisposable
         foreach (string file in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
         {
             if (file == AuthPath) continue;
-            string content;
-            try
+            if (file == heldLock?.Name)
             {
-                content = Encoding.UTF8.GetString(File.ReadAllBytes(file));
-            }
-            catch (UnauthorizedAccessException)
-            {
+                // The timeout fixture still owns this lock exclusively; check it through that handle.
+                Assert.Equal(0, heldLock.Length);
                 continue;
             }
-            catch (IOException)
-            {
-                content = LockedFile.Read(file); // A lock file a test holds: .NET's own reader is refused.
-            }
 
+            string content = Encoding.UTF8.GetString(File.ReadAllBytes(file));
             var forbidden = file == CodexAuthPath ? fixtureSecrets : allSecrets;
             foreach (string secret in forbidden)
             {
@@ -159,7 +155,14 @@ public sealed class LoginCommandTests : IDisposable
         }
     }
 
-    private static UnixFileMode Mode(string path) => File.GetUnixFileMode(path);
+    private void AssertCredentialPermissions()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(AuthPath));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(StateFolder));
+        }
+    }
 
     private JsonObject SavedEntry() => JsonNode.Parse(File.ReadAllText(AuthPath))!["chatgpt"]!.AsObject();
 
@@ -196,8 +199,7 @@ public sealed class LoginCommandTests : IDisposable
         Assert.Equal(query["code_challenge"], challenge);
         Assert.Equal(200, _browser.Responses[0].Status);
 
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, Mode(AuthPath));
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, Mode(StateFolder));
+        AssertCredentialPermissions();
         var entry = SavedEntry();
         Assert.Equal(handler.Jwts["id"], entry["idToken"]!.GetValue<string>());
         Assert.Equal(handler.Jwts["access"], entry["accessToken"]!.GetValue<string>());
@@ -345,7 +347,7 @@ public sealed class LoginCommandTests : IDisposable
         Assert.Equal([TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5)], _pollDelays);
         Assert.Equal("https://auth.openai.com/deviceauth/callback", handler.Requests[^1].Fields["redirect_uri"]);
         Assert.Equal("fixture-device-refresh-token", SavedEntry()["refreshToken"]!.GetValue<string>());
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, Mode(AuthPath));
+        AssertCredentialPermissions();
     }
 
     [Theory]
@@ -355,6 +357,11 @@ public sealed class LoginCommandTests : IDisposable
     public async Task UnusableBrowserSignIn_FallsBackToTheDeviceFlow_WithOneLine(string cause)
     {
         var handler = Use("device-signin.json", browserAvailable: cause != "no-browser");
+        if (cause == "no-browser" && OperatingSystem.IsWindows())
+        {
+            // Exercise the real Windows default, with the network and launcher still replaced.
+            _environment = _environment with { IsBrowserAvailable = new ChatGptLoginEnvironment().IsBrowserAvailable };
+        }
         if (cause == "launch-failure") _browser.LaunchFailure = "xdg-open exited with code 3";
         using var first = new TcpListener(IPAddress.Loopback, _ports[0]);
         using var second = new TcpListener(IPAddress.Loopback, _ports[1]);
@@ -457,7 +464,7 @@ public sealed class LoginCommandTests : IDisposable
             case "near-expiry":
                 Assert.Single(refresh!.Requests);
                 Assert.Equal("fixture-rotated-refresh-token", SavedEntry()["refreshToken"]!.GetValue<string>());
-                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, Mode(AuthPath));
+                AssertCredentialPermissions();
                 break;
             default:
                 var entry = SavedEntry();
@@ -558,11 +565,26 @@ public sealed class LoginCommandTests : IDisposable
         Assert.Equal(state is "codex" or "both" or "codex-expired", result.Stderr.Contains(CodexAuthPath, StringComparison.Ordinal));
         Assert.Equal(string.Empty, result.Stdout);
         Assert.False(File.Exists(AuthPath));
-        Assert.False(File.Exists(AuthPath + ".lock"));
+        AssertLockReleased(hadOwn);
         codexBefore?.AssertUnchanged(CodexAuthPath);
         Assert.Equal(codexFiles, Directory.Exists(CodexHome) ? Directory.EnumerateFileSystemEntries(CodexHome).Order().ToList() : []);
         Assert.Equal(0, handler.Count);
         if (!hadOwn) Assert.False(Directory.Exists(StateFolder));
+    }
+
+    private void AssertLockReleased(bool hadOwn)
+    {
+        string path = AuthPath + ".lock";
+        if (OperatingSystem.IsWindows() && hadOwn)
+        {
+            // FileShare.None prevents unlinking the lock during logout. It must be empty and reusable.
+            using var nextOwner = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            Assert.Equal(0, nextOwner.Length);
+        }
+        else
+        {
+            Assert.False(File.Exists(path));
+        }
     }
 
     [Fact]
@@ -574,35 +596,62 @@ public sealed class LoginCommandTests : IDisposable
         // A refresh that holds the lock through the whole wait: nothing is deleted, exit 1.
         _environment = _environment with { LogoutLockTimeout = TimeSpan.FromMilliseconds(300) };
         ProgramHarness.Result result;
-        using (new FileStream(AuthPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        using (var held = new FileStream(AuthPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         {
-            result = await RunAsync("logout", "chatgpt");
+            result = await RunAsync(CancellationToken.None, ["logout", "chatgpt"], held);
         }
 
         Assert.Equal(1, result.ExitCode);
+        Assert.Contains("another CodeNinja process is refreshing", result.Stderr);
         before.AssertUnchanged(AuthPath);
         Assert.True(File.Exists(AuthPath + ".lock"));
 
-        // A refresh that releases the lock during the wait: logout then removes the file and the lock.
+        // A refresh that releases the lock during the wait: only then may logout remove the file.
         _environment = _environment with { LogoutLockTimeout = TimeSpan.FromSeconds(30) };
-        var held = new FileStream(AuthPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        var release = Task.Run(async () =>
+        Task<ProgramHarness.Result> pending;
+        bool waited;
+        using (new FileStream(AuthPath + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(300));
-            await held.DisposeAsync();
-        });
+            pending = RunAsync("logout", "chatgpt");
+            waited = !pending.IsCompleted && File.Exists(AuthPath);
+        }
 
-        result = await RunAsync("logout", "chatgpt");
-        await release;
-
+        result = await pending;
+        Assert.True(waited);
         Assert.Equal(0, result.ExitCode);
         Assert.False(File.Exists(AuthPath));
-        Assert.False(File.Exists(AuthPath + ".lock"));
+        AssertLockReleased(hadOwn: true);
+    }
+
+    [Fact]
+    public async Task Logout_AllowsSigningInAgain_AndRefreshingTheNewCredentials()
+    {
+        Seed("own");
+        Assert.Equal(0, (await RunAsync("logout", "chatgpt")).ExitCode);
+        Assert.False(File.Exists(AuthPath));
+        Assert.Contains("not signed in", (await RunAsync("login", "status")).Stdout);
+
+        var device = Use("device-signin.json");
+        Assert.Equal(0, (await RunAsync("login", "chatgpt", "--device")).ExitCode);
+        Assert.Equal("fixture-device-refresh-token", SavedEntry()["refreshToken"]!.GetValue<string>());
+        Assert.Contains(AuthPath, (await RunAsync("login", "status")).Stdout);
+        device.AssertComplete();
+
+        // The next refresh must acquire the sibling lock and save over the new sign-in, not the old one.
+        _clock.Advance(TimeSpan.FromMinutes(57));
+        string refreshed = TestJwt.Access(_clock.GetUtcNow().AddHours(1));
+        _seeded.Own.Add(refreshed);
+        _environment = LoginEnvironment(new StaticHandler(200, $$"""{"access_token":"{{refreshed}}"}"""));
+        Assert.Equal(0, (await RunAsync("login", "chatgpt")).ExitCode);
+        Assert.Equal(refreshed, SavedEntry()["accessToken"]!.GetValue<string>());
+        Assert.Equal("fixture-device-refresh-token", SavedEntry()["refreshToken"]!.GetValue<string>());
     }
 
     // ---- The system launcher ----------------------------------------------------------------------------------
 
-    [Fact]
+    // The launcher needs /bin/sh and open or xdg-open. Windows uses the device flow instead.
+    [Session.PlatformFact(Session.Needs.Unix)]
+    [UnsupportedOSPlatform("windows")]
     public async Task SystemLauncher_NeverBlocksOnABrowserThatKeepsItsOutputOpen()
     {
         string bin = Path.Combine(_root, "bin");
@@ -619,6 +668,7 @@ public sealed class LoginCommandTests : IDisposable
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(10));
     }
 
+    [UnsupportedOSPlatform("windows")]
     private void WriteLauncher(string bin, string body)
     {
         Directory.CreateDirectory(bin);

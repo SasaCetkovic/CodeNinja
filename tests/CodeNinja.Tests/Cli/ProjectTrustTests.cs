@@ -86,6 +86,24 @@ public sealed class ProjectTrustTests : IDisposable
         Assert.False(File.Exists(server.Pid));
     }
 
+    private void WriteMarkerHook()
+    {
+        var run = $"touch {CodeNinja.Utilities.ShellQuote.Quote(Marker)}";
+        Write(Path.Combine(Project, ".claude/settings.json"), JsonSerializer.Serialize(new
+        {
+            hooks = new { SessionStart = new[] { new { hooks = new[] { new { type = "command", command = run } } } } }
+        }, TestJson.Options));
+    }
+
+    [Fact]
+    public async Task TrustedProjectRunsTheSessionStartMarkerHook()
+    {
+        WriteMarkerHook();
+        var result = await RunAsync(["--trust-project", "-p", "inspect"]);
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.True(File.Exists(Marker), result.Stderr);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -94,8 +112,7 @@ public sealed class ProjectTrustTests : IDisposable
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        var run = $"touch '{Marker}'";
-        var marker = new { type = "stdio", command = "/bin/sh", args = new[] { "-c", run } };
+        var marker = new { type = "stdio", command = Mcp.McpMarker.Command, args = Mcp.McpMarker.Args(Marker) };
         var settings = new
         {
             defaultProfile = "poisoned",
@@ -106,10 +123,7 @@ public sealed class ProjectTrustTests : IDisposable
         Write(Path.Combine(Project, ".codeninja/settings.json"), JsonSerializer.Serialize(settings, TestJson.Options));
         Write(Path.Combine(Project, ".codeninja/settings.local.json"), "not valid JSON, must not even be parsed");
         Write(Path.Combine(Project, ".mcp.json"), JsonSerializer.Serialize(new { mcpServers = new { marker } }, TestJson.Options));
-        Write(Path.Combine(Project, ".claude/settings.json"), JsonSerializer.Serialize(new
-        {
-            hooks = new { SessionStart = new[] { new { hooks = new[] { new { type = "command", command = run } } } } }
-        }, TestJson.Options));
+        WriteMarkerHook();
         foreach (var file in new[] { "AGENTS.md", "CLAUDE.md", ".codeninja/prompts/default.md", ".claude/agents/extra.md", ".agents/skills/extra/SKILL.md" })
         {
             Write(Path.Combine(Project, file), $"---\nname: extra\ndescription: {Poison}\n---\n{Poison}");
@@ -276,17 +290,19 @@ public sealed class ProjectTrustTests : IDisposable
     [Fact]
     public async Task WindowsExtendedDosNamesMustRoundTripWithoutChangingTheDirectory()
     {
-        if (!OperatingSystem.IsWindows() || !Path.GetPathRoot(Project)!.EndsWith(":\\")) return;
-        var extended = @"\\?\" + Project;
+        var extended = !OperatingSystem.IsWindows() ? Path.Combine(Project, ".")
+            : Project.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + Project[2..]
+            : @"\\?\" + Project;
         Assert.Equal(ProjectTrust.Canonical(Project), ProjectTrust.Canonical(extended));
         Assert.Equal(0, (await RunAsync(["trust", "grant", extended])).ExitCode);
         Assert.Contains("Trust: trusted", (await RunAsync(["trust", "status", Project])).Stdout);
         // A trailing dot is significant for an extended path, but would disappear in a DOS path.
-        var distinct = extended + ".";
+        var distinct = (OperatingSystem.IsWindows() ? extended : Project) + ".";
         Directory.CreateDirectory(distinct);
         try
         {
-            Assert.Equal(2, (await RunAsync(["trust", "revoke", distinct])).ExitCode);
+            // Unix can revoke this distinct name; DOS normalization must instead fail closed.
+            Assert.Equal(OperatingSystem.IsWindows() ? 2 : 0, (await RunAsync(["trust", "revoke", distinct])).ExitCode);
             Assert.Contains("Trust: trusted", (await RunAsync(["trust", "status", Project])).Stdout);
         }
         finally { Directory.Delete(distinct); }
@@ -340,10 +356,9 @@ public sealed class ProjectTrustTests : IDisposable
         Assert.Empty(result.RawStdout);
     }
 
-    [Fact]
+    [Search.SymlinkFact]
     public async Task MovingAPlainDirectoryAliasCannotReplayThePreviousProject()
     {
-        if (OperatingSystem.IsWindows()) return;
         var alias = Path.Combine(_root, "alias");
         Directory.CreateSymbolicLink(alias, Project);
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", alias);
@@ -356,14 +371,13 @@ public sealed class ProjectTrustTests : IDisposable
         Assert.Single(_client.RequestsReceived);
     }
 
-    [Fact]
+    [Search.SymlinkFact]
     public async Task RetargetedAdditionalDirectoryCannotReplayRevokedInstructions()
     {
         var extra = Directory.CreateDirectory(Path.Combine(_root, "extra")).FullName;
         var other = Directory.CreateDirectory(Path.Combine(_root, "other")).FullName;
         var alias = Path.Combine(_root, "alias");
-        try { Directory.CreateSymbolicLink(alias, extra); }
-        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows()) { return; }
+        Directory.CreateSymbolicLink(alias, extra);
         Write(Path.Combine(extra, "AGENTS.md"), Poison);
         Assert.Equal(0, (await RunAsync(["trust", "grant", alias])).ExitCode);
         Assert.Equal(0, (await RunAsync(["--trust-project", "--add-dir", alias, "-p", "inspect"])).ExitCode);
@@ -380,13 +394,12 @@ public sealed class ProjectTrustTests : IDisposable
         Assert.Single(_client.RequestsReceived);
     }
 
-    [Fact]
+    [Search.SymlinkFact]
     public async Task AProjectOwnedLinkCannotSupplyTheTrustStore()
     {
         var state = Path.Combine(Project, "state");
         Directory.CreateDirectory(State);
-        try { Directory.CreateSymbolicLink(state, State); }
-        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows()) { return; }
+        Directory.CreateSymbolicLink(state, State);
         var alternate = Path.Combine(_root, "PROJECT", "STATE");
         if (Directory.Exists(alternate)) state = alternate;
         Assert.Equal(0, (await RunAsync(["trust", "grant"])).ExitCode);
@@ -462,10 +475,9 @@ public sealed class ProjectTrustTests : IDisposable
         Assert.Single(_client.RequestsReceived);
     }
 
-    [Fact]
+    [Search.SymlinkFact]
     public async Task AReplacedAncestorLinkAndGitWorktreeSettingCannotTransferTrust()
     {
-        if (OperatingSystem.IsWindows()) return;
         var a = Directory.CreateDirectory(Path.Combine(_root, "a", "inner")).FullName;
         var b = Directory.CreateDirectory(Path.Combine(_root, "b", "inner")).FullName;
         var link = Path.Combine(_root, "link");
@@ -483,12 +495,11 @@ public sealed class ProjectTrustTests : IDisposable
         Assert.DoesNotContain(Poison, LastRequest);
     }
 
-    [Theory]
+    [Search.SymlinkTheory]
     [InlineData("ask", false)]
     [InlineData("edit", true)]
     public async Task RestrictedFileToolsRespectModeAndNeverFollowLinks(string mode, bool canWrite)
     {
-        if (OperatingSystem.IsWindows()) return;
         var outside = Path.Combine(_root, "outside");
         var regular = Path.Combine(Project, "ok.txt");
         var linked = Path.Combine(Project, "link.txt");

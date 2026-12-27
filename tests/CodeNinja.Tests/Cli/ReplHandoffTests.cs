@@ -1,5 +1,4 @@
 using System.Net;
-using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -36,7 +35,7 @@ public sealed class ReplHandoffTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_root, "config"));
     }
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose() => TestGit.DeleteTempTree(_root);
 
     /// <summary>Answers each request with the next response.</summary>
     private sealed class ScriptedHandler(params string[][] responses) : HttpMessageHandler
@@ -231,9 +230,10 @@ public sealed class ReplHandoffTests : IDisposable
     public async Task Decline_KeepsTheSession_WithOnlyTheRequestAndNotesAdded_OutsideGit()
     {
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("again")]);
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "n", "next", "/exit"));
-
-        Assert.Equal(0, await repl.RunAsync());
+        await using (var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "n", "next", "/exit")))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
 
         Assert.Single(HandoffFiles());
         string session = SessionFiles.Single(Sessions);
@@ -265,45 +265,26 @@ public sealed class ReplHandoffTests : IDisposable
         Assert.Equal(3, handler.Bodies.Count);
     }
 
-    [Fact]
-    [UnsupportedOSPlatform("windows")]
+    [Session.PlatformFact(Session.Needs.Unprivileged)]
     public async Task AFreshSessionFileThatCannotBeCreated_KeepsTheSession_AndPrintsTheError()
     {
-        // Windows has no folder mode.
-        if (OperatingSystem.IsWindows()) return;
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("again")]);
         string id = "";
-        UnixFileMode? mode = null;
-        bool writable = false;
-        try
+        using (var probe = new FolderProbe(Sessions))
         {
             await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login",
-                CaptureSessionId(captured => id = captured),
-                (Action)(() =>
-                {
-                    // The session's own files stay writable; only a new file cannot be created next to them.
-                    mode = File.GetUnixFileMode(Sessions);
-                    File.SetUnixFileMode(Sessions, UnixFileMode.UserRead | UnixFileMode.UserExecute | UnixFileMode.GroupRead
-                        | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
-                    writable = FolderProbe.CanWrite(Sessions);
-                }),
+                CaptureSessionId(captured => id = captured), (Action)probe.BlockCreation,
                 "/handoff", "y", "next", "/exit"));
 
             Assert.Equal(0, await repl.RunAsync());
         }
-        finally
-        {
-            if (mode is { } original) File.SetUnixFileMode(Sessions, original);
-        }
 
-        Assert.NotNull(mode);
-        if (writable) return; // Running as root: the folder's mode does not apply.
         // The handoff file was written; only the fresh session could not start.
         Assert.Single(HandoffFiles());
         string session = SessionFiles.Single(Sessions);
         Assert.Equal(id, SessionFiles.IdOf(session));
         Assert.Empty(SessionFiles.Events(session, "handoff"));
-        Assert.Contains(_stderr.ToString().Split('\n'), line => line.Contains(Sessions, StringComparison.Ordinal));
+        Assert.Contains($"cannot create session file {Sessions}", _stderr.ToString());
         // The next prompt continues the old history.
         Assert.Equal(6, Messages(handler.Bodies[2]).Count);
         Assert.Equal("next", SessionFiles.Transcript(session)[^2].Text);

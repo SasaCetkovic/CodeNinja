@@ -103,6 +103,7 @@ public partial class Repl : IAsyncDisposable
     private Settings _settings;
     private SkillCatalog _skillCatalog = SkillCatalog.Empty;
     private SessionStore _store;
+    private ReplSuggestions? _suggestions;
 
     internal Repl(
         ReplServices services,
@@ -249,6 +250,11 @@ public partial class Repl : IAsyncDisposable
             catch (OperationCanceledException)
             {
             }
+        }
+
+        if (_suggestions is not null)
+        {
+            await _suggestions.DrainListingsAsync();
         }
 
         await ReleaseMcpConnectAsync();
@@ -481,7 +487,7 @@ public partial class Repl : IAsyncDisposable
             return;
         }
 
-        console.Suggestions = new ReplSuggestions(
+        _suggestions = new ReplSuggestions(
             _projectRoot,
             _settings,
             () => _skillCatalog,
@@ -493,6 +499,7 @@ public partial class Repl : IAsyncDisposable
             lifetime: _lifetime.Token,
             currentProfile: () => CurrentProfile);
 
+        console.Suggestions = _suggestions;
         console.Rotate = RotatePrompt;
         console.Editor = EditText;
     }

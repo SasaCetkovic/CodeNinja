@@ -63,7 +63,10 @@ public sealed class ChatGptProfileCliTests : IDisposable
             ["mcp"] = new
             {
                 connectTimeout = 5,
-                servers = new { marker = new { type = "stdio", command = "/bin/sh", args = new[] { "-c", $"touch '{Marker}'" } } }
+                servers = new
+                {
+                    marker = new { type = "stdio", command = "python3", args = new[] { "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()", Marker } }
+                }
             }
         };
         if (defaultProfile != null) settings["defaultProfile"] = defaultProfile;
@@ -94,7 +97,8 @@ public sealed class ChatGptProfileCliTests : IDisposable
     }
 
     /// <summary>The shipped <c>openai</c> prompt, which starts the system message of a session on the profile.</summary>
-    private static string OpenAiPrompt => PromptLibrary.BuiltIn.Resolve("openai").Text.Trim() + "\n\n";
+    private static string OpenAiPrompt => PromptLibrary.BuiltIn.Resolve("openai").Text.Trim()
+        .Replace("`Bash`", OperatingSystem.IsWindows() ? "`PowerShell`" : "`Bash`", StringComparison.Ordinal) + "\n\n";
 
     private void AssertNoSecretIn(params string[] texts)
     {

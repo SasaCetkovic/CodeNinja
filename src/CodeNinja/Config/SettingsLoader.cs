@@ -89,7 +89,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                                  settings.Claude?.Hooks ??
                                  true;
 
-        var home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var home = userHomeOverride ?? UserProfile.GetHome();
 
         // Each layer prepends its hooks, so add Claude first to give CodeNinja precedence at the same scope.
         var layers = new LayerMerge(this, settings, claudeHooksEnabled, stderr);
@@ -516,7 +516,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
         if (string.IsNullOrWhiteSpace(xdgConfigHome) || !Path.IsPathFullyQualified(xdgConfigHome))
         {
-            var home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var home = userHomeOverride ?? UserProfile.GetHome();
             xdgConfigHome = Path.Combine(home, ".config");
         }
 

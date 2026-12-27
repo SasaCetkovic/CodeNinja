@@ -1,5 +1,4 @@
 using System.Net;
-using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Cli;
@@ -185,16 +184,7 @@ public sealed partial class ReplAutoHandoffTests : IDisposable
     private static string Unreviewed(string task) =>
         $"---\nsourceSession: s\ncreated: 2026-10-05T12:00:00Z\nreviewed: false\n---\n\n## Original task\n\n{task}\n";
 
-    private string Editor(string name, string body)
-    {
-        string path = Path.Combine(_root, name);
-        File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-        return path;
-    }
+    private string Editor(string name, string body) => EditorShell.Script(_root, name, body);
 
     private string[] StdoutLines() => _stdout.ToString().Split('\n').Select(Prompts.StripAll).ToArray();
 
@@ -222,7 +212,7 @@ public sealed partial class ReplAutoHandoffTests : IDisposable
             RejectBody = "{\"error\":{\"message\":\"invalid tool schema\"}}"
         };
         string afterOther = "", afterTooLong = "";
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput(
+        await using (var repl = await CreateReplAsync(handler, new ScriptedInput(
                 "Fix login",
                 (Action)(() =>
                 {
@@ -232,9 +222,10 @@ public sealed partial class ReplAutoHandoffTests : IDisposable
                 "again",
                 (Action)(() => afterTooLong = _stderr.ToString()[afterOther.Length..]),
                 "Read notes", "/exit"),
-            CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 1, MaxHandoffs: 3)));
-
-        Assert.Equal(0, await repl.RunAsync());
+            CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 1, MaxHandoffs: 3))))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
 
         Assert.Contains("HTTP 400", afterOther);
         Assert.DoesNotContain("/handoff", afterOther);
@@ -255,8 +246,11 @@ public sealed partial class ReplAutoHandoffTests : IDisposable
     public async Task InteractiveOverflow_RequiresConsent_AndDoesNotRunANotesRequestOrReplayThePrompt(string choice, bool accepted)
     {
         var handler = new ScriptedHandler([Content("First answer")], null, [Content("Done")]);
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Original task", "Follow-up task", choice, "verify", "/exit"));
-        Assert.Equal(0, await repl.RunAsync());
+        await using (var repl = await CreateReplAsync(handler, new ScriptedInput("Original task", "Follow-up task", choice, "verify", "/exit")))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
         Assert.Equal(3, handler.Bodies.Count);
         Assert.Contains("[y/N]", _stderr.ToString());
         Assert.EndsWith("verify", UserTexts(handler.Bodies[^1])[^1]);
@@ -326,6 +320,7 @@ public sealed partial class ReplAutoHandoffTests : IDisposable
     [Fact]
     public async Task Review_AfterASavedEdit_MarksTheFile_AndTheListingDropsIt()
     {
+        using var shell = new EditorShell();
         string path = WriteHandoff("20261005T110000Z-a.md", Unreviewed("a"));
         string outside = Path.Combine(Project, "outside.md");
         File.WriteAllText(outside, Unreviewed("o"));
@@ -361,6 +356,7 @@ public sealed partial class ReplAutoHandoffTests : IDisposable
     [InlineData("VISUAL", "VISUAL", "EDITOR")]
     public async Task Review_WithBothVariablesSet_OpensTheOneEditorVariableNames(string? variable, string working, string failing)
     {
+        using var shell = new EditorShell();
         string path = WriteHandoff("20261005T110000Z-a.md", Unreviewed("a"));
         Environment.SetEnvironmentVariable(working, Editor("append.sh", "printf 'Checked.\\n' >> \"$1\""));
         Environment.SetEnvironmentVariable(failing, "false");
@@ -378,6 +374,7 @@ public sealed partial class ReplAutoHandoffTests : IDisposable
     [Fact]
     public async Task OfferEditAnswer_WithBothVariablesSet_OpensEDITOR_AndTheEditedFileReachesTheFreshSession()
     {
+        using var shell = new EditorShell();
         Environment.SetEnvironmentVariable("EDITOR", Editor("append.sh", "printf 'Edited in EDITOR.\\n' >> \"$1\""));
         Environment.SetEnvironmentVariable("VISUAL", "false");
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("continuing")]);
@@ -392,6 +389,27 @@ public sealed partial class ReplAutoHandoffTests : IDisposable
         Assert.EndsWith("go on", fresh);
         Assert.EndsWith("Edited in EDITOR.\n", File.ReadAllText(Assert.Single(HandoffFiles())));
         Assert.DoesNotContain("exited with code", _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task EditorFailure_LeavesReviewPending_AndRepeatsTheHandoffOffer()
+    {
+        string path = WriteHandoff("pending.md", Unreviewed("a"));
+        string editor = Editor("fail.sh", "exit 7");
+        Environment.SetEnvironmentVariable("EDITOR", editor);
+        var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("again")]);
+        await using (var repl = await CreateReplAsync(handler, new ScriptedInput(
+            "/handoff review pending.md", "Fix login", "/handoff", "e", "n", "next", "/exit")))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Equal(2, _stderr.ToString().Split(EditorShell.Failure(editor)).Length - 1);
+        Assert.Equal(Unreviewed("a"), File.ReadAllText(path));
+        Assert.Equal(2, _stdout.ToString().Split("Start a fresh session from it?").Length - 1);
+        string session = SessionFiles.Single(Sessions);
+        Assert.Empty(SessionFiles.Events(session, "handoff"));
+        Assert.Equal("next", SessionFiles.Transcript(session)[^2].Text);
     }
 
     [Fact]
@@ -432,7 +450,7 @@ public sealed partial class ReplAutoHandoffTests : IDisposable
         int exitCode = await repl.RunOneShotAsync("Read notes");
 
         Assert.True(exitCode == 0, stderr.ToString());
-        Assert.Equal("Done.\n", stdout.ToString());
+        Assert.Equal("Done." + stdout.NewLine, stdout.ToString());
         string handoff = Assert.Single(HandoffFiles());
         Assert.Contains(Path.GetFileName(handoff), stderr.ToString());
         Assert.Equal("Read the notes too.", UserTexts(handler.Bodies[1])[^1]);
@@ -506,49 +524,35 @@ public sealed partial class ReplAutoHandoffTests : IDisposable
         Assert.Equal("error", last.GetProperty("type").GetString());
         string message = last.GetProperty("message").GetString()!;
         Assert.Contains("handoffs", message);
-        Assert.Contains(message, _stderr.ToString().Split('\n'));
+        Assert.Contains(message, _stderr.ToString().ReplaceLineEndings("\n").Split('\n'));
         Assert.False(last.GetProperty("canceled").GetBoolean());
     }
 
-    [Fact]
-    [UnsupportedOSPlatform("windows")]
+    [Session.PlatformFact(Session.Needs.Unprivileged)]
     public async Task OneShot_AFreshSessionThatCannotStart_Exits1_WithAnError()
     {
-        // Windows has no folder mode.
-        if (OperatingSystem.IsWindows()) return;
         File.WriteAllText(Path.Combine(Project, "notes.txt"), "first line\n");
         var handler = new ScriptedHandler(ReadNotes("c1", 100), ReadNotes("c2", 900), [Content(Notes)]);
-        UnixFileMode? mode = null;
-        bool writable = false;
-        // At the notes request the session's own files exist; from then on no new file can be created next to them.
-        handler.OnRequest = index =>
-        {
-            if (index != 2) return;
-            mode = File.GetUnixFileMode(Sessions);
-            File.SetUnixFileMode(Sessions, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-            writable = FolderProbe.CanWrite(Sessions);
-        };
         var stdout = new StringWriter();
         var jsonLines = new JsonLinesOutput(stdout);
         var terminal = new OneShotTerminal(stdout, _stderr, jsonLines: jsonLines);
         int exitCode;
-        try
+        using (var probe = new FolderProbe(Sessions))
         {
+            // At the notes request the session's own files exist; from then on no new file can be created next to them.
+            handler.OnRequest = index => { if (index == 2) probe.BlockCreation(); };
             await using var repl = await CreateReplAsync(handler, terminal,
                 CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 50)), jsonLines: jsonLines);
             exitCode = await repl.RunOneShotAsync("Read notes");
         }
-        finally
-        {
-            if (mode is { } original) File.SetUnixFileMode(Sessions, original);
-        }
 
-        Assert.NotNull(mode);
-        if (writable) return; // Running as root: the folder's mode does not apply.
+        Assert.Equal(3, handler.Bodies.Count);
+        Assert.Single(HandoffFiles());
         Assert.Equal(1, exitCode);
         Assert.Single(SessionFiles.All(Sessions));
         var last = JsonDocument.Parse(stdout.ToString().TrimEnd('\n').Split('\n')[^1]).RootElement;
         Assert.Equal("error", last.GetProperty("type").GetString());
+        Assert.StartsWith($"cannot create session file {Sessions}", last.GetProperty("message").GetString());
         Assert.False(last.GetProperty("canceled").GetBoolean());
     }
 }

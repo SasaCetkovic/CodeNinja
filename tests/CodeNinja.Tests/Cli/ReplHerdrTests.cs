@@ -44,15 +44,6 @@ public sealed class ReplHerdrTests : IDisposable
         Jev: new JevSettings(ApiKey: ""),
         Herdr: herdr is null ? null : new HerdrSettings(herdr));
 
-    private static string? InsideHerdr(string name) => name switch
-    {
-        "HERDR_ENV" => "1",
-        "HERDR_PANE_ID" => "w1:p7",
-        "HERDR_BIN_PATH" => "/opt/homebrew/bin/herdr",
-        "HERDR_SOCKET_PATH" => "/tmp/herdr.sock",
-        _ => null
-    };
-
     /// <summary>Answers each request with the next round; <see cref="OnRequestAsync"/> runs first, with the request's number from 1.</summary>
     private sealed class Handler(params string[] rounds) : HttpMessageHandler
     {
@@ -109,7 +100,7 @@ public sealed class ReplHerdrTests : IDisposable
             ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
             SessionFolder = Sessions, ProfileName = "parent", InitialMode = mode,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config"),
-            ResolveExecutable = name => name == "codeninja" && codeninjaOnPath ? "/usr/local/bin/codeninja" : null,
+            ResolveExecutable = name => name == "codeninja" && codeninjaOnPath ? Path.Combine(_root, "codeninja") : null,
             HerdrEnvironment = environment ?? InsideHerdr,
             HerdrRunner = herdr,
             WorktreeName = worktree
@@ -120,7 +111,7 @@ public sealed class ReplHerdrTests : IDisposable
 
     private static JsonElement[] LogLines(string path, string kind) => !File.Exists(path)
         ? []
-        : File.ReadLines(path).Select(line => JsonDocument.Parse(line).RootElement.Clone())
+        : SessionFiles.Lines(path)
             .Where(line => line.GetProperty("kind").GetString() == kind).ToArray();
 
     /// <summary>What follows <c>--</c>: the command that resumes the session; empty when the report names none.</summary>
@@ -392,7 +383,7 @@ public sealed class ReplHerdrTests : IDisposable
                              ClientFactory = profile => new ChatCompletionsClient(new HttpClient(new Handler()), profile),
                              SessionFolder = Run(folder), ProfileName = "parent",
                              UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config"),
-                             ResolveExecutable = name => name == "codeninja" ? "/usr/local/bin/codeninja" : null,
+                             ResolveExecutable = name => name == "codeninja" ? Path.Combine(_root, "codeninja") : null,
                              HerdrEnvironment = herdr is null ? _ => null : InsideHerdr,
                              HerdrRunner = herdr
                          }))

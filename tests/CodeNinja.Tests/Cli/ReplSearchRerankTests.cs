@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -21,7 +20,7 @@ public sealed class ReplSearchRerankTests : IDisposable
     private string Home => Path.Combine(_root, "home");
     private string Sessions => Path.Combine(_root, "sessions");
 
-    public void Dispose() => Directory.Delete(_root, true);
+    public void Dispose() => TestGit.DeleteTempTree(_root);
 
     private sealed class Handler(params string[] rounds) : HttpMessageHandler
     {
@@ -96,9 +95,10 @@ public sealed class ReplSearchRerankTests : IDisposable
         var client = RecordingDecisionEngine.Answering(RecordingDecisionEngine.Result(relevant: 0.9, choice: "h2", confidence: 0.9,
             new Dictionary<string, double> { ["h1"] = 0.1, ["h2"] = 0.9 }));
         var handler = new Handler(Call("Search", new { query = "rerankTarget" }), Text("found it"));
-        await using var repl = await CreateAsync(CreateSettings(new JevSettings()), client, handler);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("find the target"));
+        await using (var repl = await CreateAsync(CreateSettings(new JevSettings()), client, handler))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("find the target"));
+        }
 
         Assert.Empty(client.Requests);
         Assert.Equal(string.Join('\n',
@@ -120,9 +120,7 @@ public sealed class ReplSearchRerankTests : IDisposable
     {
         // A gitignored .env and a denylisted *.secret, each holding a secret, next to two ordinary hits (Story 9.2).
         Directory.CreateDirectory(Project);
-        using (var git = Process.Start(new ProcessStartInfo("git", ["init", "-q"])
-               { WorkingDirectory = Project, RedirectStandardOutput = true, RedirectStandardError = true })!)
-            git.WaitForExit();
+        TestGit.Run(Project, "init", "-q");
         File.WriteAllText(Path.Combine(Project, ".gitignore"), ".env\n");
         File.WriteAllText(Path.Combine(Project, ".env"), "rerankTarget=postgres://u:pw@h/db\n");
         File.WriteAllText(Path.Combine(Project, "creds.secret"), "rerankTarget=hunter2\n");
@@ -133,12 +131,13 @@ public sealed class ReplSearchRerankTests : IDisposable
             new Dictionary<string, double> { ["h1"] = 0.1, ["h2"] = 0.9 }));
         var settings = CreateSettings(new JevSettings(ApiKey: "", Enabled: true), new SearchSettings(SensitiveFiles: ["*.secret"]));
         var search = new Handler(Call("Search", new { query = "rerankTarget" }, "search"), Text("found it"));
-        await using var repl = child
+        await using (var repl = child
             ? await CreateAsync(settings, client,
                 new Handler(Call("Agent", new { description = "find", prompt = "find the target" }, "spawn"), Text("parent done")), search)
-            : await CreateAsync(settings, client, search);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("find the target"));
+            : await CreateAsync(settings, client, search))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("find the target"));
+        }
 
         // Jev saw the two kept hits only.
         string state = Assert.Single(client.Requests, r => r.Questions.Any(q => q.Id == "rank")).State;

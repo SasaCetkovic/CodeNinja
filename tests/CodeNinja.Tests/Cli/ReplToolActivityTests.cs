@@ -62,7 +62,7 @@ public sealed class ReplToolActivityTests : IDisposable
         Profiles: [
             new Profile("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm")
         ],
-        Tools: new ToolSettings(MaxIterations: 10),
+        Tools: new ToolSettings(MaxIterations: 10, Shell: Shells.Bash),
         Jev: new JevSettings(ApiKey: ""));
 
     private async Task<Repl> CreateReplAsync(ScriptedHandler handler, ITerminal terminal)

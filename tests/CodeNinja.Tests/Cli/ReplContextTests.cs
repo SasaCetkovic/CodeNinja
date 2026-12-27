@@ -258,8 +258,10 @@ public sealed class ReplContextTests : IDisposable
         var settings = CreateSettings(warnPercent: 40);
         var handler = new Handler(Answer("one", 54_321), Answer("two", 60_000), Answer("three", 61_000));
         var input = new MarkingReader(_stdout, "hi", "/context", "again", "/context", "third", "/exit");
-        await using var repl = await CreateReplAsync(handler, input, settings);
-        Assert.Equal(0, await repl.RunAsync());
+        await using (var repl = await CreateReplAsync(handler, input, settings))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
 
         // Every meter and warning line actually printed, and every line of both /context listings; each also in its
         // JSON-escaped form (the meter's U+00B7 is escaped in JSON).

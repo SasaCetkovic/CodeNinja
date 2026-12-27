@@ -113,7 +113,7 @@ public sealed class ReplLoopStopTests : IDisposable
 
     private static JsonElement[] LoopLines(string logPath) => !File.Exists(logPath)
         ? []
-        : File.ReadLines(logPath).Select(line => JsonDocument.Parse(line).RootElement.Clone())
+        : SessionFiles.Lines(logPath)
             .Where(line => line.GetProperty("kind").GetString() == "loop").ToArray();
 
     private string LogPath(string sessionId) => Path.Combine(Sessions, sessionId + ".log.jsonl");
@@ -134,9 +134,10 @@ public sealed class ReplLoopStopTests : IDisposable
     {
         var handler = new ScriptedHandler(ReadCall("c1"), ReadCall("c2"), ReadCall("c3"), ReadCall("c4"), [Content("Done.")],
             ReadCall("c5"), [Content("again")]);
-        await using var repl = await CreateReplAsync(handler, "read it\nread it again\n/exit\n");
-
-        Assert.Equal(0, await repl.RunAsync());
+        await using (var repl = await CreateReplAsync(handler, "read it\nread it again\n/exit\n"))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
 
         var lines = Lines(_stdout);
         Assert.Equal(5, lines.Count(l => l == "Read a.txt"));

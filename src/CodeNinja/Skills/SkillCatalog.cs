@@ -49,7 +49,7 @@ public sealed partial class SkillCatalog
         Action<string>? warning = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
-        var home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var home = userHomeOverride ?? UserProfile.GetHome();
         var configDirectory = Path.GetDirectoryName(SettingsLoader.ResolveUserConfigPath(xdgConfigHomeOverride, userHomeOverride))!;
         var claudeEnabled = settings?.Claude?.Skills ?? true;
         var roots = new List<string> { Path.Combine(projectRoot, ".agents", "skills") };

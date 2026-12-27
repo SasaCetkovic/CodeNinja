@@ -152,10 +152,10 @@ public sealed class ReplHookLifecycleTests : IDisposable
     private string SessionFile() => SessionFiles.Single(_sessionFolder);
 
     private string LogContent(string sessionFile) =>
-        File.ReadAllText(Path.Combine(_sessionFolder, SessionFiles.IdOf(sessionFile) + ".log.jsonl"));
+        LockedFile.Read(Path.Combine(_sessionFolder, SessionFiles.IdOf(sessionFile) + ".log.jsonl"));
 
-    private static List<ChatMessage> Messages(string sessionFile, ChatRole role) =>
-        SessionFiles.Transcript(sessionFile).Where(m => m.Role == role).ToList();
+    private static List<ChatMessage> Messages(string sessionFile, Repl repl, ChatRole role) =>
+        SessionFiles.Transcript(sessionFile, repl).Where(m => m.Role == role).ToList();
 
     private static string MessageText(JsonElement message)
     {
@@ -204,7 +204,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             Assert.Equal(_projectRoot, stdinDoc.RootElement.GetProperty("cwd").GetString());
         }
 
-        var userMessages = Messages(SessionFile(), ChatRole.User);
+        var userMessages = Messages(SessionFile(), repl, ChatRole.User);
         Assert.Equal(2, userMessages.Count);
 
         // Turn 1 has both sessionStart and userPromptSubmit hook blocks
@@ -246,7 +246,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         Assert.Equal(0, await repl.RunAsync());
 
         string session = SessionFile();
-        Assert.Single(Messages(session, ChatRole.User));
+        Assert.Single(Messages(session, repl, ChatRole.User));
         Assert.Single(handler.Bodies);
         string line = Assert.Single(LogLines(session), l => l.Contains("\"kind\":\"hook\"", StringComparison.Ordinal));
         Assert.StartsWith("{\"ts\":\"", line);
@@ -269,7 +269,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         Assert.Equal(0, await repl.RunAsync());
 
         string session = SessionFile();
-        Assert.Single(Messages(session, ChatRole.User));
+        Assert.Single(Messages(session, repl, ChatRole.User));
         Assert.Single(handler.Bodies);
         string line = Assert.Single(LogLines(session), l => l.Contains("\"kind\":\"hook\"", StringComparison.Ordinal));
         Assert.StartsWith("{\"ts\":\"", line);
@@ -304,7 +304,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
 
         // Session continues without error
         string session = SessionFile();
-        var userMessage = Assert.Single(Messages(session, ChatRole.User));
+        var userMessage = Assert.Single(Messages(session, repl, ChatRole.User));
         Assert.DoesNotContain("<cn-context kind=\"hook\">", userMessage.Text);
 
         // Diagnostic log exists and contains hook failure event
@@ -341,7 +341,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
 
         // Verify only 1 turn reached LLM and transcript
         Assert.Single(handler.Bodies);
-        Assert.EndsWith("allowed", Assert.Single(Messages(SessionFile(), ChatRole.User)).Text);
+        Assert.EndsWith("allowed", Assert.Single(Messages(SessionFile(), repl, ChatRole.User)).Text);
     }
 
     [Fact]
@@ -390,16 +390,16 @@ public sealed class ReplHookLifecycleTests : IDisposable
 
         // The continuation prompt is the hook's reason.
         string session = SessionFile();
-        var userMessages = Messages(session, ChatRole.User);
+        var userMessages = Messages(session, repl, ChatRole.User);
         Assert.Equal(2, userMessages.Count);
         Assert.EndsWith("start work", userMessages[0].Text);
         Assert.Equal("Run linter", userMessages[1].Text);
 
-        var assistantMessages = Messages(session, ChatRole.Assistant);
+        var assistantMessages = Messages(session, repl, ChatRole.Assistant);
         Assert.Equal(2, assistantMessages.Count);
         Assert.Equal("turn 2 answer (linter fixed)", assistantMessages[1].Text);
 
-        var transcript = SessionFiles.Transcript(session);
+        var transcript = SessionFiles.Transcript(session, repl);
         Assert.Equal(["start work"], Repl.ExtractPromptHistory(transcript));
         Assert.Equal(new Repl.ResumedExchange(null, "turn 2 answer (linter fixed)"), Repl.ExtractLastExchange(transcript));
     }
@@ -438,7 +438,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         Assert.Equal(4, stopCallCount);
 
         // Final answer delivered to stdout is from the 3rd continuation
-        Assert.Equal("Continuation answer 3 (final)\n", stdout.ToString());
+        Assert.Equal("Continuation answer 3 (final)" + stdout.NewLine, stdout.ToString());
 
         // Diagnostic log records cap_reached
         string logContent = LogContent(SessionFile());
@@ -525,7 +525,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
 
         // The plan written in the continuation was offered, and the accepted edit turn carries it.
         Assert.Equal(4, handler.Bodies.Count);
-        var userMessages = Messages(SessionFile(), ChatRole.User);
+        var userMessages = Messages(SessionFile(), repl, ChatRole.User);
         Assert.Equal(3, userMessages.Count);
         Assert.EndsWith("create plan", userMessages[0].Text);
         Assert.Equal("Write the plan now", userMessages[1].Text);
@@ -575,7 +575,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         Assert.DoesNotContain("kind=\"plan\"", lastUser);
 
         // Only the initial plan mode event; no edit mode event and no planAccepted.
-        Assert.Equal(["mode"], SessionFiles.Events(SessionFile()).Select(e => e.GetProperty("kind").GetString()));
+        Assert.Equal(["mode"], SessionFiles.Events(SessionFile(), repl).Select(e => e.GetProperty("kind").GetString()));
     }
 
     [Fact]
@@ -625,7 +625,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         }
 
         // turn 2 in the resumed session contains the hook context from resume
-        var userMessages = Messages(SessionStore.PathFor(_sessionFolder, priorSessionId), ChatRole.User);
+        var userMessages = Messages(SessionStore.PathFor(_sessionFolder, priorSessionId), repl, ChatRole.User);
         Assert.Equal(2, userMessages.Count); // prior turn, turn 2
         Assert.Contains("<cn-context kind=\"hook\">\ncontext from resume\n</cn-context>", userMessages[1].Text);
     }

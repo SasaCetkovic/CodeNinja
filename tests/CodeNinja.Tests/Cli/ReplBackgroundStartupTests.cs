@@ -34,7 +34,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_root, "config"));
     }
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose() => TestGit.DeleteTempTree(_root);
 
     private sealed class Handler : HttpMessageHandler
     {
@@ -298,8 +298,12 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         var (syncHeader, syncBaseline) = HeaderAndBaseline(syncSession);
 
         var handler = new Handler();
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true);
-        Assert.Equal(0, await repl.RunAsync());
+        string? bgExitHint;
+        await using (var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+            bgExitHint = repl.ExitHint;
+        }
         string bgSession = Assert.Single(SessionFiles.All(Sessions), path => path != syncSession);
         var (header, baseline) = HeaderAndBaseline(bgSession);
 
@@ -313,7 +317,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         string syncId = SessionFiles.IdOf(syncSession);
         string bgId = SessionFiles.IdOf(bgSession);
         Assert.Equal($"Session {syncId}. Resume with: codeninja --resume {syncId}", syncExitHint);
-        Assert.Equal($"Session {bgId}. Resume with: codeninja --resume {bgId}", repl.ExitHint);
+        Assert.Equal($"Session {bgId}. Resume with: codeninja --resume {bgId}", bgExitHint);
         Assert.Equal(syncOut.ToString().Replace(syncId, "<id>"), _stdout.ToString().Replace(bgId, "<id>"));
 
         static (string Prefix, string Baseline) HeaderAndBaseline(string session)
@@ -348,7 +352,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Assert.Single(handler.Bodies);
         Assert.DoesNotContain("boom", _stdout.ToString() + _stderr.ToString());
         string session = SessionFiles.Single(Sessions);
-        string[] log = File.ReadAllLines(Path.Combine(Sessions, SessionFiles.IdOf(session) + ".log.jsonl"));
+        string[] log = LockedFile.ReadAllLines(Path.Combine(Sessions, SessionFiles.IdOf(session) + ".log.jsonl"));
         string line = Assert.Single(log, l => l.Contains("\"kind\":\"startupLoadFailed\"", StringComparison.Ordinal));
         Assert.StartsWith("{\"ts\":\"", line);
         Assert.EndsWith(
@@ -369,9 +373,11 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Directory.CreateDirectory(Sessions);
         File.WriteAllText(Path.Combine(Sessions, "baseline-objects"), "in the way");
         var handler = new Handler();
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true,
-            (_, _, _) => throw new InvalidOperationException("parser exploded"));
-        Assert.Equal(0, await repl.RunAsync());
+        await using (var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true,
+            (_, _, _) => throw new InvalidOperationException("parser exploded")))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
 
         // The turn runs without a map, with the healthy skill.
         string prefix = Prefix(Assert.Single(handler.Bodies));

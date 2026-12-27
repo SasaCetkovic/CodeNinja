@@ -40,16 +40,7 @@ public sealed class ReplAddDirTests : IDisposable
         Directory.CreateDirectory(ExtraSpaced);
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(_root, recursive: true);
-        }
-        catch
-        {
-        }
-    }
+    public void Dispose() => Directory.Delete(_root, recursive: true);
 
     private sealed class RecordingClient(Func<int, IReadOnlyList<ChatMessage>, IAsyncEnumerable<ChatResponseUpdate>> responder) : IChatClient
     {
@@ -450,15 +441,9 @@ public sealed class ReplAddDirTests : IDisposable
     [Fact]
     public async Task AddDir_ForwardedToExternalClaudeChildFromRepl()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         string argsFile = Path.Combine(_root, "claude-args");
-        string fakeClaude = Path.Combine(_root, "fake-claude");
-        TestScripts.WriteExecutable(fakeClaude,
-            $"#!/usr/bin/env bash\nprintf '%s\\0' \"$@\" > '{argsFile}'\n" +
+        string fakeClaude = TestScripts.WriteExecutable(Path.Combine(_root, "fake-claude"),
+            $"#!/usr/bin/env bash\nprintf '%s\\0' \"$@\" > {CodeNinja.Utilities.ShellQuote.Quote(argsFile)}\n" +
             """echo '{"type":"result","subtype":"success","is_error":false,"result":"claude ok","session_id":"c1"}'""" + "\n");
 
         var client = new RecordingClient((_, messages) => ToolThenText(messages, "spawn_claude", "Agent",

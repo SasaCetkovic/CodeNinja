@@ -116,16 +116,19 @@ public sealed class ChatGptSignInTests : IDisposable
     [Fact]
     public void AuthPaths_FollowXdgStateHome_AndCodexHome()
     {
-        Assert.Equal(Path.Combine("/s", "codeninja", "auth.json"), AuthPaths.CodeNinjaAuthFile("/s", "/h"));
-        Assert.Equal(Path.Combine("/h", ".local", "state", "codeninja", "auth.json"), AuthPaths.CodeNinjaAuthFile(" ", "/h"));
-        Assert.Equal(Path.Combine("/h", ".local", "state", "codeninja", "auth.json"), AuthPaths.CodeNinjaAuthFile("", "/h"));
+        string home = Path.Combine(_root, "home");
+        string fallback = Path.Combine(home, ".local", "state", "codeninja", "auth.json");
+        Assert.Equal(Path.Combine(StateHome, "codeninja", "auth.json"), AuthPaths.CodeNinjaAuthFile(StateHome, home));
+        Assert.Equal(fallback, AuthPaths.CodeNinjaAuthFile(" ", home));
+        Assert.Equal(fallback, AuthPaths.CodeNinjaAuthFile("", home));
         // The XDG spec ignores a relative value; using it would put tokens under the current folder, often a project.
-        Assert.Equal(Path.Combine("/h", ".local", "state", "codeninja", "auth.json"), AuthPaths.CodeNinjaAuthFile("relative/state", "/h"));
-        Assert.Equal(Path.Combine("/h", ".local", "state", "codeninja", "auth.json"), AuthPaths.CodeNinjaAuthFile("./state", "/h"));
+        Assert.Equal(fallback, AuthPaths.CodeNinjaAuthFile("relative/state", home));
+        Assert.Equal(fallback, AuthPaths.CodeNinjaAuthFile("./state", home));
+        if (OperatingSystem.IsWindows()) Assert.Equal(fallback, AuthPaths.CodeNinjaAuthFile("/s", home));
         // Codex itself resolves a relative CODEX_HOME against the current folder, so it is used as it is.
-        Assert.Equal("relative/codex", AuthPaths.CodexHome("relative/codex", "/h"));
-        Assert.Equal("/c", AuthPaths.CodexHome("/c", "/h"));
-        Assert.Equal(Path.Combine("/h", ".codex"), AuthPaths.CodexHome(" ", "/h"));
+        Assert.Equal("relative/codex", AuthPaths.CodexHome("relative/codex", home));
+        Assert.Equal(CodexHome, AuthPaths.CodexHome(CodexHome, home));
+        Assert.Equal(Path.Combine(home, ".codex"), AuthPaths.CodexHome(" ", home));
     }
 
     // ---- The credentials file -----------------------------------------------------------------------------------
@@ -149,14 +152,15 @@ public sealed class ChatGptSignInTests : IDisposable
             Assert.DoesNotContain(credentials.RefreshToken, text, StringComparison.Ordinal);
         }
 
-        if (OperatingSystem.IsWindows()) return;
-
         store.Save(credentials);
 
         string folder = Path.GetDirectoryName(AuthPath)!;
-        Assert.Equal(Mode0600, Mode(AuthPath));
-        Assert.Equal(Mode0700, Mode(folder));
-        Assert.Equal(Mode0700, Mode(StateHome));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(Mode0600, Mode(AuthPath));
+            Assert.Equal(Mode0700, Mode(folder));
+            Assert.Equal(Mode0700, Mode(StateHome));
+        }
         byte[] bytes = File.ReadAllBytes(AuthPath);
         Assert.NotEqual(0xEF, bytes[0]);
         var entry = JsonNode.Parse(Encoding.UTF8.GetString(bytes))!["chatgpt"]!.AsObject();
@@ -169,13 +173,19 @@ public sealed class ChatGptSignInTests : IDisposable
         // A looser file is replaced by a 0600 one; an existing folder keeps its mode.
         const UnixFileMode looseFolder = Mode0700 | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead |
                                          UnixFileMode.OtherExecute;
-        File.SetUnixFileMode(folder, looseFolder);
-        File.SetUnixFileMode(AuthPath, Mode0600 | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(folder, looseFolder);
+            File.SetUnixFileMode(AuthPath, Mode0600 | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        }
 
         store.Save(new ChatGptCredentials("i", "a", "r", null, null, null));
 
-        Assert.Equal(looseFolder, Mode(folder));
-        Assert.Equal(Mode0600, Mode(AuthPath));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(looseFolder, Mode(folder));
+            Assert.Equal(Mode0600, Mode(AuthPath));
+        }
         var replaced = JsonNode.Parse(File.ReadAllText(AuthPath))!["chatgpt"]!;
         Assert.Null(replaced["expiresAt"]);
         Assert.Null(replaced["accountId"]);
@@ -330,19 +340,18 @@ public sealed class ChatGptSignInTests : IDisposable
         before.AssertUnchanged(AuthPath);
     }
 
-    [Fact]
+    [Session.PlatformFact(Session.Needs.Unprivileged)]
     public async Task RefreshSucceeded_ButTheSaveFailed_WarnsOnce_AndReturnsTheRotatedToken()
     {
-        if (OperatingSystem.IsWindows()) return;
         _seeded.WriteOwn(AuthPath, FakeClock.Start.AddMinutes(2));
         var before = FileSnapshot.Of(AuthPath);
         string folder = Path.GetDirectoryName(AuthPath)!;
-        // The lock file exists, so the refresh can lock it; the read-only folder then refuses the temp file.
+        // Allow reads and lock acquisition, but block replacement on Windows or temp creation on Unix.
         File.WriteAllText(AuthPath + ".lock", string.Empty);
-        File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        using var preventReplace = OperatingSystem.IsWindows() ? File.OpenRead(AuthPath) : null;
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         try
         {
-            if (FolderProbe.CanWrite(folder)) return; // Running as root: permissions do not apply.
             var handler = RecordedExchangeHandler.Load("refresh.json");
 
             var access = await SignIn(handler).GetAccessAsync();
@@ -361,7 +370,7 @@ public sealed class ChatGptSignInTests : IDisposable
         }
         finally
         {
-            File.SetUnixFileMode(folder, Mode0700);
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(folder, Mode0700);
         }
     }
 

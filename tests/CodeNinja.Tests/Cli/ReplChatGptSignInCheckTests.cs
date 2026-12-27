@@ -126,9 +126,10 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
         var handler = starts
             ? new Handler(Spawn(), Text("child done"), Text("parent done"))
             : new Handler(Spawn(), Text("parent done"));
-        await using var repl = await CreateAsync(handler, SignIn(seed));
-
-        Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
+        await using (var repl = await CreateAsync(handler, SignIn(seed)))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
+        }
 
         // A refused child is the Agent call's result in the parent's next request; nothing else is sent.
         Assert.Equal(starts ? ["parent-model", "gpt-6.1-sol", "parent-model"] : ["parent-model", "parent-model"],
@@ -168,18 +169,19 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
 
         var handler = new Handler(Text("resumed"));
         var stderr = new StringWriter();
-        await using var repl = await CreateAsync(handler, SignIn(Seed.None), new OneShotTerminal(new StringWriter(), stderr));
+        await using (var repl = await CreateAsync(handler, SignIn(Seed.None), new OneShotTerminal(new StringWriter(), stderr)))
+        {
+            Assert.False(await repl.ResumeAsync(id, null));
+            Assert.Contains("codeninja login chatgpt", stderr.ToString());
+            // Naming the profile on a session recorded elsewhere is refused the same way.
+            Assert.False(await repl.ResumeAsync(id, ChatGpt));
+            Assert.Equal(recordedText, File.ReadAllText(path));
 
-        Assert.False(await repl.ResumeAsync(id, null));
-        Assert.Contains("codeninja login chatgpt", stderr.ToString());
-        // Naming the profile on a session recorded elsewhere is refused the same way.
-        Assert.False(await repl.ResumeAsync(id, ChatGpt));
-        Assert.Equal(recordedText, LockedFile.Read(path));
-
-        // The REPL's one sign-in reads the files again, so a sign-in made meanwhile is found.
-        _secrets.WriteOwn(AuthFile, FakeClock.Start.AddDays(-1));
-        Assert.True(await repl.ResumeAsync(id, null), stderr.ToString());
-        Assert.Equal(0, await repl.RunOneShotAsync("again"));
+            // The REPL's one sign-in reads the files again, so a sign-in made meanwhile is found.
+            _secrets.WriteOwn(AuthFile, FakeClock.Start.AddDays(-1));
+            Assert.True(await repl.ResumeAsync(id, null), stderr.ToString());
+            Assert.Equal(0, await repl.RunOneShotAsync("again"));
+        }
 
         // The next turn continues the recorded session on its profile.
         var request = Assert.Single(handler.Requests);

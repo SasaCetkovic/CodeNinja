@@ -167,6 +167,10 @@ class ContractTests(unittest.TestCase):
                 env = run.environment(root)
                 self.assertNotIn("CANARY", json.dumps(env))
                 self.assertEqual(str(root / "repo"), env["CODENINJA_PROJECT_ROOT"])
+                if os.name == "nt":
+                    self.assertEqual(str(root / "home/.codex"), env["CODEX_HOME"])
+                    self.assertEqual(str(root / "home/AppData/Roaming"), env["APPDATA"])
+                    self.assertEqual(str(root / "home/AppData/Local"), env["LOCALAPPDATA"])
 
     def test_diagnostics_read_only_regular_session_logs_and_reject_malformed_records(self):
         with tempfile.TemporaryDirectory() as temp:

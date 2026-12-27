@@ -25,7 +25,7 @@ public sealed class SymbolsToolTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
-    private string P(string relative) => Path.Combine(_root, relative);
+    private string P(string relative) => Path.GetFullPath(relative, _root);
 
     private string Write(string relative, string source)
     {

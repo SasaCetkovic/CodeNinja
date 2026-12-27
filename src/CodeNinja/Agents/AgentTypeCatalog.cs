@@ -123,7 +123,7 @@ public sealed class AgentTypeCatalog
         Action<string>? warning = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
-        var home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var home = userHomeOverride ?? UserProfile.GetHome();
         var claude = settings?.Claude?.Agents ?? true;
         var roots = new List<string> { Path.Combine(projectRoot, ".agents", "agents") };
         if (claude)

@@ -2,36 +2,30 @@ using CodeNinja.Config;
 
 namespace CodeNinja.Tests.Config;
 
-/// <summary>
-/// <see cref="SettingsLoader.ResolveUserConfigPath"/>. The test sets the process-wide <c>XDG_CONFIG_HOME</c>, which
-/// <c>HermeticUserConfig</c> captures and restores for the CLI tests, so the class runs in the <c>SequentialCli</c>
-/// collection and never in parallel with them.
-/// </summary>
 [Collection("SequentialCli")]
 public class UserConfigPathTests
 {
-    // DW-193: an XDG config home that is not fully qualified is ignored like an unset one; an absolute one is used.
+    // DW-193: neither a relative override nor the host's XDG_CONFIG_HOME trumps an explicit home.
     [Theory]
-    [InlineData("relative/config", null)]
-    [InlineData("./config", null)]
-    [InlineData("~/config", null)]
-    [InlineData("", null)]
-    [InlineData(" ", null)]
-    [InlineData("/xdg", "/xdg")]
-    public void ResolveUserConfigPath_RelativeOrBlankOverride_FallsBackToHomeConfig(string xdgOverride, string? configHome)
+    [InlineData("relative/config")]
+    [InlineData("./config")]
+    [InlineData("~/config")]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData(null)]
+    public void ResolveUserConfigPath_RelativeOrBlankOverride_FallsBackToHomeConfig(string? xdgOverride)
     {
-        string? originalEnv = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-        try
-        {
-            Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", "/custom/env/xdg");
+        var home = Path.Combine(HermeticUserConfig.HostRoot, "explicit-home");
+        Assert.Equal(Path.Combine(home, ".config", "codeninja", "settings.json"),
+            SettingsLoader.ResolveUserConfigPath(xdgOverride, userHomeOverride: home));
+    }
 
-            string resolved = SettingsLoader.ResolveUserConfigPath(xdgOverride, userHomeOverride: "/home/u");
-
-            Assert.Equal(Path.Combine(configHome ?? Path.Combine("/home/u", ".config"), "codeninja", "settings.json"), resolved);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", originalEnv);
-        }
+    [Fact]
+    public void ResolveUserConfigPath_FullyQualifiedOverride_WinsOverHomeAndEnvironment()
+    {
+        var config = Path.Combine(HermeticUserConfig.HostRoot, "explicit-config");
+        var home = Path.Combine(HermeticUserConfig.HostRoot, "explicit-home");
+        Assert.Equal(Path.Combine(config, "codeninja", "settings.json"),
+            SettingsLoader.ResolveUserConfigPath(config, userHomeOverride: home));
     }
 }

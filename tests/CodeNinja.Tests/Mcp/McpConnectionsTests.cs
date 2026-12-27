@@ -24,16 +24,25 @@ public sealed class McpConnectionsTests
     [Fact]
     public async Task DiscoveryUsesTheCurrentProtocolOrFallsBack_InParallel_AndDisposalReleasesEveryServer()
     {
-        using var current = new StdioMcpFixture(currentDiscovery: true, delay: .35);
-        using var fallback = new StdioMcpFixture(["raw.name"], unsupported: true);
-        await using var http = new HttpMcpFixture { Delay = .35, DeleteDelay = 30 };
-        var clock = Stopwatch.StartNew();
-        var catalog = await new McpConnector(NullLogger<McpConnector>.Instance).ConnectAsync(current.Root, Settings(("current", current.Settings),
+        using var current = new StdioMcpFixture(currentDiscovery: true, holdList: true);
+        using var fallback = new StdioMcpFixture(["raw.name"], unsupported: true, holdList: true);
+        await using var http = new HttpMcpFixture { HoldList = true, DeleteDelay = 30 };
+        var connecting = new McpConnector(NullLogger<McpConnector>.Instance).ConnectAsync(current.Root, Settings(("current", current.Settings),
             ("server", fallback.Settings), ("http", new(Type: "http", Url: http.Url.ToString()))));
+        // Prove all three requests overlap, regardless of Python startup and JIT time.
+        // Release the servers and take ownership even if the barrier times out.
+        var overlap = Task.WhenAll(current.WaitForRequestAsync("tools/list"), fallback.WaitForRequestAsync("tools/list"),
+            http.WaitForRequestAsync("tools/list"));
+        await Task.WhenAny(overlap, connecting);
+        current.ReleaseReply();
+        fallback.ReleaseReply();
+        http.ReleaseReply();
+        var catalog = await connecting;
+        var clock = new Stopwatch();
         try
         {
+            await overlap;
             Assert.Equal(3, catalog.Tools.Count);
-            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1.3), $"Elapsed {clock.Elapsed}");
 
             // 2026-07-28: tools/list carries the protocol version, and nothing is initialized.
             Assert.DoesNotContain(current.Messages, m => IsMethod(m, "initialize"));
@@ -113,18 +122,22 @@ public sealed class McpConnectionsTests
     [Fact]
     public async Task FailedSlowMalformedAndMissingVariableServersAreOmittedWhileHealthyPeerSurvives()
     {
-        using var healthy = new StdioMcpFixture();
-        using var slow = new StdioMcpFixture(delay: 3);
+        // A ready loopback listener isolates the one-second startup budget from Python process launch time.
+        await using var healthy = new HttpMcpFixture { Tools = ["echo"] };
+        using var slow = new StdioMcpFixture(holdList: true);
         using var failed = new StdioMcpFixture(failList: true);
         var warnings = new List<string>();
         var sink = new Sink();
-        await using var catalog = await new McpConnector(sink.LoggerFor<McpConnector>()).ConnectAsync(healthy.Root,
-            Settings(("healthy", healthy.Settings), ("slow", slow.Settings), ("failed", failed.Settings),
+        await using var catalog = await new McpConnector(sink.LoggerFor<McpConnector>()).ConnectAsync(slow.Root,
+            Settings(("healthy", new(Type: "http", Url: healthy.Url.ToString())), ("slow", slow.Settings), ("failed", failed.Settings),
                 ("missing", new(Command: "${CN_MCP_NONEXISTENT_" + Guid.NewGuid().ToString("N") + "}")),
                 ("invalid", new(Type: "secret-invalid-transport")), ("empty", new())) with { ConnectTimeout = 1 },
             message => { lock (warnings) warnings.Add(message); });
-        Assert.Equal("healthy", Assert.Single(catalog.Tools).Server);
+        var peer = Assert.Single(catalog.Tools);
+        Assert.Equal("healthy", peer.Server);
+        Assert.Equal("echo:ok", await peer.Invoke(new Dictionary<string, object?> { ["value"] = "ok" }, default));
         Assert.Equal(5, warnings.Count);
+        Assert.Contains(warnings, w => w.Contains("'slow': startup timed out"));
         foreach (var name in new[] { "slow", "failed", "missing", "invalid", "empty" })
             Assert.Contains(warnings, w => w.Contains($"'{name}'"));
         Assert.Contains(warnings, w => w.Contains("missing environment variable"));
@@ -170,26 +183,43 @@ public sealed class McpConnectionsTests
     public async Task CallerCancellationPropagatesAndReleasesHealthyAndStartingClients()
     {
         using var healthy = new StdioMcpFixture();
-        using var slow = new StdioMcpFixture(delay: 3);
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
-        var clock = Stopwatch.StartNew();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new McpConnector(NullLogger<McpConnector>.Instance).ConnectAsync(healthy.Root,
-            Settings(("healthy", healthy.Settings), ("slow", slow.Settings)), cancellationToken: cancellation.Token));
+        using var slow = new StdioMcpFixture(holdList: true);
+        using var cancellation = new CancellationTokenSource();
+        var recorder = new RecordingLoggerProvider();
+        using var factory = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Debug).AddProvider(recorder));
+        var connecting = new McpConnector(factory.CreateLogger<McpConnector>()).ConnectAsync(healthy.Root,
+            Settings(("healthy", healthy.Settings), ("slow", slow.Settings)), cancellationToken: cancellation.Token);
+        var clock = new Stopwatch();
+        try
+        {
+            await slow.WaitForRequestAsync("tools/list");
+            await WaitForAsync(() => recorder.Entries.Any(e => e.EventId.Name == "mcp-server-connected" &&
+                e.Pairs.Any(p => p.Key == "server" && Equals(p.Value, "healthy"))));
+            Assert.False(connecting.IsCompleted);
+        }
+        finally
+        {
+            clock.Start();
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connecting);
+        }
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"Elapsed {clock.Elapsed}");
         await WaitForAsync(() => !healthy.Running && !slow.Running);
     }
 
-    /// <summary>The timeout needs a call slower than the 1 s tool timeout; a canceled call only needs to be in flight.</summary>
     [Theory]
     [InlineData(false, false, null)]
+    [InlineData(false, true, null)]
+    [InlineData(true, false, null)]
     [InlineData(true, true, null)]
     [InlineData(false, false, "discovery")]
+    [InlineData(false, true, "discovery")]
+    [InlineData(true, false, "discovery")]
     [InlineData(true, true, "discovery")]
     public async Task CallerCancellationAndSharedToolTimeoutDoNotPoisonConnectedServer(bool remote, bool timeout, string? exposure)
     {
-        double callDelay = timeout ? 1.3 : 0.3;
-        using var stdio = new StdioMcpFixture(callDelay: callDelay);
-        await using var http = new HttpMcpFixture { Tools = ["echo"], CallDelay = callDelay };
+        using var stdio = new StdioMcpFixture();
+        await using var http = new HttpMcpFixture { Tools = ["echo"] };
         var server = remote ? new McpServerSettings(Type: "http", Url: http.Url.ToString()) : stdio.Settings;
         await using var catalog = await new McpConnector(NullLogger<McpConnector>.Instance).ConnectAsync(stdio.Root, Settings(("server", server)));
         var tool = Assert.Single(McpTools.Create(catalog, exposure), t => t.Name != "McpDiscover");
@@ -210,19 +240,36 @@ public sealed class McpConnectionsTests
         };
         using var cancellation = new CancellationTokenSource();
         var invocation = invoker.InvokeAsync(Context("slow", "slow"), cancellation.Token).AsTask();
-        if (!timeout)
+        // Both servers withhold the reply until the client has returned from the canceled call.
+        try
         {
-            await WaitForAsync(() =>
+            await (remote ? http.WaitForRequestAsync("tools/call") : stdio.WaitForRequestAsync("tools/call"));
+            if (!timeout)
             {
-                if (!remote) return stdio.Messages.Any(m => m.TryGetProperty("method", out var method) && method.GetString() == "tools/call");
-                lock (http.Requests) return http.Requests.Any(r => r.Message.GetProperty("method").GetString() == "tools/call");
-            });
-            cancellation.Cancel();
+                Assert.False(invocation.IsCompleted);
+                cancellation.Cancel();
+            }
+            Assert.Equal(timeout ? "error: timed out after 1s" : "error: canceled",
+                await invocation.WaitAsync(TimeSpan.FromSeconds(3)));
         }
-        Assert.Equal(timeout ? "error: timed out after 1s" : "error: canceled",
-            await invocation);
+        finally
+        {
+            if (remote) http.ReleaseReply(); else stdio.ReleaseReply();
+        }
         Assert.Equal("echo:healthy", await invoker.InvokeAsync(Context("healthy", "healthy"), default));
         Assert.Single(catalog.Tools);
+    }
+
+    [Fact]
+    public async Task HttpPostWithoutAReplyDoesNotLatchTheServerUnavailable()
+    {
+        await using var http = new HttpMcpFixture();
+        await using var catalog = await new McpConnector(NullLogger<McpConnector>.Instance).ConnectAsync(
+            Path.GetTempPath(), Settings(("http", new(Type: "http", Url: http.Url.ToString()))));
+        var tool = Assert.Single(catalog.Tools);
+        Task<string> Call(string value) => tool.Invoke(new Dictionary<string, object?> { ["value"] = value }, default);
+        Assert.Equal("error: MCP call failed", await Call("no-reply"));
+        Assert.Equal("remote:healthy", await Call("healthy"));
     }
 
     [Fact]

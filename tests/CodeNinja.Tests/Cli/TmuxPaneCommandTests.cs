@@ -369,9 +369,7 @@ public sealed class TmuxPaneCommandTests : IDisposable
     /// <summary>A fake <c>tmux</c> that prints its arguments and exits as the first one says.</summary>
     private string FakeTmux()
     {
-        if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        string path = Path.Combine(_root, "tmux");
-        File.WriteAllText(path, """
+        return TestScripts.WriteExecutable(Path.Combine(_root, "tmux"), """
             #!/usr/bin/env bash
             case "$1" in
               ok) printf '%s|' "$@"; echo ;;
@@ -380,14 +378,11 @@ public sealed class TmuxPaneCommandTests : IDisposable
               load-buffer) printf 'stdin:'; cat ;;
             esac
             """);
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        return path;
     }
 
     [Fact]
     public async Task ProcessRunner_PassesArgumentsWithoutAShell_AndReportsTheFirstStderrLineOrTheExitCode()
     {
-        if (OperatingSystem.IsWindows()) return;
         var runner = new TmuxProcessRunner(FakeTmux());
 
         var ok = await runner.RunAsync(["ok", "#{pane_id} #{pane_width}", "$HOME; echo x"], CancellationToken.None);
@@ -406,7 +401,6 @@ public sealed class TmuxPaneCommandTests : IDisposable
     [Fact]
     public async Task ProcessRunner_PassesStandardInput()
     {
-        if (OperatingSystem.IsWindows()) return;
         var runner = new TmuxProcessRunner(FakeTmux());
 
         var loaded = await runner.RunAsync(["load-buffer", "-b", "b", "-"], "line one\nzwei ✓\n", CancellationToken.None);

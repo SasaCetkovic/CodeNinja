@@ -25,6 +25,6 @@ public static class AuthPaths
 
     private static string UserHome(string? home)
     {
-        return home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return home ?? UserProfile.GetHome();
     }
 }

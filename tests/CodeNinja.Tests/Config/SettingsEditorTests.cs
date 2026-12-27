@@ -1,6 +1,8 @@
+using System.Runtime.Versioning;
 using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
+using CodeNinja.Tests.Session;
 
 namespace CodeNinja.Tests.Config;
 
@@ -360,11 +362,10 @@ public sealed class SettingsEditorTests : IDisposable
         Editor.Set(SettingsLayer.User, key, "true");
     }
 
-    [Fact]
+    [PlatformFact(Needs.Unix)]
+    [UnsupportedOSPlatform("windows")]
     public void ANewFileIsOwnerOnly()
     {
-        if (OperatingSystem.IsWindows()) return;
-
         Editor.Set(SettingsLayer.User, "jev.model", "x");
 
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(UserPath));

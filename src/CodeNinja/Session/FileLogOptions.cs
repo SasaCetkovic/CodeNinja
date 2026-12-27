@@ -98,7 +98,7 @@ public sealed partial class FileLogOptions
         var path = VariableReference().Replace(file, m => Environment.GetEnvironmentVariable(m.Groups[1].Value)!);
         if (path.StartsWith("~/", StringComparison.Ordinal) || OperatingSystem.IsWindows() && path.StartsWith(@"~\", StringComparison.Ordinal))
         {
-            path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path[2..]);
+            path = Path.Combine(UserProfile.GetHome(), path[2..]);
         }
         else if (!Path.IsPathFullyQualified(path))
         {

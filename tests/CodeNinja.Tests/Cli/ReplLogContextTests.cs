@@ -45,7 +45,7 @@ public sealed class ReplLogContextTests : IDisposable
         }
 
         Assert.False(context.IsDisposed);
-        Assert.Contains("\"kind\":\"startup-note\"", File.ReadAllText(context.FilePath!));
+        Assert.Contains("\"kind\":\"startup-note\"", LockedFile.Read(context.FilePath!));
     }
 
     private sealed class NoRequests : IChatClient

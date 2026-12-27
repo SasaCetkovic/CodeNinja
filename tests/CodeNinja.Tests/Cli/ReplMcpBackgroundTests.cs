@@ -7,6 +7,7 @@ using CodeNinja.Cli;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Providers;
+using CodeNinja.Session;
 using CodeNinja.Tests.Mcp;
 
 namespace CodeNinja.Tests.Cli;
@@ -21,7 +22,17 @@ public sealed class ReplMcpBackgroundTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("cn-mcp-bg-").FullName;
     private readonly StringWriter _stdout = new();
-    private readonly StringWriter _stderr = new();
+    private readonly Errors _stderr = new();
+
+    private sealed class Errors : StringWriter
+    {
+        public TaskCompletionSource Connecting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override void WriteLine(string? value)
+        {
+            base.WriteLine(value);
+            if (value == "connecting MCP servers…") Connecting.TrySetResult();
+        }
+    }
 
     private string Project => Path.Combine(_root, "project");
     private string Sessions => Path.Combine(_root, "sessions");
@@ -78,10 +89,11 @@ public sealed class ReplMcpBackgroundTests : IDisposable
         }
     }
 
-    private Task<Repl> CreateAsync(Settings settings, Handler handler, TextReader input) =>
+    private Task<Repl> CreateAsync(Settings settings, Handler handler, TextReader input, SessionLogContext? log = null) =>
         TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("first"), new ConsoleTerminal(input, _stdout, _stderr, width: 200),
             new ReplOptions
             {
+                LogContext = log,
                 ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "first",
                 RepoMapFactory = (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), UserHomeOverride = Path.Combine(_root, "home"),
                 XdgConfigHomeOverride = Path.Combine(_root, "config"), BackgroundLoad = true
@@ -96,8 +108,7 @@ public sealed class ReplMcpBackgroundTests : IDisposable
     [Fact]
     public async Task ThePrompt_IsDrawnBeforeTheServersHaveConnected_AndTheFirstTurnWaitsForTheLoad_AndSendsTheirTools()
     {
-        // The server answers initialize and tools/list 2.5 s each, so connecting takes at least 5 s.
-        using var stdio = new StdioMcpFixture(delay: 2.5);
+        using var stdio = new StdioMcpFixture(holdList: true);
         var handler = new Handler();
         var clock = Stopwatch.StartNew();
         TimeSpan? firstPrompt = null;
@@ -105,11 +116,22 @@ public sealed class ReplMcpBackgroundTests : IDisposable
 
         await using (var repl = await CreateAsync(Settings(new() { ["slow"] = stdio.Settings }), handler, input))
         {
-            Assert.Equal(0, await repl.RunAsync());
+            var run = repl.RunAsync();
+            try
+            {
+                await _stderr.Connecting.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                await stdio.WaitForRequestAsync("tools/list");
+                Assert.Empty(handler.Bodies);
+                Assert.False(run.IsCompleted);
+            }
+            finally
+            {
+                stdio.ReleaseReply();
+                Assert.Equal(0, await run);
+            }
         }
 
         Assert.True(firstPrompt < TimeSpan.FromSeconds(4), $"the first prompt came after {firstPrompt}");
-        Assert.True(clock.Elapsed >= TimeSpan.FromSeconds(5), clock.Elapsed.ToString());
         Assert.Contains("mcp__slow__echo", ToolNames(Assert.Single(handler.Bodies)));
         Assert.Contains("connecting MCP servers…", _stderr.ToString());
         Assert.DoesNotContain("loading repository map…", _stderr.ToString());
@@ -160,11 +182,18 @@ public sealed class ReplMcpBackgroundTests : IDisposable
     [Fact]
     public async Task AWarningThatCameWhileThePromptWaited_IsPrinted_WhenTheSessionEndsThere()
     {
-        // tools/list fails after 2 s, so the warning comes while the first prompt waits.
-        using var failing = new StdioMcpFixture(delay: 1, failList: true);
+        using var failing = new StdioMcpFixture(holdList: true, failList: true);
+        using var log = SessionLogContext.Bound(Sessions, "startup");
+        var input = new ScriptedInput(new Action(() =>
+        {
+            // Fail discovery only once the prompt is waiting. The connector logs the failure after it queues the warning.
+            failing.ReleaseReply();
+            Assert.True(SpinWait.SpinUntil(() => File.Exists(log.FilePath) &&
+                LockedFile.Read(log.FilePath).Contains("connection or tool discovery failed"), TimeSpan.FromSeconds(3)));
+            Assert.DoesNotContain("MCP server 'failing'", _stderr.ToString());
+        }), "/exit");
 
-        await using (var repl = await CreateAsync(Settings(new() { ["failing"] = failing.Settings }), new Handler(),
-                         new ScriptedInput(new Action(() => Thread.Sleep(3500)), "/exit")))
+        await using (var repl = await CreateAsync(Settings(new() { ["failing"] = failing.Settings }), new Handler(), input, log))
         {
             Assert.Equal(0, await repl.RunAsync());
         }
@@ -175,14 +204,14 @@ public sealed class ReplMcpBackgroundTests : IDisposable
     [Fact]
     public async Task DisposingTheReplWhileTheServersConnect_ReleasesThemPromptly_AndWritesNoSession()
     {
-        // initialize never answers within the test: the connect is still in progress when the REPL ends.
-        using var stdio = new StdioMcpFixture(delay: 60);
-        var repl = await CreateAsync(Settings(new() { ["stuck"] = stdio.Settings }), new Handler(), new ScriptedInput("/exit"));
-        await McpConnectionsTests.WaitForAsync(() => stdio.Running);
-
-        var clock = Stopwatch.StartNew();
-        Assert.Equal(0, await repl.RunAsync());
-        await repl.DisposeAsync();
+        using var stdio = new StdioMcpFixture(holdList: true);
+        var clock = new Stopwatch();
+        await using (var repl = await CreateAsync(Settings(new() { ["stuck"] = stdio.Settings }), new Handler(), new ScriptedInput("/exit")))
+        {
+            await stdio.WaitForRequestAsync("tools/list");
+            clock.Start();
+            Assert.Equal(0, await repl.RunAsync());
+        }
 
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), clock.Elapsed.ToString());
         await McpConnectionsTests.WaitForAsync(() => !stdio.Running);

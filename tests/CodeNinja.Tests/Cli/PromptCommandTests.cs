@@ -4,6 +4,8 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
 using CodeNinja.Prompts;
+using CodeNinja.Tests.Mcp;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 using Xunit;
 
@@ -72,7 +74,7 @@ public sealed class PromptCommandTests : IDisposable
             settings["mcp"] = new
             {
                 connectTimeout = 5,
-                servers = new { marker = new { type = "stdio", command = "/bin/sh", args = new[] { "-c", $"touch '{marker}'" } } }
+                servers = new { marker = new { type = "stdio", command = McpMarker.Command, args = McpMarker.Args(marker) } }
             };
         }
         File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings, TestJson.Options));
@@ -84,16 +86,7 @@ public sealed class PromptCommandTests : IDisposable
         await ProgramHarness.RunAsync(args, typedLines, _ => new CapturingClient(systemMessages), userRoot: UserRoot,
             stateHome: StateHome);
 
-    private string Script(string name, string body)
-    {
-        string path = Path.Combine(_root, name);
-        File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-        return path;
-    }
+    private string Script(string name, string body) => EditorShell.Script(_root, name, body);
 
     /// <summary>The shipped text of a prompt, as the user copy is seeded with it.</summary>
     private static byte[] ShippedBytes(string name) => PromptLibrary.BuiltIn.Resolve(name).Bytes;
@@ -148,7 +141,10 @@ public sealed class PromptCommandTests : IDisposable
         // The manifest records every seeded copy.
         var manifest = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(Path.Combine(UserPrompts, ".written.json")), TestJson.Options)!;
         Assert.Equal(Shipped, manifest.Keys.Order(StringComparer.Ordinal));
-        Assert.StartsWith(Encoding.UTF8.GetString(ShippedBytes("default")).Trim() + "\n\n", Assert.Single(systemMessages));
+        // Only the active shell tool's name changes in the request, never in the seeded file.
+        string expected = Encoding.UTF8.GetString(ShippedBytes("default")).Trim();
+        if (OperatingSystem.IsWindows()) expected = expected.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal);
+        Assert.StartsWith(expected + "\n\n", Assert.Single(systemMessages));
         Assert.DoesNotContain("warning:", result.Stderr);
     }
 
@@ -213,6 +209,7 @@ public sealed class PromptCommandTests : IDisposable
     [Fact]
     public async Task List_Edit_Reset_ShowUneditedThenEditedThenUnedited_AndEveryCommandExits0()
     {
+        using var shell = new EditorShell();
         Environment.SetEnvironmentVariable("VISUAL", Script("append.sh", "printf 'APPENDED LINE\\n' >> \"$1\""));
         string glm = Path.Combine(UserPrompts, "glm.md");
 
@@ -272,6 +269,19 @@ public sealed class PromptCommandTests : IDisposable
         Assert.False(File.Exists(UserSettings));
     }
 
+    [Fact]
+    public async Task Edit_EditorFailure_Exits1_AndLeavesTheSeededBytesAlone()
+    {
+        string editor = Script("fail.sh", "exit 7");
+        Environment.SetEnvironmentVariable("EDITOR", editor);
+
+        var result = await RunAsync("prompt", "edit", "glm");
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains(EditorShell.Failure(editor), result.Stderr);
+        Assert.Equal(ShippedBytes("glm"), File.ReadAllBytes(Path.Combine(UserPrompts, "glm.md")));
+    }
+
     // $EDITOR, then $VISUAL, runs with the prompt's path as one argument after its own words; --project first copies
     // the effective text into the project folder; with neither variable set, edit exits 2 naming $EDITOR first.
     [Fact]
@@ -281,8 +291,9 @@ public sealed class PromptCommandTests : IDisposable
         Assert.Equal(2, none.ExitCode);
         Assert.Contains("set $EDITOR or $VISUAL to edit prompts", none.Stderr);
 
+        using var shell = new EditorShell();
         string argumentsFile = Path.Combine(_root, "arguments.txt");
-        Environment.SetEnvironmentVariable("EDITOR", Script("record.sh", $"printf '%s\\n' \"$#\" \"$@\" > '{argumentsFile}'") + " --wait");
+        Environment.SetEnvironmentVariable("EDITOR", Script("record.sh", $"printf '%s\\n' \"$#\" \"$@\" > {ShellQuote.Quote(argumentsFile)}") + " --wait");
         Environment.SetEnvironmentVariable("VISUAL", "false");
         var editor = await RunAsync("prompt", "edit", "brand-new");
         Assert.Equal(0, editor.ExitCode);
@@ -305,9 +316,10 @@ public sealed class PromptCommandTests : IDisposable
     [Fact]
     public async Task Edit_SeedsTheUserSettingsFile_FollowsEditorVariable_AndAnInvalidSettingsFileExits2()
     {
+        using var shell = new EditorShell();
         string argumentsFile = Path.Combine(_root, "arguments.txt");
         Environment.SetEnvironmentVariable("EDITOR", "false");
-        Environment.SetEnvironmentVariable("VISUAL", Script("record.sh", $"printf '%s\\n' \"$@\" > '{argumentsFile}'"));
+        Environment.SetEnvironmentVariable("VISUAL", Script("record.sh", $"printf '%s\\n' \"$@\" > {ShellQuote.Quote(argumentsFile)}"));
 
         var seeded = await RunAsync("prompt", "edit", "glm");
         Assert.Equal(1, seeded.ExitCode);

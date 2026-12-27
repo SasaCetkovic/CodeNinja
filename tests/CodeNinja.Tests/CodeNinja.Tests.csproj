@@ -29,6 +29,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\CodeNinja\CodeNinja.csproj" />
+    <ProjectReference Include="..\CodeNinja.TestScriptHost\CodeNinja.TestScriptHost.csproj" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
   </ItemGroup>
 
 </Project>

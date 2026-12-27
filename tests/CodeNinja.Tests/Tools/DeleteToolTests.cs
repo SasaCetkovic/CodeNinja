@@ -1,3 +1,4 @@
+using CodeNinja.Tests.Search;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -14,13 +15,11 @@ public sealed class DeleteToolTests : IDisposable
     private static async Task<string> Delete(string path) =>
         Assert.IsType<string>(await DeleteTool.Create().InvokeAsync(new AIFunctionArguments { ["file_path"] = path }, CancellationToken.None));
 
-    [Theory]
+    [SymlinkTheory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Delete_SymlinkToDirectory_RemovesTheLinkOnly(bool toDirectory)
     {
-        if (OperatingSystem.IsWindows()) return;
-
         string target = Path.Combine(_dir, "target");
         string kept = toDirectory ? Path.Combine(target, "keep.txt") : target;
         if (toDirectory) Directory.CreateDirectory(target);

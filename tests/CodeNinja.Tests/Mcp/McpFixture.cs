@@ -6,6 +6,13 @@ using CodeNinja.Config;
 
 namespace CodeNinja.Tests.Mcp;
 
+/// <summary>Exits immediately, leaving proof that the configured command was actually started.</summary>
+internal static class McpMarker
+{
+    public const string Command = "python3";
+    public static string[] Args(string path) => ["-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()", path];
+}
+
 internal sealed class StdioMcpFixture : IDisposable
 {
     public string Root { get; } = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-mcp-stdio-").FullName);
@@ -13,18 +20,19 @@ internal sealed class StdioMcpFixture : IDisposable
     public string Pid => Path.Combine(Root, "pid");
     public string ToolFile => Path.Combine(Root, "tools.json");
     public string Script => Path.Combine(Root, "server.py");
-    public string Signal => Path.Combine(Root, "signal");
-    public StdioMcpFixture(string[]? tools = null, double delay = 0, bool failList = false, bool unsupported = false,
-        bool currentDiscovery = false, string[][]? pages = null, double laterPageDelay = 0, bool malformedSchema = false,
-        Dictionary<string, bool>? annotations = null, Dictionary<string, object>? results = null, double callDelay = 0, bool schemaTitles = false)
+    private string Signal => Path.Combine(Root, "signal");
+    private string Release => Path.Combine(Root, "release");
+    public StdioMcpFixture(string[]? tools = null, bool failList = false, bool unsupported = false,
+        bool currentDiscovery = false, string[][]? pages = null, bool holdList = false, bool malformedSchema = false,
+        Dictionary<string, bool>? annotations = null, Dictionary<string, object>? results = null, bool schemaTitles = false)
     {
         File.WriteAllText(ToolFile, JsonSerializer.Serialize(tools ?? ["echo"], TestJson.Options));
         string options = Path.Combine(Root, "options.json");
-        File.WriteAllText(options, JsonSerializer.Serialize(new { currentDiscovery, pages, laterPageDelay, malformedSchema,
-            signal = Signal, annotations, results, callDelay, schemaTitles }, TestJson.Options));
+        File.WriteAllText(options, JsonSerializer.Serialize(new { currentDiscovery, pages, holdList, malformedSchema,
+            signal = Signal, release = Release, annotations, results, schemaTitles }, TestJson.Options));
         File.WriteAllText(Script, """
 import sys, json, os, time, threading
-log, toolfile, pidfile, delay, fail, unsupported, optionsfile = sys.argv[1:]
+log, toolfile, pidfile, fail, unsupported, optionsfile = sys.argv[1:]
 with open(optionsfile) as f: options=json.load(f)
 write_lock=threading.Lock()
 def record(data):
@@ -32,11 +40,19 @@ def record(data):
         with open(log, 'a') as f: f.write(json.dumps(data)+'\n')
 def send(data):
     with write_lock: print(json.dumps(dict(jsonrpc='2.0', **data)), flush=True)
-with open(pidfile, 'w') as f: f.write(str(os.getpid()))
+def wait_for_release():
+    # While the reply is held we cannot see EOF if the test host dies.
+    deadline=time.monotonic()+60
+    while not os.path.exists(options['release']):
+        if time.monotonic() >= deadline: os._exit(1)
+        time.sleep(.01)
+with open(pidfile+'.tmp', 'w') as f: f.write(str(os.getpid()))
+os.replace(pidfile+'.tmp', pidfile)
 record(dict(cwd=os.getcwd(), argv=sys.argv, testEnv=os.getenv('CN_MCP_TEST_VALUE')))
 print('SECRET_STDERR_MUST_NOT_LEAK', file=sys.stderr, flush=True)
 def signals():
     while True:
+        if os.path.exists(pidfile+'.stop'): os._exit(1)
         if os.path.exists(options['signal']):
             os.remove(options['signal'])
             send(dict(method='notifications/tools/list_changed'))
@@ -56,11 +72,10 @@ for line in sys.stdin:
             send(dict(id=rid,result=dict(supportedVersions=['2026-07-28'], capabilities=dict(tools=dict(listChanged=True)))))
         else: send(dict(id=rid, error=dict(code=-32601,message='older server')))
     elif method=='initialize':
-        time.sleep(float(delay))
         send(dict(id=rid,result=dict(protocolVersion='2025-11-25', capabilities=dict(tools=dict(listChanged=True)),serverInfo=dict(name='fixture',version='1'))))
     elif method=='tools/list':
         page=int(message.get('params',{}).get('cursor','0'))
-        time.sleep(float(delay) if page==0 else options['laterPageDelay'])
+        if options['holdList']: wait_for_release()
         if fail=='True': send(dict(id=rid,error=dict(code=-32603,message='SECRET_ERROR_MUST_NOT_LEAK'))); continue
         if unsupported=='True':
             for n,m in enumerate(['sampling/createMessage','elicitation/create','roots/list']):
@@ -84,39 +99,60 @@ for line in sys.stdin:
         if value=='die': os._exit(1)
         if value=='protocol-error':
             send(dict(id=rid,error=dict(code=-32602,message='SECRET_REMOTE_ERROR'))); continue
-        if value=='slow': time.sleep(options['callDelay'])
+        if value=='slow': wait_for_release()
         result=(options['results'] or {}).get(value,dict(content=[dict(type='text',text=message['params']['name']+':'+value)]))
         send(dict(id=rid,result=result))
     elif method=='ping': send(dict(id=rid,result={}))
     else: send(dict(id=rid,error=dict(code=-32601,message='unknown')))
 """);
-        Settings = new McpServerSettings(Command: "python3", Args: [Script, Log, ToolFile, Pid,
-            delay.ToString(System.Globalization.CultureInfo.InvariantCulture), failList.ToString(), unsupported.ToString(), options]);
+        Settings = new McpServerSettings(Command: "python3", Args: [Script, Log, ToolFile, Pid, failList.ToString(), unsupported.ToString(), options]);
     }
     public async Task EmitChangedAsync()
     {
         int previous = Messages.Count(m => m.TryGetProperty("fixtureEvent", out _));
-        File.WriteAllText(Signal, "signal");
+        // Publish only after close: the Python thread immediately deletes this file.
+        File.WriteAllText(Signal + ".tmp", "signal");
+        File.Move(Signal + ".tmp", Signal);
         await McpConnectionsTests.WaitForAsync(() => Messages.Count(m => m.TryGetProperty("fixtureEvent", out _)) > previous);
     }
+    public Task WaitForRequestAsync(string method) => McpConnectionsTests.WaitForAsync(() =>
+        Messages.Any(m => m.TryGetProperty("method", out var name) && name.GetString() == method));
+    public void ReleaseReply() => File.WriteAllText(Release, "");
     public McpServerSettings Settings { get; }
-    public JsonElement[] Messages => !File.Exists(Log) ? [] : File.ReadAllText(Log).Split('\n').SkipLast(1)
+    // Don't deny the server append access, and ignore an incomplete last record while it writes.
+    public JsonElement[] Messages => !File.Exists(Log) ? [] : LockedFile.Read(Log).Split('\n').SkipLast(1)
         .Select(l => JsonDocument.Parse(l).RootElement.Clone()).ToArray();
     public bool Running
     {
         get
         {
             if (!File.Exists(Pid)) return false;
-            try { return !System.Diagnostics.Process.GetProcessById(int.Parse(File.ReadAllText(Pid))).HasExited; }
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(int.Parse(File.ReadAllText(Pid)));
+                return !process.HasExited;
+            }
             catch (ArgumentException) { return false; }
         }
     }
+    // Signal only this fixture's Python server, never kill a potentially recycled PID.
+    private void RequestStop() => File.WriteAllText(Pid + ".stop", "");
     public async Task StopAsync()
     {
-        if (Running) System.Diagnostics.Process.GetProcessById(int.Parse(File.ReadAllText(Pid))).Kill();
+        RequestStop();
         await McpConnectionsTests.WaitForAsync(() => !Running);
     }
-    public void Dispose() => Directory.Delete(Root, true);
+    public void Dispose()
+    {
+        // Last resort after the tests' own client-shutdown assertions. The server may hold Root as its cwd.
+        if (Running)
+        {
+            RequestStop();
+            if (!SpinWait.SpinUntil(() => !Running, TimeSpan.FromSeconds(3)))
+                throw new TimeoutException("The MCP fixture did not exit.");
+        }
+        Directory.Delete(Root, true);
+    }
 }
 
 internal sealed class HttpMcpFixture : IAsyncDisposable
@@ -127,10 +163,14 @@ internal sealed class HttpMcpFixture : IAsyncDisposable
     private readonly Task _loop;
     public Uri Url { get; }
     public string[] Tools { get; set; } = ["remote"];
-    public double Delay { get; set; }
-    public double ListDelay { get; set; }
     public double DeleteDelay { get; set; }
-    public double CallDelay { get; set; }
+    private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public bool HoldList { get; init; }
+    public void ReleaseReply() => _release.TrySetResult();
+    public Task WaitForRequestAsync(string method) => McpConnectionsTests.WaitForAsync(() =>
+    {
+        lock (Requests) return Requests.Any(r => r.Message.GetProperty("method").GetString() == method);
+    });
     public Dictionary<string, bool> Annotations { get; set; } = [];
     public Dictionary<string, object> Results { get; set; } = [];
     public Dictionary<string, int> CallStatuses { get; set; } = [];
@@ -200,9 +240,7 @@ internal sealed class HttpMcpFixture : IAsyncDisposable
             lock (Requests) Requests.Add((message, context.Request.Headers["X-Fixture"]));
             if (!message.TryGetProperty("id", out var id)) { response.StatusCode = 202; return; }
             string method = message.GetProperty("method").GetString()!;
-            if (method is "initialize" or "tools/list")
-                await Task.Delay(TimeSpan.FromSeconds(Delay), _stop.Token);
-            if (method == "tools/list") await Task.Delay(TimeSpan.FromSeconds(ListDelay), _stop.Token);
+            if (method == "tools/list" && HoldList) await _release.Task.WaitAsync(_stop.Token);
             object? callResult = null;
             if (method == "tools/call")
             {
@@ -221,7 +259,7 @@ internal sealed class HttpMcpFixture : IAsyncDisposable
                 {
                     _stop.Cancel(); _listener.Close(); return;
                 }
-                if (value == "slow") await Task.Delay(TimeSpan.FromSeconds(CallDelay), _stop.Token);
+                if (value == "slow") await _release.Task.WaitAsync(_stop.Token);
                 callResult = value == "protocol-error" ? null : Results.GetValueOrDefault(value) ??
                     new { content = new[] { new { type = "text", text = message.GetProperty("params").GetProperty("name").GetString() + ":" + value } } };
             }
@@ -241,8 +279,9 @@ internal sealed class HttpMcpFixture : IAsyncDisposable
         catch (Exception ex) when (ex is OperationCanceledException or HttpListenerException or IOException or ObjectDisposedException) { }
         finally
         {
+            // Aborted requests may also fail on close. Don't end the accept loop for a single canceled POST.
             try { response.Close(); }
-            catch (ObjectDisposedException) { }
+            catch (Exception ex) when (ex is HttpListenerException or IOException or ObjectDisposedException) { }
         }
     }
     public async Task StopAsync()

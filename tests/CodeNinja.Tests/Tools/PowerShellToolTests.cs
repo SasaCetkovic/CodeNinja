@@ -23,16 +23,8 @@ public sealed class PowerShellToolTests : IDisposable
     }
 
     /// <summary>A bash script standing in for <c>pwsh</c>.</summary>
-    private string FakePwsh(string body)
-    {
-        string path = Path.Combine(_bin, "pwsh");
-        File.WriteAllText(path, "#!/bin/bash\n" + body + "\n");
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-        return path;
-    }
+    private string FakePwsh(string body) =>
+        TestScripts.WriteExecutable(Path.Combine(_bin, "pwsh"), "#!/bin/bash\n" + body + "\n");
 
     private async Task<string> Run(string command, object timeout, string executable)
     {
@@ -43,10 +35,11 @@ public sealed class PowerShellToolTests : IDisposable
     [Fact]
     public async Task Argv_IsNoProfileNonInteractiveCommand_InProjectRoot_WithNoColor_AndStdinClosed()
     {
-        string fake = FakePwsh("""
+        string pwd = OperatingSystem.IsWindows() ? "cygpath -aw ." : "pwd";
+        string fake = FakePwsh($$"""
             printf '<%s>\n' "$@"
             echo "NO_COLOR=${NO_COLOR-unset}"
-            pwd
+            {{pwd}}
             cat
             exit 4
             """);
@@ -56,18 +49,19 @@ public sealed class PowerShellToolTests : IDisposable
         Assert.Equal($"<-NoProfile>\n<-NonInteractive>\n<-Command>\n<Write-Output 'a b'; exit 3>\nNO_COLOR=1\n{_root}\nexit code: 4", result);
     }
 
+    internal const string WaitChild = "Wait-TestChild";
+
+    internal static string ChildHost(string root) => OperatingSystem.IsWindows()
+        ? Path.Combine(AppContext.BaseDirectory, "CodeNinja.TestScriptHost.exe")
+        : TestScripts.WriteExecutable(Path.Combine(root, "pwsh"), "#!/bin/bash\n" + ShellTimeoutTests.Child + "\n");
+
     [Fact]
     public async Task Timeout_KillsTree_SharesBashContract()
     {
-        string fake = FakePwsh("""
-            echo partial
-            sleep 30 &
-            echo $! > pid
-            wait
-            """);
+        string fake = ChildHost(_bin);
 
         var watch = Stopwatch.StartNew();
-        string result = await Run("ignored", timeout: 1000, executable: fake);
+        string result = await Run(WaitChild, timeout: 1000, executable: fake);
         watch.Stop();
 
         Assert.StartsWith("error: timed out after 1s\npartial", result);
@@ -86,18 +80,26 @@ public sealed class PowerShellToolTests : IDisposable
         Assert.EndsWith(". PowerShell 7.6 or later must be on PATH", result);
     }
 
+    // A plain `bash` in PowerShell can resolve to WSL rather than Git Bash.
+    internal static string InvokeBash(string command)
+    {
+        static string Quote(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
+        return $"& {Quote(ExecutablePaths.Require(ExecutablePaths.Bash))} -c {Quote(command)}";
+    }
+
     [PwshFact]
     public async Task Pwsh_ExitCodeContract()
     {
         string pwsh = PwshFactAttribute.Pwsh!;
 
         // Output then the exit code, run in the project root; an explicit exit is the exit code.
-        Assert.Equal($"hi\n{_root}\nexit code: 0", await Run("Write-Output hi; (Get-Location).Path", 10000, pwsh));
-        Assert.Equal("x\nexit code: 3", await Run("Write-Output x; exit 3", 10000, pwsh));
+        Assert.Equal($"hi{Environment.NewLine}{_root}{Environment.NewLine}exit code: 0", await Run("Write-Output hi; (Get-Location).Path", 10000, pwsh));
+        Assert.Equal($"x{Environment.NewLine}exit code: 3", await Run("Write-Output x; exit 3", 10000, pwsh));
 
         // A failing native command makes the exit code 1 unless the command passes its code on.
-        Assert.Equal("exit code: 1", await Run("sh -c 'exit 5'", 10000, pwsh));
-        Assert.Equal("exit code: 5", await Run("sh -c 'exit 5'; exit $LASTEXITCODE", 10000, pwsh));
+        string native = InvokeBash("exit 5");
+        Assert.Equal("exit code: 1", await Run(native, 10000, pwsh));
+        Assert.Equal("exit code: 5", await Run(native + "; exit $LASTEXITCODE", 10000, pwsh));
 
         // A failing cmdlet last is exit code 1 with plain error text, not a tool error.
         string failed = await Run("Get-Item /nope", 10000, pwsh);

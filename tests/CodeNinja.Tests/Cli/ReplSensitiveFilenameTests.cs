@@ -8,7 +8,7 @@ using CodeNinja.Providers;
 namespace CodeNinja.Tests.Cli;
 
 /// <summary>
-/// DW-155 (epic-9 retro F1): a sensitive file whose name holds a line break (<c>.env\nnotes.txt</c>) is matched on its
+/// DW-155 (epic-9 retro F1): a sensitive file whose name holds a line break (LF, or U+2028 on Windows) is matched on its
 /// whole name, so a model's <c>Grep</c> or <c>Glob</c> call through a session never sends its secret or any fragment of
 /// its name to the provider.
 /// </summary>
@@ -63,9 +63,10 @@ public sealed class ReplSensitiveFilenameTests : IDisposable
     [InlineData("glob")]
     public async Task ToolCall_OnASensitiveFileNameWithALineBreak_SendsOnlyTheNoticeAndTheKeptHits(string name)
     {
-        if (OperatingSystem.IsWindows()) return;
         Directory.CreateDirectory(Project);
-        File.WriteAllText(Path.Combine(Project, ".env\nnotes.txt"), "DATABASE_URL=" + Secret + "\n");
+        // Win32 rejects literal LF in a filename. U+2028 is a legal line separator there.
+        var lineBreak = OperatingSystem.IsWindows() ? '\u2028' : '\n';
+        File.WriteAllText(Path.Combine(Project, $".env{lineBreak}notes.txt"), "DATABASE_URL=" + Secret + "\n");
         File.WriteAllText(A, "ctx\nDATABASE_URL=ok\n");
         var (tool, args, kept) = Case(name);
         var settings = new Settings(
@@ -74,12 +75,13 @@ public sealed class ReplSensitiveFilenameTests : IDisposable
                 new("p", Model: "m", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm")
             ]);
         var handler = new Handler(Call(tool, args), Text("done"));
-        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), new OneShotTerminal(new StringWriter(), new StringWriter()),
+        await using (var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
                 disposeHttpClient: true),
-            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home });
-
-        Assert.Equal(0, await repl.RunOneShotAsync("find DATABASE_URL"));
+            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home }))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("find DATABASE_URL"));
+        }
 
         Assert.Equal(2, handler.Requests.Count);
         string toolResult = handler.Requests[^1].GetProperty("messages").EnumerateArray()
@@ -98,7 +100,7 @@ public sealed class ReplSensitiveFilenameTests : IDisposable
             Assert.DoesNotContain("notes.txt", request.GetRawText());
         }
 
-        // The session still holds its transcript under an exclusive lock.
+        // Read the files after disposal releases the exclusive transcript lock.
         var transcripts = Directory.GetFiles(Sessions, "*", SearchOption.AllDirectories);
         Assert.NotEmpty(transcripts);
         var texts = transcripts.Select(LockedFile.Read).ToList();

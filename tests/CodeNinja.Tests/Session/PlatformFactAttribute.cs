@@ -9,8 +9,8 @@ public enum Needs
     /// <summary>Unix file modes: not Windows.</summary>
     Unix = 1,
 
-    /// <summary>Linux, whose file locks belong to a process.</summary>
-    Linux = 2,
+    /// <summary>Linux or Windows, where .NET and Python support the same byte-range locks.</summary>
+    ByteRangeLocks = 2,
 
     /// <summary><c>python3</c> on PATH, for a second process.</summary>
     Python3 = 4,
@@ -26,23 +26,23 @@ public enum Needs
 /// </summary>
 public sealed class PlatformFactAttribute : FactAttribute
 {
-    private static readonly bool _hasPython3 = ExecutableSearch.FindOnPath("python3") is not null;
+    private static readonly bool _hasPython3 = ExecutableSearch.FindOnPath(OperatingSystem.IsWindows() ? "python3.exe" : "python3") is not null;
 
     public PlatformFactAttribute(Needs needs)
     {
         if (needs.HasFlag(Needs.Unix) && OperatingSystem.IsWindows())
         {
-            Skip = "needs Unix file modes (the host is Windows)";
+            Skip = "needs Unix filesystem semantics or utilities (the host is Windows)";
         }
-        else if (needs.HasFlag(Needs.Linux) && !OperatingSystem.IsLinux())
+        else if (needs.HasFlag(Needs.ByteRangeLocks) && !OperatingSystem.IsLinux() && !OperatingSystem.IsWindows())
         {
-            Skip = "needs Linux, where a file lock belongs to a process";
+            Skip = "needs .NET and Python byte-range locks (Linux or Windows)";
         }
         else if (needs.HasFlag(Needs.Python3) && !_hasPython3)
         {
             Skip = "needs python3 on PATH, for a second process";
         }
-        else if (needs.HasFlag(Needs.Unprivileged) && Environment.IsPrivilegedProcess)
+        else if (needs.HasFlag(Needs.Unprivileged) && !OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess)
         {
             Skip = "needs a process that is not root, which a read-only folder refuses";
         }

@@ -1,4 +1,5 @@
 using CodeNinja.Cli;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -19,20 +20,16 @@ public sealed class HerdrReporterTests : IDisposable
     /// A fake <c>herdr</c>: it appends its arguments, separated by <c>|</c>, as one line to <c>args</c>, and answers
     /// <c>fail</c> with a stderr line and exit 4 and <c>silent</c> with exit 3 and no output.
     /// </summary>
-    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     private string FakeHerdrScript()
     {
-        string path = Path.Combine(_root, "herdr");
-        TestScripts.WriteExecutable(path, $$"""
+        return TestScripts.WriteExecutable(Path.Combine(_root, "herdr"), $$"""
             #!/usr/bin/env bash
-            printf '%s|' "$@" >> '{{Path.Combine(_root, "args")}}'
-            echo >> '{{Path.Combine(_root, "args")}}'
+            { printf '%s|' "$@"; echo; } >> {{ShellQuote.Quote(Path.Combine(_root, "args"))}}
             case "$1" in
               fail) echo 'no pane w9:p9' >&2; echo 'second line' >&2; exit 4 ;;
               silent) exit 3 ;;
             esac
             """);
-        return path;
     }
 
     private string[] RecordedArguments() => File.ReadAllLines(Path.Combine(_root, "args"));
@@ -84,8 +81,13 @@ public sealed class HerdrReporterTests : IDisposable
 
     private static readonly (string, string)[] Inside =
     [
-        ("HERDR_ENV", "1"), ("HERDR_PANE_ID", "w1:p2"), ("HERDR_BIN_PATH", "/opt/homebrew/bin/herdr"), ("HERDR_SOCKET_PATH", "/tmp/herdr.sock")
+        ("HERDR_ENV", "1"), ("HERDR_PANE_ID", "w1:p2"),
+        ("HERDR_BIN_PATH", OperatingSystem.IsWindows() ? @"C:\fake\herdr.exe" : "/opt/homebrew/bin/herdr"),
+        ("HERDR_SOCKET_PATH", "/tmp/herdr.sock")
     ];
+
+    internal static string? InsideHerdr(string name) =>
+        name == "HERDR_PANE_ID" ? "w1:p7" : Inside.FirstOrDefault(v => v.Item1 == name).Item2;
 
     [Fact]
     public void Check_OutsideHerdr_GivesNothing_AndNoNote()
@@ -121,7 +123,6 @@ public sealed class HerdrReporterTests : IDisposable
     [Fact]
     public async Task ProcessRunner_PassesArgumentsWithoutAShell_AndReportsTheFirstStderrLineOrTheExitCode()
     {
-        if (OperatingSystem.IsWindows()) return;
         var runner = new HerdrProcessRunner(FakeHerdrScript());
 
         var ok = await runner.RunAsync(["pane", "report-agent", "w1:p2", "--message", "Implement in edit mode?", "$HOME; echo x"], CancellationToken.None);
@@ -139,7 +140,6 @@ public sealed class HerdrReporterTests : IDisposable
     [Fact]
     public async Task Check_WithoutARunner_ReportsThroughTheExecutableHerdrBinPathNames()
     {
-        if (OperatingSystem.IsWindows()) return;
         string executable = FakeHerdrScript();
         var check = HerdrReporter.Check(Environment([.. Inside.Where(v => v.Item1 != "HERDR_BIN_PATH"), ("HERDR_BIN_PATH", executable)]));
         var reporter = Assert.IsType<HerdrReporter>(check.Reporter);

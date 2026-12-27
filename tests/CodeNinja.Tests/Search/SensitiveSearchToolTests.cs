@@ -107,6 +107,23 @@ public sealed class SensitiveSearchToolTests : IDisposable
     }
 
     [Fact]
+    public async Task Grep_ListedContentMatchesDirectContextGroupsAcrossBatchesAndHeadLimit()
+    {
+        for (var i = 0; i <= 500; i++) Write($"groups/{i:D3}.txt", "needle\n");
+
+        Task<string> Content(bool listed, params (string Key, object? Value)[] options) => Run("Grep",
+            [("pattern", "needle"), ("path", "groups"), ("output_mode", "content"), ("respectIgnore", true),
+                ("glob", listed ? "*.txt" : null), .. options]);
+
+        var direct = await Content(false, ("-C", 1));
+        Assert.Equal(500, direct.Split('\n').Count(line => line == "--"));
+        Assert.Equal(direct, await Content(true, ("-C", 1)));
+        Assert.Equal(direct, await Content(true, ("-B", 1)));
+        Assert.Equal(direct[..direct.LastIndexOf('\n')], await Content(true, ("-A", 1), ("head_limit", 1000)));
+        Assert.Equal(direct.Replace("\n--\n", "\n"), await Content(true, ("-A", 0), ("-B", 0), ("-C", 1)));
+    }
+
+    [Fact]
     public async Task ExplicitSensitiveScope_IsWithheldToo()
     {
         foreach (string mode in new[] { "files_with_matches", "count", "content" })
@@ -176,10 +193,9 @@ public sealed class SensitiveSearchToolTests : IDisposable
             (mode, new (string, object?)[] { ("pattern", pattern), ("path", path), ("output_mode", mode), ("glob", "**/*"), ("respectIgnore", true) })
         });
 
-    [Fact]
+    [Session.PlatformFact(Session.Needs.Unix)] // Win32 forbids LF in a directory name.
     public async Task LineBreakInADirectoryName_SensitiveFileBelowIt_IsWithheldWhole()
     {
-        if (OperatingSystem.IsWindows()) return;
         // Not gitignored, so the listed-file batches and the ignore-respecting Glob reach it too.
         Write("nl/dir\n/server.key", "DATABASE_URL=" + Secret + "\n");
         Write("nl/ok.txt", "DATABASE_URL=fine\n");

@@ -224,10 +224,11 @@ public sealed class ReplResumeTests : IDisposable
         var handler = new ScriptedHandler(
             [Reasoning("I should read a.txt"), ReadCall("call_r1", Path.Combine(_projectRoot, "a.txt"))],
             [Reasoning("Now I know"), Content("It says alpha.")]);
-        handler.OnRequest = n => { if (n == 2) fileAtSecondRequest = LockedFile.Read(SessionFiles.Single(_sessionFolder)); };
-
         await using (var repl = await CreateReplAsync(handler, "what is in a.txt?\n/exit\n"))
-            await repl.RunAsync();
+        {
+            handler.OnRequest = n => { if (n == 2) fileAtSecondRequest = LockedFile.Read(SessionFiles.Single(_sessionFolder), repl); };
+            Assert.Equal(0, await repl.RunAsync());
+        }
 
         // The tool round's unit (assistant + results) was on disk before the next request started.
         Assert.NotNull(fileAtSecondRequest);

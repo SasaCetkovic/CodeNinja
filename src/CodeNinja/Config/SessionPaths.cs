@@ -43,7 +43,7 @@ public static class SessionPaths
             return stateHome;
         }
 
-        var userHome = home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var userHome = home ?? UserProfile.GetHome();
 
         return Path.Combine(userHome, ".local", "state");
     }

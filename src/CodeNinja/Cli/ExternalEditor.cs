@@ -5,7 +5,8 @@ namespace CodeNinja.Cli;
 
 public static class ExternalEditor
 {
-    private const string _ShellPath = "/bin/sh";
+    // A test can exercise the editor workflow with its own POSIX shell without redirecting other sessions.
+    internal static AsyncLocal<string?> ShellPathOverride { get; } = new();
 
     public static string? Resolve(string? variable)
     {
@@ -52,7 +53,7 @@ public static class ExternalEditor
     {
         Console.Out.Flush();
         Console.Error.Flush();
-        var startInfo = new ProcessStartInfo(_ShellPath) { UseShellExecute = false };
+        var startInfo = new ProcessStartInfo(ShellPathOverride.Value ?? "/bin/sh") { UseShellExecute = false };
         startInfo.ArgumentList.Add("-c");
         startInfo.ArgumentList.Add(editor + " \"$@\"");
         startInfo.ArgumentList.Add("codeninja");

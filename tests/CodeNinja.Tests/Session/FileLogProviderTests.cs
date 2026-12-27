@@ -62,7 +62,7 @@ public sealed class FileLogProviderTests : IDisposable
         Assert.True(provider.WaitUntilIdle(_idleWait), "the writer did not drain its queue");
 
         return File.Exists(file)
-            ? File.ReadAllLines(file).Select(l => JsonDocument.Parse(l).RootElement).ToArray()
+            ? LockedFile.ReadAllLines(file).Select(l => JsonDocument.Parse(l).RootElement).ToArray()
             : [];
     }
 
@@ -120,7 +120,7 @@ public sealed class FileLogProviderTests : IDisposable
         Assert.Contains("InvalidOperationException: boom", lines[2].GetProperty("exception").GetString());
 
         // The session log got the diagnostics kind only.
-        var sessionLog = File.ReadAllLines(Path.Combine(_root, "sessions", "s1.log.jsonl"));
+        var sessionLog = LockedFile.ReadAllLines(Path.Combine(_root, "sessions", "s1.log.jsonl"));
         Assert.Equal("loop", JsonDocument.Parse(Assert.Single(sessionLog)).RootElement.GetProperty("kind").GetString());
     }
 
@@ -204,7 +204,7 @@ public sealed class FileLogProviderTests : IDisposable
         }
 
         Assert.Equal(["loop"], FileLines().Select(l => l.GetProperty("event").GetString()));
-        Assert.Equal(2, File.ReadAllLines(Path.Combine(_root, "sessions", "s1.log.jsonl")).Length);
+        Assert.Equal(2, LockedFile.ReadAllLines(Path.Combine(_root, "sessions", "s1.log.jsonl")).Length);
     }
 
     [Fact]
@@ -409,7 +409,8 @@ public sealed class FileLogProviderTests : IDisposable
         Assert.Null(warning);
     }
 
-    [PlatformFact(Needs.Linux | Needs.Python3)]
+    [PlatformFact(Needs.ByteRangeLocks | Needs.Python3)]
+    [UnsupportedOSPlatform("macos")]
     public async Task WhileAnotherProcessHoldsTheFileLock_ALineIsDropped_AndWrittenOnceItIsFree()
     {
         Configure(LogFile);
@@ -430,7 +431,8 @@ public sealed class FileLogProviderTests : IDisposable
         Assert.Equal(["first", "after"], Messages(FileLines()));
     }
 
-    [PlatformFact(Needs.Linux | Needs.Python3)]
+    [PlatformFact(Needs.ByteRangeLocks | Needs.Python3)]
+    [UnsupportedOSPlatform("macos")]
     public async Task WhileAnotherProcessHoldsTheFileLock_TheCallerIsNotStalled_AndTheLineIsWrittenWhenItIsFree()
     {
         Configure(LogFile);
@@ -453,7 +455,12 @@ public sealed class FileLogProviderTests : IDisposable
     public void WhenEveryLockAttemptFails_ForAnotherReasonThanAHeldLock_TheWriterGoesOnWithoutALock()
     {
         var options = new FileLogOptions();
-        using var provider = new FileLogProvider(options, static _ => throw new IOException("no locks here"));
+        var attempts = 0;
+        using var provider = new FileLogProvider(options, _ =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new IOException("no locks here");
+        });
         options.Configure(new LoggingSettings(File: LogFile));
         var logger = provider.CreateLogger("test");
 
@@ -463,10 +470,13 @@ public sealed class FileLogProviderTests : IDisposable
         Assert.True(provider.LockUnsupported);
         Assert.Equal(1, provider.LinesDropped);
 
-        var watch = Stopwatch.StartNew();
+        // Check the retry path directly, independently of thread-pool scheduling or filesystem speed.
+        var firstRound = Volatile.Read(ref attempts);
+        Assert.True(firstRound > 0);
         logger.LogWarning("second");
         Assert.Equal(["second"], Messages(FileLines(provider, LogFile)));
-        Assert.True(watch.ElapsedMilliseconds < 50, $"the second line took {watch.ElapsedMilliseconds} ms");
+        Assert.Equal(firstRound, Volatile.Read(ref attempts));
+        Assert.Equal(1, provider.LinesDropped);
     }
 
     [Fact]
@@ -500,27 +510,45 @@ public sealed class FileLogProviderTests : IDisposable
         Assert.Equal(["second"], Messages(FileLines()));
     }
 
-    /// <summary>
-    /// A second process holding the file's advisory lock (file locks belong to a process on Linux): python3, as the e2e
-    /// harness uses.
-    /// </summary>
+    /// <summary>Hold the writer's byte range from a second process until its stdin closes.</summary>
+    [UnsupportedOSPlatform("macos")]
     private static async Task<LockHolder> HoldLockAsync(string file)
     {
-        var holder = Process.Start(new ProcessStartInfo("python3")
+        const string script = """
+            import os, sys
+            fd = os.open(sys.argv[1], os.O_WRONLY)
+            offset = (1 << 63) - 2
+            if os.name == 'nt':
+                import msvcrt
+                os.lseek(fd, offset, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.lockf(fd, fcntl.LOCK_EX, 1, offset, os.SEEK_SET)
+            print('locked', flush=True)
+            sys.stdin.read()
+            os.close(fd)
+            """;
+        var process = Process.Start(new ProcessStartInfo("python3", ["-I", "-c", script, file])
         {
-            ArgumentList =
-            {
-                "-c",
-                "import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_WRONLY); fcntl.lockf(fd, fcntl.LOCK_EX, 1, (1 << 63) - 2, 0); "
-                + "print('locked', flush=True); sys.stdin.read()",
-                file
-            },
             RedirectStandardInput = true,
             RedirectStandardOutput = true
         })!;
-        Assert.Equal("locked", await holder.StandardOutput.ReadLineAsync());
-
-        return new LockHolder(holder);
+        var holder = new LockHolder(process);
+        try
+        {
+            Assert.Equal("locked", await process.StandardOutput.ReadLineAsync().WaitAsync(_idleWait));
+            // Prove the native lock contends with FileStream.Lock before testing the asynchronous writer.
+            using var probe = FileLogFile.Open(file);
+            var busy = Assert.Throws<IOException>(() => probe.Lock(long.MaxValue - 1, 1));
+            Assert.True(OperatingSystem.IsWindows() ? (busy.HResult & 0xFFFF) == 33 : busy.HResult is 11 or 13);
+            return holder;
+        }
+        catch
+        {
+            holder.Dispose();
+            throw;
+        }
     }
 
     private sealed class LockHolder(Process process) : IDisposable
@@ -528,17 +556,17 @@ public sealed class FileLogProviderTests : IDisposable
         public async Task ReleaseAsync()
         {
             process.StandardInput.Close();
-            await process.WaitForExitAsync();
+            await process.WaitForExitAsync().WaitAsync(_idleWait);
+            Assert.Equal(0, process.ExitCode);
         }
 
         public void Dispose()
         {
-            if (!process.HasExited)
+            using (process)
             {
-                process.Kill();
+                if (!process.HasExited) process.Kill();
+                process.WaitForExit();
             }
-
-            process.Dispose();
         }
     }
 }

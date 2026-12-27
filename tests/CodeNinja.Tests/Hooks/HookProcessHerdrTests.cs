@@ -1,4 +1,3 @@
-using System.Runtime.Versioning;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
 
@@ -9,17 +8,16 @@ namespace CodeNinja.Tests.Hooks;
 /// integration (Claude's <c>herdr-agent-state.sh</c>) cannot register an agent in CodeNinja's pane. The variables are
 /// process-wide, so this runs in the <c>SequentialCli</c> collection, and puts them back afterwards.
 /// </summary>
-[UnsupportedOSPlatform("windows")]
 [Collection("SequentialCli")]
 public sealed class HookProcessHerdrTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("cn-hook-herdr-").FullName;
-    private readonly Dictionary<string, string?> _original = HerdrSettings.PaneVariables.ToDictionary(n => n, Environment.GetEnvironmentVariable);
+    private readonly Dictionary<string, string?> _original = HerdrSettings.PaneVariables.Append("CN_HOOK_HERDR_PROBE")
+        .ToDictionary(n => n, Environment.GetEnvironmentVariable);
 
     public void Dispose()
     {
         foreach (var (name, value) in _original) Environment.SetEnvironmentVariable(name, value);
-        Environment.SetEnvironmentVariable("CN_HOOK_HERDR_PROBE", null);
         Directory.Delete(_root, recursive: true);
     }
 
@@ -29,11 +27,13 @@ public sealed class HookProcessHerdrTests : IDisposable
         foreach (var name in HerdrSettings.PaneVariables) Environment.SetEnvironmentVariable(name, "set-" + name);
         Environment.SetEnvironmentVariable("CN_HOOK_HERDR_PROBE", "kept");
 
-        var output = await new DefaultHookProcessExecutor().ExecuteAsync("env", _root, string.Empty, 10);
+        // Report only matching names and the synthetic probe, never the environment.
+        const string probe = """
+            printf '%s\n' "${!HERDR_@}" "CN_HOOK_HERDR_PROBE=$CN_HOOK_HERDR_PROBE"
+            """;
+        var output = await new DefaultHookProcessExecutor().ExecuteAsync(probe, _root, string.Empty, 10);
 
         Assert.Equal(0, output.ExitCode);
-        string[] lines = output.Stdout.Split('\n');
-        Assert.DoesNotContain(lines, l => l.StartsWith("HERDR_", StringComparison.Ordinal));
-        Assert.Contains("CN_HOOK_HERDR_PROBE=kept", lines);
+        Assert.Equal("CN_HOOK_HERDR_PROBE=kept\n", output.Stdout);
     }
 }

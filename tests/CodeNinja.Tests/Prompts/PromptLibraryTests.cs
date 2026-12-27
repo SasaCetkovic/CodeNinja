@@ -1,8 +1,11 @@
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Exceptions;
 using CodeNinja.Prompts;
+using CodeNinja.Tests.Search;
+using CodeNinja.Tests.Session;
 
 namespace CodeNinja.Tests.Prompts;
 
@@ -48,24 +51,6 @@ public sealed class PromptLibraryTests : IDisposable
     private string User(string name) => Path.Combine(UserDir, name + ".md");
 
     private string Project(string name) => Path.Combine(ProjectDir, name + ".md");
-
-    /// <summary>Whether this process can still look into a folder without execute permission (it runs as root).</summary>
-    private static bool SearchPermissionIgnored(string directory)
-    {
-        try
-        {
-            File.GetAttributes(Path.Combine(directory, "probe"));
-            return true;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return false;
-        }
-        catch (IOException)
-        {
-            return true;
-        }
-    }
 
     private const UnixFileMode ReadWriteExecute = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
@@ -216,9 +201,26 @@ public sealed class PromptLibraryTests : IDisposable
     // ---- DW-171: a path that may not be inspected is an error, not a missing file ----
 
     [Fact]
+    public void LockedProjectPrompt_IsAnAccessError_NotAFallThroughToALowerTier()
+    {
+        var library = Library();
+        Assert.Empty(library.Seed());
+        Directory.CreateDirectory(ProjectDir);
+        var path = Project("glm");
+        File.WriteAllText(path, "PROJECT GLM");
+
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var ex = Assert.Throws<PromptException>(() => library.Resolve("glm"));
+            Assert.Contains(path, ex.Message);
+        }
+        Assert.Equal("PROJECT GLM", library.Resolve("glm").Text);
+    }
+
+    [PlatformFact(Needs.Unix | Needs.Unprivileged)]
+    [UnsupportedOSPlatform("windows")]
     public void ProjectFolderWithoutExecutePermission_IsAnAccessError_NotAFallThroughToALowerTier()
     {
-        if (OperatingSystem.IsWindows()) return;
         Library().Seed();
         Directory.CreateDirectory(ProjectDir);
         File.WriteAllText(Project("glm"), "PROJECT GLM");
@@ -226,7 +228,7 @@ public sealed class PromptLibraryTests : IDisposable
         File.SetUnixFileMode(ProjectDir, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         try
         {
-            if (SearchPermissionIgnored(ProjectDir)) return;
+            Assert.Throws<UnauthorizedAccessException>(() => File.GetAttributes(Project("glm")));
             var library = Library();
 
             var ex = Assert.Throws<PromptException>(() => library.Resolve("glm"));
@@ -252,7 +254,7 @@ public sealed class PromptLibraryTests : IDisposable
         }
     }
 
-    [Fact]
+    [SymlinkFact]
     public void Seed_SymlinkedCopy_IsWrittenThrough_AndTheLinkSurvives()
     {
         string dotfiles = Path.Combine(_root, "dotfiles");

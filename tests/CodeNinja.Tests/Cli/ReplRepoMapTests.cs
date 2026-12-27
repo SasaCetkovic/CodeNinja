@@ -53,7 +53,7 @@ public sealed class ReplRepoMapTests : IDisposable
     public void Dispose()
     {
         _userConfig.Dispose();
-        Directory.Delete(_root, recursive: true);
+        TestGit.DeleteTempTree(_root);
     }
 
     private string Write(string name, string source)

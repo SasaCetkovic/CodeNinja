@@ -227,10 +227,9 @@ public sealed class SessionRecoveryTests : IDisposable
         Assert.Equal(path, Assert.Single(Directory.GetFiles(folder)));
     }
 
-    [Fact]
+    [Search.SymlinkFact]
     public async Task RefusesLinksBetweenTrustedAndRestrictedSessions()
     {
-        if (OperatingSystem.IsWindows()) return; // Windows link privileges depend on local policy.
         var path = Record(Trusted);
         Directory.CreateDirectory(Restricted);
         var link = SessionStore.PathFor(Restricted, _id);

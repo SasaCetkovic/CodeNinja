@@ -26,7 +26,7 @@ public sealed class RepositoryFilesTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
-    private string P(string relative) => Path.Combine(_root, relative);
+    private string P(string relative) => Path.GetFullPath(relative, _root);
 
     private string Write(string relative, string content = "x\n")
     {
@@ -76,10 +76,10 @@ public sealed class RepositoryFilesTests : IDisposable
         Assert.Equal([ignoredDirFile], await RepositoryFiles.DiscoverAsync(_root, P("ignored"), CancellationToken.None, respectIgnore: false));
     }
 
-    [Fact]
+    [Session.PlatformFact(Session.Needs.Unix)]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public async Task UnreadableDirectoryKeepsHealthyRecords()
     {
-        if (OperatingSystem.IsWindows()) return;
         var healthy = Write("healthy.py");
         Write("locked/hidden.py");
         var locked = P("locked");
@@ -94,10 +94,9 @@ public sealed class RepositoryFilesTests : IDisposable
         finally { File.SetUnixFileMode(locked, mode); }
     }
 
-    [Fact]
+    [SymlinkFact]
     public async Task LinkScope_LeavesOutFilesBelowNestedLinks_AtAnyDepth()
     {
-        if (OperatingSystem.IsWindows()) return;
         Write("real/a.txt");
         Write("real/sub/b.txt");
         Write("real/sub/deep/c.txt");

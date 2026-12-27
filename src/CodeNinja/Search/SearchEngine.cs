@@ -8,7 +8,7 @@ public sealed class SearchEngine
 {
     private const int _MaxShortlistEntries = 255;
     private const int _FilesPerBatch = 256;
-    private const int _MaxCommandLineCharacters = 30_000;
+    private const int _UnixCharacterLimit = 30_000;
 
     private readonly string _projectRoot;
     private readonly ISearchRanker _ranker;
@@ -129,11 +129,9 @@ public sealed class SearchEngine
         string? error = null;
         var baseArguments = MatchArguments(query, respectIgnore: true);
         baseArguments.Add("--");
-        foreach (var batch in BatchFiles(eligibleFiles, baseArguments))
+        foreach (var argv in RipgrepRunner.BatchArguments(baseArguments, eligibleFiles, _FilesPerBatch, _UnixCharacterLimit))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var argv = new List<string>(baseArguments);
-            argv.AddRange(batch);
             var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken);
             var records = ParseMatches(result.StandardOutput, cancellationToken);
             if (result.ExitCode >= 2 && !IsRecoverableTraversalFailure(result))
@@ -150,45 +148,6 @@ public sealed class SearchEngine
         }
 
         return hits;
-    }
-
-    private static IEnumerable<IReadOnlyList<string>> BatchFiles(IReadOnlyList<string> files, IReadOnlyList<string> baseArguments)
-    {
-        // Doubling every character conservatively accounts for Windows quoting and escaped backslashes.
-        // The backend starts by its full path, which the command line carries.
-        var executable = ExecutablePaths.Find(ExecutablePaths.Ripgrep) ?? ExecutablePaths.Ripgrep;
-        var fixedLength = QuotedLength(executable) + baseArguments.Sum(QuotedLength);
-        var batch = new List<string>();
-        var length = fixedLength;
-        foreach (var file in files)
-        {
-            var fileLength = QuotedLength(file);
-
-            if (fixedLength + fileLength > _MaxCommandLineCharacters)
-            {
-                throw new SearchException("search arguments are too long");
-            }
-
-            if (batch.Count == _FilesPerBatch || length + fileLength > _MaxCommandLineCharacters)
-            {
-                yield return batch;
-                batch = [];
-                length = fixedLength;
-            }
-
-            batch.Add(file);
-            length += fileLength;
-        }
-
-        if (batch.Count > 0)
-        {
-            yield return batch;
-        }
-    }
-
-    private static int QuotedLength(string argument)
-    {
-        return checked(argument.Length * 2 + 3);
     }
 
     private static List<string> MatchArguments(string query, bool respectIgnore)

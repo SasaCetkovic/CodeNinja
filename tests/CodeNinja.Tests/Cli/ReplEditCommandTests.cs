@@ -1,10 +1,36 @@
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Tests.Contracts;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 using Xunit;
 
 namespace CodeNinja.Tests.Cli;
+
+// Exercise the real editor argument parsing and file exchange, using Git Bash in place of
+// /bin/sh on Windows. The separate failure tests deliberately run with the production default.
+internal sealed class EditorShell : IDisposable
+{
+    private readonly string? _original = ExternalEditor.ShellPathOverride.Value;
+
+    public EditorShell()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            ExternalEditor.ShellPathOverride.Value = ExecutablePaths.Require(ExecutablePaths.Bash);
+        }
+    }
+
+    public void Dispose() => ExternalEditor.ShellPathOverride.Value = _original;
+
+    public static string Script(string root, string name, string body) =>
+        ShellQuote.Quote(TestScripts.WriteExecutable(Path.Combine(root, name), "#!/bin/sh\n" + body + "\n"));
+
+    // Failing script on Unix, no /bin/sh to launch it on native Windows.
+    public static string Failure(string editor) => OperatingSystem.IsWindows()
+        ? $"cannot start editor '{editor}':"
+        : $"editor '{editor}' exited with code 7";
+}
 
 /// <summary>
 /// The REPL's Ctrl+G, through <see cref="ProgramHarness"/>'s virtual terminal reading with the line editor: the text
@@ -29,7 +55,7 @@ public sealed class ReplEditCommandTests : IDisposable
 
     private string Project => Path.Combine(_root, "project");
     private string StateHome => Path.Combine(_root, "state");
-    // Each editor script appends the path it was given here, and whether that file's mode was 600.
+    // Each editor script appends the path it was given here (after checking mode 0600 on Unix).
     private string Opened => Path.Combine(_root, "opened.txt");
     // Each editor script copies the file's content as it found it here.
     private string Found => Path.Combine(_root, "found.txt");
@@ -93,31 +119,23 @@ public sealed class ReplEditCommandTests : IDisposable
     /// <summary>An editor script that records its file and its content, then runs <paramref name="body"/> with the file as <c>$1</c>.</summary>
     private string Editor(string name, string body)
     {
-        string path = Path.Combine(_root, name);
-        File.WriteAllText(path, "#!/bin/sh\n" +
-            $"mode=$(stat -c %a \"$1\" 2>/dev/null || stat -f %Lp \"$1\")\n" +
-            $"printf '%s %s\\n' \"$mode\" \"$1\" >> '{Opened}'\n" +
-            $"cat \"$1\" >> '{Found}'\n" +
-            body + "\n");
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-        return path;
+        string checkMode = OperatingSystem.IsWindows() ? "" :
+            "mode=$(stat -c %a \"$1\" 2>/dev/null || stat -f %Lp \"$1\")\n" +
+            "[ \"$mode\" = 600 ] || exit 66\n";
+        return EditorShell.Script(_root, name, "[ -f \"$1\" ] || exit 65\n" + checkMode +
+            $"printf '%s\\n' \"$1\" >> {ShellQuote.Quote(Opened)}\n" +
+            $"cat \"$1\" >> {ShellQuote.Quote(Found)}\n" + body);
     }
 
-    /// <summary>The files the editor scripts opened; each was created with mode 0600 and is gone now.</summary>
-    private List<string> OpenedFiles()
+    /// <summary>The scripts check mode 0600 on Unix; every file must be gone even after failure.</summary>
+    private string[] OpenedFiles()
     {
-        var files = new List<string>();
-        foreach (string line in File.ReadAllLines(Opened))
+        string[] files = File.ReadAllLines(Opened);
+        foreach (string file in files)
         {
-            string[] parts = line.Split(' ', 2);
-            Assert.Equal("600", parts[0]);
-            Assert.False(File.Exists(parts[1]), $"{parts[1]} was not deleted");
-            Assert.Equal(Path.GetTempPath(), Path.GetDirectoryName(parts[1]) + Path.DirectorySeparatorChar);
-            Assert.Matches("^codeninja-prompt-[0-9a-f-]{36}\\.md$", Path.GetFileName(parts[1]));
-            files.Add(parts[1]);
+            Assert.False(File.Exists(file), $"{file} was not deleted");
+            Assert.Equal(Path.GetTempPath(), Path.GetDirectoryName(file) + Path.DirectorySeparatorChar);
+            Assert.Matches("^codeninja-prompt-[0-9a-f-]{36}\\.md$", Path.GetFileName(file));
         }
         return files;
     }
@@ -130,6 +148,7 @@ public sealed class ReplEditCommandTests : IDisposable
     [Fact]
     public async Task TheSavedTextIsSentAsOnePromptAndTheFileHeldTheTypedText()
     {
+        using var shell = new EditorShell();
         Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf '\\n  line one\\nline two\\n\\n' > \"$1\""));
 
         var result = await RunAsync("draft", CtrlG);
@@ -158,6 +177,7 @@ public sealed class ReplEditCommandTests : IDisposable
     public async Task CtrlG_OpensTheVariableEditorVariableNames_ElseTheOther(string? editor, string? visual, string? setting,
         string expected)
     {
+        using var shell = new EditorShell();
         SetEditors(editor, visual);
         WriteSettings(setting);
 
@@ -182,6 +202,7 @@ public sealed class ReplEditCommandTests : IDisposable
     [Fact]
     public async Task ConfigEditorVariable_AppliesToTheNextCtrlGOfTheSession()
     {
+        using var shell = new EditorShell();
         SetEditors("set", "set");
 
         var result = await RunAsync(CtrlG, "/config editor.variable VISUAL", Enter, CtrlG);
@@ -191,7 +212,7 @@ public sealed class ReplEditCommandTests : IDisposable
         Assert.EndsWith("from EDITOR", UserMessage(0));
         Assert.EndsWith("from VISUAL", UserMessage(1));
         Assert.Contains("Applied now.", result.Stdout);
-        Assert.Equal(2, OpenedFiles().Count);
+        Assert.Equal(2, OpenedFiles().Length);
     }
 
     /// <summary>
@@ -218,6 +239,7 @@ public sealed class ReplEditCommandTests : IDisposable
     public async Task AFailingEditorOrABlankFileSendsNothing_RestoresTheTypedText_AndDeletesTheFile(string typed, string body,
         bool fails)
     {
+        using var shell = new EditorShell();
         string editor = Editor("visual.sh", body);
         Environment.SetEnvironmentVariable("VISUAL", editor);
 
@@ -234,12 +256,29 @@ public sealed class ReplEditCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task CtrlG_DefaultShellFailure_ReportsTheErrorAndRestoresTheDraft()
+    {
+        string editor = Editor("fail.sh", "exit 7");
+        Environment.SetEnvironmentVariable("EDITOR", editor);
+
+        var result = await RunAsync("draft", CtrlG, CtrlC);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(_client.RequestsReceived);
+        Assert.Contains(EditorShell.Failure(editor), result.Stderr);
+        Assert.Contains("\rask> draft\u001b[K", result.Stdout[result.Stdout.IndexOf("\r\u001b[J", StringComparison.Ordinal)..]);
+        if (OperatingSystem.IsWindows()) Assert.False(File.Exists(Opened));
+        else Assert.Single(OpenedFiles());
+    }
+
+    [Fact]
     public async Task CtrlCWhileTheEditorRunsSendsNothingAndDoesNotExit()
     {
+        using var shell = new EditorShell();
         string started = Path.Combine(_root, "started");
         string release = Path.Combine(_root, "release");
         Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh",
-            $"printf 'not sent' > \"$1\"; : > '{started}'; while [ ! -f '{release}' ]; do sleep 0.05; done; exit 130"));
+            $"printf 'not sent' > \"$1\"; : > {ShellQuote.Quote(started)}; while [ ! -f {ShellQuote.Quote(release)} ]; do sleep 0.05; done; exit 130"));
         var settings = new Settings(DefaultProfile: "t", Profiles: [
             new("t", Model: "tm", Endpoint: "https://t.example.com", ApiKey: "k")
         ]);
@@ -252,11 +291,19 @@ public sealed class ReplEditCommandTests : IDisposable
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
 
         var run = Task.Run(() => repl.RunAsync());
-        Assert.True(SpinWait.SpinUntil(() => File.Exists(started), TimeSpan.FromSeconds(20)), "the editor never started");
-        terminal.HandleCancelKey();
-        File.WriteAllText(release, string.Empty);
+        int exitCode;
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => File.Exists(started), TimeSpan.FromSeconds(20)), "the editor never started");
+            terminal.HandleCancelKey();
+        }
+        finally
+        {
+            File.WriteAllText(release, string.Empty);
+            exitCode = await run.WaitAsync(TimeSpan.FromSeconds(20));
+        }
 
-        Assert.Equal(0, await run.WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Equal(0, exitCode);
         Assert.Empty(exits);
         Assert.Empty(_client.RequestsReceived);
         Assert.Single(OpenedFiles());

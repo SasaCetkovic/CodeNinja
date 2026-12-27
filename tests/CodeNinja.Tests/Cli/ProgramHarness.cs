@@ -24,22 +24,14 @@ namespace CodeNinja.Tests.Cli;
 /// that finds none. <c>configureServices</c> runs last, so a registration it adds wins over the harness's.
 /// With <c>terminalCreated</c>, the test receives each terminal the harness attaches, for example to press Ctrl+C through
 /// <see cref="ConsoleTerminal.HandleCancelKey"/> while a turn runs.
-/// Each run also points <c>HOME</c> and <c>XDG_CONFIG_HOME</c> at empty directories under its own temp root and unsets
-/// <c>CODEX_HOME</c> through <see cref="HermeticUserConfig"/>, so Main never reads the developer's user settings,
-/// <c>~/.claude</c> (DW-154) or Codex CLI sign-in (<c>codeninja login</c> then reads <c>home/.codex</c> under the root).
-/// This shadows a caller's own isolation during Run, so user files seeded at a fixture's
-/// <see cref="HermeticUserConfig.UserSettingsPath"/> or <see cref="HermeticUserConfig.Home"/> are read by direct Main
-/// calls only. Each run also points <c>XDG_STATE_HOME</c> at its root's <c>state</c> directory, so sessions never land in
-/// a state folder the developer exported (DW-163). The harness cannot tell a fixture's <c>XDG_STATE_HOME</c> from the
-/// developer's, so it overrides both: a caller that needs sessions to outlive a run passes its state folder as
-/// <c>stateHome</c>, and the run uses that instead (read it back through <see cref="SessionPaths.GetSessionFolder"/>).
-/// A caller that needs user files to outlive a run (the prompt folder, for example) passes <c>userRoot</c>: the run then
-/// isolates to that root's <c>home</c>, <c>config</c> and <c>state</c> directories and leaves the root in place.
-/// The harness leaves <c>CODENINJA_PROJECT_ROOT</c> to the caller, who sets it to a temp project: otherwise Main resolves
-/// this checkout through git and loads its project tier and <c>.claude</c> hooks (DW-161).
+/// Each run gets its own profile through <see cref="HermeticUserConfig"/>, shadowing even a caller's fixture
+/// (DW-154, DW-163). To persist user files between runs, pass <c>userRoot</c>: the harness uses that root's
+/// <c>home</c> (including <c>.claude</c> and <c>.codex</c>), <c>config</c> and <c>state</c> directories.
+/// To persist sessions alone, pass <c>stateHome</c>. Provider, sign-in and Jev requests need explicit doubles.
+/// Callers set <c>CODENINJA_PROJECT_ROOT</c> to a temp project. Never fall back to this checkout (DW-161).
 /// The raw bytes <c>prompt show</c> writes (to the harness's <see cref="IStandardStreams.OpenStandardOutput"/>) are captured
 /// in <see cref="Result.RawStdout"/>, apart from the text in <see cref="Result.Stdout"/>.
-/// The console streams and all three variables are restored afterwards (an unset one is unset again), also when Main throws,
+/// The console streams and environment variables are restored afterwards, also when Main throws,
 /// and the temp root is then deleted.
 /// Callers belong to the <c>SequentialCli</c> collection.
 /// </summary>
@@ -75,19 +67,23 @@ internal static class ProgramHarness
         var originalIn = Console.In;
         var originalOut = Console.Out;
         var originalErr = Console.Error;
-        var originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
+        var originalProject = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
 
         using var stdin = new StringReader(pipedStdin ?? trustAnswer ?? string.Empty);
-        using var stdout = new StringWriter();
-        using var stderr = new StringWriter();
+        // Use the fixture's LF convention for WriteLine. Leave explicit text and raw output untouched.
+        using var stdout = new StringWriter { NewLine = "\n" };
+        using var stderr = new StringWriter { NewLine = "\n" };
         var rawStdout = new MemoryStream();
         bool ownsUserRoot = userRoot == null;
         userRoot ??= Directory.CreateTempSubdirectory("cn-harness-user-").FullName;
-        var userConfig = new HermeticUserConfig(userRoot);
-
         try
         {
-            Environment.SetEnvironmentVariable("XDG_STATE_HOME", stateHome ?? Path.Combine(userRoot, "state"));
+            using var userConfig = new HermeticUserConfig(userRoot, stateHome);
+            if (string.IsNullOrEmpty(originalProject))
+            {
+                var fallback = Directory.CreateDirectory(Path.Combine(userRoot, "project"));
+                Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", fallback.FullName);
+            }
             Console.SetIn(stdin);
             Console.SetOut(stdout);
             Console.SetError(stderr);
@@ -111,7 +107,7 @@ internal static class ProgramHarness
 
             // These fixtures exercise explicitly trusted workflows. Security tests pass trustProject: false
             // to exercise the real unknown-project path with no arguments or saved decisions added here.
-            if (trustProject && Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT") is { Length: > 0 } project &&
+            if (trustProject && originalProject is { Length: > 0 } project &&
                 !args.Contains("--restricted") && !args.Contains("--trust-project"))
             {
                 if (args.FirstOrDefault() is "profiles" or "prompt" or "mcp")
@@ -127,7 +123,7 @@ internal static class ProgramHarness
             int exitCode = await Program.RunAsync(args, services =>
             {
                 services.AddTransient<IStandardStreams>(_ => new HarnessStreams(pipedStdin != null, trustAnswer != null, rawStdout));
-                services.AddTransient<IExecutableResolver, NoExecutables>();
+                services.AddOfflineDefaults();
                 if (terminalFactory != null) services.AddTransient<ITerminalFactory>(_ => new HarnessTerminals(terminalFactory));
                 if (clientFactory != null) services.AddTransient<IChatClientFactory>(_ => new HarnessClients(clientFactory));
                 if (repoMapFactory != null) services.AddTransient<IRepoMapSource>(_ => new HarnessRepoMaps(repoMapFactory));
@@ -140,8 +136,7 @@ internal static class ProgramHarness
             Console.SetIn(originalIn);
             Console.SetOut(originalOut);
             Console.SetError(originalErr);
-            userConfig.Dispose();
-            Environment.SetEnvironmentVariable("XDG_STATE_HOME", originalStateHome);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProject);
             try
             {
                 if (ownsUserRoot) Directory.Delete(userRoot, recursive: true);
@@ -183,10 +178,5 @@ internal static class ProgramHarness
     {
         public Task<RepoMapSnapshot> BuildAsync(string projectRoot, int tokenBudget, CancellationToken cancellationToken) =>
             build(projectRoot, tokenBudget, cancellationToken);
-    }
-
-    private sealed class NoExecutables : IExecutableResolver
-    {
-        public string? Resolve(string name) => null;
     }
 }

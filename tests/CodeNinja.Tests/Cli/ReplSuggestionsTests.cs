@@ -153,6 +153,75 @@ public sealed class ReplSuggestionsTests : IDisposable
     }
 
     [Fact]
+    public async Task ShutdownDrainsActiveAndSupersededListingsWithoutBlockingNewPrompts()
+    {
+        using var lifetime = new CancellationTokenSource();
+        var first = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var next = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishFirst = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishNext = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var source = new ReplSuggestions(Project, new Settings(), () => SkillCatalog.Empty, _ => true, Sessions, () => null,
+            new SensitiveFiles(Project), token =>
+            {
+                // The old worker still owns its process while it handles cancellation.
+                var initial = Interlocked.Increment(ref calls) == 1;
+                (initial ? first : next).SetResult(token);
+                return (initial ? finishFirst : finishNext).Task;
+            }, lifetime: lifetime.Token);
+        var timeout = TimeSpan.FromSeconds(10);
+        source.BeginPrompt();
+        var firstToken = await first.Task.WaitAsync(timeout);
+        source.BeginPrompt();
+        var nextToken = await next.Task.WaitAsync(timeout);
+        Assert.True(firstToken.IsCancellationRequested);
+        Assert.False(nextToken.IsCancellationRequested);
+        Assert.Null(At(source, "@"));
+
+        lifetime.Cancel();
+        var drained = source.DrainListingsAsync();
+        Assert.True(nextToken.IsCancellationRequested);
+        Assert.False(drained.IsCompleted);
+        finishNext.SetResult([Path.Combine(Project, "late.txt")]);
+        await source.FileListing.WaitAsync(timeout);
+        Assert.Null(At(source, "@"));
+        Assert.False(drained.IsCompleted);
+        finishFirst.SetResult([]);
+        await drained.WaitAsync(timeout);
+        source.BeginPrompt();
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task ShutdownDoesNotWaitIndefinitelyForAnUnresponsiveFileProbe()
+    {
+        using var lifetime = new CancellationTokenSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new ReplSuggestions(Project, new Settings(), () => SkillCatalog.Empty, _ => true, Sessions, () => null,
+            new SensitiveFiles(Project), _ =>
+            {
+                started.SetResult();
+                return release.Task;
+            }, lifetime: lifetime.Token);
+        var timeout = TimeSpan.FromSeconds(10);
+        source.BeginPrompt();
+        try
+        {
+            await started.Task.WaitAsync(timeout);
+            lifetime.Cancel();
+            await source.DrainListingsAsync().WaitAsync(timeout);
+            Assert.False(source.FileListing.IsCompleted);
+        }
+        finally
+        {
+            release.SetResult([Path.Combine(Project, "late.txt")]);
+            await source.FileListing.WaitAsync(timeout);
+        }
+        Assert.Null(At(source, "@"));
+    }
+
+    [Fact]
     public async Task DefaultFileDiscovery_SuggestsGitignoredFiles_WhileExcludingGitAndSensitiveFiles()
     {
         TestGit.Run(Project, "init", "-q");

@@ -39,7 +39,7 @@ public sealed class SearchToolTests : IDisposable
         File.WriteAllText(path, content);
     }
 
-    private string P(string relative) => Path.Combine(_root, relative);
+    private string P(string relative) => Path.GetFullPath(relative, _root);
 
     private static AIFunctionArguments Args(params (string Key, object? Value)[] pairs)
     {
@@ -119,9 +119,28 @@ public sealed class SearchToolTests : IDisposable
     }
 
     [Fact]
+    public async Task Grep_LongQuotedPaths_SplitBefore500_KeepOrderAndWithholdAcrossBatches()
+    {
+        // Even without the temp directory, 300 quoted paths exceed CreateProcessW's limit.
+        var folder = "space " + new string('x', 100);
+        string Relative(int i) => $"{folder}/f{i:D3}.cs";
+        const string pattern = "say \"hello\"";
+        for (int i = 0; i < 300; i++) Write(Relative(i), pattern + "\n");
+        Write($"{folder}/.gitignore", "f005.cs\n");
+        Write($"{folder}/a.txt", pattern + "\n");
+        Write($"{folder}/secrets.cs", pattern + " withheld\n");
+
+        string result = await InvokeAsync(Grep(respectIgnore: true), ("pattern", pattern), ("glob", folder + "/*"),
+            ("type", "cs"), ("output_mode", "content"), ("head_limit", 298));
+
+        var expected = Enumerable.Range(0, 300).Where(i => i != 5).Take(298)
+            .Select(i => $"{P(Relative(i))}:1:{pattern}").Prepend(SensitiveFiles.WithheldNotice(1));
+        Assert.Equal(expected, result.Split('\n'));
+    }
+
+    [Session.PlatformFact(Session.Needs.Unix)] // Requires a POSIX FIFO.
     public async Task RunAsync_CanceledWhileBackendBlocks_KillsItPromptly()
     {
-        if (OperatingSystem.IsWindows()) return;
         string fifo = await TestFifo.CreateAsync(P("pipe"));
         var argv = RipgrepRunner.BuildBaseArguments(false);
         argv.AddRange(["-e", "x", "--", fifo]);
@@ -246,10 +265,9 @@ public sealed class SearchToolTests : IDisposable
         Assert.Equal("no relevant hits\n" + string.Join('\n', expected.Reverse().Select(hit => hit.ToString())), result);
     }
 
-    [Fact]
+    [SymlinkFact]
     public async Task Search_ExplicitAlias_DoesNotFollowNonrequestedNestedLinks()
     {
-        if (OperatingSystem.IsWindows()) return;
         Write("real/healthy.cs", "class AliasTarget {}\n");
         Write("other/target.cs", "class NestedTarget {}\n");
         Directory.CreateSymbolicLink(P("real/nested-link"), P("other"));

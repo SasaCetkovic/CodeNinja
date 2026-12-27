@@ -54,6 +54,48 @@ public sealed class GrepOutputCapTests : IDisposable
 
         var count = await GrepAsync(new AIFunctionArguments { ["pattern"] = "needle", ["output_mode"] = "count", ["path"] = counts });
         AssertCappedRecords(count, i => $"{CountPath(i)}:{10 + i % 9}");
+
+        // The same whole records must fit when one shared cap spans many listed-file batches.
+        var listed = await GrepAsync(new AIFunctionArguments
+        {
+            ["pattern"] = "needle", ["output_mode"] = "count", ["path"] = counts,
+            ["glob"] = "*.txt", ["respectIgnore"] = true
+        });
+        Assert.Equal(count, listed);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task ListedBatches_KeepTheLastWholeRecordAndChargeContextSeparators(int context)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "boundary")).FullName;
+        var first = Path.Combine(folder, "000.txt");
+        var last = Path.Combine(folder, "500.txt");
+        for (var i = 1; i <= 500; i++) File.WriteAllText(Path.Combine(folder, $"{i:D3}.txt"), "");
+
+        // Fill the cap exactly, or leave room for the later batch's hit but not its preceding "--\n".
+        var size = Cap - (context == 0 ? 0 : $"{last}:1:needle\n".Length);
+        var rows = size / (first.Length + 200);
+        var text = new StringBuilder();
+        for (var line = 1; line <= rows; line++)
+        {
+            var width = size / rows + (line <= size % rows ? 1 : 0);
+            text.Append("needle".PadRight(width - $"{first}:{line}:\n".Length, 'x')).Append('\n');
+        }
+        File.WriteAllText(first, text.ToString());
+
+        var args = new AIFunctionArguments
+        {
+            ["pattern"] = "needle", ["output_mode"] = "content", ["path"] = folder, ["-C"] = context, ["respectIgnore"] = true
+        };
+        var direct = await GrepAsync(args);
+        Assert.Equal(size - 1, direct.Length); // The final LF is counted but not displayed.
+        args["glob"] = "*.txt";
+        Assert.Equal(direct, await GrepAsync(args)); // No later hits, so no cap marker.
+
+        File.WriteAllText(last, "needle\n");
+        Assert.Equal(direct + "\n" + GrepTool.CappedMarker, await GrepAsync(args));
     }
 
     [Fact]

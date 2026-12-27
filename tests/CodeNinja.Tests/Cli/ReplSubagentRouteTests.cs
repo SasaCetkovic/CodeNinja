@@ -72,8 +72,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
     private List<JsonElement> Events(string kind, int? child = null)
     {
         string id = SessionFiles.IdOf(SessionFiles.Single(Sessions)) + (child is null ? "" : "." + child);
-        return File.ReadLines(Path.Combine(Sessions, id + ".log.jsonl"))
-            .Select(line => JsonDocument.Parse(line).RootElement.Clone())
+        return SessionFiles.Lines(Path.Combine(Sessions, id + ".log.jsonl"))
             .Where(e => e.GetProperty("kind").GetString() == kind)
             .ToList();
     }
@@ -292,7 +291,8 @@ public sealed class ReplSubagentRouteTests : IDisposable
 
         Assert.Equal("parent-model", Assert.Single(child.Requests).GetProperty("model").GetString());
         string session = SessionFiles.IdOf(SessionFiles.Single(Sessions));
-        string line = Assert.Single(File.ReadLines(Path.Combine(Sessions, session + ".log.jsonl")), l => l.Contains("\"kind\":\"agent-route\"", StringComparison.Ordinal));
+        string line = Assert.Single(LockedFile.ReadAllLines(Path.Combine(Sessions, session + ".log.jsonl")),
+            l => l.Contains("\"kind\":\"agent-route\"", StringComparison.Ordinal));
         Assert.StartsWith("{\"ts\":\"", line);
         Assert.EndsWith(outcome == "router-fault"
                 ? $$""","session":"{{session}}","kind":"agent-route","outcome":"router-fault","error":"InvalidOperationException: router broke"}"""

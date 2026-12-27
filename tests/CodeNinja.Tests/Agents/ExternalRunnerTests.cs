@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using System.Runtime.Versioning;
 using CodeNinja.Agents;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Tests.Agents;
 
@@ -9,7 +9,6 @@ namespace CodeNinja.Tests.Agents;
 /// are never started. The codex and opencode fakes replay output captured from the real CLIs (one-word prompts, a tool
 /// call, an unknown model), pinned under <c>Agents/Fixtures</c>.
 /// </summary>
-[UnsupportedOSPlatform("windows")]
 public sealed class ExternalRunnerTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("cn-runner-").FullName;
@@ -22,8 +21,7 @@ public sealed class ExternalRunnerTests : IDisposable
     private string Fake(string body)
     {
         string path = Path.Combine(_root, "fake-" + Guid.NewGuid().ToString("N"));
-        TestScripts.WriteExecutable(path, $"#!/usr/bin/env bash\nprintf '%s\\0' \"$@\" > '{ArgsFile}'\n{body}\n");
-        return path;
+        return TestScripts.WriteExecutable(path, $"#!/usr/bin/env bash\nprintf '%s\\0' \"$@\" > {ShellQuote.Quote(ArgsFile)}\n{body}\n");
     }
 
     private ExternalRunRequest Request(string runner, string executable, bool edit = false, string? resumeId = null) =>
@@ -44,6 +42,9 @@ public sealed class ExternalRunnerTests : IDisposable
             "--model", "gemini" })]
     [InlineData("claude", false, null, null, null, null, "- item",
         new[] { "-p", " - item", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan", "--disallowed-tools", Denied })]
+    [InlineData("claude", true, null, "O'Brien", null, "A \"quote\" & $HOME\nC:\\two words\\", "*",
+        new[] { "-p", "*", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions",
+            "--append-system-prompt", "A \"quote\" & $HOME\nC:\\two words\\", "--disallowed-tools", Denied, "--model", "O'Brien" })]
     public async Task Arguments_MapModesModelEffortBodyAndResume(string runner, bool edit, string? resumeId, string? model,
         string? effort, string? body, string prompt, string[] expected)
     {
@@ -166,23 +167,31 @@ public sealed class ExternalRunnerTests : IDisposable
     public async Task Cancellation_KillsTheProcessTree()
     {
         string pidFile = Path.Combine(_root, "child.pid");
-        string fake = Fake($"sleep 60 & echo $! > '{pidFile}'\nwait");
+        // MSYS PIDs aren't Win32 PIDs. Keep the child in Bash (no MSYS exec),
+        // and publish its native PID atomically before canceling the tree.
+        string child = OperatingSystem.IsWindows()
+            ? "coproc { read -r -t 60; }; cat /proc/$COPROC_PID/winpid > child.tmp"
+            : "sleep 60 & echo $! > child.tmp";
+        string fake = Fake($"{child}\nmv child.tmp child.pid\nwait");
         using var cts = new CancellationTokenSource();
 
         var run = ExternalRunner.RunAsync(Request("claude", fake), () => { }, cts.Token);
-        for (int i = 0; i < 100 && !File.Exists(pidFile); i++) await Task.Delay(50);
-        cts.Cancel();
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run).WaitAsync(TimeSpan.FromSeconds(10));
-        int pid = int.Parse(File.ReadAllText(pidFile).Trim());
-        bool alive = true;
-        for (int i = 0; i < 50 && alive; i++)
+        Process? descendant = null;
+        try
         {
-            try { alive = !Process.GetProcessById(pid).HasExited; }
-            catch (ArgumentException) { alive = false; }
-            if (alive) await Task.Delay(100);
+            for (int i = 0; i < 100 && !File.Exists(pidFile); i++) await Task.Delay(50);
+            descendant = Process.GetProcessById(int.Parse(File.ReadAllText(pidFile).Trim()));
+            Assert.False(descendant.HasExited);
         }
-        Assert.False(alive);
+        finally
+        {
+            using (descendant)
+            {
+                cts.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run).WaitAsync(TimeSpan.FromSeconds(10));
+                if (descendant is not null) await descendant.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
     }
 
     /// <summary>The pinned output of a real <paramref name="runner"/> run: <c>success</c>, <c>tools</c>, <c>failure</c> or <c>resume</c>.</summary>
@@ -190,7 +199,7 @@ public sealed class ExternalRunnerTests : IDisposable
         Path.Combine(AppContext.BaseDirectory, "Agents", "Fixtures", runner, kind + ".jsonl");
 
     /// <summary>A fake that replays the <paramref name="kind"/> fixture of <paramref name="runner"/> and exits as the real CLI did.</summary>
-    private string Replay(string runner, string kind) => Fake($"cat '{Fixture(runner, kind)}'\nexit {(kind == "failure" ? 1 : 0)}");
+    private string Replay(string runner, string kind) => Fake($"cat {ShellQuote.Quote(Fixture(runner, kind))}\nexit {(kind == "failure" ? 1 : 0)}");
 
     [Theory]
     [InlineData("codex", false, null, null, null, null, "task",

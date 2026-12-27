@@ -133,7 +133,7 @@ public static class AdditionalDirectoryPaths
         }
 
         var home = string.IsNullOrWhiteSpace(userHome)
-            ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            ? UserProfile.GetHome()
             : userHome;
 
         if (string.IsNullOrWhiteSpace(home))

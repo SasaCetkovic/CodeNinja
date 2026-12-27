@@ -89,7 +89,8 @@ public sealed class ProgramInteractiveTests : IDisposable
         var (result, client) = await RunAsync(args, "hi");
 
         Assert.Contains($"\n{name}> ", result.Stdout);
-        Assert.StartsWith(mode.ContextBlock(), FirstRequestUserText(client));
+        string shell = OperatingSystem.IsWindows() ? PowerShellTool.Name : BashTool.Name;
+        Assert.StartsWith(mode.ContextBlock(shell), FirstRequestUserText(client));
         Assert.Equal([name], ModeEvents(SessionFiles.Single(SessionFolder)));
     }
 

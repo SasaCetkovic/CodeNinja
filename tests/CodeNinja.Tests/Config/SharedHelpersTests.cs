@@ -1,5 +1,7 @@
+using System.Runtime.Versioning;
 using System.Text;
 using CodeNinja.Config;
+using CodeNinja.Tests.Session;
 using CodeNinja.Utilities;
 
 namespace CodeNinja.Tests.Config;
@@ -12,9 +14,25 @@ public sealed class SharedHelpersTests : IDisposable
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     [Fact]
+    public void AtomicFileReplace_PublishesOnlyAfterStagingAndConsumesTheTemp()
+    {
+        var target = Path.Combine(_root, "settings.json");
+        File.WriteAllText(target, "old");
+        var temp = AtomicFile.TempPathBeside(target);
+        AtomicFile.WriteNew(temp, "new"u8, ownerOnly: true);
+
+        Assert.Equal("old", File.ReadAllText(target));
+        Assert.Equal("new", File.ReadAllText(temp));
+        AtomicFile.Replace(temp, target);
+
+        Assert.Equal("new", File.ReadAllText(target));
+        Assert.False(File.Exists(temp));
+    }
+
+    [PlatformFact(Needs.Unix)]
+    [UnsupportedOSPlatform("windows")]
     public void AtomicFileReplace_TakesTheTargetsMode_AndOwnerOnlyTempsStartPrivate()
     {
-        if (OperatingSystem.IsWindows()) return;
         var target = Path.Combine(_root, "settings.json");
         File.WriteAllText(target, "old");
         File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);

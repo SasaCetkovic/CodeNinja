@@ -1,6 +1,5 @@
 using System.Text.Json;
 using CodeNinja.Config;
-using CodeNinja.Tests.Session;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -62,8 +61,7 @@ public sealed class ShellTimeoutTests : IDisposable
     private ToolFunction Shell(string name, int? capSeconds = null)
     {
         if (name == BashTool.Name) return new BashTool(_root, capSeconds).Create();
-        string fake = Path.Combine(_root, "pwsh");
-        if (!OperatingSystem.IsWindows()) TestScripts.WriteExecutable(fake, "#!/bin/bash\nexec /bin/bash -c \"$4\"\n");
+        string fake = TestScripts.WriteExecutable(Path.Combine(_root, "pwsh"), "#!/bin/bash\nexec /bin/bash -c \"$4\"\n");
         return new PowerShellTool(_root, capSeconds, fake).Create();
     }
 
@@ -111,7 +109,7 @@ public sealed class ShellTimeoutTests : IDisposable
     public Task Bash_HugeOverrideAndCap_StartWithAValidTimer() =>
         AssertTimerAcceptedAsync(Shell(BashTool.Name, int.MaxValue));
 
-    [PlatformFact(Needs.Unix)]
+    [Fact]
     public Task PowerShell_HugeOverrideAndCap_StartWithAValidTimer() =>
         AssertTimerAcceptedAsync(Shell(PowerShellTool.Name, int.MaxValue));
 
@@ -121,30 +119,33 @@ public sealed class ShellTimeoutTests : IDisposable
         Assert.Equal("ok\nexit code: 0", await InvokeAsync(shell, args));
     }
 
-    // MSYS exec can orphan an external sleep in the Windows process tree. Keep the child in Bash.
-    internal static readonly string Child = OperatingSystem.IsWindows()
-        ? "echo partial; coproc { read -r -t 30; }; echo $COPROC_PID > pid; wait"
-        : "echo partial; sleep 30 & echo $! > pid; wait";
+    // MSYS exec can orphan an external sleep. Keep the child in Bash on Windows.
+    internal static readonly string Child = "echo partial; "
+        + (OperatingSystem.IsWindows() ? "coproc { read -r -t 30; }; " : "sleep 30 & ")
+        + BashToolTests.PublishPid + "; wait";
 
     [Fact]
     public Task Bash_UsesShellCapInsteadOfGenericTimeout() =>
         AssertTimeoutAsync(Shell(BashTool.Name, capSeconds: 2), Child);
 
-    [PlatformFact(Needs.Unix)]
-    public Task PowerShell_UsesShellCapInsteadOfGenericTimeout() =>
-        AssertTimeoutAsync(Shell(PowerShellTool.Name, capSeconds: 2), Child);
+    private ToolFunction PowerShellWithChild(int? capSeconds = null) =>
+        new PowerShellTool(_root, capSeconds, PowerShellToolTests.ChildHost(_root)).Create();
 
-    [PlatformFact(Needs.Unix)]
+    [Fact]
+    public Task PowerShell_UsesShellCapInsteadOfGenericTimeout() =>
+        AssertTimeoutAsync(PowerShellWithChild(capSeconds: 2), PowerShellToolTests.WaitChild);
+
+    [Fact]
     public Task PowerShell_CancellationIsNotATimeout() =>
-        AssertCanceledAsync(Shell(PowerShellTool.Name), Child);
+        AssertCanceledAsync(PowerShellWithChild(), PowerShellToolTests.WaitChild);
 
     [PwshFact]
     public Task Pwsh_TimeoutKillsTreeAndReturnsPartialOutput() =>
-        AssertTimeoutAsync(new PowerShellTool(_root, 2, PwshFactAttribute.Pwsh).Create(), $"bash -c '{Child}'");
+        AssertTimeoutAsync(new PowerShellTool(_root, 2, PwshFactAttribute.Pwsh).Create(), PowerShellToolTests.InvokeBash(Child));
 
     [PwshFact]
     public Task Pwsh_CancellationKillsTree() =>
-        AssertCanceledAsync(new PowerShellTool(_root, null, PwshFactAttribute.Pwsh).Create(), $"bash -c '{Child}'");
+        AssertCanceledAsync(new PowerShellTool(_root, null, PwshFactAttribute.Pwsh).Create(), PowerShellToolTests.InvokeBash(Child));
 
     private async Task AssertTimeoutAsync(ToolFunction shell, string command)
     {
@@ -162,12 +163,13 @@ public sealed class ShellTimeoutTests : IDisposable
         try
         {
             pid = await BashToolTests.ReadPidAsync(_root, "pid");
+            Assert.True(BashToolTests.IsAlive(pid), $"child {pid} exited before cancellation");
         }
         finally
         {
             cancel.Cancel();
+            Assert.Equal("error: canceled", await call);
         }
-        Assert.Equal("error: canceled", await call);
         await BashToolTests.AssertGoneAsync(pid);
     }
 }

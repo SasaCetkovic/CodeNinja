@@ -4,9 +4,7 @@ using CodeNinja.Session;
 namespace CodeNinja.Tests.Session;
 
 /// <summary>
-/// <see cref="FileLogOptions"/>'s leading <c>~/</c>: the home folder. It probes the file when the settings apply, so the
-/// test points <c>HOME</c> at a temp folder through <see cref="HermeticUserConfig"/>, which only the non-parallel
-/// <c>SequentialCli</c> collection may use.
+/// Logging probes a path for writing before returning it. Inject the test home before that probe.
 /// </summary>
 [Collection("SequentialCli")]
 public sealed class FileLogOptionsHomeTests : IDisposable
@@ -28,11 +26,15 @@ public sealed class FileLogOptionsHomeTests : IDisposable
     [Fact]
     public void ALeadingTilde_IsTheHomeFolder_WhoseFileIsCreatedWhenTheSettingsApply()
     {
+        var decoy = Directory.CreateDirectory(Path.Combine(_root, "decoy")).FullName;
+        Environment.SetEnvironmentVariable("HOME", decoy);
+        if (OperatingSystem.IsWindows()) Environment.SetEnvironmentVariable("USERPROFILE", decoy);
         var options = new FileLogOptions();
 
         Assert.Null(options.Configure(new LoggingSettings(File: "~/logs/cn.log")));
 
         Assert.Equal(Path.Combine(_user.Home, "logs", "cn.log"), options.FilePath);
         Assert.True(File.Exists(options.FilePath));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(decoy));
     }
 }

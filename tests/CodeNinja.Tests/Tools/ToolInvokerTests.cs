@@ -5,6 +5,7 @@ using CodeNinja.Hooks;
 using CodeNinja.Session;
 using CodeNinja.Skills;
 using CodeNinja.Tests.Contracts;
+using CodeNinja.Tests.Session;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -312,11 +313,17 @@ public sealed class ToolInvokerTests : IDisposable
         using var cts = new CancellationTokenSource();
         var call = CreateInvoker().InvokeAsync(Context(new BashTool(_bashRoot, null).Create(), "c1",
             Command(ShellTimeoutTests.Child)), cts.Token).AsTask();
-        int pid = await BashToolTests.ReadPidAsync(_bashRoot, "pid");
-
-        cts.Cancel();
-
-        Assert.Equal("error: canceled", await call);
+        int pid;
+        try
+        {
+            pid = await BashToolTests.ReadPidAsync(_bashRoot, "pid");
+            Assert.True(BashToolTests.IsAlive(pid), $"child {pid} exited before cancellation");
+        }
+        finally
+        {
+            cts.Cancel();
+            Assert.Equal("error: canceled", await call);
+        }
         await BashToolTests.AssertGoneAsync(pid);
     }
 
@@ -793,10 +800,9 @@ public sealed class ToolInvokerTests : IDisposable
     // DW-168: opening a FIFO for reading blocks until a writer opens it, so the display read of this Write target hangs
     // until the budget's timeout abandons it; the abandoned read is then the FIFO's reader for the write. The budget is
     // the test's own, so the wait takes no slot of a budget other tests share.
-    [Fact]
+    [PlatformFact(Needs.Unix)]
     public async Task Write_ToAFifo_ReturnsWithinTheDisplayReadTimeout()
     {
-        if (OperatingSystem.IsWindows()) return;
         string fifo = await TestFifo.CreateAsync(Path.Combine(_bashRoot, "pipe.txt"));
         var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(TimeSpan.FromMilliseconds(200)), NullLogger<ToolInvoker>.Instance,
             new ModeGate(_bashRoot) { Mode = AgentMode.Edit });

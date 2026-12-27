@@ -109,7 +109,7 @@ public sealed class CommandLineAddDirTests : IDisposable
             });
 
         Assert.True(run.ExitCode == 0, run.Stderr);
-        Assert.Equal("done" + Environment.NewLine, run.Stdout);
+        Assert.Equal("done\n", run.Stdout);
         Assert.Equal("ok\n", File.ReadAllText(target));
         Assert.NotNull(seenUser);
         Assert.Contains("<cn-context kind=\"dirs\">", seenUser);

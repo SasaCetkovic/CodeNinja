@@ -4,6 +4,7 @@ using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Lsp;
 using CodeNinja.Tools;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 using static CodeNinja.Tests.Lsp.FakeLspServer;
 
@@ -175,6 +176,9 @@ public sealed class LspToolTests : IDisposable
         await using var manager = _fake.Manager(timeout: 1);
         var tool = Tool(manager);
 
+        // The deadline must cancel an in-flight definition request, not the initial project scan or handshake.
+        var server = await manager.GetServerAsync(manager.ServerFor("main.go")!, CancellationToken.None);
+        await server.WaitUntilReadyAsync(CancellationToken.None);
         Assert.Equal("error: the Go language server did not answer within 1 s", await InvokeAsync(tool, Args("goToDefinition", "main.go", 6, "Greet")));
         Assert.Equal("func Greet", await InvokeAsync(tool, Args("hover", "greet.go", 4, "Greet")));
 
@@ -273,6 +277,14 @@ public sealed class LspToolTests : IDisposable
         Assert.Single(_fake.Received("textDocument/didChange"));
     }
 
+    private Dictionary<string, object?> ParseArgs(string json)
+    {
+        // Replace entire JSON values so path separators and other special characters are escaped on the wire.
+        json = json.Replace("\"<greet>\"", TestJson.Serialize(_fake.PathOf("greet.go")))
+            .Replace("\"<missing>\"", TestJson.Serialize(_fake.PathOf("missing.go")));
+        return JsonSerializer.Deserialize<Dictionary<string, object?>>(json, TestJson.Options)!;
+    }
+
     public static TheoryData<string, string> BadArguments => new()
     {
         { """{"operation":"hover","file_path":"greet.go","line":4,"symbol":"Greet"}""", "error: file_path must be an absolute path" },
@@ -291,7 +303,7 @@ public sealed class LspToolTests : IDisposable
     public async Task BadArguments_NameTheArgument_AndStartNoServer(string json, string expected)
     {
         string greet = _fake.PathOf("greet.go"), missing = _fake.PathOf("missing.go");
-        var args = JsonSerializer.Deserialize<Dictionary<string, object?>>(json.Replace("<greet>", greet).Replace("<missing>", missing), TestJson.Options)!;
+        var args = ParseArgs(json);
 
         string result = await RunAsync(args);
 
@@ -324,6 +336,32 @@ public sealed class LspToolTests : IDisposable
         Assert.Equal(201, lines.Length);
         Assert.Equal($"{_fake.PathOf("many.go")}:1:10: var v0 = Greet(\"x\")", lines[0]);
         Assert.Equal("… 50 more", lines[^1]);
+    }
+
+    [Fact]
+    public async Task CsharpCallHierarchy_UsesTheEscapedDocumentUri_AndPreservesOpaqueData()
+    {
+        const string file = "Greet ü%20.cs";
+        _fake.Write(file, "static void Greet() {}\n");
+        string uri = _fake.Uri(file);
+        string display = new Uri(uri).ToString();
+        Assert.NotEqual(uri, display);
+        var prepared = new { name = "Greet", kind = 6, uri = display, range = Range(0, 0, 0, 22), selectionRange = Range(0, 12, 0, 17), data = new { uri = display, id = 7 } };
+        Results(new()
+        {
+            ["textDocument/prepareCallHierarchy"] = new[] { prepared },
+            ["callHierarchy/incomingCalls"] = Array.Empty<object>(),
+            ["callHierarchy/outgoingCalls"] = Array.Empty<object>()
+        });
+        var settings = new LspSettings(new Dictionary<string, LspServerSettings> { ["csharp"] = _fake.ServerSettings });
+        await using var manager = new LspManager(_fake.Root, settings, timings: Fast);
+        var tool = Tool(manager);
+        foreach (string operation in new[] { "incomingCalls", "outgoingCalls" })
+        {
+            await InvokeAsync(tool, Args(operation, file, 1, "Greet"));
+            var item = Assert.Single(_fake.Received("callHierarchy/" + operation)).GetProperty("params").GetProperty("item");
+            Assert.True(JsonElement.DeepEquals(TestJson.ToElement(prepared with { uri = uri }), item), item.GetRawText());
+        }
     }
 
     [Fact]
@@ -431,10 +469,21 @@ public sealed class LspToolTests : IDisposable
         Results(new() { ["textDocument/hover"] = new { contents = "x" } }, new() { ["hangOn"] = "textDocument/definition" });
         await using var manager = _fake.Manager();
         var tool = Tool(manager);
-        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => InvokeAsync(tool, Args("goToDefinition", "main.go", 6, "Greet"), cancel.Token));
-        await LspTestWait.ForAsync(() => _fake.Received("$/cancelRequest").Length == 1);
+        using var cancel = new CancellationTokenSource();
+        var invocation = InvokeAsync(tool, Args("goToDefinition", "main.go", 6, "Greet"), cancel.Token);
+        try
+        {
+            await LspTestWait.ForAsync(() => _fake.Received("textDocument/definition").Length > 0);
+            Assert.False(invocation.IsCompleted);
+        }
+        finally
+        {
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => invocation);
+        }
+        await LspTestWait.ForAsync(() => _fake.Received("$/cancelRequest").Length > 0);
+        long id = Assert.Single(_fake.Received("textDocument/definition")).GetProperty("id").GetInt64();
+        Assert.Equal(id, Assert.Single(_fake.Received("$/cancelRequest")).GetProperty("params").GetProperty("id").GetInt64());
 
         Assert.Equal("x", await InvokeAsync(tool, Args("hover", "greet.go", 4, "Greet")));
         Assert.Single(_fake.Events("start"));
@@ -516,13 +565,12 @@ public sealed class LspToolTests : IDisposable
     [Fact]
     public async Task ACommandPath_IsResolvedAgainstTheProjectRoot_AndAMissingOneIsNamed()
     {
-        if (OperatingSystem.IsWindows()) return;
         Results(new() { ["textDocument/hover"] = new { contents = "via the wrapper" } });
-        var server = _fake.ServerSettings;
-        string wrapper = _fake.Write("bin/fake-ls", "#!/bin/sh\nexec python3 " + string.Join(' ', server.Args!.Select(a => $"'{a}'")) + " \"$@\"\n");
-        File.SetUnixFileMode(wrapper, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        Directory.CreateDirectory(_fake.PathOf("bin"));
+        string wrapper = TestScripts.WriteExecutable(_fake.PathOf("bin/fake-ls"),
+            $"#!/bin/sh\nexec python3 {ShellQuote.Join(_fake.ServerSettings.Args!)} \"$@\"\n");
 
-        await using (var manager = new LspManager(_fake.Root, Settings("./bin/fake-ls"), timings: Fast))
+        await using (var manager = new LspManager(_fake.Root, Settings("./bin/" + Path.GetFileName(wrapper)), timings: Fast))
         {
             Assert.Equal("via the wrapper", await InvokeAsync(Tool(manager), Args("hover", "greet.go", 4, "Greet")));
             Assert.Equal(_fake.Root, Assert.Single(_fake.Events("start")).GetProperty("cwd").GetString());
@@ -530,7 +578,7 @@ public sealed class LspToolTests : IDisposable
 
         await using (var manager = new LspManager(_fake.Root, Settings("./bin/nope"), timings: Fast))
         {
-            Assert.Equal($"error: the Go language server command '{_fake.PathOf("bin/nope")}' does not exist; fix lsp.servers.go in settings",
+            Assert.Equal($"error: the Go language server command '{_fake.PathOf(Path.Combine("bin", "nope"))}' does not exist; fix lsp.servers.go in settings",
                 await InvokeAsync(Tool(manager), Args("hover", "greet.go", 4, "Greet")));
         }
 
@@ -579,7 +627,7 @@ public sealed class LspToolTests : IDisposable
     [InlineData("""{"operation":"workspaceSymbol","file_path":"<greet>","query":"  "}""")]
     public async Task ThroughTheChokePoint_TheSchemaRejectsAnUnknownOperationAndABlankQuery(string json)
     {
-        var args = JsonSerializer.Deserialize<Dictionary<string, object?>>(json.Replace("<greet>", _fake.PathOf("greet.go")), TestJson.Options)!;
+        var args = ParseArgs(json);
         await using var manager = _fake.Manager();
 
         string result = await InvokeThroughChokePointAsync(Tool(manager), args);

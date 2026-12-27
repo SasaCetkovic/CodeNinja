@@ -61,7 +61,24 @@ public sealed class TmuxStatusCommandTests : IDisposable
         File.Move(FilePath + ".tmp", FilePath, overwrite: true);
     }
 
-    private static int Frames(string output) => output.Split(Home).Length - 1;
+    // The parent check precedes each read, including the final one. Make changes there, between
+    // reads: on Windows a move over a still-open file can fail even with FileShare.Delete.
+    private async Task<string> ViewAsync(params (Action? Update, int Height)[] polls)
+    {
+        var output = new Collected();
+        using var error = new StringWriter();
+        int next = 0;
+        bool ParentAlive()
+        {
+            polls[next++].Update?.Invoke();
+            return next < polls.Length;
+        }
+
+        var viewer = TmuxStatusCommand.RunAsync(FilePath, ParentAlive, output, error, () => (80, polls[next - 1].Height), Poll, CancellationToken.None);
+        Assert.Equal(0, await viewer.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(string.Empty, error.ToString());
+        return output.Text;
+    }
 
     [Fact]
     public async Task ParentGone_DrawsOnce_HidingTheCursor_ExactlyHeightRows_AndExits0()
@@ -112,62 +129,27 @@ public sealed class TmuxStatusCommandTests : IDisposable
     [Fact]
     public async Task Redraws_InPlace_WhenTheFileChanges_AndWhenThePaneIsResized_AndOnlyThen()
     {
-        Publish("first\n");
-        var output = new Collected();
-        bool alive = true;
-        int height = 2;
-        var viewer = TmuxStatusCommand.RunAsync(FilePath, () => Volatile.Read(ref alive), output, TextWriter.Null, () => (80, Volatile.Read(ref height)), Poll, CancellationToken.None);
+        string output = await ViewAsync(
+            (() => Publish("first\n"), 2), (null, 2),
+            (() => Publish("second\n"), 2), (null, 1), (null, 1));
 
-        await Until(() => Frames(output.Text) == 1);
-        await Task.Delay(100);
-        Assert.Equal(1, Frames(output.Text));
-
-        Publish("second\n");
-        await Until(() => Frames(output.Text) == 2);
-        Assert.EndsWith($"{Home}{Clear}second\r\n{Clear}", output.Text);
-
-        Volatile.Write(ref height, 1);
-        await Until(() => Frames(output.Text) == 3);
-        Assert.EndsWith($"{Home}{Clear}second", output.Text);
-
-        Volatile.Write(ref alive, false);
-        Assert.Equal(0, await viewer.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal(3, Frames(output.Text));
-        Assert.Equal(1, output.Text.Split(Hide).Length - 1);
+        Assert.Equal($"{Hide}{Home}{Clear}first\r\n{Clear}{Home}{Clear}second\r\n{Clear}{Home}{Clear}second", output);
     }
 
     [Fact]
     public async Task UnterminatedText_IsIgnored_TheLastWholeFrameStays()
     {
-        Publish("whole\n");
-        var output = new Collected();
-        bool alive = true;
-        var viewer = TmuxStatusCommand.RunAsync(FilePath, () => Volatile.Read(ref alive), output, TextWriter.Null, () => (80, 1), Poll, CancellationToken.None);
-        await Until(() => Frames(output.Text) == 1);
+        string output = await ViewAsync((() => Publish("whole\n"), 1), (() => Publish("torn fra"), 1), (null, 1));
 
-        Publish("torn fra");
-        await Task.Delay(100);
-        Volatile.Write(ref alive, false);
-
-        Assert.Equal(0, await viewer.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal($"{Hide}{Home}{Clear}whole", output.Text);
+        Assert.Equal($"{Hide}{Home}{Clear}whole", output);
     }
 
     [Fact]
     public async Task EmptyFile_DrawsBlankRows_UntilTheFirstFrameArrives()
     {
-        await File.WriteAllTextAsync(FilePath, "");
-        var output = new Collected();
-        bool alive = true;
-        var viewer = TmuxStatusCommand.RunAsync(FilePath, () => Volatile.Read(ref alive), output, TextWriter.Null, () => (80, 2), Poll, CancellationToken.None);
-        await Until(() => Frames(output.Text) == 1);
-        Assert.Equal($"{Hide}{Home}{Clear}\r\n{Clear}", output.Text);
+        string output = await ViewAsync((() => Publish(""), 2), (() => Publish("now\nthen\n"), 2));
 
-        Publish("now\nthen\n");
-        Volatile.Write(ref alive, false);
-
-        Assert.Equal(0, await viewer.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.EndsWith($"{Home}{Clear}now\r\n{Clear}then", output.Text);
+        Assert.Equal($"{Hide}{Home}{Clear}\r\n{Clear}{Home}{Clear}now\r\n{Clear}then", output);
     }
 
     [Fact]
@@ -186,20 +168,9 @@ public sealed class TmuxStatusCommandTests : IDisposable
     [Fact]
     public async Task FileGoneLater_KeepsTheLastFrame()
     {
-        Publish("kept\n");
-        var output = new Collected();
-        using var error = new StringWriter();
-        bool alive = true;
-        var viewer = TmuxStatusCommand.RunAsync(FilePath, () => Volatile.Read(ref alive), output, error, () => (80, 1), Poll, CancellationToken.None);
-        await Until(() => Frames(output.Text) == 1);
+        string output = await ViewAsync((() => Publish("kept\n"), 1), (() => File.Delete(FilePath), 1), (null, 1));
 
-        File.Delete(FilePath);
-        await Task.Delay(100);
-        Volatile.Write(ref alive, false);
-
-        Assert.Equal(0, await viewer.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal($"{Hide}{Home}{Clear}kept", output.Text);
-        Assert.Equal(string.Empty, error.ToString());
+        Assert.Equal($"{Hide}{Home}{Clear}kept", output);
     }
 
     [Fact]
@@ -210,7 +181,7 @@ public sealed class TmuxStatusCommandTests : IDisposable
         using var cancel = new CancellationTokenSource();
 
         var viewer = TmuxStatusCommand.RunAsync(FilePath, () => true, output, TextWriter.Null, () => (80, 1), Poll, cancel.Token);
-        await Until(() => Frames(output.Text) == 1);
+        await Until(() => output.Text == $"{Hide}{Home}{Clear}line");
         await cancel.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => viewer.WaitAsync(TimeSpan.FromSeconds(10)));

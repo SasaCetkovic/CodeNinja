@@ -28,7 +28,7 @@ public sealed partial class ReplMcpTests : IDisposable
         DefaultProfile: "first", Profiles: [
             new("first", Model: "first", Endpoint: "https://example.invalid/v1", ApiKey: "key", PromptVariant: "deepseek"),
             new("second", Model: "second", Endpoint: "https://example.invalid/v1", ApiKey: "key", PromptVariant: "glm")
-        ], Mcp: new(servers, ConnectTimeout: 1, Exposure: exposure));
+        ], Mcp: new(servers, Exposure: exposure));
     private async Task<Repl> CreateAsync(Settings settings, Handler handler, string input = "", StringWriter? errors = null,
         StringWriter? output = null, bool defer = false, Func<Profile, IChatClient>? factory = null,
         AgentMode mode = AgentMode.Ask, IHookProcessExecutor? executor = null, CancellationToken cancellationToken = default,
@@ -237,9 +237,9 @@ public sealed partial class ReplMcpTests : IDisposable
             ["healthy"] = healthy.Settings }) with { Hooks = new(PostToolUse: [new("mcp__.*", [new(Command: "post")])]) };
         await using var repl = await CreateAsync(settings, handler, mode: AgentMode.Edit, errors: errors, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("lost server"));
-        // An HTTP server dying mid-call is indistinguishable from a missing reply, so the interrupted
-        // call is not latched; the next call then fails at connection level and latches.
-        string[] expected = remote && during
+        // Closing HttpListener mid-call resets the connection on Windows (a transport failure).
+        // Unix delivers an empty reply instead; only the next call fails at connection level.
+        string[] expected = remote && during && !OperatingSystem.IsWindows()
             ? ["error: MCP call failed", "error: server unavailable", "echo:peer"]
             : ["error: server unavailable", "error: server unavailable", "echo:peer"];
         Assert.Equal(expected, Results(handler.Bodies[^1]));

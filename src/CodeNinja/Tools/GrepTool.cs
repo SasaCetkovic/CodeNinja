@@ -71,8 +71,9 @@ public sealed class GrepTool
         return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, ExecuteAsync);
     }
 
-    private List<string> BuildArguments(AIFunctionArguments args)
+    private (List<string> Arguments, bool HasContext) BuildArguments(AIFunctionArguments args)
     {
+        var hasContext = false;
         var pattern = ToolArgs.GetString(args, "pattern") ?? string.Empty;
         var mode = ToolArgs.GetString(args, "output_mode") ?? "files_with_matches";
         var respectIgnore = ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault;
@@ -92,9 +93,11 @@ public sealed class GrepTool
                 // even when the caller hides line numbers.
                 argv.Add("--null");
                 argv.Add("--line-number");
-                AddCount(argv, "--after-context", ToolArgs.GetInt(args, "-A"));
-                AddCount(argv, "--before-context", ToolArgs.GetInt(args, "-B"));
-                AddCount(argv, "--context", ToolArgs.GetInt(args, "-C"));
+                var after = AddCount(argv, "--after-context", ToolArgs.GetInt(args, "-A"));
+                var before = AddCount(argv, "--before-context", ToolArgs.GetInt(args, "-B"));
+                var both = AddCount(argv, "--context", ToolArgs.GetInt(args, "-C"));
+                // An explicit -A or -B, even zero, overrides -C on that side.
+                hasContext = (after ?? both) > 0 || (before ?? both) > 0;
 
                 break;
             case "count":
@@ -141,12 +144,12 @@ public sealed class GrepTool
         argv.Add("--");
         argv.Add(SearchPaths.Resolve(_projectRoot, ToolArgs.GetString(args, "path")));
 
-        return argv;
+        return (argv, hasContext);
     }
 
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
-        var argv = BuildArguments(args);
+        var (argv, hasContext) = BuildArguments(args);
         var mode = ToolArgs.GetString(args, "output_mode") ?? "files_with_matches";
         var glob = ToolArgs.GetString(args, "glob");
         var respectIgnore = ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault;
@@ -156,7 +159,7 @@ public sealed class GrepTool
                 argv,
                 glob,
                 ToolArgs.GetString(args, "type"),
-                nulTerminated: mode is not ("content" or "count"),
+                hasContext,
                 cancellationToken)
             : await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, maxOutputChars: _MaxOutputChars);
 
@@ -265,7 +268,7 @@ public sealed class GrepTool
         List<string> argv,
         string glob,
         string? type,
-        bool nulTerminated,
+        bool hasContext,
         CancellationToken cancellationToken)
     {
         var searchPath = argv[^1];
@@ -284,26 +287,32 @@ public sealed class GrepTool
         }
 
         var files = SearchPaths.SplitNul(listing.StandardOutput);
-        var output = new ListedFileOutput(nulTerminated);
-        for (var start = 0; start < files.Count && !output.Capped; start += _FilesPerBatch)
+        argv.RemoveAt(argv.Count - 1); // Replace the scope with only the files admitted by the listing.
+        var output = new ListedFileOutput(hasContext);
+        foreach (var batchArgv in RipgrepRunner.BatchArguments(argv, files, _FilesPerBatch))
         {
-            var batchArgv = argv.Take(argv.Count - 1).ToList();
-            batchArgv.AddRange(files.Skip(start).Take(_FilesPerBatch));
-            var batch = await RipgrepRunner.RunAsync(batchArgv, _projectRoot, cancellationToken, maxOutputChars: Math.Max(output.Room, 0));
-
+            var batch = await RipgrepRunner.RunAsync(batchArgv, _projectRoot, cancellationToken, maxOutputChars: output.Room);
             output.Add(batch);
+            if (output.Capped)
+            {
+                break;
+            }
         }
 
         return output.ToResult();
     }
 
-    private static void AddCount(List<string> argv, string flag, int? value)
+    private static int? AddCount(List<string> argv, string flag, int? value)
     {
         if (value is int n && n >= 0)
         {
             argv.Add(flag);
             argv.Add(n.ToString(CultureInfo.InvariantCulture));
+
+            return n;
         }
+
+        return null;
     }
 
     private sealed class ContentFilter(string output, bool lineNumbers, SensitiveFiles sensitiveFiles)
@@ -463,10 +472,11 @@ public sealed class GrepTool
         }
     }
 
-    private sealed class ListedFileOutput(bool nulTerminated)
+    private sealed class ListedFileOutput(bool hasContext)
     {
         private readonly List<string> _errors = [];
         private readonly List<string> _output = [];
+        private readonly string _separator = hasContext ? "--\n" : string.Empty;
         private int _exitCode = 1;
 
         public bool Capped { get; private set; }
@@ -476,14 +486,14 @@ public sealed class GrepTool
         public void Add(RipgrepResult batch)
         {
             Capped = batch.OutputCapped;
-            var text = nulTerminated || Capped ? batch.StandardOutput : batch.StandardOutput.TrimEnd('\n', '\r');
-            if (text.Length > 0)
+            if (batch.StandardOutput.Length > 0)
             {
-                _output.Add(text);
+                // Preserve the terminating LF or NUL even when the next batch has zero room.
+                _output.Add(batch.StandardOutput);
                 _exitCode = 0;
 
-                // The joining line break counts against the cap too.
-                Room -= text.Length + (nulTerminated ? 0 : 1);
+                // Reserve rg's group separator for the next nonempty batch. Only actual excess output caps the result.
+                Room = Math.Max(0, Room - batch.StandardOutput.Length - _separator.Length);
             }
             else if (batch.ExitCode >= 2)
             {
@@ -498,7 +508,7 @@ public sealed class GrepTool
                 return new RipgrepResult(2, string.Empty, _errors[0]);
             }
 
-            return new RipgrepResult(_exitCode, string.Join(nulTerminated ? string.Empty : "\n", _output), string.Empty, Capped);
+            return new RipgrepResult(_exitCode, string.Join(_separator, _output), string.Empty, Capped);
         }
     }
 }

@@ -68,7 +68,7 @@ public static class PromptAssembler
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(profile);
 
-        var home = userHomeDir ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var home = userHomeDir ?? UserProfile.GetHome();
 
         // The standard restricted prefix predates presets. Don't change existing profiles' cached bytes.
         if (restricted && toolNames is null && PromptVariants.Normalize(profile.PromptVariant) == "descriptive")

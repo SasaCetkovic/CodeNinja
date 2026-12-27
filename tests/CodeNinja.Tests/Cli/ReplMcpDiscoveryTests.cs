@@ -199,8 +199,10 @@ public sealed partial class ReplMcpTests
                 Invoke("mcp__s__hidden", "bad"), Invoke("mcp__s__visible", "ok")]
         ] };
         var errors = new StringWriter();
-        await using var repl = await CreateAsync(settings, handler, errors: errors);
-        Assert.Equal(0, await repl.RunOneShotAsync("agent"));
+        await using (var repl = await CreateAsync(settings, handler, errors: errors))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("agent"));
+        }
         Assert.DoesNotContain("unknown tool", errors.ToString(), StringComparison.OrdinalIgnoreCase);
         Assert.Equal(["McpCall", "McpDiscover"], McpNames(handler.Bodies[0]));
         var root = SessionFiles.Single(Sessions);

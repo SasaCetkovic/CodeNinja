@@ -45,16 +45,7 @@ public sealed partial class SessionStore
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var position = _stream.Position;
-            byte[] bytes;
-            try
-            {
-                bytes = ReadSnapshot(_stream);
-            }
-            finally
-            {
-                _stream.Position = position;
-            }
+            var bytes = ReadOwnedSnapshot();
 
             var events = new ConversationEvents();
             var reader = new SessionFileReader(FilePath, bytes, validateCopy: true) { Events = events };

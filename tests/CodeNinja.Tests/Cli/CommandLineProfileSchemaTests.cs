@@ -117,8 +117,9 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Equal("", result.Stderr);
-        Assert.StartsWith("{\n  \"profiles\": [\n    {\n      \"name\": \"GLM-5.3\",\n      \"type\": \"main\",\n", result.Stdout);
-        Assert.EndsWith("\n  ]\n}\n", result.Stdout);
+        var display = result.Stdout.ReplaceLineEndings("\n");
+        Assert.StartsWith("{\n  \"profiles\": [\n    {\n      \"name\": \"GLM-5.3\",\n      \"type\": \"main\",\n", display);
+        Assert.EndsWith("\n  ]\n}\n", display);
         Assert.Equal(DefaultProfiles.Json(), result.Stdout);
         Assert.Equal(invalidFiles, File.Exists(UserSettings));
         if (invalidFiles) Assert.Equal("{ not json", File.ReadAllText(UserSettings));
@@ -143,8 +144,9 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Equal("", result.Stderr);
-        Assert.StartsWith("{\n  \"providers\": {\n    \"zhipu\": {\n", result.Stdout);
-        Assert.EndsWith("\n  }\n}\n", result.Stdout);
+        var display = result.Stdout.ReplaceLineEndings("\n");
+        Assert.StartsWith("{\n  \"providers\": {\n    \"zhipu\": {\n", display);
+        Assert.EndsWith("\n  }\n}\n", display);
         Assert.Equal(DefaultProviders.Json(), result.Stdout);
         Assert.Equal(invalidFiles, File.Exists(UserSettings));
     }

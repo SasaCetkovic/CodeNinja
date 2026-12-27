@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Cli;
@@ -748,49 +747,35 @@ public sealed class ReplChatTests : IDisposable
         Assert.False(Directory.Exists(Chats) && Directory.EnumerateFiles(Chats, "*.jsonl").Any());
     }
 
-    [Fact]
-    [UnsupportedOSPlatform("windows")]
+    [Session.PlatformFact(Session.Needs.Unprivileged)]
     public async Task AHandoffWhoseChatCannotBeSaved_StillSwitches_KeepsTheChat_AndTheNextPostWritesIt()
     {
-        // Windows has no folder mode.
-        if (OperatingSystem.IsWindows()) return;
         var parent = new Handler(Call("ChatPost", new { text = "before" }, "p1"), Text("ok"), Text("## Notes\nnothing"));
         var fresh = new Handler(Call("ChatRead", new { }, "read"), Call("ChatPost", new { text = "after" }, "after"), Text("done"));
         string? oldId = null;
         string? freshId = null;
-        UnixFileMode? mode = null;
-        var writable = true;
         // From /handoff until the fresh session's first prompt, no new file can be created in the chat folder.
+        using var probe = new FolderProbe(Chats);
         var input = new ScriptedInput(["post", "/handoff", "y", "read it"], line =>
         {
             if (line == "/handoff")
             {
                 oldId = SessionFiles.IdOf(SessionFiles.Single(Sessions));
-                mode = File.GetUnixFileMode(Chats);
-                File.SetUnixFileMode(Chats, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-                writable = FolderProbe.CanWrite(Chats);
+                probe.BlockCreation();
             }
-            else if (line == "read it" && mode is { } original)
+            else if (line == "read it")
             {
                 freshId = SessionFiles.All(Sessions).Select(SessionFiles.IdOf).Single(id => id != oldId);
-                // As root the folder mode is ignored and the save succeeds; the test then checks nothing.
-                if (!writable) Assert.False(File.Exists(SessionChat.PathFor(Chats, freshId)));
-                File.SetUnixFileMode(Chats, original);
-                mode = null;
+                Assert.False(File.Exists(SessionChat.PathFor(Chats, freshId)));
+                probe.Dispose();
             }
         });
         var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
-        try
+        await using (var repl = await CreateAsync([parent, fresh], terminal))
         {
-            await using var repl = await CreateAsync([parent, fresh], terminal);
             Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
         }
-        finally
-        {
-            if (mode is { } original) File.SetUnixFileMode(Chats, original);
-        }
 
-        if (writable) return; // Running as root: permissions do not apply.
         Assert.NotNull(freshId);
         string path = SessionChat.PathFor(Chats, freshId);
         Assert.Single(_stderr.ToString().Split('\n'), l => l.StartsWith($"warning: chat {path}: cannot save the carried chat: ", StringComparison.Ordinal));
@@ -1130,15 +1115,20 @@ public sealed class ReplChatTests : IDisposable
     {
         File.WriteAllText(Path.Combine(Project, "notes.md"), "x");
         var tmux = new FakeTmux();
-        var childStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstGlobDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var operatorPosted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var parent = new Handler(Agent(), Text("root done"));
-        var child = new Handler(async (number, _, token) => number switch
+        var child = new Handler(async (number, _, token) =>
         {
-            1 => PostedThen(childStarted, Call("Glob", new { pattern = "*.md" }, "glob-1")),
-            2 => await operatorPosted.Task.WaitAsync(Wait, token).ContinueWith(_ => Call("Glob", new { pattern = "*.md" }, "glob-2"), token),
-            3 => Text("finished initial task without posting"),
-            _ => Text("almost done with the search")
+            if (number == 1) return Call("Glob", new { pattern = "*.md" }, "glob-1");
+            if (number == 2)
+            {
+                // Posting before glob-1 returns can deliver the mention on that result instead of glob-2.
+                firstGlobDelivered.SetResult();
+                await operatorPosted.Task.WaitAsync(Wait, token);
+                return Call("Glob", new { pattern = "*.md" }, "glob-2");
+            }
+            return Text(number == 3 ? "finished initial task without posting" : "almost done with the search");
         });
         using var input = new GatedInput("delegate");
         var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
@@ -1149,7 +1139,7 @@ public sealed class ReplChatTests : IDisposable
             string feed = split[Array.IndexOf(split, "tmux-chat") + 1];
             string inbox = split[Array.IndexOf(split, "tmux-chat") + 2];
 
-            await childStarted.Task.WaitAsync(Wait);
+            await firstGlobDelivered.Task.WaitAsync(Wait);
             File.AppendAllText(inbox, "@agent-1 status?\n");
             await Until(() => ReadShared(feed).Contains("@agent-1 status?", StringComparison.Ordinal));
             operatorPosted.TrySetResult();

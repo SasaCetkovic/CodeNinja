@@ -47,8 +47,6 @@ public sealed class SessionStoreTests : IDisposable
 
     private static string Json(ChatMessage message) => JsonSerializer.Serialize(message, AIJsonUtilities.DefaultOptions);
 
-    private static string ReadShared(string path) => LockedFile.Read(path);
-
     private static string Kind(string line)
     {
         using var doc = JsonDocument.Parse(line);
@@ -434,6 +432,32 @@ public sealed class SessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void OwnedSnapshot_LeavesExclusiveLockAndAppendPositionIntact()
+    {
+        using var store = NewStore();
+        Assert.Throws<InvalidOperationException>(store.ReadOwnedSnapshot);
+        Assert.False(File.Exists(store.FilePath));
+
+        byte[] before;
+        using (store.BeginTurn())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "first")));
+            before = store.ReadOwnedSnapshot();
+            Assert.Throws<SessionInUseException>(() => SessionStore.Open(store.FilePath));
+            store.AppendUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, "second"), []));
+        }
+        var after = store.ReadOwnedSnapshot();
+        store.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(store.ReadOwnedSnapshot);
+        Assert.NotEmpty(before);
+        Assert.True(after.Length > before.Length);
+        Assert.Equal(before, after[..before.Length]);
+        Assert.Equal(after, File.ReadAllBytes(store.FilePath));
+        Assert.Equal(["first", "second"], SessionFiles.Transcript(store.FilePath).Select(m => m.Text));
+    }
+
+    [Fact]
     public void Open_WhileHeldByAnotherStore_ThrowsInUse()
     {
         using var store = NewStore();
@@ -579,7 +603,7 @@ public sealed class SessionStoreTests : IDisposable
             Assert.False(File.Exists(store.FilePath));
 
             store.AppendModeEvent("edit");
-            string[] created = ReadShared(store.FilePath).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            string[] created = System.Text.Encoding.UTF8.GetString(store.ReadOwnedSnapshot()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
             Assert.Equal(["header", "baseline", "mode"], created.Select(Kind));
             using (var baseline = JsonDocument.Parse(created[1]))
                 Assert.Equal(Tree, baseline.RootElement.GetProperty("tree").GetString());

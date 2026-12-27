@@ -11,6 +11,7 @@ namespace CodeNinja.Tests.Lsp;
 /// The default language servers, run for real on a two-file project: definition and references across the files, hover
 /// and the outline. Each test is skipped when its server is not on PATH (<c>. ~/.local/lsp/env.sh</c> puts them there).
 /// </summary>
+[Collection("SequentialCli")]
 public sealed class LspLiveTests(ITestOutputHelper output)
 {
     [LspServerFact("gopls")]
@@ -50,7 +51,25 @@ public sealed class LspLiveTests(ITestOutputHelper output)
         definitionFile: "greet.ts", definitionLine: 2, useFile: "main.ts", useLine: 4, symbol: "greet", callerLine: 3, caller: "main");
 
     [LspServerFact("csharp-ls")]
-    public Task CsharpLs_NavigatesAcrossFiles() => CheckAsync(new()
+    public async Task CsharpLs_NavigatesAcrossFiles()
+    {
+        // On Windows a .NET 10 csharp-ls can bind to the installed 10 runtime and miss the only SDK (11).
+        // Let it use this project's runtime for MSBuild discovery unless the caller chose a policy.
+        const string key = "DOTNET_ROLL_FORWARD";
+        string? previous = Environment.GetEnvironmentVariable(key);
+        bool overrideRuntime = OperatingSystem.IsWindows() && string.IsNullOrEmpty(previous);
+        try
+        {
+            if (overrideRuntime) Environment.SetEnvironmentVariable(key, "LatestMajor");
+            await CheckCsharpAsync();
+        }
+        finally
+        {
+            if (overrideRuntime) Environment.SetEnvironmentVariable(key, previous);
+        }
+    }
+
+    private Task CheckCsharpAsync() => CheckAsync(new()
         {
             ["m.csproj"] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>net11.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n",
             ["Greeter.cs"] = "namespace M;\n\n/// <summary>Says hello.</summary>\npublic static class Greeter\n{\n    public static string Greet(string name) => \"hello \" + name;\n}\n",
@@ -71,8 +90,8 @@ public sealed class LspLiveTests(ITestOutputHelper output)
                 File.WriteAllText(path, text);
             }
 
-            string definitionPath = Path.Combine(root, definitionFile);
-            string usePath = Path.Combine(root, useFile);
+            string definitionPath = Path.GetFullPath(definitionFile, root);
+            string usePath = Path.GetFullPath(useFile, root);
             string name = symbol.TrimEnd('(');
             await using var manager = new LspManager(root, new LspSettings(Timeout: 120));
             var tool = new LspTool(manager).Create();
@@ -84,7 +103,8 @@ public sealed class LspLiveTests(ITestOutputHelper output)
             string references = await InvokeAsync(tool, "findReferences", definitionPath, definitionLine, symbol);
             output.WriteLine(references);
             string[] lines = references.Split('\n');
-            Assert.All(lines, line => Assert.Matches($"^{Regex.Escape(root)}/\\S+:\\d+:\\d+: \\S.*$", line));
+            string prefix = Regex.Escape(root + Path.DirectorySeparatorChar);
+            Assert.All(lines, line => Assert.Matches($"^{prefix}\\S+:\\d+:\\d+: \\S.*$", line));
             Assert.Contains(lines, line => line.StartsWith($"{definitionPath}:{definitionLine}:", StringComparison.Ordinal));
             Assert.Contains(lines, line => line.StartsWith($"{usePath}:{useLine}:", StringComparison.Ordinal) && line.Contains(name));
 
@@ -112,13 +132,25 @@ public sealed class LspLiveTests(ITestOutputHelper output)
 
             string outgoing = await InvokeAsync(tool, "outgoingCalls", usePath, callerLine, caller);
             output.WriteLine(outgoing);
-            if (!Unsupported(outgoing, "outgoingCalls"))
+            if (manager.ServerFor(usePath)?.Id == "csharp" && await HasEmptyOutgoingStubAsync())
+                Assert.Equal($"No outgoing calls found at {usePath}:5:24", outgoing);
+            else if (!Unsupported(outgoing, "outgoingCalls"))
                 Assert.Contains(outgoing.Split('\n'), line => line.StartsWith($"{definitionPath}:", StringComparison.Ordinal) && line.Contains(name));
         }
         finally
         {
             Directory.Delete(root, true);
         }
+    }
+
+    // csharp-ls 0.22.0 advertises call hierarchy, but its outgoingCalls handler always returns Ok None.
+    // Require a real outgoing cross-file result for all other versions, including unrecognized versions.
+    private static async Task<bool> HasEmptyOutgoingStubAsync()
+    {
+        string? path = ExecutableSearch.FindOnPath("csharp-ls", tryPathExtensions: true);
+        if (path is null) return false;
+        var version = await ProcessRunner.RunAsync(new(path, "--version"), new(Timeout: TimeSpan.FromSeconds(10)));
+        return version.ExitCode == 0 && version.StandardOutput.Trim() == "csharp-ls, 0.22.0.0";
     }
 
     /// <summary>Whether the server answered that it lacks the operation's capability; any other error fails.</summary>

@@ -64,7 +64,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
         Profiles: [
             new Profile("p", Model: "m", Endpoint: "https://p.example.com", ApiKey: "k", PromptVariant: "glm")
         ],
-        Tools: new ToolSettings(MaxIterations: 5, MaxRepairs: maxRepairs),
+        Tools: new ToolSettings(MaxIterations: 5, MaxRepairs: maxRepairs, Shell: Shells.Bash),
         Jev: new JevSettings(ApiKey: ""));
 
     private Task<Repl> CreateReplAsync(ScriptedHandler handler, Settings settings, AgentMode mode = AgentMode.Ask) =>

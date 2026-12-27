@@ -1,21 +1,30 @@
-using System.Diagnostics;
+using System.Text;
+using CodeNinja.Cli;
 
 namespace CodeNinja.Tests;
 
 /// <summary>
-/// Reads a file that a session store holds under its exclusive advisory lock. .NET's own readers take a shared
-/// flock and would be refused, so the bytes are read through <c>cat</c>, which takes no lock.
+/// Read a closed file or a live log without denying the writer its existing access. An exclusively
+/// held session transcript can only be read by its owner, never by opening a second handle.
 /// </summary>
 internal static class LockedFile
 {
+    private static StreamReader Open(string path) =>
+        new(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+
     public static string Read(string path)
     {
-        var psi = new ProcessStartInfo("cat") { RedirectStandardOutput = true, UseShellExecute = false };
-        psi.ArgumentList.Add(path);
-        using var process = Process.Start(psi)!;
-        string content = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-        if (process.ExitCode != 0) throw new IOException($"cat {path} exited {process.ExitCode}");
-        return content;
+        using var reader = Open(path);
+        return reader.ReadToEnd();
     }
+
+    public static string[] ReadAllLines(string path)
+    {
+        using var reader = Open(path);
+        var lines = new List<string>();
+        while (reader.ReadLine() is { } line) lines.Add(line);
+        return lines.ToArray();
+    }
+
+    public static string Read(string path, Repl owner) => Encoding.UTF8.GetString(owner.ReadSessionSnapshot(path));
 }

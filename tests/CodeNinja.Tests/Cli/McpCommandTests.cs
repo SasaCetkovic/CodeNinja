@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Tests.Mcp;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -65,7 +66,7 @@ public sealed class McpCommandTests : IDisposable
     /// <summary>A stdio server whose start leaves <see cref="Marker"/> behind.</summary>
     private string MarkerServerJson() => JsonSerializer.Serialize(new
     {
-        type = "stdio", command = "/bin/sh", args = new[] { "-c", $"touch '{Marker}'" }
+        type = "stdio", command = McpMarker.Command, args = McpMarker.Args(Marker)
     }, TestJson.Options);
 
     [Fact]
@@ -100,7 +101,7 @@ public sealed class McpCommandTests : IDisposable
     {
         Write(ProjectPath, """{ "defaultProfile": "mock", "providers":{"mock":{"endpoint":"https://mock.example.com","apiKey":"mock-key"}},"profiles":[{"name":"mock","type":"main","provider":"mock","model":"mock-model"}] }""");
 
-        var added = await RunAsync("mcp", "add", "marker", "--", "/bin/sh", "-c", $"touch '{Marker}'");
+        var added = await RunAsync(["mcp", "add", "marker", "--", McpMarker.Command, .. McpMarker.Args(Marker)]);
         Assert.Equal(0, added.ExitCode);
         Assert.False(File.Exists(Marker));
 

@@ -1,10 +1,8 @@
-using System.Runtime.Versioning;
 using CodeNinja.Utilities;
 
 namespace CodeNinja.Tests.Utilities;
 
 /// <summary>The relay's owner-only folder: where it goes on macOS and Linux, and that a new one is the user's alone.</summary>
-[UnsupportedOSPlatform("windows")]
 public sealed class PrivateRuntimeFolderTests
 {
     [Theory]
@@ -19,8 +17,15 @@ public sealed class PrivateRuntimeFolderTests
     }
 
     [Fact]
-    public void Create_MakesANewFolderOnlyItsOwnerMayUse_WithAShortName()
+    public void Create_RejectsWindows_ElseMakesANewOwnerOnlyFolderWithAShortName()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            var error = Assert.Throws<PlatformNotSupportedException>(PrivateRuntimeFolder.Create);
+            Assert.Equal("Unix sockets in a private folder need macOS or Linux", error.Message);
+            return;
+        }
+
         string folder = PrivateRuntimeFolder.Create();
         try
         {

@@ -25,8 +25,8 @@ public sealed class ReplClearTests : IDisposable
     private static readonly ConsoleKeyInfo Enter = new('\r', ConsoleKey.Enter, false, false, false);
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-clear-repl-").FullName;
-    private readonly StringWriter _stdout = new();
-    private readonly StringWriter _stderr = new();
+    private readonly StringWriter _stdout = new() { NewLine = "\n" };
+    private readonly StringWriter _stderr = new() { NewLine = "\n" };
 
     private string Project => Path.Combine(_root, "project");
     private string Sessions => Path.Combine(_root, "sessions");
@@ -38,7 +38,7 @@ public sealed class ReplClearTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_root, "config"));
     }
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose() => TestGit.DeleteTempTree(_root);
 
     /// <summary>Answers each request with the next response.</summary>
     private sealed class ScriptedHandler(params string[][] responses) : HttpMessageHandler
@@ -187,10 +187,11 @@ public sealed class ReplClearTests : IDisposable
             Answer("done"),
             Answer("fresh"));
         string oldId = "";
-        string before = "";
-        await using (var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login",
+        byte[] before = [];
+        Repl? repl = null;
+        await using (repl = await CreateReplAsync(handler, new ScriptedInput("Fix login",
             CaptureSessionId(id => oldId = id),
-            (Action)(() => before = LockedFile.Read(SessionStore.PathFor(Sessions, oldId))),
+            (Action)(() => before = repl!.ReadSessionSnapshot(SessionStore.PathFor(Sessions, oldId))),
             "/clear", "go on", "/exit")))
         {
             Assert.Equal(0, await repl.RunAsync());
@@ -221,7 +222,7 @@ public sealed class ReplClearTests : IDisposable
         // The old file is byte for byte as it was before /clear; the fresh one has its header, its own baseline and its
         // own turn, and neither links to the other.
         Assert.NotEmpty(before);
-        Assert.Equal(Encoding.UTF8.GetBytes(before), File.ReadAllBytes(oldFile));
+        Assert.Equal(before, File.ReadAllBytes(oldFile));
         var newLines = SessionFiles.Lines(newFile);
         Assert.Equal("header", newLines[0].GetProperty("t").GetString());
         Assert.Equal("p", newLines[0].GetProperty("profile").GetString());

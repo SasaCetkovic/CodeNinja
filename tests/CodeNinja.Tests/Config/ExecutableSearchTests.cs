@@ -1,4 +1,5 @@
 using CodeNinja.Config;
+using CodeNinja.Tests.Session;
 
 namespace CodeNinja.Tests.Config;
 
@@ -53,10 +54,9 @@ public sealed class ExecutableSearchTests : IDisposable
         Assert.NotNull(ExecutableSearch.FindOnPath("tool", relative + Path.PathSeparator + _folder, []));
     }
 
-    [Fact]
+    [PlatformFact(Needs.Unix)]
     public void OnUnix_AFileWithoutAnExecuteBit_IsIgnored()
     {
-        if (OperatingSystem.IsWindows()) return;
         Create("tool", executable: false);
 
         Assert.Null(ExecutableSearch.FindOnPath("tool", _folder, []));

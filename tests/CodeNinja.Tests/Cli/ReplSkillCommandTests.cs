@@ -88,7 +88,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         Assert.DoesNotContain("error", errors.ToString());
 
         // The session records the call and its result before the answer.
-        var transcript = SessionFiles.Transcript(SessionFiles.Single(Sessions));
+        var transcript = SessionFiles.Transcript(SessionFiles.Single(Sessions), repl);
         Assert.Equal(["user", "assistant", "tool", "assistant"], transcript.Select(m => m.Role.Value));
         Assert.Equal("Skill", Assert.Single(transcript[1].Contents.OfType<FunctionCallContent>()).Name);
         Assert.Equal(["/review-guide check Foo"], Repl.ExtractPromptHistory(transcript));
@@ -119,7 +119,7 @@ public sealed class ReplSkillCommandTests : IDisposable
 
         // The blocked command activated nothing: the second one's call still activates the skill, once.
         Assert.EndsWith("Check each change.", messages[^1].GetProperty("content").GetString());
-        var transcript = SessionFiles.Transcript(SessionFiles.Single(Sessions));
+        var transcript = SessionFiles.Transcript(SessionFiles.Single(Sessions), repl);
         Assert.Single(transcript.SelectMany(m => m.Contents).OfType<FunctionCallContent>(), call => call.Name == "Skill");
 
         // The skill call ran no tool hooks.

@@ -8,6 +8,7 @@ using CodeNinja.Exceptions;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Tests.Search;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -28,7 +29,7 @@ public sealed class ReplAskBrakeTests : IDisposable
     private string Home => Path.Combine(_root, "home");
     private string Xdg => Path.Combine(_root, "xdg");
     private string Sessions => Path.Combine(_root, "sessions");
-    private string Marker => Path.Combine(Project, "deployed.txt");
+    private string Marker => Path.Combine(Project, "deployment's result.txt");
 
     public void Dispose() => Directory.Delete(_root, true);
 
@@ -59,7 +60,7 @@ public sealed class ReplAskBrakeTests : IDisposable
 
     private static string ToolCall(string id, string name, object arguments) => FakeChatSse.ToolCall(name, arguments, id, finishReason: "tool_calls");
 
-    private string Deploy(string id = "deploy") => ToolCall(id, "Bash", new { command = "touch '" + Marker + "'" });
+    private string Deploy(string id = "deploy") => ToolCall(id, "Bash", new { command = "touch " + ShellQuote.Quote(Marker) });
 
     private static Settings Settings(JevSettings? jev = null, string? askDefault = null, string matcher = "Bash",
         SearchSettings? search = null) => new(
@@ -67,11 +68,13 @@ public sealed class ReplAskBrakeTests : IDisposable
         Profiles: [
             new("p", Model: "m", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm")
         ],
+        Tools: new ToolSettings(Shell: Shells.Bash),
         Hooks: new HookSettings(AskDefault: askDefault, PreToolUse: [new(Matcher: matcher, Hooks: [new(Command: "gate")])]),
         Jev: jev ?? new JevSettings(ApiKey: "", Enabled: true),
         Search: search);
 
-    private string Creds => Path.Combine(Project, "creds.secret");
+    // Exercise the decision wire's UTF-8 path encoding even with an ASCII-only temp folder.
+    private string Creds => Path.Combine(Project, "créds.secret");
 
     private string WriteCreds() => ToolCall("write", "Write", new { file_path = Creds, content = "TOKEN=abc" });
 
@@ -82,7 +85,7 @@ public sealed class ReplAskBrakeTests : IDisposable
         Assert.DoesNotContain("TOKEN", state);
         using var doc = JsonDocument.Parse(state);
         Assert.Equal("Write", doc.RootElement.GetProperty("tool").GetString());
-        Assert.Equal("{\"file_path\":" + JsonSerializer.Serialize(Creds, TestJson.Options) + ",\"content\":\"[withheld: sensitive file]\"}",
+        Assert.Equal("{\"file_path\":" + JsonText.Quote(Creds) + ",\"content\":\"[withheld: sensitive file]\"}",
             doc.RootElement.GetProperty("input").GetRawText());
     }
 
@@ -127,8 +130,7 @@ public sealed class ReplAskBrakeTests : IDisposable
     {
         string path = Path.Combine(Sessions, sessionId + ".log.jsonl");
         return File.Exists(path)
-            ? File.ReadLines(path)
-                .Select(line => JsonDocument.Parse(line).RootElement.Clone())
+            ? SessionFiles.Lines(path)
                 .Where(e => e.GetProperty("kind").GetString() == "jev")
                 .ToList()
             : [];
@@ -157,7 +159,7 @@ public sealed class ReplAskBrakeTests : IDisposable
         {
             Assert.Equal("Bash", doc.RootElement.GetProperty("tool").GetString());
             Assert.Equal("Confirm deploy", doc.RootElement.GetProperty("hookReason").GetString());
-            Assert.Equal("touch '" + Marker + "'", doc.RootElement.GetProperty("input").GetProperty("command").GetString());
+            Assert.Equal("touch " + ShellQuote.Quote(Marker), doc.RootElement.GetProperty("input").GetProperty("command").GetString());
         }
 
         var jev = Assert.Single(BrakeEvents(SessionId));
@@ -186,7 +188,7 @@ public sealed class ReplAskBrakeTests : IDisposable
     {
         var client = RecordingDecisionEngine.Throwing(new DecisionEngineException("Jev request failed with HTTP 401.", 401));
         string secondMarker = Path.Combine(Project, "deployed-again.txt");
-        var handler = new Handler(Deploy("first"), ToolCall("second", "Bash", new { command = "touch '" + secondMarker + "'" }), Text("ok"));
+        var handler = new Handler(Deploy("first"), ToolCall("second", "Bash", new { command = "touch " + ShellQuote.Quote(secondMarker) }), Text("ok"));
         await using var repl = await CreateAsync(Settings(), client, handler);
 
         Assert.Equal(0, await repl.RunOneShotAsync("deploy it twice"));

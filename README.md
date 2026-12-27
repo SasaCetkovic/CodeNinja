@@ -121,7 +121,7 @@ codeninja --trust-project -w verbose --trust-worktree --mode edit -p "Add a --ve
 codeninja --trust-project -w verbose --trust-worktree --resume
 ```
 
-CodeNinja reuses the named worktree or checks out the branch (creating it at `HEAD` if needed) with its own settings and sessions; ignored files like `.env` aren't copied. Reused worktrees and any with changes, commits, or saved chat stay on disk for you to manage with Git. Newly created unchanged worktrees (including ignored files inside them) and unmoved branches are removed on exit.
+CodeNinja reuses the named worktree or checks out the branch (creating it at `HEAD` if needed) with its own settings and sessions; ignored files like `.env` aren't copied. Reused worktrees and any with changes, commits, or saved chat stay on disk for you to manage with Git. Newly created unchanged worktrees (including ignored files inside them) and unmoved branches are removed on exit. CodeNinja keeps the worktree if its [passive Git check](docs/security.md#passive-git-inspection) sees changes, even when `git status` is clean after line-ending conversion. On Windows, keep checkout and state paths short enough for Git for Windows to open the worktree and its object directory.
 
 ### Additional directories
 
@@ -277,7 +277,7 @@ Results over `tools.maxResultChars` (default `10,000`) return an excerpt and a p
 
 ### LSP
 
-Install a [language server](docs/lsp.md) for definitions, references, and call hierarchies in C#, Go, Python, Rust, or JS/TS. Servers start on first use; raise `lsp.timeout` (default `60` s) if a large project times out loading.
+Install a [language server](docs/lsp.md) for definitions, references, and call hierarchies in C#, Go, Python, Rust, or JS/TS. Servers start on first use; raise `lsp.timeout` (default `60` s) if a large project times out loading. For C# startup problems check `csharp-ls --diagnose` first. CodeNinja handles unescaped file names in C# call hierarchy results, but `csharp-ls` 0.22.0 doesn't report outgoing calls.
 
 ### Adding and removing MCP servers
 

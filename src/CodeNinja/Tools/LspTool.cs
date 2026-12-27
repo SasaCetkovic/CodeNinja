@@ -290,7 +290,7 @@ public sealed class LspTool
         }
 
         // The server may need the item's opaque data to resolve calls at this position.
-        var item = new LspCallHierarchyItemParams(items[0]);
+        var item = new LspCallHierarchyItemParams(LspUri.CallHierarchyItem(server.Definition.Id, items[0], uri));
         if (operation == "incomingCalls")
         {
             return IncomingCallLines(await server.RequestAsync("callHierarchy/incomingCalls", item, LspJsonContext.Default.LspCallHierarchyItemParams, cancellationToken), sources)

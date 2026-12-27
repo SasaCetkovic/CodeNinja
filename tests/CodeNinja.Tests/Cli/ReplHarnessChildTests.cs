@@ -1,5 +1,4 @@
 using System.Net;
-using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Cli;
@@ -9,6 +8,7 @@ using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Tests.Agents;
 using CodeNinja.Tests.Search;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -19,7 +19,6 @@ namespace CodeNinja.Tests.Cli;
 /// apply. The fake CLIs
 /// replay the pinned captures of the real ones (<see cref="ExternalRunnerTests.Fixture" />) and record their arguments.
 /// </summary>
-[UnsupportedOSPlatform("windows")]
 public sealed class ReplHarnessChildTests : IDisposable
 {
     private const string ToolsAnswer = "`note.txt` contains:\n\n```text\nhello\n```";
@@ -99,12 +98,11 @@ public sealed class ReplHarnessChildTests : IDisposable
     /// </summary>
     private Func<string, string?> FakeCli(string runner, string fixture, string? resumeFixture = null)
     {
-        string path = Path.Combine(_root, "fake-" + runner);
-        TestScripts.WriteExecutable(path, "#!/usr/bin/env bash\n" +
-            $"{{ printf '%s\\0' \"$@\"; printf '\\036'; }} >> '{RunsFile}'\n" +
+        string path = TestScripts.WriteExecutable(Path.Combine(_root, "fake-" + runner), "#!/usr/bin/env bash\n" +
+            $"{{ printf '%s\\0' \"$@\"; printf '\\036'; }} >> {ShellQuote.Quote(RunsFile)}\n" +
             "RESUMED=0; for a in \"$@\"; do [ \"$a\" = resume ] || [ \"$a\" = --session ] && RESUMED=1; done\n" +
-            $"if [ $RESUMED = 1 ]; then cat '{ExternalRunnerTests.Fixture(runner, resumeFixture ?? fixture)}'; " +
-            $"else cat '{ExternalRunnerTests.Fixture(runner, fixture)}'; fi\n");
+            $"if [ $RESUMED = 1 ]; then cat {ShellQuote.Quote(ExternalRunnerTests.Fixture(runner, resumeFixture ?? fixture))}; " +
+            $"else cat {ShellQuote.Quote(ExternalRunnerTests.Fixture(runner, fixture))}; fi\n");
         return name => name == runner ? path : null;
     }
 
@@ -343,9 +341,8 @@ public sealed class ReplHarnessChildTests : IDisposable
     /// </summary>
     private Func<string, string?> FakeClaude()
     {
-        string path = Path.Combine(_root, "fake-claude");
-        TestScripts.WriteExecutable(path, "#!/usr/bin/env bash\n" +
-            $"{{ printf '%s\\0' \"$@\"; printf '\\036'; }} >> '{RunsFile}'\n" +
+        string path = TestScripts.WriteExecutable(Path.Combine(_root, "fake-claude"), "#!/usr/bin/env bash\n" +
+            $"{{ printf '%s\\0' \"$@\"; printf '\\036'; }} >> {ShellQuote.Quote(RunsFile)}\n" +
             "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"claude answer\",\"session_id\":\"s1\"}'\n");
         return name => name == "claude" ? path : null;
     }

@@ -398,7 +398,7 @@ public sealed class TmuxLayoutTests : IDisposable
                                  })), profile, sessionCallIds: ids, disposeHttpClient: true),
                              SessionFolder = sessions, ProfileName = "parent",
                              UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config"),
-                             ResolveExecutable = name => name == "tmux" ? "/usr/bin/tmux" : null,
+                             ResolveExecutable = name => name == "tmux" ? Path.Combine(_root, "tmux") : null,
                              TmuxRunner = window,
                              TmuxEnvironment = name => name switch { "TMUX" => "/tmp/tmux-1000/default,1,0", "TMUX_PANE" => "%0", _ => null }
                          }))
@@ -427,7 +427,7 @@ public sealed class TmuxLayoutTests : IDisposable
         foreach (var log in Directory.GetFiles(sessions, "*.log.jsonl"))
             Assert.DoesNotContain("\"kind\":\"tmux\"", File.ReadAllText(log));
         Assert.Contains("all done", stdout.ToString());
-        Assert.Equal(10, stderr.ToString().Split('\n').Count(l => l.StartsWith("Agent ", StringComparison.Ordinal) && l.EndsWith(": completed (0 tool calls)", StringComparison.Ordinal)));
+        Assert.Equal(10, stderr.ToString().ReplaceLineEndings("\n").Split('\n').Count(l => l.StartsWith("Agent ", StringComparison.Ordinal) && l.EndsWith(": completed (0 tool calls)", StringComparison.Ordinal)));
         Assert.DoesNotContain(root + ".", stderr.ToString());
     }
 }

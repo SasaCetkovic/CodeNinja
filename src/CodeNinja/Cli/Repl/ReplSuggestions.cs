@@ -41,6 +41,8 @@ public sealed class ReplSuggestions : ISuggestionSource
     private readonly Settings _settings;
     private readonly Func<SkillCatalog> _skills;
 
+    private readonly Lock _listingLock = new();
+    private readonly List<Task> _pendingListings = [];
     private Task<IReadOnlyList<string>?> _listing = _noListing;
     private CancellationTokenSource? _listingCts;
 
@@ -87,18 +89,45 @@ public sealed class ReplSuggestions : ISuggestionSource
         _sessions = null;
         _settingKeys = null;
 
-        if (_listingCts is { } previous)
+        lock (_listingLock)
         {
-            // A running discovery can still observe cancellation after the source is disposed.
+            if (_lifetime.IsCancellationRequested)
+            {
+                return;
+            }
+
+            _listingCts?.Cancel();
+            _listingCts?.Dispose();
+            _listingCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
+            _listingCts.CancelAfter(_fileDiscoveryTimeout);
+            var token = _listingCts.Token;
+            _listing = Task.Run(() => ListFilesAsync(token));
+            _pendingListings.RemoveAll(static task => task.IsCompleted);
+            _pendingListings.Add(_listing);
+        }
+    }
+
+    // Called after lifetime cancellation. A superseded listing may still be releasing its
+    // process and the project directory; wait for it at shutdown, never while typing.
+    internal async Task DrainListingsAsync()
+    {
+        Task pending;
+        lock (_listingLock)
+        {
+            _listingCts?.Dispose();
             _listingCts = null;
-            previous.Cancel();
-            previous.Dispose();
+            pending = Task.WhenAll(_pendingListings);
         }
 
-        _listingCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
-        _listingCts.CancelAfter(_fileDiscoveryTimeout);
-        var token = _listingCts.Token;
-        _listing = Task.Run(() => ListFilesAsync(token));
+        try
+        {
+            await pending.WaitAsync(_fileDiscoveryTimeout);
+        }
+        catch (TimeoutException)
+        {
+            // A synchronous probe on a stalled filesystem must not hold session locks open.
+            // ListFilesAsync observes late faults and discards results after cancellation.
+        }
     }
 
     public SuggestionList? Suggest(string line, int cursor)
@@ -421,13 +450,23 @@ public sealed class ReplSuggestions : ISuggestionSource
     {
         try
         {
-            var files = await _discoverFiles(cancellationToken).WaitAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            // Await discovery itself: abandoning the wait can leave rg running after shutdown.
+            var files = await _discoverFiles(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            return files
-                .Where(path => !_sensitiveFiles.IsSensitive(path))
-                .Select(path => Path.GetRelativePath(_projectRoot, path).Replace(Path.DirectorySeparatorChar, '/'))
-                .Where(path => !path.StartsWith("../", StringComparison.Ordinal) && path != ".." && !Path.IsPathRooted(path))
-                .ToArray();
+            var suggestions = new List<string>();
+            foreach (var file in files)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_sensitiveFiles.IsSensitive(file)) continue;
+                var path = Path.GetRelativePath(_projectRoot, file).Replace(Path.DirectorySeparatorChar, '/');
+                if (!path.StartsWith("../", StringComparison.Ordinal) && path != ".." && !Path.IsPathRooted(path))
+                {
+                    suggestions.Add(path);
+                }
+            }
+            return suggestions;
         }
         catch (Exception)
         {

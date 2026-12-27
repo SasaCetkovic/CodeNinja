@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
@@ -5,6 +7,50 @@ using Microsoft.Extensions.AI;
 using Xunit;
 
 namespace CodeNinja.Tests.Cli;
+
+// Only change the fixture entry itself; a denied directory listing must not affect its children.
+internal sealed class UnreadableFixturePath : IDisposable
+{
+    private readonly string _path;
+    private readonly UnixFileMode _mode;
+    private readonly byte[]? _acl;
+    private readonly bool _directory;
+
+    public UnreadableFixturePath(string path)
+    {
+        _path = path;
+        if (OperatingSystem.IsWindows())
+        {
+            _directory = Directory.Exists(path);
+            FileSystemSecurity access = _directory
+                ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access)
+                : new FileInfo(path).GetAccessControl(AccessControlSections.Access);
+            _acl = access.GetSecurityDescriptorBinaryForm();
+            using var user = WindowsIdentity.GetCurrent();
+            var right = _directory ? FileSystemRights.ListDirectory : FileSystemRights.ReadData;
+            access.AddAccessRule(new FileSystemAccessRule(user.User!, right, AccessControlType.Deny));
+            if (_directory) new DirectoryInfo(path).SetAccessControl((DirectorySecurity)access);
+            else new FileInfo(path).SetAccessControl((FileSecurity)access);
+        }
+        else
+        {
+            _mode = File.GetUnixFileMode(path);
+            File.SetUnixFileMode(path, UnixFileMode.None);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            FileSystemSecurity access = _directory ? new DirectorySecurity() : new FileSecurity();
+            access.SetSecurityDescriptorBinaryForm(_acl!, AccessControlSections.Access);
+            if (_directory) new DirectoryInfo(_path).SetAccessControl((DirectorySecurity)access);
+            else new FileInfo(_path).SetAccessControl((FileSecurity)access);
+        }
+        else File.SetUnixFileMode(_path, _mode);
+    }
+}
 
 /// <summary>
 /// One-shot runs (<c>-p</c>, <c>--prompt</c>, piped stdin) through <see cref="Program.Main"/>: only the final answer
@@ -42,13 +88,7 @@ public sealed class CommandLineOneShotTests : IDisposable
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _originalProjectRoot);
-        try
-        {
-            Directory.Delete(_root, recursive: true);
-        }
-        catch
-        {
-        }
+        Directory.Delete(_root, recursive: true);
     }
 
     private string SessionFolder => SessionPaths.GetSessionFolder(_projectRoot, _stateHome);
@@ -148,42 +188,33 @@ public sealed class CommandLineOneShotTests : IDisposable
         Assert.DoesNotContain("Thinking about searching", stdout);
     }
 
-    [Fact]
+    [Session.PlatformFact(Session.Needs.Unprivileged)]
     public async Task OneShot_RepoWithUnreadableFileAndDirectory_StartsAndExits0()
     {
-        if (OperatingSystem.IsWindows()) return;
         File.WriteAllText(Path.Combine(_projectRoot, "healthy.py"), "def Healthy(): pass\n");
         string lockedFile = Path.Combine(_projectRoot, "locked.py");
         File.WriteAllText(lockedFile, "def LockedFile(): pass\n");
         string lockedDirectory = Path.Combine(_projectRoot, "locked");
         Directory.CreateDirectory(lockedDirectory);
         File.WriteAllText(Path.Combine(lockedDirectory, "inner.py"), "def LockedInner(): pass\n");
-        UnixFileMode fileMode = File.GetUnixFileMode(lockedFile);
-        UnixFileMode directoryMode = File.GetUnixFileMode(lockedDirectory);
+        using var file = new UnreadableFixturePath(lockedFile);
+        using var directory = new UnreadableFixturePath(lockedDirectory);
+        Assert.Throws<UnauthorizedAccessException>(() => File.ReadAllText(lockedFile));
+        Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFiles(lockedDirectory));
+
         string? systemPrompt = null;
-        try
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "hello"], messages =>
         {
-            File.SetUnixFileMode(lockedFile, UnixFileMode.None);
-            File.SetUnixFileMode(lockedDirectory, UnixFileMode.None);
+            systemPrompt = messages.FirstOrDefault(m => m.Role == ChatRole.System)?.Text;
+            return Answer("hi");
+        });
 
-            var (exitCode, stdout, stderr) = await RunAsync(["-p", "hello"], messages =>
-            {
-                systemPrompt = messages.FirstOrDefault(m => m.Role == ChatRole.System)?.Text;
-                return Answer("hi");
-            });
-
-            Assert.True(exitCode == 0, stderr);
-            Assert.Equal("hi\n", stdout);
-            Assert.DoesNotContain("Unhandled exception", stderr);
-            Assert.DoesNotContain("repository map", stderr);
-            Assert.NotNull(systemPrompt);
-            Assert.Contains("healthy.py", systemPrompt);
-        }
-        finally
-        {
-            File.SetUnixFileMode(lockedDirectory, directoryMode);
-            File.SetUnixFileMode(lockedFile, fileMode);
-        }
+        Assert.True(exitCode == 0, stderr);
+        Assert.Equal("hi\n", stdout);
+        Assert.DoesNotContain("Unhandled exception", stderr);
+        Assert.DoesNotContain("repository map", stderr);
+        Assert.NotNull(systemPrompt);
+        Assert.Contains("healthy.py", systemPrompt);
     }
 
     [Theory]

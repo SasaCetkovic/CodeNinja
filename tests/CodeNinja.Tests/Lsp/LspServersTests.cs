@@ -79,10 +79,24 @@ public sealed class LspServersTests
     }
 
     [Theory]
-    [InlineData("/tmp/a b/c#d.go", "file:///tmp/a%20b/c%23d.go")]
-    [InlineData("/tmp/ünï.go", "file:///tmp/%C3%BCn%C3%AF.go")]
-    public void Uris_RoundTripPathsWithReservedCharacters(string path, string uri)
+    [InlineData("go", "file:///tmp/ü x.cs")]
+    [InlineData("csharp", "file:///tmp/%C3%BC%20x.cs")]
+    [InlineData("csharp", "file:///tmp/ü y.cs")]
+    [InlineData("csharp", "csharp:/tmp/ü x.cs")]
+    public void CallHierarchyItem_LeavesOtherServersDocumentsAndEscapedUrisAlone(string serverId, string uri)
     {
+        var item = TestJson.ToElement(new { uri });
+        Assert.Equal(item, LspUri.CallHierarchyItem(serverId, item, "file:///tmp/%C3%BC%20x.cs"));
+    }
+
+    [Theory]
+    [InlineData("/tmp/a b/c#d.go", "/tmp/a%20b/c%23d.go")]
+    [InlineData("/tmp/ünï.go", "/tmp/%C3%BCn%C3%AF.go")]
+    [InlineData("/tmp/%20.go", "/tmp/%2520.go")]
+    public void Uris_RoundTripPathsWithReservedCharacters(string suffix, string escaped)
+    {
+        string path = OperatingSystem.IsWindows() ? "C:" + suffix.Replace('/', '\\') : suffix;
+        string uri = (OperatingSystem.IsWindows() ? "file:///C:" : "file://") + escaped;
         Assert.Equal(uri, LspUri.FromPath(path));
         Assert.Equal(path, LspUri.ToPath(uri));
         Assert.Null(LspUri.ToPath("jdt://contents/x.class"));

@@ -9,7 +9,7 @@ namespace CodeNinja.Tests.Tools;
 public sealed class PwshFactAttribute : FactAttribute
 {
     /// <summary>The full path of <c>pwsh</c> on PATH; null when there is none.</summary>
-    public static string? Pwsh { get; } = ExecutableSearch.FindOnPath("pwsh");
+    public static string? Pwsh { get; } = ExecutablePaths.Find(ExecutablePaths.Pwsh);
 
     public PwshFactAttribute()
     {

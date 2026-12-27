@@ -4,6 +4,8 @@ using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Providers;
+using CodeNinja.Tests.Mcp;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -59,10 +61,10 @@ public sealed class ReplMcpCommandTests : IDisposable
         Tools: new ToolSettings(MaxIterations: 10),
         Jev: new JevSettings(ApiKey: ""));
 
-    private async Task<Handler> RunAsync(string input)
+    private async Task<Handler> RunAsync(string input, McpSettings? mcp = null)
     {
         var handler = new Handler();
-        var settings = CreateSettings();
+        var settings = CreateSettings() with { Mcp = mcp };
         await using var repl = await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"),
             new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 400),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
@@ -116,7 +118,8 @@ public sealed class ReplMcpCommandTests : IDisposable
     [Fact]
     public async Task AnAddedServer_IsNotConnected_AndTheToolCatalogStaysFrozen()
     {
-        var handler = await RunAsync($"hi\n/mcp add marker -- /bin/sh -c \"touch '{Marker}'\"\nagain\n/exit\n");
+        var command = ShellQuote.Join([McpMarker.Command, .. McpMarker.Args(Marker)]);
+        var handler = await RunAsync($"hi\n/mcp add marker -- {command}\nagain\n/exit\n");
 
         Assert.Equal(2, handler.Bodies.Count);
         var sent = ToolNames(handler.Bodies[0]).ToArray();
@@ -126,5 +129,9 @@ public sealed class ReplMcpCommandTests : IDisposable
             JsonDocument.Parse(handler.Bodies[1]).RootElement.GetProperty("tools").GetRawText());
         Assert.False(File.Exists(Marker));
         Assert.NotNull(Server(UserPath, "marker"));
+
+        // The very same saved definition must actually run at the next startup.
+        await RunAsync("hi\n/exit\n", SettingsLoader.LoadAndValidateSettingsFile(UserPath).Mcp);
+        Assert.True(File.Exists(Marker));
     }
 }
