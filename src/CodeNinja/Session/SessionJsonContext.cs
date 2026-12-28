@@ -21,7 +21,8 @@ internal sealed record SessionChatHeaderLine(
     string Ts,
     [property: JsonPropertyName("schema")] string Schema,
     [property: JsonPropertyName("version")] int Version,
-    [property: JsonPropertyName("sessionId")] string SessionId) : SessionChatLine(Ts);
+    [property: JsonPropertyName("sessionId")] string SessionId,
+    [property: JsonPropertyName("inheritedAgents"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? InheritedAgents) : SessionChatLine(Ts);
 
 internal sealed record SessionChatMsgLine(
     string Ts,
@@ -30,7 +31,10 @@ internal sealed record SessionChatMsgLine(
     [property: JsonPropertyName("sender")] string Sender,
     [property: JsonPropertyName("text")] string Text,
     [property: JsonPropertyName("mentions")] IReadOnlyList<string> Mentions,
-    [property: JsonPropertyName("agentReply"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AgentReply) : SessionChatLine(Ts);
+    [property: JsonPropertyName("agentReply"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AgentReply,
+    [property: JsonPropertyName("replyToIds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<long>? ReplyToIds,
+    [property: JsonPropertyName("request"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Request,
+    [property: JsonPropertyName("resolves"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? Resolves) : SessionChatLine(Ts);
 
 internal sealed record SessionChatQuestionLine(
     string Ts,
@@ -56,7 +60,10 @@ internal sealed record SessionChatRenderedMessage(
     [property: JsonPropertyName("ts")] string Ts,
     [property: JsonPropertyName("sender")] string Sender,
     [property: JsonPropertyName("mentions")] IReadOnlyList<string> Mentions,
-    [property: JsonPropertyName("text")] string Text);
+    [property: JsonPropertyName("text")] string Text,
+    [property: JsonPropertyName("replyToIds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<long>? ReplyToIds,
+    [property: JsonPropertyName("request"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Request,
+    [property: JsonPropertyName("resolves"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? Resolves);
 
 internal sealed record SessionChatRenderedResolution(
     [property: JsonPropertyName("ts")] string Ts,

@@ -1,0 +1,372 @@
+// CodeNinja settings reference. This file is not loaded automatically.
+// Copy selected keys to ~/.config/codeninja/settings.jsonc (or $XDG_CONFIG_HOME/codeninja/settings.jsonc).
+// Precedence: built-ins < user < .codeninja/settings.jsonc < .codeninja/settings.local.jsonc < CLI.
+// At each level .jsonc replaces .json, not just individual keys. No trailing commas or null placeholders.
+// Most changes require a restart. Commented examples are optional, not additional defaults.
+// Copying the whole file pins these versions of the providers, profiles and language servers.
+{
+  // Without a selection, use the first main profile with locally available credentials.
+  // An explicit choice does NOT fall back to another profile if credentials are missing.
+  // "defaultProfile": "GLM-5.3",
+  // One level, not a list. Omit to use the selected profile's default effort.
+  // "effort": "high",
+
+  // Provider keys are case-sensitive. A definition replaces the entire entry of the same name.
+  // These are built in; you normally only need to set the environment variables you use.
+  // Keep credentials out of this file. ${VAR} is resolved at startup.
+  // API key providers default to chat-completions. Other protocols: responses, anthropic.
+  "providers": {
+    "zhipu": {
+      "endpoint": "https://open.bigmodel.cn/api/paas/v4/",
+      "apiKey": "${ZHIPU_API_KEY}",
+      "protocol": "chat-completions"
+    },
+    "deepseek": {
+      "endpoint": "https://api.deepseek.com/v1",
+      "apiKey": "${DEEPSEEK_API_KEY}",
+      "protocol": "chat-completions"
+    },
+    "moonshot": {
+      "endpoint": "https://api.moonshot.cn/v1",
+      "apiKey": "${MOONSHOT_API_KEY}",
+      "protocol": "chat-completions"
+    },
+    "dashscope": {
+      "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "apiKey": "${DASHSCOPE_API_KEY}",
+      "protocol": "chat-completions"
+    },
+    "fireworks": {
+      "endpoint": "https://api.fireworks.ai/inference/v1",
+      "apiKey": "${FIREWORKS_API_KEY}",
+      "protocol": "chat-completions"
+    },
+    // Omit endpoint to use ANTHROPIC_BASE_URL or https://api.anthropic.com.
+    "anthropic": { "apiKey": "${ANTHROPIC_API_KEY}", "protocol": "anthropic" },
+    // Sign in with `codeninja login chatgpt`. Use auth instead of apiKey here.
+    "chatgpt": {
+      "endpoint": "https://chatgpt.com/backend-api/codex",
+      "protocol": "responses",
+      "auth": "chatgpt"
+    }
+  },
+
+  // Unlike providers, profiles are seeded in a new user file, not supplied on every load.
+  // Names match case-insensitively. Later definitions replace whole profiles, not individual fields.
+  // main profiles can also serve children; sub profiles are only for delegated work.
+  "profiles": [
+    {
+      "name": "GLM-5.3",
+      "type": "main",
+      "provider": "zhipu",
+      "model": "glm-5.3",
+      // Allowed levels, default first. Do not include the reserved word 'default'.
+      "effort": "high|low|medium|xhigh",
+      // Optional description for model selection and routing.
+      // "description": "General-purpose coding model",
+      // cost is a routing hint (subscription, economy, standard or premium), not a price.
+      // "cost": "standard",
+      // Example rates only, USD per million tokens. Supply version, input and output together.
+      // Bump version when rates change. Omitted cachedInput/cacheWrite use input.
+      // Provider-reported usage.cost_usd takes precedence over these local estimates.
+      // "pricing": { "version": 1, "input": 2, "output": 10, "cachedInput": 0.5, "cacheWrite": 3 },
+      "sampling": { "temperature": 1 },
+      // Omit for the default prompt. Other shipped variants include descriptive and those below.
+      "promptVariant": "glm",
+      "editFormat": "searchReplace",
+      // Protocol-specific request fields. Only use options supported by your provider.
+      "extras": { "preserve_thinking": true },
+      // Tokens. Omit if unknown; percentage warnings and automatic handoff then don't apply.
+      "contextWindow": 1000000,
+      // Repeated identical tool calls in a turn, not the total number of tool rounds.
+      "loopLimit": 3
+    },
+    {
+      "name": "DeepSeek-V4.1-Flash", "type": "main", "provider": "deepseek", "model": "deepseek-flash",
+      "effort": "high|low|xhigh|max", "sampling": { "temperature": 1 },
+      "promptVariant": "deepseek", "editFormat": "searchReplace", "extras": { "preserve_thinking": true },
+      "contextWindow": 1000000, "loopLimit": 3
+    },
+    {
+      "name": "Kimi K3", "type": "main", "provider": "moonshot", "model": "kimi-k3",
+      "effort": "high|low|medium|xhigh", "sampling": { "temperature": 1, "topP": 0.95 },
+      "promptVariant": "kimi", "editFormat": "searchReplace", "extras": { "preserve_thinking": true },
+      "contextWindow": 1048576, "loopLimit": 3
+    },
+    {
+      "name": "Qwen3.8", "type": "main", "provider": "dashscope", "model": "qwen3.8",
+      "effort": "high|low|medium|xhigh", "sampling": { "temperature": 1, "topP": 0.95, "topK": 20 },
+      "promptVariant": "qwen", "editFormat": "searchReplace", "extras": { "preserve_thinking": true, "top_k": 20 },
+      "contextWindow": 1000000, "loopLimit": 3
+    },
+    {
+      "name": "fireworks/glm-5.3", "type": "main", "provider": "fireworks", "model": "accounts/fireworks/models/glm-5p3",
+      "effort": "high|low|medium|xhigh", "sampling": { "temperature": 1 },
+      "promptVariant": "glm", "editFormat": "searchReplace", "contextWindow": 1048576, "loopLimit": 3
+    },
+    {
+      "name": "fireworks/deepseek-v4.1-flash", "type": "main", "provider": "fireworks",
+      "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+      "effort": "high|low|xhigh|max", "sampling": { "temperature": 1 },
+      "promptVariant": "deepseek", "editFormat": "searchReplace", "contextWindow": 1048576, "loopLimit": 3
+    },
+    {
+      "name": "fireworks/kimi-k3", "type": "main", "provider": "fireworks", "model": "accounts/fireworks/models/kimi-k3",
+      "effort": "high|low|medium|xhigh", "sampling": { "temperature": 1, "topP": 0.95 },
+      "promptVariant": "kimi", "editFormat": "searchReplace", "contextWindow": 1048576, "loopLimit": 3
+    },
+    {
+      "name": "fireworks/qwen3.8", "type": "main", "provider": "fireworks", "model": "accounts/fireworks/models/qwen3p8-2p4t-a95b",
+      "effort": "high|low|medium|xhigh", "sampling": { "temperature": 1, "topP": 0.95, "topK": 20 },
+      "promptVariant": "qwen", "editFormat": "searchReplace", "extras": { "top_k": 20 },
+      "contextWindow": 262144, "loopLimit": 3
+    },
+    {
+      "name": "chatgpt/gpt-6.1-sol", "type": "main", "provider": "chatgpt", "model": "gpt-6.1-sol",
+      "effort": "high|low|medium|xhigh", "cost": "subscription",
+      "promptVariant": "openai", "editFormat": "searchReplace", "contextWindow": 272000, "loopLimit": 3
+    },
+    {
+      "name": "Claude Opus 5.5", "type": "main", "provider": "anthropic", "model": "claude-opus-5-5",
+      "effort": "high|low|medium|xhigh|max", "promptVariant": "claude", "editFormat": "searchReplace",
+      "contextWindow": 1000000, "loopLimit": 3
+    },
+    {
+      "name": "Claude Fable 5.1", "type": "main", "provider": "anthropic", "model": "claude-fable-5-1",
+      "effort": "high|low|medium|xhigh|max", "promptVariant": "claude", "editFormat": "searchReplace",
+      "contextWindow": 1000000, "loopLimit": 3
+    },
+    {
+      "name": "Claude Sonnet 5.5", "type": "main", "provider": "anthropic", "model": "claude-sonnet-5-5",
+      "effort": "high|low|medium|xhigh|max", "promptVariant": "claude", "editFormat": "searchReplace",
+      "contextWindow": 1000000, "loopLimit": 3
+    },
+    {
+      "name": "Claude Haiku 5.5", "type": "main", "provider": "anthropic", "model": "claude-haiku-5-5",
+      "effort": "high|low|medium|xhigh|max", "promptVariant": "claude", "editFormat": "searchReplace",
+      "contextWindow": 1000000, "loopLimit": 3
+    },
+    // External CLIs use their own tools and sign-in. Optional model, effort and cost are allowed;
+    // omit model to use the CLI default. No sampling, pricing, prompt or other API request options.
+    {
+      "name": "claude", "type": "sub", "provider": "claude",
+      "description": "Claude Code (claude -p) with its own tools, models and sign-in; read-only unless the session is in edit mode."
+    },
+    {
+      "name": "agy", "type": "sub", "provider": "agy",
+      "description": "Antigravity (agy -p) with its own tools, models and sign-in; read-only unless the session is in edit mode."
+    },
+    {
+      "name": "codex", "type": "sub", "provider": "codex",
+      "description": "The Codex CLI (codex exec) with its own tools, models and sign-in; read-only unless the session is in edit mode."
+    },
+    {
+      "name": "opencode", "type": "sub", "provider": "opencode",
+      "description": "opencode (opencode run) with its own tools and sign-in, on its configured default model; read-only unless the session is in edit mode."
+    }
+  ],
+
+  // Tool execution. This section controls limits, not which tools the model sees.
+  "tools": {
+    // Ordinary tool output is truncated above this many characters; full output can spill to disk.
+    "maxResultChars": 10000,
+    // Per-turn tool rounds. Omitted or nonpositive means unlimited.
+    "maxIterations": 0,
+    // General tool timeout in seconds. Shell calls have their own timeouts below.
+    "timeoutSeconds": 120,
+    // Attempts to repair malformed tool calls. Set to 0 to disable repairs.
+    "maxRepairs": 2,
+    // Omit for the OS default: powershell on Windows, bash elsewhere.
+    // "shell": "bash",
+    // Each shell timeout is a cap in SECONDS. The tool's per-call timeout is in milliseconds.
+    // A readOnlyPrefixes list replaces the defaults. It affects ask and plan mode, not isolation.
+    "bash": {
+      "timeout": 600,
+      "readOnlyPrefixes": [
+        "git log", "git diff", "git show", "git status", "git blame",
+        "ls", "cat", "head", "tail", "wc", "pwd", "grep", "rg"
+      ]
+    },
+    "powershell": {
+      "timeout": 600,
+      "readOnlyPrefixes": [
+        "git log", "git diff", "git show", "git status", "git blame",
+        "Get-ChildItem", "Get-Content", "Get-Item", "Get-Location", "Select-String", "Test-Path", "Resolve-Path",
+        "ls", "dir", "cat", "pwd", "rg"
+      ]
+    },
+    // Read with full:true fails rather than truncating a selection above this limit.
+    "read": { "maxFullChars": 100000 }
+  },
+  "search": {
+    // Include ignored files by default. Symbol discovery always honors ignore rules.
+    "respectIgnore": false,
+    // Additional patterns for Search, Grep and Glob, e.g. ["*.secret", "config/credentials/**"].
+    // Lists combine across layers. No ! negation. Doesn't prevent direct Read or shell access.
+    "sensitiveFiles": []
+  },
+  "codeIntel": { "repoMapTokens": 4096 },
+  "harness": {
+    // standard: full tool set. lean: Read, Grep, Edit, Write and shell; smaller map.
+    // minimal: Bash only in a verified trusted Docker worker, no map. custom: explicit list.
+    // Only standard starts MCP servers. Hiding tools does not restrict what an allowed shell can do.
+    // Optional map override (0 disables it; minimal only accepts 0):
+    // "repoMapTokens": 512,
+    // Only for preset custom. Use distinct, case-sensitive names and at most the selected shell.
+    // RequestInput requires Agent; plan mode needs Write. Example for a Bash host:
+    // "tools": ["Read", "Grep", "Glob", "Search", "Symbols", "LSP", "Write", "Edit", "Delete", "Skill", "Agent", "ChatPost", "ChatRead", "RequestInput", "Bash"],
+    "preset": "standard"
+  },
+  "lsp": {
+    // Seconds. Servers start on first use; install the executables separately.
+    "timeout": 60,
+    // Overriding a command replaces its arguments too. These are the five supported IDs.
+    "servers": {
+      "csharp": { "command": "csharp-ls", "args": [] },
+      "go": { "command": "gopls", "args": [] },
+      "python": { "command": "pyright-langserver", "args": ["--stdio"] },
+      "rust": { "command": "rust-analyzer", "args": [] },
+      "typescript": { "command": "tsc", "args": ["--lsp", "--stdio"] }
+    }
+  },
+
+  // Context management and handoff. Percentages require a profile contextWindow.
+  "context": {
+    "warnPercent": 60,
+    "handoffPercent": 80,
+    // One-shot automatic handoffs (0–100); 0 disables them.
+    "maxHandoffs": 3,
+    // Include context usage information in model requests, not just the local UI.
+    "modelMeter": false,
+    // Enable selective archiving and recall of older context. Does not delete the transcript.
+    "archive": false
+  },
+  "handoff": {
+    // Identify test commands in session history for the handoff; not a list to execute.
+    "testCommands": ["dotnet test", "npm test", "pytest", "go test", "cargo test"]
+  },
+
+  // Delegation. External runners use their own permissions and bypass approval prompts in edit mode.
+  "agents": {
+    "routing": {
+      // economy | balanced | quality-first | latency-first
+      "policy": "balanced",
+      // Case-sensitive provider or runner names. Projects can add exclusions, not remove them.
+      "deniedProviders": []
+    },
+    // Agent type -> codeninja, claude, agy, codex or opencode. A named entry beats '*'.
+    // Changing runner drops the agent type's model and effort settings.
+    "runners": {
+      // "*": "codeninja", "reviewer": "agy"
+    },
+    "claude": {
+      // Interactive Claude children require tmux.enabled, an interactive session and a non-Windows host.
+      "interactive": false,
+      "idleMinutes": 30
+    },
+    "questions": {
+      // Blocking RequestInput questions, separate from nonblocking chat requests.
+      "timeoutMinutes": 7,
+      // Per prompt or operator chat post, including unanswered questions. Range 0–1000.
+      "maxPerWindow": 3
+    }
+  },
+  "chat": {
+    "maxMessageChars": 4000,
+    // 0 is unlimited. A positive cap rejects new posts and questions instead of evicting old ones.
+    "maxMessages": 0,
+    // Automatic delivery is paged; this is not the ChatRead page size.
+    "maxDeliveryMessages": 20,
+    // Shared wake and child-triggered side-reply budget per prompt or operator post (0–1000).
+    // 0 disables mention-triggered runs, not ordinary message delivery.
+    "maxWakeRuns": 10
+  },
+  "tmux": {
+    "enabled": false,
+    // Independent of enabled: show a two-line session and context status pane.
+    "statusPane": false
+  },
+  // Report working/idle/blocked state when running interactively inside Herdr.
+  "herdr": { "enabled": true },
+  // Environment variable to consult for the external editor: EDITOR or VISUAL.
+  "editor": { "variable": "EDITOR" },
+
+  // Import Claude Code hooks, skills and agent definitions from .claude locations.
+  // These switches don't select the Claude API provider or the external Claude runner.
+  "claude": { "hooks": true, "skills": true, "agents": true },
+  "hooks": {
+    // Hook 'ask' decisions use allow or deny here, not an interactive confirmation.
+    "askDefault": "allow",
+    "maxStopContinuations": 3,
+    // Event arrays combine across layers. Hooks execute via bash -c in the project root.
+    // Optional matcher: case-insensitive regex on session source, tool name or agent type.
+    // Each command receives JSON on stdin. Timeout is in seconds (default 60).
+    "sessionStart": [],
+    "userPromptSubmit": [],
+    "preToolUse": [
+      // {
+      //   "matcher": "Bash|PowerShell",
+      //   "hooks": [{ "type": "command", "command": "bash .codeninja/hooks/check-shell.sh", "timeout": 10 }]
+      // }
+    ],
+    "postToolUse": [],
+    "stop": [],
+    "subagentStop": []
+  },
+  "mcp": {
+    // Per-server startup timeout in seconds. Direct exposes individual tool schemas;
+    // discovery exposes McpDiscover and McpCall instead, but still connects at startup.
+    "connectTimeout": 10,
+    "exposure": "direct",
+    // Example servers only. Enable only servers you trust. Project .mcp.json takes precedence.
+    // A server name replaces the whole earlier entry. ${VAR} expands from the environment.
+    // type defaults to http with a URL, stdio otherwise. Don't mix the two transports' fields.
+    "servers": {
+      // "local": {
+      //   "type": "stdio", "command": "node", "args": ["server.js"],
+      //   "env": { "SERVER_TOKEN": "${SERVER_TOKEN}" },
+      //   "tools": { "allow": ["search", "fetch"], "deny": ["fetch"] }
+      // },
+      // "remote": {
+      //   "type": "http", "url": "https://example.com/mcp",
+      //   "headers": { "Authorization": "Bearer ${MCP_TOKEN}" },
+      //   "access": "exec"
+      // }
+      // tools matches raw case-sensitive names. Omit allow for all, [] for none. deny wins.
+      // access overrides every tool: read | write | exec. Without it, a tool's readOnlyHint
+      // annotation selects read, otherwise exec. Legacy server-level "readOnlyHint" is ignored.
+    }
+  },
+
+  // Optional TypeSafe service. Enabling sends context such as prompts, code snippets,
+  // tool inputs and questions to TypeSafe. See docs/jev.md before opting in.
+  // Only user settings can enable Jev or a point, or supply a nonempty key.
+  "jev": {
+    "enabled": false,
+    "apiKey": "${TYPESAFE_API_KEY}",
+    "timeout": 2, // Seconds per decision. On timeout, use normal behavior without Jev.
+    "model": "jev-latest",
+    "preview": false, // true selects jev-preview instead of model.
+    // These switches apply only when Jev is enabled. Below threshold (0–1), ignore the decision.
+    "search": { "rerank": { "enabled": true, "threshold": 0.7 } },
+    "subagent": { "route": { "enabled": true, "threshold": 0.7 } },
+    "skill": { "hint": { "enabled": true, "threshold": 0.7 } },
+    "hook": { "askBrake": { "enabled": true, "threshold": 0.7 } },
+    "claude": { "dialog": { "enabled": true, "threshold": 0.7 } },
+    "input": {
+      "escalate": { "enabled": true, "threshold": 0.7 },
+      "reply": { "enabled": true, "threshold": 0.7 }
+    }
+  },
+  "logging": {
+    // Optional additional operator log. Use an absolute path or ~/. The session diagnostics
+    // log is separate and always on. Treat logs as private.
+    // "file": "~/.local/state/codeninja/operator.log",
+    // Trace | Debug | Information | Warning | Error | Critical | None
+    // Category keys may contain at most one '*'.
+    "logLevel": {
+      // "CodeNinja.Providers": "Warning",
+      "default": "Information"
+    }
+  }
+}

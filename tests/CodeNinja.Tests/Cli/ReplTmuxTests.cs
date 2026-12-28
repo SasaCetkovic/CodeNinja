@@ -503,7 +503,8 @@ public sealed class ReplTmuxTests : IDisposable
             on = tmux;
             var jsonLines = new JsonLinesOutput(stdout);
             var settings = Settings(setting) with { Tools = new(MaxIterations: 1, MaxRepairs: 0) };
-            var child = new Handler(Call("Glob", new { pattern = "*" }, "first", "CHILD FIRST"), Call("Glob", new { pattern = "*" }, "unanswered", "CHILD LAST"));
+            // Both runs share the project; don't include the previous run's chat log in the second tool result.
+            var child = new Handler(Call("Glob", new { pattern = "*.md" }, "first", "CHILD FIRST"), Call("Glob", new { pattern = "*.md" }, "unanswered", "CHILD LAST"));
             await using (var repl = await CreateAsync([new Handler(Agent()), child], tmux,
                              new OneShotTerminal(stdout, stderr, jsonLines: jsonLines), settings, sessions: Run(folder), jsonLines: jsonLines))
             {
@@ -1335,8 +1336,10 @@ public sealed class ReplTmuxTests : IDisposable
             using var stderr = new StringWriter();
             var tmux = new FakeTmux();
             var terminal = new ConsoleTerminal(new StringReader("delegate it\nand now?\n/plan\n/exit\n"), stdout, stderr, onExit: _ => { }, width: 200);
+            // Keep the first session's chat log out of the second run's map and context estimate.
+            var settings = Settings(tmux: null, statusPane: statusPane) with { Harness = new HarnessSettings(RepoMapTokens: 0) };
             await using (var repl = await CreateAsync([new Handler(Agent(), Text("first answer"), Text("second answer")), new Handler(Text("child answer"))],
-                             tmux, terminal, Settings(tmux: null, statusPane: statusPane), sessions: Run(folder)))
+                             tmux, terminal, settings, sessions: Run(folder)))
             {
                 Assert.Equal(0, await repl.RunAsync());
             }
@@ -1346,7 +1349,8 @@ public sealed class ReplTmuxTests : IDisposable
             Assert.Equal(statusPane is null ? 0 : 3, tmux.Commands.Count);
         }
 
-        Assert.Equal(outputs[0], outputs[1]);
+        Assert.Equal(outputs[0].Stdout, outputs[1].Stdout);
+        Assert.Equal(outputs[0].Stderr, outputs[1].Stderr);
         Assert.Contains("second answer", outputs[0].Stdout);
     }
 

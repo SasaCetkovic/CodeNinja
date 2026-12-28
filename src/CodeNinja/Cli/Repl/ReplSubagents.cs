@@ -45,6 +45,8 @@ public partial class Repl
               "context":{"type":"string","enum":["fresh","fork"],"description":"Omit or use fresh for independent history (a named type may set another default); fork inherits committed parent history."},
               "model":{"type":"string"},
               "effort":{"type":"string","minLength":1},
+              "review_of":{"type":"string","description":"Existing agent ID (e.g. agent-1 or @agent-1) whose work this new agent reviews. Records the relationship only."},
+              "replaces":{"type":"string","description":"Existing agent ID (e.g. agent-1 or @agent-1) whose task this new agent takes over. Does not stop or resume that agent."},
               "writeScope":{"type":"array","items":{"type":"string","minLength":1}}
             },"required":["description","prompt"],"additionalProperties":false}
             """,
@@ -226,41 +228,64 @@ public partial class Repl
             return false;
         }
 
-        if (!TryReadEffort(arguments, out var effort))
+        if (!TryReadOptionalChildString(arguments, "effort", out var effort))
         {
             error = "error: Agent effort must be a nonempty string";
 
             return false;
         }
 
-        call = new ChildCall(type, context, description, prompt, ToolArgs.GetString(arguments, "model"), effort);
+        if (!TryReadChildReference(arguments, "review_of", out var reviewOf))
+        {
+            error = "error: Agent review_of must name an existing sub-agent (agent-<n>)";
+
+            return false;
+        }
+
+        if (!TryReadChildReference(arguments, "replaces", out var replaces))
+        {
+            error = "error: Agent replaces must name an existing sub-agent (agent-<n>)";
+
+            return false;
+        }
+
+        call = new ChildCall(type, context, description, prompt, ToolArgs.GetString(arguments, "model"), effort, reviewOf, replaces);
         error = null;
 
         return true;
     }
 
-    private static bool TryReadEffort(AIFunctionArguments arguments, out string? effort)
+    private bool TryReadChildReference(AIFunctionArguments arguments, string name, out string? agent)
     {
-        effort = null;
-        if (!arguments.TryGetValue("effort", out var effortValue))
+        if (!TryReadOptionalChildString(arguments, name, out agent))
+        {
+            return false;
+        }
+
+        if (agent?.StartsWith('@') == true)
+        {
+            agent = agent[1..];
+        }
+
+        return agent is null || _chat.Room.Chat.HasLifecycleAgent(agent);
+    }
+
+    private static bool TryReadOptionalChildString(AIFunctionArguments arguments, string name, out string? value)
+    {
+        value = null;
+        if (!arguments.TryGetValue(name, out var raw))
         {
             return true;
         }
 
-        string? value = effortValue switch
+        value = raw switch
         {
             string text => text,
             JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
             _ => null
         };
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return false;
-        }
 
-        effort = value;
-
-        return true;
+        return !string.IsNullOrWhiteSpace(value);
     }
 
     internal static string? ReadWriteScope(AIFunctionArguments arguments, AgentTypeDefinition? type, out string[]? scope)
@@ -375,7 +400,7 @@ public partial class Repl
             RepoMap: parent.Session.RepoMap,
             History: ForkExchangeUnits(ReasoningStripper.Strip(parent.Snapshot, ProtocolClientSupport.OriginFor(profile))),
             Mode: plan.Gate.Mode,
-            AgentType: plan.Call.Type?.Name ?? "",
+            Call: plan.Call,
             Tools: plan.Tools);
 
         var childScope = BeginChild(start, cancellationToken);
@@ -385,7 +410,7 @@ public partial class Repl
         try
         {
             _logger.AgentResolved(profileName, profile.EffectiveEffort, plan.Resolution.ProfileSource, plan.Resolution.EffortSource);
-            run = BuildChildRun(plan, childScope, ChatAgentId(childScope.Child.SessionId), chat.Room);
+            run = BuildChildRun(plan, childScope, childScope.Spawn.Agent, chat.Room);
             var joined = run;
             live = JoinChat(
                 chat,
@@ -726,7 +751,9 @@ public partial class Repl
         string Description,
         string Prompt,
         string? Model,
-        string? Effort)
+        string? Effort,
+        string? ReviewOf,
+        string? Replaces)
     {
         public bool Fork => Context == "fork";
     }

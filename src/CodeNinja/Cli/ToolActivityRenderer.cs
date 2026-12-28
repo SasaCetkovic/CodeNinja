@@ -193,15 +193,30 @@ public sealed class ToolActivityRenderer
             SkillActivation.Name => ToolArgs.GetString(arguments, "name"),
             "Agent" => ToolArgs.GetString(arguments, "description"),
             ChatTools.PostName => ChatPostArgument(arguments),
-            ChatTools.ReadName => "after_id " + (ToolArgs.GetInt(arguments, "after_id") ?? 0).ToString(CultureInfo.InvariantCulture),
+            ChatTools.ReadName => ChatReadArgument(arguments),
             RequestInputTool.Name => FirstLine(ToolArgs.GetString(arguments, "question")?.TrimStart()),
 
             _ => FirstArgument(arguments)
         };
     }
 
+    private static string ChatReadArgument(AIFunctionArguments arguments)
+    {
+        var filter = ToolArgs.GetBool(arguments, "requests_only") == true ? "requests_only=true " : "";
+        return ToolArgs.GetInt(arguments, "claims_offset") is { } offset
+            ? filter + "claims_offset " + offset.ToString(CultureInfo.InvariantCulture)
+            : filter + "after_id " + (ToolArgs.GetInt(arguments, "after_id") ?? 0).ToString(CultureInfo.InvariantCulture);
+    }
+
     private static string? ChatPostArgument(AIFunctionArguments arguments)
     {
+        if (ToolArgs.GetString(arguments, "file_action") is { } action)
+        {
+            var path = ToolArgs.GetString(arguments, "path");
+            var file = string.IsNullOrEmpty(path) ? action : $"{action} {path}";
+            return ToolArgs.GetString(arguments, "to") is { Length: > 0 } to ? $"{file} to {to}" : file;
+        }
+
         var mentions = new List<string>();
         if (arguments.TryGetValue("mentions", out var value) && ToolArgs.TryGetStringArray(value, out var items))
         {

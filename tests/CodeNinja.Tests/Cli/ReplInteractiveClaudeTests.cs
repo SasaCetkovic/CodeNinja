@@ -173,7 +173,10 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
             "--settings", ClaudeHookSettings.Build(TmuxPanes.ViewerCommand(Environment.ProcessPath!, Environment.GetCommandLineArgs()[0]), claude.Socket, claude.Token, false)
         ];
         Assert.Equal(expected, split);
-        Assert.Contains("Mention main for questions, not routine updates.", split[Array.IndexOf(split, "--append-system-prompt") + 1]);
+        string prompt = split[Array.IndexOf(split, "--append-system-prompt") + 1];
+        Assert.Contains("Mention main for questions, not routine updates.", prompt);
+        Assert.Contains("--resolves=<id>", prompt);
+        Assert.Contains("--claims-offset <n>", prompt);
         // Claude Code may not retitle it: the pane keeps CodeNinja's title.
         Assert.Contains(script.Tmux.Named("set-option"), a => a.SequenceEqual(["set-option", "-p", "-t", claude.Pane, "allow-set-title", "off"]));
         Assert.Contains(script.Tmux.Named("select-pane"), a => a.SequenceEqual(["select-pane", "-t", claude.Pane, "-T", "Agent 1: ask claude"]));
@@ -623,8 +626,13 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.StartsWith("Agents: main (", read);
         Assert.Contains("\"sender\":\"agent-1\",\"mentions\":[\"main\"],\"text\":\"hi all\"", read);
         Assert.Null(other);
-        var messages = SessionFiles.Lines(SessionChat.PathFor(Chats, ParentId)).Where(l => l.GetProperty("t").GetString() == "msg").ToArray();
+        var lines = SessionFiles.Lines(SessionChat.PathFor(Chats, ParentId));
+        var messages = lines.Where(l => l.GetProperty("t").GetString() == "msg").ToArray();
         Assert.Equal(["main", "agent-1"], messages.Select(m => m.GetProperty("sender").GetString()));
+        var lifecycle = lines.Where(l => l.GetProperty("t").GetString() == "lifecycle").ToArray();
+        Assert.Equal(["spawn", "completed", "resumed", "completed"], lifecycle.Select(e => e.GetProperty("event").GetString()));
+        Assert.All(lifecycle, e => Assert.Equal(ParentId + ".1", e.GetProperty("childId").GetString()));
+        Assert.Equal(1, lifecycle[2].GetProperty("wokenBy").GetInt64());
 
         string stderr = Stderr();
         Assert.Contains("Agent 1: woken by chat message #1 (profile 'claude')", stderr);
@@ -670,8 +678,68 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.Equal(Disallowed + ",ExitPlanMode,mcp__*", split[Array.IndexOf(split, "--disallowed-tools") + 1]);
         Assert.EndsWith(" --chat-only-bash", JsonDocument.Parse(split[Array.IndexOf(split, "--settings") + 1]).RootElement
             .GetProperty("hooks").GetProperty("PreToolUse")[0].GetProperty("hooks")[0].GetProperty("command").GetString());
-        Assert.Equal("error: this agent type may not run shell commands; only codeninja-chat post and codeninja-chat read are available", ls);
+        Assert.Equal(ClaudeRelayCommand.NoShellReason, ls);
         Assert.Equal("posted message #1 as agent-1; it is stored, not yet read.", post);
+    }
+
+    [ClaudeRelayFact]
+    public async Task ChatOnlyBash_HandlesClaimsAndRequestsInPreToolUse_WithoutRunningTheShell()
+    {
+        WriteAgentType("reader", "tools: Read\n");
+        var script = new ClaudeScript
+        {
+            OnPaste = async (claude, text, _) =>
+            {
+                async Task<string> Chat(string arguments)
+                {
+                    var reply = await claude.Bash("codeninja-chat " + arguments);
+                    Assert.NotNull(reply);
+                    var output = JsonElement.Parse(reply).GetProperty("hookSpecificOutput");
+                    Assert.Equal("PreToolUse", output.GetProperty("hookEventName").GetString());
+                    Assert.Equal("deny", output.GetProperty("permissionDecision").GetString());
+                    return output.GetProperty("permissionDecisionReason").GetString()!;
+                }
+
+                await claude.Prompt(text);
+                try
+                {
+                    Assert.StartsWith("claimed", await Chat("claim a.cs"));
+                    Assert.StartsWith("claimed", await Chat("claim b.cs"));
+                    Assert.StartsWith("transferred", await Chat("transfer b.cs main"));
+                    Assert.StartsWith("released", await Chat("release a.cs"));
+                    Assert.StartsWith("error:", await Chat("release b.cs"));
+                    Assert.StartsWith("posted message #1 as agent-1", await Chat("post ordinary"));
+                    Assert.StartsWith("posted message #2 as agent-1", await Chat("post --request 'please review'"));
+
+                    var claims = await Chat("read --claims-offset 0 --limit 1");
+                    Assert.Contains("\"b.cs\":\"main\"", claims);
+                    Assert.DoesNotContain("please review", claims);
+                    var requests = await Chat("read --requests-only");
+                    Assert.Contains("\"text\":\"please review\"", requests);
+                    Assert.Contains("\"mentions\":[\"main\"]", requests);
+                    Assert.DoesNotContain("ordinary", requests);
+                    Assert.StartsWith("posted message #3 as agent-1", await Chat("post --resolves=2 'review complete'"));
+                    Assert.Contains("No open requests", await Chat("read --requests-only"));
+                }
+                finally
+                {
+                    // Finish the run even on assertion failure so script.Done surfaces it.
+                    await claude.Stop("A");
+                }
+            }
+        };
+        var parent = new ScriptedProvider(Agent(type: "reader"), Call("ChatRead", new { }, "read"), Text("root answer"));
+        await using (var repl = await CreateAsync(parent, script, Terminal("delegate it\n")))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        await script.Done.WaitAsync(Wait);
+        var read = ToolResult(parent.Requests[2], "read");
+        Assert.Contains("\"b.cs\":\"main\"", read);
+        Assert.DoesNotContain("a.cs", read);
+        Assert.Contains("\"request\":true", read);
+        Assert.Contains("\"resolves\":2", read);
     }
 
     // ----- Idle, reopen and the end -----

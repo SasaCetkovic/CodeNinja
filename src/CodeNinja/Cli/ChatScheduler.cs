@@ -145,7 +145,9 @@ internal sealed class ChatScheduler
             }
         }
 
-        if (_maxWakeRuns <= 0)
+        // Side replies carry the fork's addressees for attribution only. Don't wake a child
+        // that just finished, or spend another slot on top of the one taken by the fork.
+        if (_maxWakeRuns <= 0 || message.AgentReply)
         {
             return;
         }

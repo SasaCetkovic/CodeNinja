@@ -254,9 +254,9 @@ public sealed class ReplQuestionTests : IDisposable
         Assert.Empty(ResolvedList(root.Requests.Single(IsFork)));
 
         // The chat file: the record's question line when asked, its resolution line when settled, then main's cursor.
-        var chat = SessionFiles.Lines(ChatPath(ParentId));
+        var chat = SessionFiles.Lines(ChatPath(ParentId)).Where(l => Field(l, "t") != "lifecycle").ToArray();
         Assert.Equal(["header", "question", "resolution", "cursor"], chat.Select(l => l.GetProperty("t").GetString()));
-        Assert.Equal(2, chat[0].GetProperty("version").GetInt32());
+        Assert.Equal(SessionChat.Version, chat[0].GetProperty("version").GetInt32());
         Assert.Equal((1L, "agent-1", Question), (chat[1].GetProperty("id").GetInt64(), Field(chat[1], "sender"), Field(chat[1], "text")));
         Assert.Equal((1L, source, answer), (chat[2].GetProperty("id").GetInt64(), Field(chat[2], "source"), Field(chat[2], "text")));
 
@@ -646,7 +646,8 @@ public sealed class ReplQuestionTests : IDisposable
         }
 
         Assert.Equal("posted message #2 as main; it is stored, not yet read.", ToolResult(root.Requests[^1], "post"));
-        Assert.Equal(["header", "question", "resolution", "cursor", "msg"], SessionFiles.Lines(ChatPath(ParentId)).Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal(["header", "lifecycle", "question", "resolution", "lifecycle", "cursor", "msg"],
+            SessionFiles.Lines(ChatPath(ParentId)).Select(l => l.GetProperty("t").GetString()));
     }
 
     [Fact]

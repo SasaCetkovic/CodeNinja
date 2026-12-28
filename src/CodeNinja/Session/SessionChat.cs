@@ -10,6 +10,13 @@ public sealed record SessionChatMessage(string SessionId, long Id, string Sender
     // A side fork answered an agent as main. The running main still needs to see what the fork said.
     internal bool AgentReply { get; init; }
 
+    public IReadOnlyList<long>? ReplyToIds { get; init; }
+
+    // Nonblocking requests are visible immediately, unlike RequestInput questions.
+    public bool Request { get; init; }
+
+    public long? Resolves { get; init; }
+
     public bool IsQuestion { get; init; }
 
     public ChatResolution? Resolution { get; init; }
@@ -23,7 +30,11 @@ public sealed record SessionChatLimits(int MaxMessageChars, int MaxMessages, int
 
 public sealed record ChatPostResult(SessionChatMessage? Message, string? Error, bool WriteFailed = false);
 
-public sealed record ChatDelivery(IReadOnlyList<SessionChatMessage> Messages, int Remaining);
+public sealed record ChatDelivery(IReadOnlyList<SessionChatMessage> Messages, int Remaining)
+{
+    internal const int RequestPreviewLimit = 20;
+    internal IReadOnlyList<long> OpenRequestIds { get; init; } = [];
+}
 
 /// <summary>
 ///     Reading messages and advancing the cursor must share a lock to prevent duplicate delivery.
@@ -33,7 +44,7 @@ public sealed record ChatDelivery(IReadOnlyList<SessionChatMessage> Messages, in
 ///     Raise <see cref="MessageAdded" /> and <see cref="QuestionResolved" /> outside the lock so handlers can call
 ///     back into the chat. Handlers must not hold locks that callers hold when entering the chat.
 /// </remarks>
-public sealed class SessionChat : IDisposable
+public sealed partial class SessionChat : IDisposable
 {
     public const string MainAgent = "main";
 
@@ -44,8 +55,8 @@ public sealed class SessionChat : IDisposable
 
     public const string Schema = "codeninja.chat";
 
-    /// <summary>Resumed version-1 files keep their header, so even those files can contain question records.</summary>
-    public const int Version = 2;
+    /// <summary>Resumed files retain their original header; new line kinds can occur under older versions.</summary>
+    public const int Version = 3;
 
     public static readonly IReadOnlyList<string> ResolutionSources = ["fork", "operator", "default", "none", "canceled"];
 
@@ -109,7 +120,7 @@ public sealed class SessionChat : IDisposable
         {
             lock (_lock)
             {
-                long highest = 0;
+                var highest = _highestLifecycleAgent;
                 foreach (var message in _messages)
                 {
                     highest = Math.Max(highest, AgentNumber(message.Sender));
@@ -199,9 +210,14 @@ public sealed class SessionChat : IDisposable
     {
         ArgumentNullException.ThrowIfNull(source);
         var chat = new SessionChat(source.Folder, sessionId, limits);
-        foreach (var message in source.Messages)
+        lock (source._lock)
         {
-            chat._messages.Add(message with { SessionId = sessionId });
+            chat._lifecycleAgents.UnionWith(source._lifecycleAgents);
+            chat._highestLifecycleAgent = source._highestLifecycleAgent;
+            foreach (var message in source._messages)
+            {
+                chat.AddCommittedMessage(message with { SessionId = sessionId });
+            }
         }
 
         if (chat._messages.Count > 0)
@@ -217,7 +233,7 @@ public sealed class SessionChat : IDisposable
     {
         lock (_lock)
         {
-            if (_closed || _headerWritten || _messages.Count == 0)
+            if (_closed || _headerWritten || (_messages.Count == 0 && _lifecycleAgents.Count == 0))
             {
                 return;
             }
@@ -256,17 +272,20 @@ public sealed class SessionChat : IDisposable
     }
 
     /// <summary>Skip delivery under the same lock as the post so main cannot pick it up in between.</summary>
-    public ChatPostResult Post(string sender, string text, IReadOnlyList<string>? mentions, bool skipMainDelivery = false)
+    public ChatPostResult Post(string sender, string text, IReadOnlyList<string>? mentions, bool skipMainDelivery = false,
+        bool request = false, long? resolves = null, string? integration = null)
     {
-        return Post(sender, text, mentions, skipMainDelivery, agentReply: false);
+        return PostCore(sender, text, mentions, skipMainDelivery, request, resolves, integration, replyToIds: null);
     }
 
-    internal ChatPostResult PostAgentReply(string text)
+    // These are the messages the fork was asked to address, not proof it settled every request in the batch.
+    internal ChatPostResult PostAgentReply(string text, IReadOnlyList<SessionChatMessage> targets)
     {
-        return Post(MainAgent, text, mentions: null, skipMainDelivery: false, agentReply: true);
+        return PostCore(MainAgent, text, targets.Select(m => m.Sender).ToArray(), false, false, null, null, targets.Select(m => m.Id).ToArray());
     }
 
-    private ChatPostResult Post(string sender, string text, IReadOnlyList<string>? mentions, bool skipMainDelivery, bool agentReply)
+    private ChatPostResult PostCore(string sender, string text, IReadOnlyList<string>? mentions, bool skipMainDelivery,
+        bool request, long? resolves, string? integration, IReadOnlyList<long>? replyToIds)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sender);
         ArgumentNullException.ThrowIfNull(text);
@@ -289,28 +308,48 @@ public sealed class SessionChat : IDisposable
                     $"error: the message has {text.Length} characters; chat.maxMessageChars allows {_limits.MaxMessageChars}"));
             }
 
+            if ((ValidateIntegration(sender, integration) ?? ValidateRequest(sender, request, resolves)) is { } error)
+            {
+                return Failure(error);
+            }
+
+            if (request)
+            {
+                mentions = [.. mentions ?? [], MainAgent];
+            }
+
             if (NormalizeMentions(mentions, out var normalized) is { } unknown)
             {
                 return Failure($"error: unknown mention '{unknown}'; the session's agents are: {string.Join(", ", _members.Select(m => m.Id))}");
             }
 
-            if (_messages.Count >= _limits.MaxMessages)
+            if (_limits.MaxMessages > 0 && _messages.Count >= _limits.MaxMessages)
             {
                 return Failure(string.Create(CultureInfo.InvariantCulture, $"error: the session chat is full (chat.maxMessages = {_limits.MaxMessages})"));
             }
 
             var id = _messages.Count == 0 ? 1 : _messages[^1].Id + 1;
-            message = new SessionChatMessage(SessionId, id, sender, DateTime.UtcNow, text, normalized) { AgentReply = agentReply };
+            message = new SessionChatMessage(SessionId, id, sender, DateTime.UtcNow, text, normalized)
+            {
+                AgentReply = replyToIds is not null, ReplyToIds = replyToIds, Request = request, Resolves = resolves
+            };
             try
             {
-                AppendLines(message.Timestamp, lines => WriteEntry(lines, message));
+                AppendLines(message.Timestamp, lines =>
+                {
+                    WriteEntry(lines, message);
+                    if (integration is not null)
+                    {
+                        WriteIntegration(lines, message, integration);
+                    }
+                });
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
             {
                 return new ChatPostResult(null, "error: cannot save the chat message: " + DisplayText.OneLine(ex.Message), WriteFailed: true);
             }
 
-            _messages.Add(message);
+            AddCommittedMessage(message);
             if (skipMainDelivery)
             {
                 SkipDeliveryLocked(MainAgent, message.Id);
@@ -340,7 +379,7 @@ public sealed class SessionChat : IDisposable
                 return Failure("error: the question text is empty");
             }
 
-            if (_messages.Count >= _limits.MaxMessages)
+            if (_limits.MaxMessages > 0 && _messages.Count >= _limits.MaxMessages)
             {
                 return Failure(string.Create(CultureInfo.InvariantCulture, $"error: the session chat is full (chat.maxMessages = {_limits.MaxMessages})"));
             }
@@ -356,7 +395,7 @@ public sealed class SessionChat : IDisposable
                 return new ChatPostResult(null, "error: cannot save the question record: " + DisplayText.OneLine(ex.Message), WriteFailed: true);
             }
 
-            _messages.Add(record);
+            AddCommittedMessage(record);
         }
 
         MessageAdded?.Invoke(record);
@@ -515,7 +554,7 @@ public sealed class SessionChat : IDisposable
         }
     }
 
-    public ChatDelivery? TakeUnread(string agent)
+    public ChatDelivery? TakeUnread(string agent, bool startOfTurn = false)
     {
         lock (_lock)
         {
@@ -524,26 +563,34 @@ public sealed class SessionChat : IDisposable
                 return null;
             }
 
-            var unread = Unread(agent);
-            if (unread.Count == 0)
+            var taken = new List<SessionChatMessage>();
+            var remaining = 0;
+            foreach (var message in Unread(agent))
             {
-                return null;
+                if (taken.Count < _limits.MaxDeliveryMessages) taken.Add(message);
+                else remaining++;
             }
 
-            var taken = unread.Take(_limits.MaxDeliveryMessages).ToList();
-            if (_heldBack.TryGetValue(agent, out var held))
+            if (taken.Count == 0)
             {
-                held.ExceptWith(taken.Select(m => m.Id));
+                if (!startOfTurn || agent != MainAgent || _openRequests.Count == 0) return null;
+            }
+            else
+            {
+                if (_heldBack.TryGetValue(agent, out var held))
+                {
+                    held.ExceptWith(taken.Select(m => m.Id));
+                }
+
+                Advance(agent, taken[^1].Id);
             }
 
-            Advance(agent, taken[^1].Id);
-
-            return new ChatDelivery(taken, unread.Count - taken.Count);
+            return new ChatDelivery(taken, remaining) { OpenRequestIds = agent == MainAgent ? RequestPreview() : [] };
         }
     }
 
-    /// <summary>A read starting after the first unread entry must not advance the cursor past messages the agent missed.</summary>
-    public ChatDelivery? Read(string agent, long afterId, int limit)
+    /// <summary>A filtered read or a page missing the first unread entry must not advance the cursor.</summary>
+    public ChatDelivery? Read(string agent, long afterId, int limit, bool requestsOnly = false)
     {
         lock (_lock)
         {
@@ -552,9 +599,11 @@ public sealed class SessionChat : IDisposable
                 return null;
             }
 
-            var after = _messages.Where(m => m.Id > afterId).ToList();
-            var returned = after.Take(Math.Max(1, limit)).ToList();
-            if (returned.Count > 0)
+            var source = requestsOnly ? _openRequests : _messages;
+            var start = IndexAfter(source, afterId);
+            var count = Math.Min(source.Count - start, Math.Max(1, limit));
+            var returned = source.GetRange(start, count);
+            if (!requestsOnly && returned.Count > 0)
             {
                 if (FirstUnread(agent) is { } firstUnread && returned.Exists(m => m.Id == firstUnread.Id))
                 {
@@ -567,7 +616,7 @@ public sealed class SessionChat : IDisposable
                 }
             }
 
-            return new ChatDelivery(returned, after.Count - returned.Count);
+            return new ChatDelivery(returned, source.Count - start - count) { OpenRequestIds = requestsOnly ? [] : RequestPreview() };
         }
     }
 
@@ -664,7 +713,8 @@ public sealed class SessionChat : IDisposable
         }
 
         return JsonSerializer.Serialize(
-            new SessionChatRenderedMessage(message.Id, Timestamp(message.Timestamp), message.Sender, message.Mentions, HookModels.EscapeContextTags(message.Text)),
+            new SessionChatRenderedMessage(message.Id, Timestamp(message.Timestamp), message.Sender, message.Mentions,
+                HookModels.EscapeContextTags(message.Text), message.ReplyToIds, message.Request, message.Resolves),
             SessionJsonContext.Relaxed.SessionChatRenderedMessage);
     }
 
@@ -701,27 +751,8 @@ public sealed class SessionChat : IDisposable
         }
     }
 
-    private List<SessionChatMessage> Unread(string agent)
-    {
-        var unread = new List<SessionChatMessage>();
-        if (_heldBack.TryGetValue(agent, out var held))
-        {
-            foreach (var id in held)
-            {
-                if (IndexOf(id) is var index and >= 0 && _messages[index].Resolution is not null)
-                {
-                    unread.Add(_messages[index]);
-                }
-            }
-        }
-
-        var cursor = _cursors.GetValueOrDefault(agent);
-        unread.AddRange(_messages.Where(m => m.Id > cursor && Deliverable(m, agent)));
-
-        return unread;
-    }
-
-    private SessionChatMessage? FirstUnread(string agent)
+    // Enumerate only under _lock; callers copy just the page they need before releasing it.
+    private IEnumerable<SessionChatMessage> Unread(string agent)
     {
         if (_heldBack.TryGetValue(agent, out var held))
         {
@@ -729,15 +760,19 @@ public sealed class SessionChat : IDisposable
             {
                 if (IndexOf(id) is var index and >= 0 && _messages[index].Resolution is not null)
                 {
-                    return _messages[index];
+                    yield return _messages[index];
                 }
             }
         }
 
-        var cursor = _cursors.GetValueOrDefault(agent);
-
-        return _messages.Find(m => m.Id > cursor && Deliverable(m, agent));
+        var start = IndexAfter(_messages, _cursors.GetValueOrDefault(agent));
+        for (var i = start; i < _messages.Count; i++)
+        {
+            if (Deliverable(_messages[i], agent)) yield return _messages[i];
+        }
     }
+
+    private SessionChatMessage? FirstUnread(string agent) => Unread(agent).FirstOrDefault();
 
     private void Advance(string agent, long id)
     {
@@ -747,9 +782,10 @@ public sealed class SessionChat : IDisposable
             return;
         }
 
-        foreach (var entry in _messages)
+        for (var i = IndexAfter(_messages, cursor); i < _messages.Count && _messages[i].Id <= id; i++)
         {
-            if (entry is { IsQuestion: true, Resolution: null } && entry.Id > cursor && entry.Id <= id && entry.Sender != agent)
+            var entry = _messages[i];
+            if (entry is { IsQuestion: true, Resolution: null } && entry.Sender != agent)
             {
                 if (!_heldBack.TryGetValue(agent, out var held))
                 {
@@ -765,17 +801,18 @@ public sealed class SessionChat : IDisposable
 
     private int IndexOf(long id)
     {
-        int low = 0, high = _messages.Count - 1;
+        var index = IndexAfter(_messages, id) - 1;
+        return index >= 0 && _messages[index].Id == id ? index : -1;
+    }
+
+    // Both message lists are sorted, but IDs need not be contiguous (filtered requests, skipped lines).
+    private static int IndexAfter(List<SessionChatMessage> messages, long id)
+    {
+        int low = 0, high = messages.Count - 1;
         while (low <= high)
         {
             var middle = low + ((high - low) / 2);
-            var at = _messages[middle].Id;
-            if (at == id)
-            {
-                return middle;
-            }
-
-            if (at < id)
+            if (messages[middle].Id <= id)
             {
                 low = middle + 1;
             }
@@ -785,7 +822,7 @@ public sealed class SessionChat : IDisposable
             }
         }
 
-        return -1;
+        return low;
     }
 
     private string? NormalizeMentions(IReadOnlyList<string>? mentions, out IReadOnlyList<string> normalized)
@@ -835,6 +872,42 @@ public sealed class SessionChat : IDisposable
         }
     }
 
+    // Lifecycle events use the same flush/rollback boundary as posts, without allocating a message ID.
+    // The caller holds _lock while updating the corresponding identity set.
+    private bool TryAppendEvent(Action<Utf8JsonWriter> fields, out string? error)
+    {
+        if (_closed)
+        {
+            error = "the session chat is closed";
+            return false;
+        }
+
+        try
+        {
+            var now = DateTime.UtcNow;
+            AppendLines(now, lines => WriteEvent(lines, now, fields));
+            error = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            error = DisplayText.OneLine(ex.Message);
+            return false;
+        }
+    }
+
+    private static void WriteEvent(Stream lines, DateTime timestamp, Action<Utf8JsonWriter> fields)
+    {
+        using (var writer = new Utf8JsonWriter(lines))
+        {
+            writer.WriteStartObject();
+            fields(writer);
+            writer.WriteString("ts", Timestamp(timestamp));
+            writer.WriteEndObject();
+        }
+        lines.WriteByte((byte)'\n');
+    }
+
     private void AppendLines(DateTime time, Action<MemoryStream> write)
     {
         using var lines = new MemoryStream();
@@ -850,7 +923,8 @@ public sealed class SessionChat : IDisposable
 
     private void WriteOpening(MemoryStream lines, DateTime time)
     {
-        WriteLine(lines, new SessionChatHeaderLine(Timestamp(time), Schema, Version, SessionId));
+        WriteLine(lines, new SessionChatHeaderLine(Timestamp(time), Schema, Version, SessionId,
+            _lifecycleAgents.Count == 0 ? null : [.. _lifecycleAgents.OrderBy(AgentNumber)]));
 
         foreach (var message in _messages)
         {
@@ -867,7 +941,8 @@ public sealed class SessionChat : IDisposable
     {
         if (!message.IsQuestion)
         {
-            WriteLine(lines, new SessionChatMsgLine(Timestamp(message.Timestamp), message.SessionId, message.Id, message.Sender, message.Text, message.Mentions, message.AgentReply));
+            WriteLine(lines, new SessionChatMsgLine(Timestamp(message.Timestamp), message.SessionId, message.Id, message.Sender,
+                message.Text, message.Mentions, message.AgentReply, message.ReplyToIds, message.Request, message.Resolves));
 
             return;
         }
@@ -1008,7 +1083,11 @@ public sealed class SessionChat : IDisposable
             switch (type.GetString())
             {
                 case "header":
-                    return root.TryGetProperty("schema", out var schema) && schema.ValueKind == JsonValueKind.String && schema.GetString() == Schema;
+                    return root.GetProperty("schema").GetString() == Schema && LoadInheritedAgents(root);
+                case "lifecycle":
+                    return LoadLifecycle(root);
+                case "integration":
+                    return LoadIntegration(root);
                 case "msg":
                     return ReadMessage(root, false);
                 case "question":
@@ -1053,10 +1132,21 @@ public sealed class SessionChat : IDisposable
             }
         }
 
-        _messages.Add(new SessionChatMessage(SessionId, id, sender, ReadTime(root), text, mentions)
+        var agentReply = sender == MainAgent && !question && root.TryGetProperty("agentReply", out var reply) && reply.ValueKind == JsonValueKind.True;
+        var request = !question && root.TryGetProperty("request", out var flag) && flag.GetBoolean();
+        long? resolves = !question && root.TryGetProperty("resolves", out var target) ? target.GetInt64() : null;
+        if (ValidateRequest(sender, request, resolves) is not null || (agentReply && resolves.HasValue))
+        {
+            return false;
+        }
+
+        AddCommittedMessage(new SessionChatMessage(SessionId, id, sender, ReadTime(root), text, mentions)
         {
             IsQuestion = question,
-            AgentReply = sender == MainAgent && !question && root.TryGetProperty("agentReply", out var reply) && reply.ValueKind == JsonValueKind.True
+            AgentReply = agentReply,
+            ReplyToIds = agentReply && root.TryGetProperty("replyToIds", out var ids) ? ids.EnumerateArray().Select(i => i.GetInt64()).ToArray() : null,
+            Request = request,
+            Resolves = resolves
         });
 
         return true;

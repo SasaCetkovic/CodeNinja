@@ -18,7 +18,7 @@ namespace CodeNinja.Tests.Cli;
 /// (history, prefix, tools, mode and scope gates, hooks and SubagentStop, cancellation, failures), external runners,
 /// child numbering on resume and the jsonl stream, observed through the captured requests and the session folder.
 /// </summary>
-public sealed class ReplSubagentTests : IDisposable
+public sealed partial class ReplSubagentTests : IDisposable
 {
     private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-subagent-").FullName);
     private string Project => Path.Combine(_root, "project");

@@ -40,7 +40,8 @@ public partial class Repl
 
     private TurnLoop RootTurnLoop(Func<bool>? handOffAfterRound = null)
     {
-        return new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, handOffAfterRound, RootChatBlock);
+        return new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, handOffAfterRound,
+            () => _chat?.Room.TakeDeliveryBlock(SessionChat.MainAgent, startOfTurn: true));
     }
 
     private void CreateStartupChat()
@@ -830,7 +831,7 @@ public partial class Repl
             return message.Sender == SessionChat.OperatorSender || IsDelegatingTo(message.Sender);
         }
 
-        public ChatPostResult? PostForkReply(string text, CancellationToken token)
+        public ChatPostResult? PostForkReply(string text, IReadOnlyList<SessionChatMessage> targets, CancellationToken token)
         {
             lock (Lock)
             {
@@ -843,7 +844,7 @@ public partial class Repl
 
                 return batch.Messages[0].Sender == SessionChat.OperatorSender
                     ? Room.Chat.Post(SessionChat.MainAgent, text, mentions: null)
-                    : Room.Chat.PostAgentReply(text);
+                    : Room.Chat.PostAgentReply(text, targets);
             }
         }
 

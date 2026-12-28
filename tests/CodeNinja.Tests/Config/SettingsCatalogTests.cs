@@ -7,6 +7,31 @@ namespace CodeNinja.Tests.Config;
 public sealed class SettingsCatalogTests
 {
     [Fact]
+    public void AnnotatedReference_LoadsAndMatchesTheShippedDefinitionsAndCatalogDefaults()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "CodeNinja.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var reference = SettingsLoader.LoadSettingsFile(Path.Combine(root.FullName, "settings.default.jsonc"));
+        foreach (var section in new[] { "Profiles", "Providers" })
+        {
+            var path = Path.Combine(root.FullName, "src", "CodeNinja", "Config", $"Default{section}.json");
+            var key = section.ToLowerInvariant();
+            Assert.True(JsonElement.DeepEquals(SettingsLoader.LoadSettingsFile(path).Raw.GetProperty(key), reference.Raw.GetProperty(key)), key);
+        }
+
+        foreach (var key in SettingsEditor.Catalog)
+        {
+            // Shell selection depends on the OS; options with no default are commented examples.
+            if (key.Name == "tools.shell" || key.Default == "(none)") continue;
+            var value = reference.Raw;
+            foreach (var segment in key.Name.Split('.')) value = value.GetProperty(segment);
+            var expected = key.Name == "tools.maxIterations" ? "0" : key.Default;
+            Assert.True(JsonElement.DeepEquals(JsonElement.Parse(expected), value), key.Name);
+        }
+    }
+
+    [Fact]
     public void EveryCatalogDefault_ParsesAsJson_UnlessTheKeyHasNoValueOrLimit()
     {
         Assert.Equal("unlimited", SettingsEditor.Require("tools.maxIterations").Default);
@@ -25,7 +50,7 @@ public sealed class SettingsCatalogTests
         Assert.Equal("false", SettingsEditor.Find("tmux.statusPane")!.Default);
         Assert.False(SettingsEditor.Find("tmux.statusPane")!.Live);
         Assert.Equal("4000", SettingsEditor.Find("chat.maxMessageChars")!.Default);
-        Assert.Equal("500", SettingsEditor.Find("chat.maxMessages")!.Default);
+        Assert.Equal("0", SettingsEditor.Find("chat.maxMessages")!.Default);
         Assert.Equal("20", SettingsEditor.Find("chat.maxDeliveryMessages")!.Default);
         Assert.Equal("10", SettingsEditor.Find("chat.maxWakeRuns")!.Default);
         Assert.False(SettingsEditor.Find("chat.maxWakeRuns")!.Live);

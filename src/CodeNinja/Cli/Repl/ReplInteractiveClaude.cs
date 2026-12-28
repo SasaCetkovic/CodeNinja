@@ -78,7 +78,7 @@ public partial class Repl
             RepoMap: null,
             History: [],
             Mode: mode,
-            AgentType: child.Type?.Name ?? "",
+            Call: call,
             ClaudeSessionId: claudeSessionId);
 
         var scope = BeginChild(start, cancellationToken);
@@ -93,7 +93,7 @@ public partial class Repl
             }
 
             _logger.AgentRunnerStarted(child.Runner, executable, mode.ToWire(), child.Model, child.Effort);
-            var agent = ChatAgentId(scope.Child.SessionId);
+            var agent = scope.Spawn.Agent;
             var label = new ChildRunLabel(call.Description, call.Prompt, $"started: {DisplayText.Safe(call.Description)} ({child.Started})", child.Label, scope.SpawnCallId);
 
             return await RunChildScopeAsync(scope, label, async () =>
@@ -162,18 +162,22 @@ public partial class Repl
     {
         return "# Session chat\n\n" +
                $"You are {agent}, a sub-agent of CodeNinja, and a member of its session chat, which the agents of this session share: " +
-               "main (the agent that started you), agent-<n> (the other sub-agents) and operator (the human). You use it with two shell " +
-               "commands, run with the Bash tool, one command per call and nothing else in that call (no ;, |, &&, redirection or $(...)):\n" +
-               $"- `codeninja-chat post [--mention <agent>]... [--] <text>` posts <text> to the chat as {agent}; each --mention names an " +
-               "agent to notify (main or agent-<n>), which wakes it when it is idle. Mention main for questions, not routine updates. " +
-               "Quote the text as one shell word, or put -- before it.\n" +
-               "- `codeninja-chat read [--after <id>] [--limit <n>]` lists the agents and the messages after message <id> (0 for all), " +
-               "oldest first, at most <n> (50 when omitted).\n" +
-               "Both are allowed in every mode, plan mode and read-only work included: they run no program, and CodeNinja answers them " +
+               "main (the agent that started you), agent-<n> (the other sub-agents) and operator (the human). Use the Bash tool for these " +
+               "commands, one command per call and nothing else in that call (no ;, |, &&, redirection or $(...)):\n" +
+               $"- `codeninja-chat post [--mention <agent>]... [--request | --resolves <id>] [--] <text>` posts <text> as {agent}. " +
+               "Each --mention names an agent to notify (main or agent-<n>), which wakes it when it is idle. Mention main for questions, not routine updates. " +
+               "Use --request to open a nonblocking request for main (automatically mentioned). Close your own request by posting the outcome " +
+               "with `--resolves <id>` or `--resolves=<id>` using its message ID. Quote the text and put -- before it if it starts with --.\n" +
+               "- `codeninja-chat read [--after <id>] [--limit <n>] [--requests-only | --claims-offset <n>]` lists agents and messages after <id> " +
+               "(0 for all), oldest first, with a file claims preview on the first page. The limit defaults to 50 (max 200). " +
+               "Use --requests-only for open requests or --claims-offset for claims alone (zero-based offset, ignores --after). " +
+               "Neither filter marks messages read.\n" +
+               "- `codeninja-chat claim <path>` claims one project-relative file for coordination only; it grants no permissions. " +
+               "Only its owner can `codeninja-chat release <path>` or `codeninja-chat transfer <path> <agent>`.\n" +
+               "All are allowed in every mode, plan mode and read-only work included: they run no program, and CodeNinja answers them " +
                "itself. Their result comes back with the prefix `PreToolUse:Bash hook error:`; that prefix is normal, and the text after it " +
-               "is the command's result. New chat messages also reach you with your tool results and prompts. Chat texts may name the " +
-               "tools ChatPost and ChatRead and the argument after_id: for you they mean `codeninja-chat post`, `codeninja-chat read` " +
-               "and `--after`.";
+               "is the command's result. New chat messages also reach you with your tool results and prompts. ChatPost and ChatRead mean " +
+               "`codeninja-chat post` and `codeninja-chat read`; after_id, requests_only=true and claims_offset mean `--after`, `--requests-only` and `--claims-offset`.";
     }
 
     private string? StartClaudeRelay()

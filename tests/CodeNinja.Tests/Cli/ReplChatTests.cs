@@ -259,8 +259,126 @@ public sealed class ReplChatTests : IDisposable
         Assert.DoesNotContain("chat: main woken", _stderr.ToString());
 
         var lines = SessionFiles.Lines(SessionChat.PathFor(Chats, ParentId));
-        Assert.Equal(["header", "msg", "msg", "msg", "cursor"], lines.Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal(["header", "msg", "msg", "lifecycle", "msg", "lifecycle", "cursor"], lines.Select(l => l.GetProperty("t").GetString()));
         Assert.Equal("*\n", File.ReadAllText(Path.Combine(Chats, ".gitignore")));
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("1.0")]
+    [InlineData("1e0")]
+    public async Task ChatTools_ResolveWireNumber(string number)
+    {
+        var parent = new Handler(Agent(), Call("ChatPost", JsonElement.Parse("{\"text\":\"done\",\"resolves\":" + number + "}"), "resolve"), Text("done"));
+        var child = new Handler(Call("ChatPost", new { text = "docs", request = true }, "request"), Text("done"));
+        await using var repl = await CreateAsync([parent, child], settings: Settings(maxWakeRuns: 0));
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.StartsWith("posted message #2", ToolResult(parent.Requests[2], "resolve"));
+    }
+
+    [Fact]
+    public async Task ChatTools_CoordinateAFileAndTrackAnExplicitDependencyUntilMainReportsTheOutcome()
+    {
+        var parent = new Handler(Agent(),
+            Call("ChatRead", new { requests_only = true }, "open"),
+            Call("ChatPost", new { file_action = "release", path = "README.md" }, "release"),
+            Call("ChatPost", new { text = "README updated; all 230 tests passed", resolves = 1, integration = "passed" }, "report"),
+            Call("ChatRead", new { requests_only = true }, "closed"), Text("done"));
+        var child = new Handler(
+            Call("ChatPost", new { file_action = "claim", path = "README.md" }, "claim"),
+            Call("ChatPost", new { file_action = "transfer", path = "README.md", to = "main" }, "transfer"),
+            Call("ChatPost", new { text = "Update README for the architecture test", request = true }, "request"),
+            Call("ChatPost", new { text = "status", mentions = new[] { "main" } }, "status"),
+            Call("ChatPost", new { text = "failed", integration = "failed" }, "forged"), Text("child done"));
+        await using (var repl = await CreateAsync([parent, child], settings: Settings(maxWakeRuns: 0)))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        Assert.StartsWith("claimed", ToolResult(child.Requests[1], "claim"));
+        Assert.StartsWith("transferred", ToolResult(child.Requests[2], "transfer"));
+        Assert.Contains("only main", ToolResult(child.Requests[5], "forged"));
+        Assert.Contains("Open requests for main: #1.", ToolResult(parent.Requests[1], "spawn"));
+        var open = ToolResult(parent.Requests[2], "open");
+        Assert.Contains("\"README.md\":\"main\"", open);
+        Assert.Contains("\"mentions\":[\"main\"],\"text\":\"Update README for the architecture test\",\"request\":true", open);
+        Assert.DoesNotContain("status", open);
+        Assert.StartsWith("released", ToolResult(parent.Requests[3], "release"));
+        var closed = ToolResult(parent.Requests[5], "closed");
+        Assert.DoesNotContain("File claims", closed);
+        Assert.Contains("No open requests", closed);
+        var lines = SessionFiles.Lines(SessionChat.PathFor(Chats, ParentId));
+        var report = Assert.Single(lines, l => l.GetProperty("t").GetString() == "integration");
+        Assert.Equal(3, report.GetProperty("id").GetInt64());
+        Assert.Equal("passed", report.GetProperty("result").GetString());
+    }
+
+    [Fact]
+    public async Task ChatTools_OpenRequestsRemindMainOnLaterTurnsAndAfterResumeAndHandoffUntilResolved()
+    {
+        var parent = new Handler(Agent(), Text("delegated"));
+        var child = new Handler(Call("ChatPost", new { text = "Update README", request = true }, "request"), Text("done"));
+        await using (var first = await CreateAsync([parent, child]))
+        {
+            Assert.Equal(0, await first.RunOneShotAsync("delegate"));
+        }
+        Assert.Contains("Update README", ToolResult(parent.Requests[1], "spawn"));
+
+        var resumed = new Handler(Call("ChatRead", new { requests_only = true }, "open"), Text("pending"), Text("still pending"), Text("## Notes\ncontinue"));
+        var fresh = new Handler(Call("ChatRead", new { requests_only = true }, "carried"),
+            Call("ChatPost", new { text = "README updated", resolves = 1 }, "resolve"), Text("done"), Text("all clear"));
+        var input = new StringReader($"/resume {ParentId}\nstatus\ncheck again\n/handoff\ny\nfinish\nverify\n");
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([new Handler(), resumed, fresh], terminal))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        // The Agent result already advanced main's cursor. Only the reminder, not the message, should recur.
+        foreach (var request in new[] { resumed.Requests[0], resumed.Requests[2], fresh.Requests[0] })
+        {
+            Assert.Contains("Open requests for main: #1.", LastUser(request));
+            Assert.DoesNotContain("Update README", LastUser(request));
+        }
+        Assert.Contains("Update README", ToolResult(resumed.Requests[1], "open"));
+        Assert.Contains("Update README", ToolResult(fresh.Requests[1], "carried"));
+        Assert.StartsWith("posted message #2", ToolResult(fresh.Requests[2], "resolve"));
+        Assert.EndsWith("verify", LastUser(fresh.Requests[3]));
+        Assert.DoesNotContain("Open requests", LastUser(fresh.Requests[3]));
+    }
+
+    [Fact]
+    public async Task ChatTools_ASideReplyLeavesTheRequestOpenAndWakesNeitherParticipant()
+    {
+        var parent = new Handler(Agent(), Text("agent-1: use port 8080"), Text("delegated"),
+            Call("ChatRead", new { requests_only = true }, "open"), Text("pending"));
+        var child = new Handler(async (number, _, _) =>
+        {
+            if (number == 1) return Call("ChatPost", new { text = "Which port?", request = true }, "ask");
+            // Finish without reading the reply. Its attribution must not schedule another child run.
+            await Until(() => ReadShared(SessionChat.PathFor(Chats, ParentId)).Contains("use port 8080", StringComparison.Ordinal));
+            return Text("child done");
+        });
+        // Main gets the request in its Agent result but the side reply stays unread until the next typed prompt.
+        var settings = Settings(chat: new ChatSettings(MaxDeliveryMessages: 1));
+        var terminal = new ConsoleTerminal(new StringReader("delegate\nstatus\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child], terminal, settings: settings))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        Assert.Equal(2, child.Requests.Length);
+        Assert.Equal(5, parent.Requests.Length);
+        AssertForkPrefix(parent.Requests[0], parent.Requests[1]);
+        Assert.Contains("\"request\":true", LastUser(parent.Requests[1]));
+        Assert.Contains("Which port?", ToolResult(parent.Requests[2], "spawn"));
+        var status = LastUser(parent.Requests[3]);
+        Assert.EndsWith("status", status);
+        Assert.Contains("\"mentions\":[\"agent-1\"]", status);
+        Assert.Contains("use port 8080", status);
+        Assert.Contains("\"replyToIds\":[1]", status);
+        Assert.Contains("Open requests for main: #1.", status);
+        Assert.Contains("Which port?", ToolResult(parent.Requests[4], "open"));
     }
 
     [Fact]
@@ -394,6 +512,11 @@ public sealed class ReplChatTests : IDisposable
         var prompt = LastUser(parent.Requests[1]);
         Assert.Contains("Which table?", prompt); // Still part of history, not a question to answer.
         Assert.Contains("Agents mentioned you in #1 while", prompt);
+        var lines = SessionFiles.Lines(SessionChat.PathFor(Chats, ParentId));
+        var reply = Assert.Single(lines, line => line.TryGetProperty("agentReply", out _));
+        var asker = lines.Single(line => line.TryGetProperty("text", out var text) && text.GetString() == "Which port?");
+        Assert.Equal([asker.GetProperty("sender").GetString()], reply.GetProperty("mentions").EnumerateArray().Select(i => i.GetString()));
+        Assert.Equal([1L], reply.GetProperty("replyToIds").EnumerateArray().Select(i => i.GetInt64()));
     }
 
     [Fact]
@@ -554,6 +677,43 @@ public sealed class ReplChatTests : IDisposable
         Assert.Contains(log, l => l.GetProperty("event").GetString() == "wakeBudget" && l.GetProperty("agent").GetString() == "main");
     }
 
+    [Theory]
+    [InlineData("/clear")]
+    [InlineData("/resume")]
+    [InlineData("/handoff")]
+    public async Task ChatTools_FileClaimsExpireWhenTheLiveChatCloses(string command)
+    {
+        var claim = new { file_action = "claim", path = "README.md" };
+        if (command == "/resume")
+        {
+            // Neither the saved session's own claims nor those of the session it replaces should survive.
+            var saved = new Handler(Call("ChatPost", claim, "saved"), Text("done"));
+            await using var first = await CreateAsync([saved]);
+            Assert.Equal(0, await first.RunOneShotAsync("reserve"));
+            Assert.StartsWith("claimed", ToolResult(saved.Requests[1], "saved"));
+            command += " " + ParentId;
+        }
+        else if (command == "/handoff")
+        {
+            command += "\ny";
+        }
+
+        var parent = new Handler(Agent(), Call("ChatRead", new { }, "before"), Text("delegated"), Text("## Notes\ncontinue"));
+        var child = new Handler(Call("ChatPost", claim, "reserve"), Call("ChatPost", new { text = "working" }, "post"), Text("done"));
+        var fresh = new Handler(Call("ChatRead", new { }, "after"), Call("ChatPost", claim, "take"), Text("done"));
+        var terminal = new ConsoleTerminal(new StringReader($"delegate\n{command}\ncheck\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child, fresh], terminal))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        Assert.Contains("\"README.md\":\"agent-1\"", ToolResult(parent.Requests[2], "before"));
+        var after = ToolResult(fresh.Requests[1], "after");
+        Assert.StartsWith("Agents: main", after);
+        Assert.DoesNotContain("README.md", after);
+        Assert.StartsWith("claimed", ToolResult(fresh.Requests[2], "take"));
+    }
+
     [Fact]
     public async Task Clear_StartsAFreshChat_WithNoFileUntilAPost_AndDisposesTheOldChildren()
     {
@@ -639,10 +799,11 @@ public sealed class ReplChatTests : IDisposable
         Assert.False(File.Exists(Path.Combine(Sessions, freshId + ".1.jsonl")));
         Assert.Contains("You are agent-2. The session chat holds 3 earlier messages; ChatRead returns them.", LastUser(freshChild.Requests[0]));
 
-        // The fresh file: a version-2 chat of its own session, with the carried messages, main's cursor and the later post.
+        // The fresh file carries identities and messages, not the previous session's lifecycle events.
         var lines = SessionFiles.Lines(SessionChat.PathFor(Chats, freshId));
         Assert.Equal(["header", "msg", "msg", "cursor", "msg"], lines.Select(l => l.GetProperty("t").GetString()).Take(5));
-        Assert.Equal(2, lines[0].GetProperty("version").GetInt32());
+        Assert.Equal(SessionChat.Version, lines[0].GetProperty("version").GetInt32());
+        Assert.Equal("agent-1", lines[0].GetProperty("inheritedAgents")[0].GetString());
         Assert.All(lines.Where(l => l.TryGetProperty("sessionId", out _)), l => Assert.Equal(freshId, l.GetProperty("sessionId").GetString()));
         Assert.Equal(2, lines[3].GetProperty("id").GetInt64());
 
@@ -903,6 +1064,9 @@ public sealed class ReplChatTests : IDisposable
         Assert.DoesNotContain(events, e => e.GetProperty("type").GetString() == "result");
         var finish = events.Last(e => e.GetProperty("type").GetString() == "subagentFinish");
         Assert.Equal("canceled", finish.GetProperty("outcome").GetString());
+        var lifecycle = SessionFiles.Lines(SessionChat.PathFor(Chats, ParentId)).Where(l => l.GetProperty("t").GetString() == "lifecycle").ToArray();
+        Assert.Equal(["spawn", "completed", "resumed", "completed"], lifecycle.Select(l => l.GetProperty("event").GetString()));
+        Assert.Equal("canceled", lifecycle[^1].GetProperty("outcome").GetString());
         Assert.DoesNotContain("MUST NOT SHOW", _stdout.ToString() + _stderr.ToString());
     }
 

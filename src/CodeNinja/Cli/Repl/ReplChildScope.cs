@@ -39,9 +39,11 @@ public partial class Repl
                 start.ParentStore.FilePath,
                 child.SessionId,
                 store.FilePath,
-                start.AgentType);
+                start.Call.Type?.Name ?? "");
+            var spawn = new AgentSpawn(ChatAgentId(child.SessionId), child.SessionId, spawnCallId, start.Call.Description,
+                start.ProfileOrRunner, start.Call.Context ?? "fresh", start.Call.ReviewOf, start.Call.Replaces);
 
-            return new ChildScope(child, store, spawnCallId, logContext, logScope, hooks, identity, start.Mode);
+            return new ChildScope(child, store, _chat.Room.Chat, spawn, logContext, logScope, hooks, identity, start.Mode);
         }
         catch
         {
@@ -66,6 +68,12 @@ public partial class Repl
         BeginStatusAgent();
         try
         {
+            // All runners pass through here once per run, not once per turn or proposed wake.
+            if (!scope.Chat.TryRecordAgentStart(scope.Spawn, label.WokenBy, out var error))
+            {
+                LogChat("lifecycleWriteFailed", scope.Spawn.Agent, label.WokenBy, error);
+            }
+
             if (feedPane)
             {
                 scope.Pane = await OpenChildPaneAsync(scope, label.Description, $"Agent {ChildLabel(id)}: {label.Started}", label.Task, cancellationToken);
@@ -87,6 +95,11 @@ public partial class Repl
             var finished = $"{scope.Outcome} ({ToolCalls(Volatile.Read(ref scope.ToolCount))})";
             try
             {
+                if (!scope.Chat.TryRecordAgentCompletion(scope.Spawn, scope.Outcome, out var error))
+                {
+                    LogChat("lifecycleWriteFailed", scope.Spawn.Agent, label.WokenBy, error);
+                }
+
                 ChildStatus(id, finished);
                 JsonLines?.SubagentFinish(id, scope.Outcome, Volatile.Read(ref scope.ToolCount));
             }
@@ -138,7 +151,7 @@ public partial class Repl
         RepoMapSnapshot? RepoMap,
         IEnumerable<ExchangeUnit> History,
         AgentMode Mode,
-        string AgentType,
+        ChildCall Call,
         string? ClaudeSessionId = null,
         IReadOnlyList<AITool>? Tools = null);
 
@@ -148,7 +161,8 @@ public partial class Repl
     private sealed class ChildScope(
         Session.Session child,
         SessionStore store,
-        string spawnCallId,
+        SessionChat chat,
+        AgentSpawn spawn,
         SessionLogContext logContext,
         IDisposable? logScope,
         HookRunner hooks,
@@ -162,7 +176,9 @@ public partial class Repl
 
         public Session.Session Child { get; } = child;
         public SessionStore Store { get; } = store;
-        public string SpawnCallId { get; } = spawnCallId;
+        public SessionChat Chat { get; } = chat;
+        public AgentSpawn Spawn { get; } = spawn;
+        public string SpawnCallId => Spawn.SpawnCallId;
         public HookRunner Hooks { get; } = hooks;
 
         public HookAgentIdentity Identity { get; } = identity;

@@ -22,5 +22,6 @@
 
 # Files
 !CodeNinja.slnx
+!/settings.default.jsonc
 !README.md
 !LICENSE

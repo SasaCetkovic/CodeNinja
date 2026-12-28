@@ -16,7 +16,7 @@ internal static class ClaudeRelayCommand
     // Leave time to send a denial before Claude Code's 30-second hook timeout.
     public static readonly TimeSpan ChatOnlyBashTimeout = TimeSpan.FromSeconds(20);
 
-    public const string NoShellReason = "error: this agent type may not run shell commands; only codeninja-chat post and codeninja-chat read are available";
+    public const string NoShellReason = "error: this agent type may not run shell commands; only codeninja-chat commands are available";
 
     public static Command Create(IStandardStreams streams)
     {

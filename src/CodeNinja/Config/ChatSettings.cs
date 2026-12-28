@@ -14,7 +14,8 @@ public record ChatSettings(
 {
     public const int DefaultMaxMessageChars = 4000;
 
-    public const int DefaultMaxMessages = 500;
+    // Zero disables the session-wide cap, not the per-message or delivery limits.
+    public const int DefaultMaxMessages = 0;
 
     public const int DefaultMaxDeliveryMessages = 20;
 

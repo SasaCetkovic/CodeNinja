@@ -95,7 +95,7 @@ public sealed class SessionChatTests : IDisposable
         var lines = Lines(chat.FilePath);
         Assert.Equal(["header", "msg", "cursor"], lines.Select(l => l.GetProperty("t").GetString()));
         Assert.Equal("codeninja.chat", lines[0].GetProperty("schema").GetString());
-        Assert.Equal(2, lines[0].GetProperty("version").GetInt32());
+        Assert.Equal(3, lines[0].GetProperty("version").GetInt32());
         Assert.Equal(Id, lines[0].GetProperty("sessionId").GetString());
         Assert.Equal(1, lines[1].GetProperty("id").GetInt64());
         Assert.Equal("agent-1", lines[1].GetProperty("sender").GetString());
@@ -157,7 +157,7 @@ public sealed class SessionChatTests : IDisposable
         scheduler.BeginRun("main");
         chat.Post("agent-1", "Port?", ["main"]);
         Assert.True(scheduler.TryTakeRootFork());
-        chat.PostAgentReply("Use 8080");
+        chat.PostAgentReply("Use 8080", [chat.Messages[0]]);
         Assert.Equal("Port?", Assert.Single(chat.TakeUnread("main")!.Messages).Text);
         chat.Post("agent-1", "Done", null);
         scheduler.EndRun("main");
@@ -177,7 +177,7 @@ public sealed class SessionChatTests : IDisposable
         {
             chat.AddMember("agent-1", "check API");
             chat.Post("agent-1", "Port?", ["main"]);
-            chat.PostAgentReply("Use 8080");
+            chat.PostAgentReply("Use 8080", [chat.Messages[0]]);
             chat.Post("main", "ordinary post", null);
             Assert.Equal([2L, 3L], chat.TakeUnread("agent-1")!.Messages.Select(m => m.Id));
         }
@@ -384,7 +384,7 @@ public sealed class SessionChatTests : IDisposable
 
         var lines = Lines(carried.FilePath);
         Assert.Equal(["header", "msg", "msg", "msg", "cursor"], lines.Select(l => l.GetProperty("t").GetString()));
-        Assert.Equal(2, lines[0].GetProperty("version").GetInt32());
+        Assert.Equal(SessionChat.Version, lines[0].GetProperty("version").GetInt32());
         Assert.Equal(NewId, lines[0].GetProperty("sessionId").GetString());
         Assert.All(lines.Skip(1).Take(3), l => Assert.Equal(NewId, l.GetProperty("sessionId").GetString()));
         Assert.Equal([1L, 2L, 3L], lines.Skip(1).Take(3).Select(l => l.GetProperty("id").GetInt64()));
@@ -533,7 +533,7 @@ public sealed class SessionChatTests : IDisposable
         // The live order: the record's question line, the later message, then its resolution line.
         var lines = Lines(chat.FilePath);
         Assert.Equal(["header", "msg", "msg", "question", "msg", "resolution", "msg"], lines.Select(l => l.GetProperty("t").GetString()));
-        Assert.Equal(2, lines[0].GetProperty("version").GetInt32());
+        Assert.Equal(SessionChat.Version, lines[0].GetProperty("version").GetInt32());
         Assert.Equal(["t", "ts", "sessionId", "id", "sender", "text"], lines[3].EnumerateObject().Select(p => p.Name));
         Assert.Equal((3L, "agent-1", "Which port?"), (lines[3].GetProperty("id").GetInt64(), lines[3].GetProperty("sender").GetString(), lines[3].GetProperty("text").GetString()));
         Assert.Equal(["t", "ts", "sessionId", "id", "source", "text"], lines[5].EnumerateObject().Select(p => p.Name));

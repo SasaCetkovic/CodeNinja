@@ -107,9 +107,9 @@ public sealed class CommandLineQuestionTests : IDisposable
         Assert.Equal("main's side answer", Field(delivered.GetProperty("resolution"), "label"));
         Assert.Equal("use port 8080", Field(delivered.GetProperty("resolution"), "answer"));
 
-        // The chat file: a version-2 header, the record's question line and its resolution line.
-        var chat = SessionFiles.Lines(SessionChat.PathFor(SessionChat.FolderFor(_projectRoot), sessionId));
-        Assert.Equal(2, chat[0].GetProperty("version").GetInt32());
+        // The chat file: the header, the record's question line and its resolution line.
+        var chat = SessionFiles.Lines(SessionChat.PathFor(SessionChat.FolderFor(_projectRoot), sessionId)).Where(l => Field(l, "t") != "lifecycle").ToArray();
+        Assert.Equal(SessionChat.Version, chat[0].GetProperty("version").GetInt32());
         Assert.Equal(["header", "question", "resolution"], chat.Select(l => l.GetProperty("t").GetString()).Take(3));
         Assert.Equal(Question, Field(chat[1], "text"));
         Assert.Equal(("fork", "use port 8080"), (Field(chat[2], "source"), Field(chat[2], "text")));

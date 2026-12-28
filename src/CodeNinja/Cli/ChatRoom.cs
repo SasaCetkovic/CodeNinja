@@ -24,6 +24,8 @@ internal sealed class ChatRoom
 
     public SessionChat Chat { get; }
 
+    public ChatClaims Claims { get; } = new();
+
     public ChatScheduler Scheduler { get; }
 
     public event Action<string, string>? WriteFailed;
@@ -61,12 +63,28 @@ internal sealed class ChatRoom
         return Scheduler.IsRunning(agent) ? ChatMemberState.Running : ChatMemberState.Idle;
     }
 
-    public string? TakeDeliveryBlock(string agent)
+    public string? TakeDeliveryBlock(string agent, bool startOfTurn = false)
     {
         // The states are read before the messages are taken: the scheduler's lock is never taken under the chat's.
         var roster = RosterLine(agent);
+        if (Chat.TakeUnread(agent, startOfTurn) is not { } delivery)
+        {
+            return null;
+        }
 
-        return Chat.TakeUnread(agent) is { } delivery ? SessionChat.DeliveryBlock(agent, WithRecordNote(roster, delivery.Messages), delivery, ToolHints) : null;
+        if (delivery.OpenRequestIds.Count > 0)
+        {
+            roster += "\n" + RequestSummary(delivery.OpenRequestIds);
+        }
+
+        return SessionChat.DeliveryBlock(agent, WithRecordNote(roster, delivery.Messages), delivery, ToolHints);
+    }
+
+    private string RequestSummary(IReadOnlyList<long> open)
+    {
+        var ids = string.Join(", ", open.Take(ChatDelivery.RequestPreviewLimit).Select(id => "#" + id.ToString(CultureInfo.InvariantCulture)));
+        var hint = ToolHints ? " List with ChatRead requests_only=true; close with ChatPost resolves=<id> and the outcome." : "";
+        return "Open requests for main: " + ids + (open.Count > ChatDelivery.RequestPreviewLimit ? ", …" : "") + "." + hint;
     }
 
     /// <summary>A child may have read the operator's mention mid-run without replying, so unread entries alone can miss it.</summary>
@@ -98,9 +116,9 @@ internal sealed class ChatRoom
         return entries.Any(m => m.IsQuestion) ? roster + "\n" + RecordNote : roster;
     }
 
-    public string Post(string agent, string text, IReadOnlyList<string>? mentions)
+    public string Post(string agent, string text, IReadOnlyList<string>? mentions, bool request = false, long? resolves = null, string? integration = null)
     {
-        var result = Chat.Post(agent, text, mentions);
+        var result = Chat.Post(agent, text, mentions, request: request, resolves: resolves, integration: integration);
         if (result.Message is { } message)
         {
             return string.Create(CultureInfo.InvariantCulture, $"posted message #{message.Id} as {agent}; it is stored, not yet read.");
@@ -114,17 +132,48 @@ internal sealed class ChatRoom
         return result.Error ?? "error: the message was not posted";
     }
 
-    public string Read(string agent, long afterId, int limit)
+    public string Read(string agent, long afterId, int limit, bool requestsOnly = false, int? claimsOffset = null)
     {
+        // A claims page is independent of message delivery. Don't touch the agent's unread cursor.
+        if (claimsOffset is { } offset)
+        {
+            if (requestsOnly)
+            {
+                return "error: claims_offset cannot be combined with requests_only=true";
+            }
+
+            if (offset < 0)
+            {
+                return "error: claims_offset must be a non-negative integer";
+            }
+
+            return Chat.IsClosed ? "error: the session chat is closed" : Claims.Summary(offset, limit);
+        }
+
         var roster = RosterLine(agent);
-        if (Chat.Read(agent, afterId, limit) is not { } read)
+        if (Chat.Read(agent, afterId, limit, requestsOnly) is not { } read)
         {
             return "error: the session chat is closed";
         }
 
         var text = new StringBuilder(WithRecordNote(roster, read.Messages)).Append('\n');
+        if (afterId == 0 && Claims.Summary() is { Length: > 0 } claims)
+        {
+            text.Append(claims).Append('\n');
+        }
+
+        if (read.OpenRequestIds.Count > 0)
+        {
+            text.Append(RequestSummary(read.OpenRequestIds)).Append('\n');
+        }
+
         if (read.Messages.Count == 0)
         {
+            if (requestsOnly)
+            {
+                return text.Append("No open requests on this page.").ToString();
+            }
+
             text.Append(afterId == 0
                 ? "The session chat has no messages yet."
                 : string.Create(CultureInfo.InvariantCulture, $"No messages after #{afterId}."));
@@ -139,7 +188,8 @@ internal sealed class ChatRoom
 
         if (read.Remaining > 0)
         {
-            text.Append(CultureInfo.InvariantCulture, $"… {read.Remaining} more; call ChatRead with after_id {read.Messages[^1].Id}\n");
+            text.Append(CultureInfo.InvariantCulture, $"… {read.Remaining} more; call ChatRead with after_id {read.Messages[^1].Id}");
+            if (requestsOnly) text.Append(" and requests_only=true");
         }
 
         return text.ToString().TrimEnd('\n');

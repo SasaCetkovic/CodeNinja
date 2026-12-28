@@ -161,6 +161,8 @@ There's no turn limit, so use an external timeout for unattended runs. `Ctrl+C` 
 
 ## Settings
 
+See [`settings.default.jsonc`](settings.default.jsonc) for the complete annotated settings reference, including shipped profiles and providers. CodeNinja doesn't load this reference automatically. Copy the keys you want into your `settings.jsonc`; copying the whole file pins the listed defaults.
+
 Settings load in this order, with later entries winning:
 
 1. Built-in defaults
@@ -379,7 +381,15 @@ In interactive sessions outside Windows, enable `agents.claude.interactive` and 
 
 ## Session chat
 
-Main and CodeNinja children share `ChatPost` and `ChatRead`. Mentions wake idle agents without interrupting running ones; in interactive sessions, `@main` messages while waiting on sub-agents can get a tool-free side reply (use `RequestInput` for blocking decisions). `chat.maxWakeRuns` caps wakeups per prompt or operator post (default `10`), and one-shot runs deliver chat alongside tool results without waking agents. Keep `.codeninja/chats/<sessionId>.jsonl` out of version control.
+Main and CodeNinja children share `ChatPost` and `ChatRead`. Set `mentions` to notify idle agents. Running agents receive messages with their next tool result or prompt. In interactive sessions, mentioning `main` while it waits on a child can trigger a tool-free side reply. These attempts and wake runs share `chat.maxWakeRuns` (default `10`) per prompt or operator post. When the budget runs out, ordinary delivery continues. One-shot runs never wake main or start these side replies.
+
+`chat.maxMessages` defaults to `0` (no limit on the number of messages). A positive value caps the session history, including `RequestInput` questions. If an older settings file specifies `500`, remove that entry or set it to `0` to lift the cap. `chat.maxMessageChars` (default `4000`) and `chat.maxDeliveryMessages` (default `20`) still limit individual posts and automatic deliveries.
+
+- **Coordinate files:** `ChatPost {"file_action":"claim","path":"README.md"}` atomically claims one project-relative path. Only its owner can `release` it or `transfer` it with `"to":"agent-2"`. `ChatRead` previews up to 10 claims on the first page. Use `ChatRead {"claims_offset":0,"limit":50}` to page through claims by path without marking messages read. Claims are advisory, grant no permissions and expire when the live chat closes.
+- **Track dependencies:** a child can send `ChatPost {"request":true,"text":"Please update README before the architecture test"}`. This mentions main and stays open across reads, resume and handoff. `ChatRead {"requests_only":true}` lists open requests. Main or the requester can close one with `ChatPost {"resolves":12,"text":"README updated"}`. Use `RequestInput` for a blocking decision instead.
+- **Record the result:** main can post `ChatPost {"integration":"passed","text":"Build clean; 230/230 tests passed"}`. Other results are `failed`, `partial` and `not_run`. No result is inferred from silence or a child finishing.
+
+The [chat log](docs/architecture.md#session-chat-records) also records each child run. For a new `Agent` call, `review_of` or `replaces` can name a prior agent (`agent-1` or `@agent-1`) without resuming or stopping it. Keep `.codeninja/chats/<sessionId>.jsonl` out of version control.
 
 ### Sub-agents in tmux panes
 

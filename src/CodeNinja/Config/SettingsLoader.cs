@@ -789,7 +789,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     private static readonly FrozenDictionary<string, Rule> _chatRules = Rules(new()
     {
         { "maxmessagechars", PositiveInt("") },
-        { "maxmessages", PositiveInt("") },
+        { "maxmessages", IntRange(0, int.MaxValue) },
         { "maxdeliverymessages", PositiveInt("") },
         { "maxwakeruns", IntRange(0, 1000) }
     });

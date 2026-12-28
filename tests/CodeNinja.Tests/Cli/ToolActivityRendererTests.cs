@@ -122,6 +122,25 @@ public sealed class ToolActivityRendererTests
     }
 
     [Fact]
+    public void ChatActivityNamesTheFilterOrFileOperation()
+    {
+        var requests = JsonSerializer.Deserialize<Dictionary<string, object?>>(
+            """{"requests_only":true,"after_id":12}""", TestJson.Options)!;
+        Assert.Equal("ChatRead requests_only=true after_id 12", Line("ChatRead", requests));
+        Assert.Equal("ChatRead after_id 0", Line("ChatRead", new Dictionary<string, object?> { ["requests_only"] = false }));
+        Assert.Equal("ChatRead claims_offset 0", Line("ChatRead", new Dictionary<string, object?> { ["claims_offset"] = 0, ["after_id"] = 17 }));
+        Assert.Equal("ChatRead claims_offset 50", Line("ChatRead", new Dictionary<string, object?> { ["claims_offset"] = 50 }));
+
+        var file = new Dictionary<string, object?> { ["file_action"] = "claim", ["path"] = "src/file name.cs" };
+        Assert.Equal("ChatPost claim src/file name.cs", Line("ChatPost", file));
+        file["file_action"] = "release";
+        Assert.Equal("ChatPost release src/file name.cs", Line("ChatPost", file));
+        file["file_action"] = "transfer";
+        file["to"] = "@agent-2";
+        Assert.Equal("ChatPost transfer src/file name.cs to @agent-2", Line("ChatPost", file));
+    }
+
+    [Fact]
     public void ControlsBecomeUnderscores_AndLinesAreCutByColumnsWithoutSplittingClustersOrWideCharacters()
     {
         Assert.Equal("Grep a_b_c d", Line("Grep", new Dictionary<string, object?> { ["pattern"] = "a\u001bb\u202Ec\nd" }));

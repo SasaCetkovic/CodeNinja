@@ -136,7 +136,7 @@ public sealed class ClaudeRelayTests : IDisposable
             var reply = JsonDocument.Parse(output.ToString()).RootElement.GetProperty("hookSpecificOutput");
             Assert.Equal("PreToolUse", reply.GetProperty("hookEventName").GetString());
             Assert.Equal("deny", reply.GetProperty("permissionDecision").GetString());
-            Assert.Equal("error: this agent type may not run shell commands; only codeninja-chat post and codeninja-chat read are available",
+            Assert.Equal("error: this agent type may not run shell commands; only codeninja-chat commands are available",
                 reply.GetProperty("permissionDecisionReason").GetString());
         }
     }
@@ -284,8 +284,7 @@ public sealed class ClaudeRelayTests : IDisposable
     {
         var room = Room();
 
-        Assert.Equal("error: usage: codeninja-chat post [--mention <agent>]... <text> | codeninja-chat read [--after <id>] [--limit <n>]",
-            ClaudeChatCommand.Run(room, "agent-1", command));
+        Assert.Equal(ClaudeChatCommand.Usage, ClaudeChatCommand.Run(room, "agent-1", command));
         Assert.Empty(room.Chat.Messages);
     }
 

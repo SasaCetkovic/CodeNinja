@@ -5,15 +5,19 @@ namespace CodeNinja.Cli;
 
 internal closed record ClaudeChatRequest;
 
-internal sealed record ClaudeChatPost(string Text, IReadOnlyList<string> Mentions) : ClaudeChatRequest;
+internal sealed record ClaudeChatPost(string Text, IReadOnlyList<string> Mentions, bool Request = false, long? Resolves = null) : ClaudeChatRequest;
 
-internal sealed record ClaudeChatRead(long After, int Limit) : ClaudeChatRequest;
+internal sealed record ClaudeChatRead(long After, int Limit, bool RequestsOnly = false, int? ClaimsOffset = null) : ClaudeChatRequest;
+
+internal sealed record ClaudeChatClaim(string Action, string Path, string? To = null) : ClaudeChatRequest;
 
 internal static class ClaudeChatCommand
 {
     public const string Name = "codeninja-chat";
 
-    public const string Usage = "error: usage: codeninja-chat post [--mention <agent>]... <text> | codeninja-chat read [--after <id>] [--limit <n>]";
+    public const string Usage = "error: usage: codeninja-chat post [--mention <agent>]... [--request | --resolves <id> | --resolves=<id>] [--] <text> | " +
+                                "codeninja-chat read [--after <id>] [--limit <n>] [--requests-only | --claims-offset <n>] | " +
+                                "codeninja-chat claim <path> | codeninja-chat release <path> | codeninja-chat transfer <path> <agent>";
 
     private const int _MaxReadLimit = 200;
 
@@ -51,6 +55,8 @@ internal static class ClaudeChatCommand
         {
             "post" => ParsePost(rest),
             "read" => ParseRead(rest),
+            "claim" or "release" when rest is [var path] => new ClaudeChatClaim(verb, path),
+            "transfer" when rest is [var path, var to] => new ClaudeChatClaim(verb, path, to),
             _ => null
         };
     }
@@ -61,8 +67,9 @@ internal static class ClaudeChatCommand
 
         return Parse(command) switch
         {
-            ClaudeChatPost post => room.Post(agent, post.Text, post.Mentions),
-            ClaudeChatRead read => room.Read(agent, read.After, read.Limit),
+            ClaudeChatPost post => room.Post(agent, post.Text, post.Mentions, request: post.Request, resolves: post.Resolves),
+            ClaudeChatRead read => room.Read(agent, read.After, read.Limit, requestsOnly: read.RequestsOnly, claimsOffset: read.ClaimsOffset),
+            ClaudeChatClaim claim => room.Claims.Change(agent, claim.Action, claim.Path, claim.To, room.Chat),
             null => Usage
         };
     }
@@ -70,6 +77,8 @@ internal static class ClaudeChatCommand
     private static ClaudeChatPost? ParsePost(List<string> words)
     {
         var mentions = new List<string>();
+        var request = false;
+        long? resolves = null;
         var i = 0;
         while (i < words.Count)
         {
@@ -79,6 +88,33 @@ internal static class ClaudeChatCommand
                 i++;
 
                 break;
+            }
+
+            if (word == "--request" && !request && resolves is null)
+            {
+                request = true;
+                i++;
+
+                continue;
+            }
+
+            if (word == "--resolves" || word.StartsWith("--resolves=", StringComparison.Ordinal))
+            {
+                if (request || resolves is not null || i + 1 >= words.Count)
+                {
+                    return null;
+                }
+
+                var value = word == "--resolves" ? words[++i] : word["--resolves=".Length..];
+                if (!long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id < 1)
+                {
+                    return null;
+                }
+
+                resolves = id;
+                i++;
+
+                continue;
             }
 
             if (word == "--mention")
@@ -111,21 +147,32 @@ internal static class ClaudeChatCommand
             break;
         }
 
-        return i < words.Count ? new ClaudeChatPost(string.Join(' ', words.Skip(i)), mentions) : null;
+        return i < words.Count ? new ClaudeChatPost(string.Join(' ', words.Skip(i)), mentions, request, resolves) : null;
     }
 
     private static ClaudeChatRead? ParseRead(List<string> words)
     {
         long after = 0;
         long limit = ChatTools.DefaultReadLimit;
-        for (var i = 0; i < words.Count; i += 2)
+        var requestsOnly = false;
+        int? claimsOffset = null;
+        for (var i = 0; i < words.Count; i++)
         {
+            var option = words[i];
+            if (option == "--requests-only" && !requestsOnly)
+            {
+                requestsOnly = true;
+
+                continue;
+            }
+
             if (i + 1 >= words.Count || !long.TryParse(words[i + 1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value))
             {
                 return null;
             }
 
-            switch (words[i])
+            i++;
+            switch (option)
             {
                 case "--after":
                     after = value;
@@ -135,11 +182,20 @@ internal static class ClaudeChatCommand
                     limit = value;
 
                     break;
+                case "--claims-offset" when claimsOffset is null && value is >= 0 and <= int.MaxValue:
+                    claimsOffset = (int)value;
+
+                    break;
                 default:
                     return null;
             }
         }
 
-        return new ClaudeChatRead(Math.Max(0, after), (int)Math.Clamp(limit, 1, _MaxReadLimit));
+        if (requestsOnly && claimsOffset is not null)
+        {
+            return null;
+        }
+
+        return new ClaudeChatRead(Math.Max(0, after), (int)Math.Clamp(limit, 1, _MaxReadLimit), requestsOnly, claimsOffset);
     }
 }

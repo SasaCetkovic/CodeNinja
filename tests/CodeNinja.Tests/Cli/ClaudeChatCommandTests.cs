@@ -1,0 +1,160 @@
+using CodeNinja.Cli;
+using CodeNinja.Session;
+
+namespace CodeNinja.Tests.Cli;
+
+public sealed class ClaudeChatCommandTests : IDisposable
+{
+    private readonly ChatRoom _room;
+
+    public ClaudeChatCommandTests()
+    {
+        var folder = Directory.CreateTempSubdirectory("cn-claude-chat-").FullName;
+        var chat = new SessionChat(folder, "root", new SessionChatLimits(100, 50, 10));
+        chat.AddMember("agent-1", "claude child");
+        chat.AddMember("agent-2", "another child");
+        _room = new ChatRoom(chat, maxWakeRuns: 0, CancellationToken.None);
+    }
+
+    public void Dispose()
+    {
+        _room.Chat.Dispose();
+        Directory.Delete(_room.Chat.Folder, recursive: true);
+    }
+
+    private string Run(string arguments, string agent = "agent-1") =>
+        ClaudeChatCommand.Run(_room, agent, "codeninja-chat " + arguments);
+
+    [Theory]
+    [InlineData("--resolves 1")]
+    [InlineData("--resolves=1")]
+    public void AChildCanResolveItsOwnRequestButNotAnotherChilds(string resolves)
+    {
+        Assert.StartsWith("posted", Run("post --mention @agent-2 --request -- 'please check this'"));
+        var request = Assert.Single(_room.Chat.OpenRequests());
+        Assert.Equal(("agent-1", "please check this"), (request.Sender, request.Text));
+        Assert.Contains("main", request.Mentions);
+        Assert.Contains("agent-2", request.Mentions);
+
+        Assert.StartsWith("error:", Run($"post {resolves} done", "agent-2"));
+        Assert.Single(_room.Chat.OpenRequests());
+        Assert.StartsWith("posted", Run($"post {resolves} --mention=main 'no longer needed'"));
+        var resolution = _room.Chat.Messages[^1];
+        Assert.Equal(1L, resolution.Resolves);
+        Assert.Equal(("agent-1", "no longer needed"), (resolution.Sender, resolution.Text));
+        Assert.Empty(_room.Chat.OpenRequests());
+    }
+
+    [Fact]
+    public void RequestsOnlyFiltersAndPagesWithoutConsumingUnreadMessages()
+    {
+        Run("post --request first");
+        Run("post ordinary");
+        Run("post --request second");
+        Run("post --request third");
+
+        var page = Run("read --after 1 --requests-only --limit 1", "agent-2");
+        Assert.Contains("\"text\":\"second\"", page);
+        Assert.DoesNotContain("\"text\":\"first\"", page);
+        Assert.DoesNotContain("\"text\":\"ordinary\"", page);
+        Assert.DoesNotContain("\"text\":\"third\"", page);
+        Assert.Equal(4, _room.Chat.TakeUnread("agent-2")!.Messages.Count);
+    }
+
+    [Fact]
+    public void ClaimsOnlyPagesIgnoreAfterAndLeaveMessagesUnread()
+    {
+        Run("claim b.cs");
+        Run("claim a.cs");
+        Run("post --request review");
+
+        var first = Run("read --claims-offset 0 --limit 1", "agent-2");
+        Assert.Contains("\"a.cs\":\"agent-1\"", first);
+        Assert.DoesNotContain("b.cs", first);
+        Assert.DoesNotContain("review", first);
+        Assert.DoesNotContain("Agents:", first);
+        var second = Run("read --after 42 --limit 1 --claims-offset 1", "agent-2");
+        Assert.Contains("\"b.cs\":\"agent-1\"", second);
+        Assert.DoesNotContain("a.cs", second);
+        Assert.Equal("review", Assert.Single(_room.Chat.TakeUnread("agent-2")!.Messages).Text);
+    }
+
+    [Fact]
+    public void ClaimsOffsetTakesANonnegativeIntAndTheUsualReadLimit()
+    {
+        Assert.Equal(new ClaudeChatRead(0, 50, ClaimsOffset: 0), ClaudeChatCommand.Parse("codeninja-chat read --claims-offset 0"));
+        Assert.Equal(new ClaudeChatRead(0, 200, ClaimsOffset: int.MaxValue),
+            ClaudeChatCommand.Parse("codeninja-chat read --limit 999 --claims-offset 2147483647"));
+    }
+
+    [Fact]
+    public void AfterTheSeparatorOptionNamesAreJustMessageText()
+    {
+        Run("post -- --request --resolves 1 --integration passed");
+        var message = Assert.Single(_room.Chat.Messages);
+        Assert.Equal("--request --resolves 1 --integration passed", message.Text);
+        Assert.False(message.Request);
+        Assert.Null(message.Resolves);
+        Assert.DoesNotContain(SessionFiles.Lines(_room.Chat.FilePath), line => line.GetProperty("t").GetString() == "integration");
+    }
+
+    [Fact]
+    public void ClaimsUseTheBoundAgentAndRespectQuotedPathsAndOwnership()
+    {
+        Assert.StartsWith("claimed", Run("claim 'src/a b.cs'"));
+        Assert.Contains("\"src/a b.cs\":\"agent-1\"", Run("read", "agent-2"));
+        Assert.StartsWith("error:", Run("release 'src/a b.cs'", "agent-2"));
+        Assert.StartsWith("transferred", Run("transfer 'src/a b.cs' @agent-2"));
+        Assert.StartsWith("error:", Run("release 'src/a b.cs'"));
+        Assert.StartsWith("released", Run("release 'src/a b.cs'", "agent-2"));
+        Assert.Empty(_room.Claims.Summary());
+        Assert.Empty(_room.Chat.Messages);
+    }
+
+    [Theory]
+    [InlineData("post --request")]
+    [InlineData("post --request --request hi")]
+    [InlineData("post --request --resolves 1 hi")]
+    [InlineData("post --resolves 1 --request hi")]
+    [InlineData("post --resolves 1 --resolves 2 hi")]
+    [InlineData("post --resolves 1")]
+    [InlineData("post --resolves -1 hi")]
+    [InlineData("post --resolves 0 hi")]
+    [InlineData("post --resolves abc hi")]
+    [InlineData("post --resolves 9223372036854775808 hi")]
+    [InlineData("post --resolves=1")]
+    [InlineData("post --resolves= hi")]
+    [InlineData("post --resolves=-1 hi")]
+    [InlineData("post --resolves=0 hi")]
+    [InlineData("post --resolves=abc hi")]
+    [InlineData("post --resolves=9223372036854775808 hi")]
+    [InlineData("post --resolves=1 --resolves 2 hi")]
+    [InlineData("post --request --resolves=1 hi")]
+    [InlineData("post --integration passed checks")]
+    [InlineData("post --integration=passed checks")]
+    [InlineData("post --sender main --request hi")]
+    [InlineData("read --requests-only true")]
+    [InlineData("read --requests-only --requests-only")]
+    [InlineData("read --claims-offset")]
+    [InlineData("read --claims-offset -1")]
+    [InlineData("read --claims-offset 2147483648")]
+    [InlineData("read --claims-offset 1.5")]
+    [InlineData("read --claims-offset 0 --claims-offset 1")]
+    [InlineData("read --claims-offset 0 --requests-only")]
+    [InlineData("read --requests-only --claims-offset 0")]
+    [InlineData("claim")]
+    [InlineData("claim a.cs main")]
+    [InlineData("release a.cs main")]
+    [InlineData("transfer a.cs")]
+    [InlineData("transfer a.cs main agent-2")]
+    [InlineData("claim '$(whoami)'")]
+    [InlineData("release `whoami`")]
+    [InlineData("transfer a.cs main; echo x")]
+    public void InvalidCommandsHaveNoEffect(string arguments)
+    {
+        Assert.True(ClaudeChatCommand.IsChatCommand("codeninja-chat " + arguments));
+        Assert.Equal(ClaudeChatCommand.Usage, Run(arguments));
+        Assert.Empty(_room.Chat.Messages);
+        Assert.Empty(_room.Claims.Summary());
+    }
+}

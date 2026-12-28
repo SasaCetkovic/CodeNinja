@@ -100,6 +100,21 @@ A child can't widen the parent's mode or delegate again. Parent and child share 
 
 The main agent and in-process children share a chat at `.codeninja/chats/<sessionId>.jsonl` under the project root, and interactive Claude panes can join it. When a child calls [`RequestInput`](../src/CodeNinja/Cli/Repl/ReplQuestions.cs), `Repl` asks the main model using a snapshot of the main conversation, keeping tool definitions intact with execution disabled and adding nothing to the main transcript. If a human decision is needed, CodeNinja can open a tmux question pane or use a suggested default. The child gets the answer as a tool result, and other agents can read the question and its resolution in chat.
 
+### Session chat records
+
+[`SessionChat`](../src/CodeNinja/Session/SessionChat.cs) writes `codeninja.chat` JSONL, separate from the CLI event stream. New files have version 3. Appending to older files leaves their headers unchanged. Only `msg` and `question` allocate message IDs. The main `cursor` records delivery progress, not completion of work.
+
+`chat.maxMessages` is `0` (unlimited) by default. A positive cap rejects new posts and questions when full; it never evicts older entries. History is still held in memory and saved on disk. A read snapshots the page and open-request IDs under the same lock as any cursor change, then formats the result outside the lock. The open-request index is rebuilt from the messages on resume and handoff.
+
+- A side reply to children is a `msg` with `agentReply:true`. `replyToIds` identifies the messages sent to the fork, and `mentions` lists their distinct senders. These are batch targets, not a claim that every question was answered. They don't schedule extra wakes. The running parent sees the reply too. Regular text containing `@` doesn't set tool mentions.
+- `request:true` opens a nonblocking dependency on main. A later `msg` with `resolves:<id>` from main or the asker closes it. This is separate from the blocking `question`/`resolution` protocol. Main gets open IDs on chat delivery and at turn start. `ChatRead` with `requests_only:true` pages the unresolved messages without advancing the cursor. Neither a side reply nor a wake budget reset clears the list.
+- `lifecycle` records `spawn` (including `spawnCallId`, context and any explicit `review_of` or `replaces`), `resumed` (with `wokenBy`) and `completed` (outcome `completed`, `failed` or `canceled`). A wake retains `agent` and `childId`; a new call gets a new identity, even with forked history. This includes external runs that never join the roster. A handoff carries messages and `inheritedAgents` in the new chat, not prior run events or live children.
+- `integration` links a main post by `id` and records its verification `result` and `summary` in the same append. It is an explicit report, not a check run by the harness. Lifecycle and integration records don't consume message capacity or trigger delivery.
+
+[File claims](../src/CodeNinja/Cli/ChatClaims.cs) compare and update one normalized project-relative path at a time in the live room, without filesystem access or symlink resolution. They survive idle periods but not resume, clear or handoff. They don't change mode gates or write scopes. The first message or request page previews at most 10 claims and 1,024 path characters. For a path-sorted claims-only page, pass `claims_offset` (zero-based) and optionally `limit` (default 50, maximum 200). This ignores `after_id`, never advances a cursor and can't be combined with `requests_only`.
+
+Interactive Claude children use `codeninja-chat claim <path>`, `release <path>`, `transfer <path> <agent>`, `post --request`, `post --resolves <id>` (or `--resolves=<id>`), `read --requests-only` and `read --claims-offset <n>` through the same room.
+
 ## Component boundaries
 
 The top-level namespaces under `src/CodeNinja` share one assembly. [`NamespaceDependencyTests`](../tests/CodeNinja.Tests/Architecture/NamespaceDependencyTests.cs) checks compiled signatures and method bodies against the allowed references. For the turn loop and agent routing, each arrow means "may reference directly":

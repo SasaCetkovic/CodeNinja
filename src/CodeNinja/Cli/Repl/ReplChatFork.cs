@@ -89,8 +89,8 @@ public partial class Repl
             return;
         }
 
-        // No automatic mentions: the running children will receive this with their next result.
-        if (state.PostForkReply(text, cancellationToken) is not { } posted)
+        // Use the filtered batch, not @names guessed from the generated answer.
+        if (state.PostForkReply(text, targets, cancellationToken) is not { } posted)
         {
             return;
         }

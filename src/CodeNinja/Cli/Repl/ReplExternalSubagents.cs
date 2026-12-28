@@ -98,7 +98,7 @@ public partial class Repl
             RepoMap: null,
             History: [],
             Mode: mode,
-            AgentType: type?.Name ?? "");
+            Call: call);
 
         using var childScope = BeginChild(start, cancellationToken);
         if (child.Resolution is { } resolution)
