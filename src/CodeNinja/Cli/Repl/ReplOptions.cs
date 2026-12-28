@@ -76,6 +76,7 @@ public sealed record ReplOptions
 
     // Tests can exercise agents.questions.timeoutMinutes without waiting full minutes.
     public TimeSpan? QuestionMinute { get; init; }
+    internal TimeProvider QuestionTime { get; init; } = TimeProvider.System;
 
     public string? WorktreeName { get; init; }
 

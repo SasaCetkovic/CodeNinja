@@ -99,9 +99,8 @@ public sealed class ReplSuggestions : ISuggestionSource
             _listingCts?.Cancel();
             _listingCts?.Dispose();
             _listingCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
-            _listingCts.CancelAfter(_fileDiscoveryTimeout);
             var token = _listingCts.Token;
-            _listing = Task.Run(() => ListFilesAsync(token));
+            _listing = Task.Run(() => ListFilesAsync(token, TimeProvider.System, _sensitiveFiles.IsSensitive));
             _pendingListings.RemoveAll(static task => task.IsCompleted);
             _pendingListings.Add(_listing);
         }
@@ -446,20 +445,27 @@ public sealed class ReplSuggestions : ISuggestionSource
         return index == 0 || path[index - 1] == '/';
     }
 
-    private async Task<IReadOnlyList<string>?> ListFilesAsync(CancellationToken cancellationToken)
+    internal async Task<IReadOnlyList<string>?> ListFilesAsync(CancellationToken cancellationToken,
+        TimeProvider clock, Func<string, bool> isSensitive)
     {
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            // Await discovery itself: abandoning the wait can leave rg running after shutdown.
-            var files = await _discoverFiles(cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
+            // Bound discovery, not filtering a large completed listing. Both phases still
+            // stop on a new prompt or shutdown. Await rg itself so it can release the cwd.
+            List<string> files;
+            using (var deadline = new CancellationTokenSource(_fileDiscoveryTimeout, clock))
+            using (var discovery = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token))
+            {
+                files = await _discoverFiles(discovery.Token);
+                discovery.Token.ThrowIfCancellationRequested();
+            }
 
             var suggestions = new List<string>();
             foreach (var file in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_sensitiveFiles.IsSensitive(file)) continue;
+                if (isSensitive(file)) continue;
                 var path = Path.GetRelativePath(_projectRoot, file).Replace(Path.DirectorySeparatorChar, '/');
                 if (!path.StartsWith("../", StringComparison.Ordinal) && path != ".." && !Path.IsPathRooted(path))
                 {

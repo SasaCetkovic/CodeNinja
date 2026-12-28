@@ -221,18 +221,27 @@ public sealed class ReplResumeTests : IDisposable
     public async Task Persist_WritesHeaderThenOneMsgLinePerMessage_EachUnitBeforeTheNext()
     {
         string? fileAtSecondRequest = null;
+        long persisted = -1;
         var handler = new ScriptedHandler(
             [Reasoning("I should read a.txt"), ReadCall("call_r1", Path.Combine(_projectRoot, "a.txt"))],
             [Reasoning("Now I know"), Content("It says alpha.")]);
         await using (var repl = await CreateReplAsync(handler, "what is in a.txt?\n/exit\n"))
         {
-            handler.OnRequest = n => { if (n == 2) fileAtSecondRequest = LockedFile.Read(SessionFiles.Single(_sessionFolder), repl); };
+            handler.OnRequest = n =>
+            {
+                if (n != 2) return;
+                string transcript = SessionFiles.Single(_sessionFolder);
+                // Seeking the owner's stream for a snapshot can itself flush buffered writes.
+                persisted = new FileInfo(transcript).Length;
+                fileAtSecondRequest = LockedFile.Read(transcript, repl);
+            };
             Assert.Equal(0, await repl.RunAsync());
         }
 
         // The tool round's unit (assistant + results) was on disk before the next request started.
         Assert.NotNull(fileAtSecondRequest);
-        Assert.Equal(5, fileAtSecondRequest!.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.Equal(persisted, Encoding.UTF8.GetByteCount(fileAtSecondRequest));
+        Assert.Equal(5, fileAtSecondRequest.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
 
         // One file in the session folder, named by the session's version-7 id.
         string path = SessionFiles.Single(_sessionFolder);

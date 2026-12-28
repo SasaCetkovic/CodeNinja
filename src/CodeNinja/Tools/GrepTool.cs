@@ -292,7 +292,7 @@ public sealed class GrepTool
         foreach (var batchArgv in RipgrepRunner.BatchArguments(argv, files, _FilesPerBatch))
         {
             var batch = await RipgrepRunner.RunAsync(batchArgv, _projectRoot, cancellationToken, maxOutputChars: output.Room);
-            output.Add(batch);
+            output.Add(batch, batchArgv);
             if (output.Capped)
             {
                 break;
@@ -428,6 +428,8 @@ public sealed class GrepTool
             var text = output[_start.._lineEnd];
             _start = _lineStart = _next;
             _unconfirmed = false;
+            // A separator pending from a withheld text group doesn't belong to the notice.
+            _separatorPending = false;
 
             return sensitiveFiles.IsSensitive(noticePath) ? null : text;
         }
@@ -475,25 +477,33 @@ public sealed class GrepTool
     private sealed class ListedFileOutput(bool hasContext)
     {
         private readonly List<string> _errors = [];
-        private readonly List<string> _output = [];
-        private readonly string _separator = hasContext ? "--\n" : string.Empty;
+        private readonly StringBuilder _output = new();
         private int _exitCode = 1;
 
         public bool Capped { get; private set; }
 
-        public int Room { get; private set; } = _MaxOutputChars;
+        public int Room => _MaxOutputChars - _output.Length;
 
-        public void Add(RipgrepResult batch)
+        public void Add(RipgrepResult batch, IReadOnlyList<string> arguments)
         {
             Capped = batch.OutputCapped;
-            if (batch.StandardOutput.Length > 0)
+            var text = batch.StandardOutput;
+            if (text.Length > 0)
             {
-                // Preserve the terminating LF or NUL even when the next batch has zero room.
-                _output.Add(batch.StandardOutput);
-                _exitCode = 0;
+                // rg separates text groups, but never prefixes a binary notice with "--".
+                // Charge the separator only once we know what the next batch starts with.
+                if (hasContext && _output.Length > 0 && StartsWithTextGroup(text, arguments))
+                {
+                    _output.Append("--\n");
+                }
 
-                // Reserve rg's group separator for the next nonempty batch. Only actual excess output caps the result.
-                Room = Math.Max(0, Room - batch.StandardOutput.Length - _separator.Length);
+                _output.Append(text);
+                if (_output.Length > _MaxOutputChars)
+                {
+                    _output.Length = _MaxOutputChars;
+                    Capped = true;
+                }
+                _exitCode = 0;
             }
             else if (batch.ExitCode >= 2)
             {
@@ -501,14 +511,22 @@ public sealed class GrepTool
             }
         }
 
+        private static bool StartsWithTextGroup(string text, IReadOnlyList<string> arguments)
+        {
+            // Only text records start with path + NUL. An earlier LF can be part of a
+            // listed filename, or it can end a binary notice before the first text hit.
+            var nul = text.IndexOf('\0');
+            return nul >= 0 && (!text.AsSpan(0, nul).Contains('\n') || arguments.Contains(text[..nul]));
+        }
+
         public RipgrepResult ToResult()
         {
-            if (_output.Count == 0 && _errors.Count > 0)
+            if (_output.Length == 0 && _errors.Count > 0)
             {
                 return new RipgrepResult(2, string.Empty, _errors[0]);
             }
 
-            return new RipgrepResult(_exitCode, string.Join(_separator, _output), string.Empty, Capped);
+            return new RipgrepResult(_exitCode, _output.ToString(), string.Empty, Capped);
         }
     }
 }

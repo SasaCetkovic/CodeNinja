@@ -13,6 +13,7 @@ public partial class Repl
     private readonly InputEscalatePoint _inputEscalatePoint = new();
     private readonly InputReplyPoint _inputReplyPoint = new();
     private readonly TimeSpan _questionMinute;
+    private readonly TimeProvider _questionTime;
     private int _questionPanesOpened;
     private int _questionNoteLogged;
 
@@ -102,7 +103,8 @@ public partial class Repl
         }
 
         var timeout = _questionMinute * timeoutMinutes;
-        var question = new OpenQuestion(pane, verdict, fork, timeoutMinutes, timeout < _MaxQuestionTimeout ? timeout : _MaxQuestionTimeout);
+        var question = new OpenQuestion(pane, verdict, fork, timeoutMinutes,
+            timeout < _MaxQuestionTimeout ? timeout : _MaxQuestionTimeout, _questionTime);
         question.Start((line, token) => PollInboxAsync(pane.InboxPath, line, token), _lifetime.Token);
         OpenHerdrQuestion(question, DisplayText.Safe(DisplayText.OneLine(verdict.Text)));
         try
@@ -237,11 +239,12 @@ public partial class Repl
         }
     }
 
-    private sealed class OpenQuestion(TmuxQuestionPane pane, QuestionVerdict verdict, ForkTurn fork, int timeoutMinutes, TimeSpan timeout)
+    private sealed class OpenQuestion(TmuxQuestionPane pane, QuestionVerdict verdict, ForkTurn fork, int timeoutMinutes,
+        TimeSpan timeout, TimeProvider clock)
     {
         private readonly TaskCompletionSource<string?> _answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Channel<string> _lines = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
-        private readonly CancellationTokenSource _timer = new();
+        private readonly CancellationTokenSource _timer = new(Timeout.InfiniteTimeSpan, clock);
         private Task _reading = Task.CompletedTask;
         private CancellationTokenSource? _stopReading;
         private Task _conversing = Task.CompletedTask;

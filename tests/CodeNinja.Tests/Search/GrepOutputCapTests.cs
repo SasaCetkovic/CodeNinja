@@ -1,4 +1,5 @@
 using System.Text;
+using CodeNinja.Config;
 using CodeNinja.Search;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
@@ -64,6 +65,18 @@ public sealed class GrepOutputCapTests : IDisposable
         Assert.Equal(count, listed);
     }
 
+    private static void FillOutput(string first, int size)
+    {
+        var rows = size / (first.Length + 200);
+        var text = new StringBuilder();
+        for (var line = 1; line <= rows; line++)
+        {
+            var width = size / rows + (line <= size % rows ? 1 : 0);
+            text.Append("needle".PadRight(width - $"{first}:{line}:\n".Length, 'x')).Append('\n');
+        }
+        File.WriteAllText(first, text.ToString());
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
@@ -76,14 +89,7 @@ public sealed class GrepOutputCapTests : IDisposable
 
         // Fill the cap exactly, or leave room for the later batch's hit but not its preceding "--\n".
         var size = Cap - (context == 0 ? 0 : $"{last}:1:needle\n".Length);
-        var rows = size / (first.Length + 200);
-        var text = new StringBuilder();
-        for (var line = 1; line <= rows; line++)
-        {
-            var width = size / rows + (line <= size % rows ? 1 : 0);
-            text.Append("needle".PadRight(width - $"{first}:{line}:\n".Length, 'x')).Append('\n');
-        }
-        File.WriteAllText(first, text.ToString());
+        FillOutput(first, size);
 
         var args = new AIFunctionArguments
         {
@@ -96,6 +102,62 @@ public sealed class GrepOutputCapTests : IDisposable
 
         File.WriteAllText(last, "needle\n");
         Assert.Equal(direct + "\n" + GrepTool.CappedMarker, await GrepAsync(args));
+    }
+
+    [Fact]
+    public async Task ListedBatches_DoNotChargeOrDisplayASeparatorBeforeABinaryNotice()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "binary")).FullName;
+        var first = Path.Combine(folder, "000.txt");
+        var binary = Path.Combine(folder, "500.txt");
+        var last = Path.Combine(folder, "501.txt");
+        for (var i = 1; i < 500; i++) File.WriteAllText(Path.Combine(folder, $"{i:D3}.txt"), "");
+        File.WriteAllText(binary, "needle\0\n");
+        var args = new AIFunctionArguments
+        {
+            ["pattern"] = "needle", ["output_mode"] = "content", ["path"] = binary, ["-C"] = 1, ["respectIgnore"] = true
+        };
+        var notice = await GrepAsync(args);
+        Assert.StartsWith(binary + ": binary file matches", notice);
+
+        // The notice and its LF fit exactly. Reserving a separator would drop the notice.
+        FillOutput(first, Cap - notice.Length - 1);
+        args["path"] = folder;
+        args["glob"] = "*.txt";
+        var full = await GrepAsync(args);
+        Assert.Equal(Cap - 1, full.Length);
+        Assert.EndsWith("\n" + notice, full);
+
+        File.WriteAllText(first, "needle\n");
+        File.WriteAllText(last, "needle\n");
+        var pair = $"{first}:1:needle\n{notice}";
+        var expected = $"{pair}\n--\n{last}:1:needle";
+        Assert.Equal(expected, await GrepAsync(args));
+        args["head_limit"] = 2;
+        Assert.Equal(pair, await GrepAsync(args));
+
+        // The text group immediately before the notice is hidden, including its separator.
+        args.Remove("head_limit");
+        File.WriteAllText(Path.Combine(folder, "001.txt"), "needle\n");
+        var sensitive = new SensitiveFiles(_root, ["001.txt"]);
+        var filtered = await new GrepTool(_root, false, sensitive).Create().InvokeAsync(args);
+        Assert.Equal(SensitiveFiles.WithheldNotice(1) + "\n" + expected, filtered);
+    }
+
+    [Session.PlatformFact(Session.Needs.Unix)] // Windows doesn't permit LF in filenames.
+    public async Task ListedBatches_SeparateTextGroupsEvenWhenTheNextPathContainsALineBreak()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "groups")).FullName;
+        for (var i = 0; i < 500; i++) File.WriteAllText(Path.Combine(folder, $"{i:D3}.txt"), i == 0 ? "needle\n" : "");
+        File.WriteAllText(Path.Combine(folder, "500\n.txt"), "needle\n");
+        var args = new AIFunctionArguments
+        {
+            ["pattern"] = "needle", ["output_mode"] = "content", ["path"] = folder, ["-C"] = 1, ["respectIgnore"] = true
+        };
+        var direct = await GrepAsync(args);
+        Assert.Contains("\n--\n", direct);
+        args["glob"] = "*.txt";
+        Assert.Equal(direct, await GrepAsync(args));
     }
 
     [Fact]

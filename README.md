@@ -76,6 +76,8 @@ At `Implement in edit mode?`, press Enter to accept (keeping later prompts in ed
 | Ctrl+C | Cancel the current turn or clear the line; at an empty prompt, exit with status `1`. |
 | Ctrl+D (empty line) or `/exit` | End the session and print the resume command if saved. |
 
+File suggestions load in the background. Discovery has a two-second deadline; filtering a large file list can finish later.
+
 While a turn runs, start typing to steer at the next tool boundary (`steer>`) or press `Tab` to queue a follow-up (`queue>`). A steer counts as delivered when its transcript entry is committed. Press `Ctrl+R` on an empty line to recall undelivered messages, or to edit [unsent drafts](docs/interactive-input.md) after a failed or cancelled turn or a paused or impossible goal. Interrupted edits return at successive prompts, oldest first.
 
 ### Scripts and one-shot runs
@@ -273,7 +275,7 @@ Searches include ignored files by default (`search.respectIgnore: true` honors i
 
 ### Tool output truncation
 
-Results over `tools.maxResultChars` (default `10,000`) return an excerpt and a path in the [session folder](#logging); shell and `Grep` cap at one million characters on disk. `Read` with `full: true` skips truncation up to `tools.read.maxFullChars` (default `100,000`), so use `offset` and `limit` for bigger files.
+Results over `tools.maxResultChars` (default `10,000`) return an excerpt and a path in the [session folder](#logging); shell and `Grep` cap at one million characters on disk. `Grep` counts context separators across batches but doesn't insert one before a binary-file notice. `Read` with `full: true` skips truncation up to `tools.read.maxFullChars` (default `100,000`), so use `offset` and `limit` for bigger files.
 
 ### LSP
 
@@ -412,6 +414,8 @@ tests/run-all.sh
 ```
 
 This builds with warnings as errors, runs the .NET and offline evaluation tests, installs the local package into `e2e-out/tools/`, and runs the harness self-tests (`--no-tool` skips packaging, `--aot` tests a native build, `--docker` builds the end-to-end image).
+
+Use a temporary directory outside any Git checkout. The .NET tests set a private `HOME`; if you use rustup, put the installed toolchain on `PATH` first (`export PATH="$(dirname "$(rustup which rustc)"):$PATH"`) so the Rust language server can find Cargo. Inside Docker, run the suite as a non-root user with `docker run --init` so terminated child processes are reaped.
 
 For standalone [outcome evaluations](tests/evals/README.md), run a Debug build and then `python3 -B tests/evals/run.py offline --out tests/evals/out/demo` for six paired tasks and JSON/Markdown reports.
 

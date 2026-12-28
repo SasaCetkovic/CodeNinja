@@ -152,6 +152,36 @@ public sealed class ReplSuggestionsTests : IDisposable
         Assert.Equal(["kept.txt"], Items(At(source, "@kept")));
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task DiscoveryDeadlineDoesNotCancelFilteringButANewPromptStillCan(bool slowDiscovery, bool cancelPrompt)
+    {
+        var clock = new ManualTimeProvider();
+        using var prompt = new CancellationTokenSource();
+        var sensitive = new SensitiveFiles(Project);
+        var source = new ReplSuggestions(Project, new Settings(), () => SkillCatalog.Empty, _ => true, Sessions, () => null,
+            sensitive, _ =>
+            {
+                if (slowDiscovery) clock.Advance(TimeSpan.FromSeconds(2));
+                return Task.FromResult<List<string>>([Path.Combine(Project, ".env"), Path.Combine(Project, "found.txt")]);
+            });
+
+        var filtered = 0;
+        var files = await source.ListFilesAsync(prompt.Token, clock, file =>
+        {
+            filtered++;
+            clock.Advance(TimeSpan.FromSeconds(2));
+            if (cancelPrompt) prompt.Cancel();
+            return sensitive.IsSensitive(file);
+        });
+
+        Assert.Equal(slowDiscovery ? 0 : cancelPrompt ? 1 : 2, filtered);
+        if (slowDiscovery || cancelPrompt) Assert.Null(files);
+        else Assert.Equal(["found.txt"], files);
+    }
+
     [Fact]
     public async Task ShutdownDrainsActiveAndSupersededListingsWithoutBlockingNewPrompts()
     {

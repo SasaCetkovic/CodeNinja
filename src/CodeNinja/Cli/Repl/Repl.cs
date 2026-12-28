@@ -163,6 +163,7 @@ public partial class Repl : IAsyncDisposable
         (_tmuxPanes, _statusTmux) = CreateTmuxPanes(options);
         _claudeTime = options.ClaudeTime ?? TimeProvider.System;
         _questionMinute = options.QuestionMinute ?? TimeSpan.FromMinutes(1);
+        _questionTime = options.QuestionTime;
         KeepHerdrOptions(options);
 
         var placeholders = _settings.Restricted || options.DeferRepoMap || options.BackgroundLoad;

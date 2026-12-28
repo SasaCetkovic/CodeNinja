@@ -64,7 +64,7 @@ public sealed partial class ReplQuestionPaneTests : IDisposable
     };
 
     private async Task<Repl> CreateAsync(Handler[] handlers, FakeTmux? tmux, ITerminal terminal, Settings? settings = null,
-        TimeSpan? minute = null, FakeHerdr? herdr = null, RecordingDecisionEngine? engine = null)
+        TimeSpan? minute = null, FakeHerdr? herdr = null, RecordingDecisionEngine? engine = null, TimeProvider? questionTime = null)
     {
         settings ??= Settings();
         var queue = new Queue<Handler>(handlers);
@@ -81,6 +81,7 @@ public sealed partial class ReplQuestionPaneTests : IDisposable
                 TmuxRunner = tmux,
                 TmuxEnvironment = tmux is null ? _ => null : InsideTmux,
                 QuestionMinute = minute,
+                QuestionTime = questionTime ?? TimeProvider.System,
                 HerdrEnvironment = herdr is null ? null : InsideHerdr,
                 HerdrRunner = herdr,
                 DecisionEngine = engine

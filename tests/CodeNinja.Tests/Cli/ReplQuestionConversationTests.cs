@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using CodeNinja.Cli;
@@ -608,51 +607,49 @@ public sealed partial class ReplQuestionPaneTests
         Assert.Equal(("input.escalate", null, "canceled"), Jev(Assert.Single(ChildJev())));
     }
 
-    /// <summary>
-    /// A 1-minute timeout of 3 s, restarted as the line is read and again once main's reply, which takes 2.2 s, is written:
-    /// the question outlives the deadline counted from the line, then times out about one window after the reply.
-    /// </summary>
     [Fact]
     public async Task MainsReply_RestartsTheTimer_SoTheQuestionTimesOutOneWindowAfterIt()
     {
         var tmux = new FakeTmux();
         var engine = Engine(isAnswer: [0.1]);
-        var clock = Stopwatch.StartNew();
-        long replied = 0;
-        var root = Conversing(AskUser, async (_, token) =>
+        var clock = new ManualTimeProvider();
+        var window = TimeSpan.FromMinutes(1);
+        var root = Conversing(AskUser, (_, _) =>
         {
-            await Task.Delay(TimeSpan.FromSeconds(2.2), token);
-            Interlocked.Exchange(ref replied, clock.ElapsedMilliseconds);
-            return Reply;
+            clock.Advance(TimeSpan.FromSeconds(45));
+            return Task.FromResult(Reply);
         }, Agent(), Text("root answer"));
         var child = new Handler(Ask(), Text("child final"));
         using var input = new GatedInput("delegate it");
         using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
-        long typed, settled;
-        await using (var repl = await CreateAsync([root, child], tmux, terminal, Settings(timeoutMinutes: 1, jev: true), TimeSpan.FromSeconds(3), engine: engine))
+        await using (var repl = await CreateAsync([root, child], tmux, terminal, Settings(timeoutMinutes: 1, jev: true),
+            engine: engine, questionTime: clock))
         {
             var running = Task.Run(() => repl.RunAsync());
             var (feed, inbox) = Files(await tmux.QuestionSplit(1).WaitAsync(Wait));
             await FeedWritten(feed);
-            typed = clock.ElapsedMilliseconds;
+            await Until(() => clock.NextDueIn == window);
+            clock.Advance(TimeSpan.FromSeconds(30));
             File.AppendAllText(inbox, "what is 9090 for?\n");
             await FeedHolds(feed, "main: ");
 
-            // The line was read within a poll (200 ms) of being typed: without the restart, the question would have timed
-            // out 3 s after that. It is still open 4 s after the line.
-            await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0, typed + 4_000 - clock.ElapsedMilliseconds)));
+            // The line extended the first deadline past the 45-second reply. The feed write
+            // precedes the second restart, so wait for that reset before advancing again.
+            await Until(() => clock.NextDueIn == window);
+            clock.Advance(window - TimeSpan.FromMilliseconds(1));
+            Assert.Equal(1, clock.Waiting);
             Assert.DoesNotContain(tmux.Named("kill-pane"), c => c[2] == tmux.QuestionPaneId(1));
             Assert.Empty(Resolutions());
 
+            clock.Advance(TimeSpan.FromMilliseconds(1));
             await Until(() => tmux.Named("kill-pane").Any(c => c[2] == tmux.QuestionPaneId(1)));
-            settled = clock.ElapsedMilliseconds;
             await input.Reading(2).WaitAsync(Wait);
             input.Give(null);
             Assert.Equal(0, await running.WaitAsync(Wait));
         }
 
         Assert.Equal("No answer within 1 minute; proceed with the default: 9090", ToolResult(child, "ask"));
-        Assert.InRange(settled - Interlocked.Read(ref replied), 2_500, 4_500);
+        Assert.Equal(0, clock.Waiting);
         Assert.Equal(("default", 1), (Field(Assert.Single(QuestionLog()), "source"), FollowUps(QuestionLog()[0])));
     }
 

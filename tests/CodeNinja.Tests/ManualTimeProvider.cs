@@ -24,6 +24,15 @@ internal sealed class ManualTimeProvider : TimeProvider
         }
     }
 
+    /// <summary>Time to the next active deadline, or null if no timer is armed.</summary>
+    public TimeSpan? NextDueIn
+    {
+        get
+        {
+            lock (_lock) return _timers.Min(t => t.Due) - _now;
+        }
+    }
+
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
         var timer = new ManualTimer(this, callback, state);

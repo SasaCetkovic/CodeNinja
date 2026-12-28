@@ -4,6 +4,8 @@ You can steer the main agent or queue follow-ups while it runs in the interactiv
 
 At the main prompt, type `/` for command suggestions or `@` for project files. The line editor accepts printable characters reported as Ctrl+Alt or Ctrl+Alt+Shift, including AltGr characters and `/` inside psmux on Windows. The same rule applies in `steer>` and `queue>`.
 
+File discovery runs in the background with a two-second deadline. If discovery finishes in time, filtering the list for sensitive paths can finish later. Keep typing to see results as they become available. Starting a new prompt or closing the session cancels both steps.
+
 ## While the agent works
 
 | Action | Result |
