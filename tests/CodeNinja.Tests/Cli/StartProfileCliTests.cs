@@ -10,7 +10,7 @@ namespace CodeNinja.Tests.Cli;
 /// The profile a new session starts with when none is chosen, through <see cref="Program.Main"/>: the first run seeds the
 /// shipped profiles into the (empty) user settings file, and the start takes <c>GLM-5.3</c> when its key is set, else the
 /// first usable <c>main</c> profile in settings order with a note in the session log only, else exit 2 with one line
-/// that says what each needs. A chosen profile keeps its unset-variable error. Every shipped provider key variable is
+/// that says what each needs. A chosen profile keeps its unset-variable error. Every key used by a shipped profile is
 /// unset for each test and put back afterwards; a test sets fixture values only. The provider is a fake client and the
 /// user folders are isolated (<see cref="ProgramHarness"/>), so no request leaves the process and no real sign-in is
 /// read.
@@ -19,7 +19,7 @@ namespace CodeNinja.Tests.Cli;
 public sealed class StartProfileCliTests : IDisposable
 {
     private static readonly string[] KeyVariables =
-        ["ZHIPU_API_KEY", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY", "FIREWORKS_API_KEY", "ANTHROPIC_API_KEY"];
+        ["ZHIPU_API_KEY", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY", "MISTRAL_API_KEY", "FIREWORKS_API_KEY", "ANTHROPIC_API_KEY"];
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-start-profile-").FullName;
     private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
@@ -132,13 +132,13 @@ public sealed class StartProfileCliTests : IDisposable
     }
 
     // The candidates are tried in their documented order: GLM-5.3 when its key is set, without a note; else the first
-    // usable one, the vendor profiles before the Fireworks ones, with a note in the session log only.
+    // usable one, with a note in the session log only. Each direct API below takes precedence over Fireworks.
     [Theory]
     [InlineData("ZHIPU_API_KEY", "GLM-5.3", "glm-5.3")]
-    [InlineData("DEEPSEEK_API_KEY", "DeepSeek-V4.1-Flash", "deepseek-flash")]
-    [InlineData("MOONSHOT_API_KEY", "Kimi K3", "kimi-k3")]
-    [InlineData("DASHSCOPE_API_KEY", "Qwen3.8", "qwen3.8")]
-    [InlineData("FIREWORKS_API_KEY", "fireworks/glm-5.3", "accounts/fireworks/models/glm-5p3")]
+    [InlineData("DEEPSEEK_API_KEY", "DeepSeek-V4.1-Flash-1214", "deepseek-flash")]
+    [InlineData("MOONSHOT_API_KEY", "Kimi K3.1 Pro", "kimi-k3.1-pro")]
+    [InlineData("MISTRAL_API_KEY", "Mistral 5 Flash", "mistral-5-flash")]
+    [InlineData("FIREWORKS_API_KEY", "fireworks/qwen4-max", "accounts/fireworks/models/qwen4-max")]
     public async Task NoProfileChosen_UsesTheFirstUsableCandidateInOrder_WithANoteInTheSessionLogOnly(string variable, string profile, string model)
     {
         Environment.SetEnvironmentVariable("FIREWORKS_API_KEY", "fixture-fireworks-key");
@@ -172,9 +172,9 @@ public sealed class StartProfileCliTests : IDisposable
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.True(File.Exists(Marker)); // Positive control for the early-exit cases below.
-        AssertNoteInLogOnly("chatgpt/gpt-6.1-sol", result);
-        Assert.Equal("gpt-6.1-sol", Assert.Single(_requests).Model);
-        Assert.Equal("chatgpt/gpt-6.1-sol", RecordedProfile());
+        AssertNoteInLogOnly("chatgpt/gpt-6.3-astra", result);
+        Assert.Equal("gpt-6.3-astra", Assert.Single(_requests).Model);
+        Assert.Equal("chatgpt/gpt-6.3-astra", RecordedProfile());
     }
 
     // The one line names what each candidate needs: a key variable, or the ChatGPT sign-in.
@@ -189,6 +189,9 @@ public sealed class StartProfileCliTests : IDisposable
         string line = Assert.Single(Lines(result.Stderr), l => l.Contains("usable", StringComparison.Ordinal));
         Assert.All(KeyVariables, variable => Assert.Contains(variable, line));
         Assert.Contains("codeninja login chatgpt", line);
+        // OpenAI and OpenRouter ship provider definitions but no starter profiles.
+        Assert.DoesNotContain("OPENAI_API_KEY", line);
+        Assert.DoesNotContain("OPENROUTER_API_KEY", line);
         Assert.DoesNotContain("note:", result.Stderr);
         Assert.Empty(_requests);
         Assert.Empty(FolderFiles());

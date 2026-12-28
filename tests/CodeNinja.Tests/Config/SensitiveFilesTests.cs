@@ -23,6 +23,13 @@ public sealed class SensitiveFilesTests
     [InlineData("server.pem")]
     [InlineData("tls.key")]
     [InlineData("cert.pfx")]
+    [InlineData("cert.p12")]
+    [InlineData(".git")]
+    [InlineData(".git-credentials")]
+    [InlineData(".netrc")]
+    [InlineData(".pypirc")]
+    [InlineData(".mcp.json")]
+    [InlineData("credentials.json")]
     [InlineData("id_rsa")]
     [InlineData("id_ed25519.pub")]
     [InlineData(".npmrc")]
@@ -58,6 +65,24 @@ public sealed class SensitiveFilesTests
         Assert.False(matcher.IsSensitive(P(name)));
         Assert.False(matcher.IsSensitive(P(Path.Combine("nested", name))));
     }
+
+    [Theory]
+    [InlineData(".git")]
+    [InlineData(".claude")]
+    [InlineData(".codeninja")]
+    [InlineData(".ssh")]
+    [InlineData(".aws")]
+    public void DefaultDirectories_HideContentsAtAnyDepth_WithoutMatchingSimilarNames(string directory)
+    {
+        var matcher = Matcher();
+        Assert.True(matcher.IsSensitive($"{directory}/config"));
+        Assert.True(matcher.IsSensitive($"src/app/{directory}/sub/file.json"));
+        Assert.False(matcher.IsSensitive($"{directory}-example/config"));
+        Assert.False(matcher.IsSensitive($"src/example{directory}/config"));
+    }
+
+    [Fact]
+    public void ExplicitEnvWildcard_AlsoHidesTemplates() => Assert.True(Matcher(".env*").IsSensitive(".env.example"));
 
     [Fact]
     public void SlashPattern_MatchesPathRelativeToRoot_WithOptionalLeadingSlash()

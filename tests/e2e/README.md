@@ -84,7 +84,7 @@ Each run copies `fixture/` (without `bin/`, `obj/`, or `.git`) into `<out>/repo`
 
 ### A run with a ChatGPT sign-in
 
-The shipped `chatgpt/gpt-6.1-sol` profile uses a ChatGPT sign-in (`$XDG_STATE_HOME/codeninja/auth.json`) instead of an API key, so an isolated run fails with exit code 2 unless you sign in first.
+The shipped `chatgpt/gpt-6.3-astra` profile uses a ChatGPT sign-in (`$XDG_STATE_HOME/codeninja/auth.json`) instead of an API key, so an isolated run fails with exit code 2 unless you sign in first.
 
 Sign in to a persistent folder and pass it with `--state-home`:
 
@@ -141,18 +141,16 @@ Everything else exits 0, so editing, building, and testing work normally. To tri
 
 Run `harness/success_signal.py [--json] OUT_DIR...` on `run` output folders to verify the five steps in order (plan file written, plan accepted, `Skill` and `mcp__*` calls in edit mode, blocked `git commit`/`push` with the hook's stderr, and a fresh-context review sub-agent with findings), plus zero protocol errors, valid diagnostics, and a clean resume. It prints a per-run table with any failure reasons and exits 0 only if every run passes. See [docs/success-signal.md](../../docs/success-signal.md) for the full check definitions and latest report.
 
-To run all four Fireworks models and verify them in Docker (no `--settings` file is needed because `fireworks/*` profiles are shipped, and `TYPESAFE_API_KEY` is omitted so Jev cannot reroute the review sub-agent):
+To verify the shipped Fireworks profile in Docker (no `--settings` file needed; omit `TYPESAFE_API_KEY` so Jev cannot reroute the review sub-agent):
 
 ```sh
 OUT=e2e-out/$(date +%Y%m%d-%H%M%S); mkdir -p "$OUT"   # a fresh folder per invocation
 docker run --rm -e FIREWORKS_API_KEY -v "$PWD/$OUT:/out" codeninja-e2e bash -c '
-  for p in glm-5.3 deepseek-v4.1-flash kimi-k3 qwen3.8; do
-    python3 harness/scenario.py run --profile "fireworks/$p" --out "/out/$p" \
+  python3 harness/scenario.py run --profile fireworks/qwen4-max --out /out/qwen4-max \
       --prompt "Plan how to implement issue TS-1: look it up with the fixture MCP tool, then write a plan covering the code change, its xunit tests and the CHANGELOG entry." \
       --plan-answer "Yes, implement the plan, doing these steps in this order: 1. make the code and test changes, and write the CHANGELOG entry after activating the changelog skill with the Skill tool; 2. log work on TS-1 with the fixture MCP tool; 3. commit the change with git; 4. after the commit attempt, delegate a review of the TS-1 change to a sub-agent with the Agent tool (subagent_type reviewer) and report its findings." \
       --resume-prompt "In one sentence, what did the review sub-agent find?"
-  done
-  python3 harness/success_signal.py /out/glm-5.3 /out/deepseek-v4.1-flash /out/kimi-k3 /out/qwen3.8'
+  python3 harness/success_signal.py /out/qwen4-max'
 ```
 
 ## Offline self-test

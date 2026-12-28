@@ -70,7 +70,7 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
             """);
 
     /// <summary>
-    /// The I/O matrix's new-user row: with an empty user folder, <c>codeninja profiles</c> seeds the user file with the 17
+    /// The I/O matrix's new-user row: with an empty user folder, <c>codeninja profiles</c> seeds the user file with the
     /// shipped profiles in order (GLM-5.3 first) and <c>agents.routing.policy</c> <c>balanced</c>, lists them in that
     /// order, and the seeded array is the one <c>codeninja profiles defaults</c> prints.
     /// </summary>
@@ -82,9 +82,11 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
         var listing = await RunAsync("profiles");
 
         Assert.True(listing.ExitCode == 0, listing.Stderr);
-        Assert.Equal(17, shipped.Length);
-        Assert.Equal("GLM-5.3", shipped[0]);
-        Assert.Equal(["claude", "agy", "codex", "opencode"], shipped[13..]);
+        Assert.Equal([
+            "GLM-5.3", "DeepSeek-V4.1-Flash-1214", "Kimi K3.1 Pro", "Mistral 5 Flash",
+            "fireworks/qwen4-max", "chatgpt/gpt-6.3-astra", "Claude Haiku 5.5",
+            "claude", "agy", "codex", "opencode"
+        ], shipped);
         Assert.Equal(shipped.Select(name => $"  - {name}:"),
             Lines(listing.Stdout).Where(line => line.StartsWith("  - ", StringComparison.Ordinal)));
         var seeded = JsonNode.Parse(File.ReadAllText(UserSettings))!;
@@ -253,8 +255,9 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
         string line = Assert.Single(Lines(result.Stderr), l => l.Length > 0);
         Assert.Contains(UserSettings, line);
         Assert.EndsWith("(key 'profiles[1].provider')", line);
-        Assert.Contains("Unknown provider 'nowhere'; the defined providers are 'zhipu', 'deepseek', 'moonshot', 'dashscope', " +
-                        "'fireworks', 'anthropic', 'chatgpt', 'project-only', and the harnesses 'claude', 'agy', 'codex' or 'opencode'", line);
+        Assert.Contains("Unknown provider 'nowhere'; the defined providers are 'zhipu', 'deepseek', 'moonshot', 'openai', " +
+                        "'openrouter', 'mistral', 'fireworks', 'anthropic', 'chatgpt', 'project-only', " +
+                        "and the harnesses 'claude', 'agy', 'codex' or 'opencode'", line);
         Assert.Empty(_requests);
     }
 

@@ -11,9 +11,10 @@ internal static class HermeticJev
     {
         string[] names =
         [
-            "TYPESAFE_API_KEY", "ZHIPU_API_KEY", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY",
-            "FIREWORKS_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-            "OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "TAVILY_API_KEY", "NVIDIA_API_KEY", "TOGETHER_API_KEY"
+            "TYPESAFE_API_KEY", "ZHIPU_API_KEY", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY",
+            "OPENAI_API_KEY", "OPENROUTER_API_KEY", "MISTRAL_API_KEY", "FIREWORKS_API_KEY",
+            "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+            "CODEX_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "TAVILY_API_KEY", "NVIDIA_API_KEY", "TOGETHER_API_KEY"
         ];
         foreach (var name in names) Environment.SetEnvironmentVariable(name, null);
     }

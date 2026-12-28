@@ -6,21 +6,20 @@ using Xunit;
 namespace CodeNinja.Tests.Config;
 
 /// <summary>
-/// The shipped provider definitions (<see cref="DefaultProviders" />): the embedded file passes settings validation, holds
-/// the built-in provider table in code as it was before it moved to data, is the defaults layer of <c>providers</c>, and
-/// defines every provider a shipped profile names.
+/// The embedded provider definitions form the defaults layer and cover every shipped API profile.
 /// </summary>
 public class DefaultProvidersTests
 {
     private static readonly JsonSerializerOptions Options = new(TestJson.Options) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
-    /// <summary>Copied from <c>KnownProviders.Api</c> before its deletion (baseline 8b4f900), in its order.</summary>
     public static readonly IReadOnlyList<(string Name, ProviderDefinition Definition)> Baseline =
     [
         ("zhipu", new("https://open.bigmodel.cn/api/paas/v4/", "${ZHIPU_API_KEY}", "chat-completions")),
         ("deepseek", new("https://api.deepseek.com/v1", "${DEEPSEEK_API_KEY}", "chat-completions")),
         ("moonshot", new("https://api.moonshot.cn/v1", "${MOONSHOT_API_KEY}", "chat-completions")),
-        ("dashscope", new("https://dashscope.aliyuncs.com/compatible-mode/v1", "${DASHSCOPE_API_KEY}", "chat-completions")),
+        ("openai", new("https://api.openai.com/v1", "${OPENAI_API_KEY}", "responses")),
+        ("openrouter", new("https://openrouter.ai/api/v1", "${OPENROUTER_API_KEY}", "chat-completions")),
+        ("mistral", new("https://api.mistral.ai/openai/v1", "${MISTRAL_API_KEY}", "chat-completions")),
         ("fireworks", new("https://api.fireworks.ai/inference/v1", "${FIREWORKS_API_KEY}", "chat-completions")),
         ("anthropic", new(null, "${ANTHROPIC_API_KEY}", "anthropic")),
         ("chatgpt", new("https://chatgpt.com/backend-api/codex", null, "responses", "chatgpt"))

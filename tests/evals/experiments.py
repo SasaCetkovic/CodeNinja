@@ -22,7 +22,7 @@ def pair(name):
     kimi = name.startswith("kimi-")
     prompt = "kimi" if kimi else "glm"
     preset = "lean" if name.endswith("-lean") else "standard"
-    # Mirror the shipped GLM-5.3 and Kimi K3 profile controls, not their providers.
+    # Mirror the shipped GLM-5.3 and Kimi K3.1 Pro profile controls, not their providers.
     profile = {"editFormat": "searchReplace", "loopLimit": 3, "extras": {"preserve_thinking": True},
                "sampling": {"temperature": 1, **({"topP": 0.95} if kimi else {})},
                "contextWindow": 1048576 if kimi else 1000000}
@@ -34,7 +34,7 @@ def pair(name):
         return {"promptVariant": "descriptive" if candidate or name == "harness" else prompt,
                 "harness": {"preset": "lean" if candidate and name == "harness" else preset}}
 
-    return {"model": "kimi-k3" if kimi else "glm-5.3", "effort": "high", "profile": profile,
+    return {"model": "kimi-k3.1-pro" if kimi else "glm-5.3", "effort": "high", "profile": profile,
             "baseline": options(False), "candidate": options(True)}
 
 

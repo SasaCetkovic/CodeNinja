@@ -165,23 +165,24 @@ class CliBasicsTests(IsolatedCliTestCase):
         proc = self.run_basic("profiles")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("Available model profiles:", proc.stdout)
-        self.assertRegex(proc.stdout, r"(?m)^\s+- fireworks/deepseek-v4\.1-flash:$")
+        self.assertRegex(proc.stdout, r"(?m)^\s+- fireworks/qwen4-max:$")
         # The shipped profiles are data: the first run wrote them into the new user settings file.
         with open(os.path.join(self.root, "config", "codeninja", "settings.json"), encoding="utf-8") as f:
             seeded = json.load(f)
         self.assertEqual(seeded["profiles"][0]["name"], "GLM-5.3")
-        self.assertIn("fireworks/deepseek-v4.1-flash", [p["name"] for p in seeded["profiles"]])
+        self.assertIn("fireworks/qwen4-max", [p["name"] for p in seeded["profiles"]])
 
     def test_profiles_defaults_prints_the_shipped_profiles(self):
         proc = self.run_basic("profiles", "defaults")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(proc.stdout.startswith('{\n  "profiles": [\n'), proc.stdout[:80])
         profiles = json.loads(proc.stdout)["profiles"]
-        self.assertEqual(len(profiles), 17)
+        self.assertEqual(len(profiles), 11)
         self.assertEqual(profiles[0]["name"], "GLM-5.3")
-        # The thirteen main profiles, then the four harness profiles.
-        self.assertEqual([p["name"] for p in profiles[13:]], ["claude", "agy", "codex", "opencode"])
-        self.assertTrue(all(p["type"] == "sub" and p["provider"] == p["name"] for p in profiles[13:]))
+        # The seven main profiles, then the four harness profiles.
+        self.assertTrue(all(p["type"] == "main" for p in profiles[:7]))
+        self.assertEqual([p["name"] for p in profiles[7:]], ["claude", "agy", "codex", "opencode"])
+        self.assertTrue(all(p["type"] == "sub" and p["provider"] == p["name"] for p in profiles[7:]))
         # It reads no settings, so it writes no user settings file either.
         self.assertFalse(os.path.exists(os.path.join(self.root, "config", "codeninja", "settings.json")))
 

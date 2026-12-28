@@ -695,7 +695,7 @@ public sealed partial class SettingsEditor
             new SettingsKey("harness.tools", Live: false, _None),
             new SettingsKey("lsp.timeout", Live: false, Json(LspSettings.DefaultTimeout)),
             new SettingsKey("search.respectIgnore", Live: false, Json(search.RespectIgnore)),
-            new SettingsKey("search.sensitiveFiles", Live: false, _None, Joined: true),
+            new SettingsKey("search.sensitiveFiles", Live: false, Json(SearchSettings.DefaultSensitiveFiles), Joined: true),
             new SettingsKey("claude.hooks", Live: false, Json(claude.Hooks)),
             new SettingsKey("claude.skills", Live: false, Json(claude.Skills)),
             new SettingsKey("claude.agents", Live: false, Json(claude.Agents)),

@@ -8,7 +8,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tests.Cli;
 
 /// <summary>
-/// The built-in <c>chatgpt/gpt-6.1-sol</c> profile through <see cref="Program.Main"/> (Story 14.3): its <c>openai</c>
+/// The built-in <c>chatgpt/gpt-6.3-astra</c> profile through <see cref="Program.Main"/> (Story 14.3): its <c>openai</c>
 /// prompt, and the sign-in check at session start, resume, <c>/profile</c> and <c>/resume</c>. Every run isolates
 /// <c>HOME</c>, <c>XDG_CONFIG_HOME</c>, <c>XDG_STATE_HOME</c> and <c>CODEX_HOME</c> to one temporary user root, so the
 /// developer's state and <c>~/.codex</c> folders are never read. The provider is a fake client: no request leaves the
@@ -17,7 +17,8 @@ namespace CodeNinja.Tests.Cli;
 [Collection("SequentialCli")]
 public sealed class ChatGptProfileCliTests : IDisposable
 {
-    private const string ProfileName = "chatgpt/gpt-6.1-sol";
+    private const string Model = "gpt-6.3-astra";
+    private const string ProfileName = "chatgpt/" + Model;
     private const string Login = "codeninja login chatgpt";
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-chatgpt-profile-").FullName;
@@ -134,7 +135,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
     public static TheoryData<string[], bool> StartCommands => new()
     {
         { ["--profile", ProfileName, "-p", "x"], false },
-        { ["--profile", "CHATGPT/GPT-6.1-SOL", "-p", "x"], false },
+        { ["--profile", "CHATGPT/GPT-6.3-ASTRA", "-p", "x"], false },
         { ["--profile", ProfileName], true },
         { ["-p", "x"], false },
         { [], true }
@@ -210,7 +211,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.DoesNotContain($"'{ProfileName}'", result.Stderr);
         var (model, system) = Assert.Single(_requests);
-        Assert.Equal("gpt-6.1-sol", model);
+        Assert.Equal(Model, model);
         Assert.StartsWith(OpenAiPrompt, system);
         Assert.True(File.Exists(Marker));
         Assert.Contains(SessionFiles(), f => f.EndsWith(".jsonl", StringComparison.Ordinal) && !f.EndsWith(".log.jsonl", StringComparison.Ordinal));
@@ -229,7 +230,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
         var result = await RunAsync(["--profile", ProfileName, "-p", "x"]);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Equal("gpt-6.1-sol", Assert.Single(_requests).Model);
+        Assert.Equal(Model, Assert.Single(_requests).Model);
         before.AssertUnchanged(CodexAuthFile);
         Assert.False(File.Exists(AuthFile));
         AssertNoSecretIn([result.Stdout, result.Stderr, .. SessionFiles().Select(File.ReadAllText)]);
@@ -265,7 +266,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.DoesNotContain(Login, result.Stderr);
-        Assert.Equal("gpt-6.1-sol", Assert.Single(_requests).Model);
+        Assert.Equal(Model, Assert.Single(_requests).Model);
         Assert.Single(Lines(result.Stderr),
             l => l.Contains("warning:", StringComparison.Ordinal) && l.Contains(AuthFile, StringComparison.Ordinal));
         Assert.Equal("{ not json", File.ReadAllText(AuthFile));
@@ -298,7 +299,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
         var resumed = await RunAsync(["--resume", "-p", "again"]);
         Assert.True(resumed.ExitCode == 0, resumed.Stderr);
         Assert.Equal(2, _requests.Count);
-        Assert.Equal("gpt-6.1-sol", _requests[1].Model);
+        Assert.Equal(Model, _requests[1].Model);
     }
 
     // ---- /profile and /resume in the REPL ----
@@ -333,7 +334,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
         Assert.True(switched.ExitCode == 0, switched.Stderr);
         Assert.DoesNotContain(Login, switched.Stderr);
         Assert.Equal(2, _requests.Count);
-        Assert.Equal("gpt-6.1-sol", _requests[1].Model);
+        Assert.Equal(Model, _requests[1].Model);
         Assert.StartsWith(OpenAiPrompt, _requests[1].System);
     }
 }

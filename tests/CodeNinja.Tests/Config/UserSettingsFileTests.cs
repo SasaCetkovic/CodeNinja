@@ -173,11 +173,10 @@ public class UserSettingsFileTests : IDisposable
         Assert.Equal(JsonSerializer.Serialize(expected, TestJson.Options), JsonSerializer.Serialize(seeded, TestJson.Options));
         Assert.Equal(string.Empty, stderr.ToString());
 
-        // The file alone passes strict validation, holding the 17 shipped profiles in order (GLM-5.3 first), choosing no
-        // profile and leaving the shell to the platform.
+        // The file alone passes strict validation, with the shipped profiles in order, no default profile or shell.
         var file = SettingsLoader.LoadAndValidateSettingsFile(SettingsPath);
         Assert.Equal(DefaultProfiles.Load().Select(p => p.Name), file.Profiles!.Select(p => p.Name));
-        Assert.Equal(17, file.Profiles!.Count);
+        Assert.Equal(SearchSettings.DefaultSensitiveFiles, file.Search!.SensitiveFiles);
         Assert.Equal("GLM-5.3", file.Profiles![0].Name);
         Assert.Null(file.DefaultProfile);
         Assert.Null(file.Tools!.Shell);

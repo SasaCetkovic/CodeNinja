@@ -15,9 +15,19 @@
       "apiKey": "${MOONSHOT_API_KEY}",
       "protocol": "chat-completions"
     },
-    "dashscope": {
-      "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-      "apiKey": "${DASHSCOPE_API_KEY}",
+    "openai": {
+      "endpoint": "https://api.openai.com/v1",
+      "apiKey": "${OPENAI_API_KEY}",
+      "protocol": "responses"
+    },
+    "openrouter": {
+      "endpoint": "https://openrouter.ai/api/v1",
+      "apiKey": "${OPENROUTER_API_KEY}",
+      "protocol": "chat-completions"
+    },
+    "mistral": {
+      "endpoint": "https://api.mistral.ai/openai/v1",
+      "apiKey": "${MISTRAL_API_KEY}",
       "protocol": "chat-completions"
     },
     "fireworks": {

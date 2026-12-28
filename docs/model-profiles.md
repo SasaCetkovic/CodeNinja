@@ -2,11 +2,11 @@
 
 A profile pairs a model with a [provider](../README.md#providers). Keep `endpoint`, `apiKey`, and `protocol` on the provider; put the model ID, sampling, reasoning effort, prompt variant, context window, and request extras on the profile.
 
-CodeNinja ships 13 `main` profiles and 4 `sub` [harness profiles](../README.md#harness-profiles). On first run, if your [user settings directory](../README.md#settings) has no `settings.jsonc` or `settings.json`, it writes the shipped `profiles` into a new `settings.json`. Existing files are left alone, so pull newer defaults from `codeninja profiles defaults` when you want them. Shipped providers (`codeninja providers defaults`) stay built-in and aren't written to your settings file.
+CodeNinja ships 7 `main` profiles and 4 `sub` [harness profiles](../README.md#harness-profiles). On first run, if your [user settings directory](../README.md#settings) has no `settings.jsonc` or `settings.json`, it writes the shipped `profiles` into a new `settings.json`. Existing files are left alone, so pull newer defaults from `codeninja profiles defaults` when you want them. Shipped providers (`codeninja providers defaults`) stay built-in and aren't written to your settings file.
 
 ```sh
 codeninja profiles                       # list merged profiles and effective settings
-codeninja --profile "Claude Sonnet 5.5"  # pick a profile for one run
+codeninja --profile "Claude Haiku 5.5"   # pick a profile for one run
 codeninja profiles defaults              # print shipped profiles JSON
 codeninja providers defaults             # print shipped providers JSON
 ```
@@ -42,14 +42,16 @@ See the [offline harness experiment](../tests/evals/README.md#controlled-rehears
 
 ### Shipped providers
 
-Shipped profiles point to these built-in providers (`codeninja providers defaults`). Redefining `providers.<name>` in any settings layer replaces the built-in entry for every profile on it.
+These providers are available on every load (`codeninja providers defaults`). Redefining `providers.<name>` replaces the built-in entry for every profile on it. `openai` and `openrouter` have no starter profiles; add a profile with your chosen model to use either key. The `mistral` provider uses [Mistral's OpenAI-compatible endpoint](https://docs.mistral.ai/inference/conversations/chat-completion#openai-compatibility).
 
 | Provider | Protocol | Endpoint | Auth |
 |---|---|---|---|
 | `zhipu` | `chat-completions` | `https://open.bigmodel.cn/api/paas/v4/` | `${ZHIPU_API_KEY}` |
 | `deepseek` | `chat-completions` | `https://api.deepseek.com/v1` | `${DEEPSEEK_API_KEY}` |
 | `moonshot` | `chat-completions` | `https://api.moonshot.cn/v1` | `${MOONSHOT_API_KEY}` |
-| `dashscope` | `chat-completions` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `${DASHSCOPE_API_KEY}` |
+| `openai` | `responses` | `https://api.openai.com/v1` | `${OPENAI_API_KEY}` |
+| `openrouter` | `chat-completions` | `https://openrouter.ai/api/v1` | `${OPENROUTER_API_KEY}` |
+| `mistral` | `chat-completions` | `https://api.mistral.ai/openai/v1` | `${MISTRAL_API_KEY}` |
 | `fireworks` | `chat-completions` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` |
 | `anthropic` | `anthropic` | `ANTHROPIC_BASE_URL` or `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` |
 | `chatgpt` | `responses` | `https://chatgpt.com/backend-api/codex` | ChatGPT sign-in (`auth: "chatgpt"`) |
@@ -57,29 +59,23 @@ Shipped profiles point to these built-in providers (`codeninja providers default
 
 ### Shipped profiles
 
-The 13 shipped `main` profiles, in default fallback order. All set `type: "main"`, `editFormat: "searchReplace"` (`Edit`), and `loopLimit: 3`. Only `chatgpt/gpt-6.1-sol` sets `cost: "subscription"`.
+The shipped `main` profiles in fallback order. All set `type: "main"`, `editFormat: "searchReplace"` (`Edit`), and `loopLimit: 3`. Only `chatgpt/gpt-6.3-astra` sets `cost: "subscription"`.
 
 | Profile | Provider | Model | `effort` (default first) | `sampling` | Prompt | `contextWindow` | `extras` |
 |---|---|---|---|---|---|---|---|
 | `GLM-5.3` | `zhipu` | `glm-5.3` | `high\|low\|medium\|xhigh` | `temperature: 1` | `glm` | `1000000` | `preserve_thinking: true` |
-| `DeepSeek-V4.1-Flash` | `deepseek` | `deepseek-flash` | `high\|low\|xhigh\|max` | `temperature: 1` | `deepseek` | `1000000` | `preserve_thinking: true` |
-| `Kimi K3` | `moonshot` | `kimi-k3` | `high\|low\|medium\|xhigh` | `temperature: 1`, `topP: 0.95` | `kimi` | `1048576` | `preserve_thinking: true` |
-| `Qwen3.8` | `dashscope` | `qwen3.8` | `high\|low\|medium\|xhigh` | `temperature: 1`, `topP: 0.95` | `qwen` | `1000000` | `preserve_thinking: true`, `top_k: 20` |
-| `fireworks/glm-5.3` | `fireworks` | `accounts/fireworks/models/glm-5p3` | `high\|low\|medium\|xhigh` | `temperature: 1` | `glm` | `1048576` | none |
-| `fireworks/deepseek-v4.1-flash` | `fireworks` | `accounts/fireworks/models/deepseek-v4p1-flash` | `high\|low\|xhigh\|max` | `temperature: 1` | `deepseek` | `1048576` | none |
-| `fireworks/kimi-k3` | `fireworks` | `accounts/fireworks/models/kimi-k3` | `high\|low\|medium\|xhigh` | `temperature: 1`, `topP: 0.95` | `kimi` | `1048576` | none |
-| `fireworks/qwen3.8` | `fireworks` | `accounts/fireworks/models/qwen3p8-2p4t-a95b` | `high\|low\|medium\|xhigh` | `temperature: 1`, `topP: 0.95` | `qwen` | `262144` | `top_k: 20` |
-| `chatgpt/gpt-6.1-sol` | `chatgpt` | `gpt-6.1-sol` | `high\|low\|medium\|xhigh` | none | `openai` | `272000` | none |
-| `Claude Opus 5.5` | `anthropic` | `claude-opus-5-5` | `high\|low\|medium\|xhigh\|max` | none | `claude` | `1000000` | none |
-| `Claude Fable 5.1` | `anthropic` | `claude-fable-5-1` | `high\|low\|medium\|xhigh\|max` | none | `claude` | `1000000` | none |
-| `Claude Sonnet 5.5` | `anthropic` | `claude-sonnet-5-5` | `high\|low\|medium\|xhigh\|max` | none | `claude` | `1000000` | none |
+| `DeepSeek-V4.1-Flash-1214` | `deepseek` | `deepseek-flash` | `high\|low\|xhigh\|max` | `temperature: 1` | `deepseek` | `1000000` | `preserve_thinking: true` |
+| `Kimi K3.1 Pro` | `moonshot` | `kimi-k3.1-pro` | `high\|low\|max` | `temperature: 1`, `topP: 0.95` | `kimi` | `1048576` | `preserve_thinking: true` |
+| `Mistral 5 Flash` | `mistral` | `mistral-5-flash` | `high\|low\|max` | none | `default` | `1048576` | none |
+| `fireworks/qwen4-max` | `fireworks` | `accounts/fireworks/models/qwen4-max` | `high\|low\|medium\|xhigh` | `temperature: 1`, `topP: 0.95` | `qwen` | `1000000` | `top_k: 20` |
+| `chatgpt/gpt-6.3-astra` | `chatgpt` | `gpt-6.3-astra` | `high\|low\|medium\|xhigh` | none | `openai` | `272000` | none |
 | `Claude Haiku 5.5` | `anthropic` | `claude-haiku-5-5` | `high\|low\|medium\|xhigh\|max` | none | `claude` | `1000000` | none |
 
 Four `sub` harness profiles follow (`claude`, `agy`, `codex`, `opencode`). Each runs its external CLI with that CLI's own defaults (no `model`, `effort`, or `cost`) and includes a `description` for sub-agent routing via `Agent` (`model: "codex"`), an agent type's `model`, or `subagent.route`. Because `type` is `"sub"`, they're never picked for a root session.
 
 ### Customizing profiles
 
-Profiles don't inherit from each other, so editing `GLM-5.3` won't touch `fireworks/glm-5.3`. In a higher [settings](../README.md#settings) layer like a project file, a matching `name` replaces the whole profile, so keep every field you need. Here's `GLM-5.3` as shipped:
+Profiles don't inherit from each other, so editing `GLM-5.3` won't touch other profiles. In a higher [settings](../README.md#settings) layer like a project file, a matching `name` replaces the whole profile, so keep every field you need. Here's `GLM-5.3` as shipped:
 
 ```json
 {
@@ -101,7 +97,7 @@ Full schema is in [Profile fields](../README.md#profile-fields). The main knobs 
 
 - `effort`: `|`-separated levels, default first; override via top-level `effort`, `--effort <level>`, or `/effort <level>`. Leave it unset to offer `low|medium|high|xhigh|max` without touching the provider default (`opencode` without `model` offers none). See [Reasoning effort](../README.md#reasoning-effort).
 - `loopLimit`: positive integer capping identical back-to-back tool calls in one turn before CodeNinja tells the model to try something else. Separate from `tools.maxIterations` (unlimited by default).
-- `contextWindow`: positive integer used locally (unless the [model-facing meter](model-meter.md) is on) by [`/context`](../README.md#context), the context meter, `context.warnPercent` (default `60`), and one-shot [automatic handoff](../README.md#automatic-handoff) (`context.handoffPercent`, default `80`). Without it, counts show without percentages and one-shot auto-handoff is off. Third-party hosts sometimes serve smaller windows than the vendor (Fireworks serves Qwen3.8 at `262144` vs DashScope's `1000000`).
+- `contextWindow`: positive integer used locally (unless the [model-facing meter](model-meter.md) is on) by [`/context`](../README.md#context), the context meter, `context.warnPercent` (default `60`), and one-shot [automatic handoff](../README.md#automatic-handoff) (`context.handoffPercent`, default `80`). Without it, counts show without percentages and one-shot auto-handoff is off. Check the limit at your provider: third-party hosts sometimes serve smaller windows than the vendor.
 
 Profiles missing `${VAR}` or ChatGPT sign-in are skipped during fallback and `subagent.route`. Block providers from sub-agents with `agents.routing.deniedProviders` ([Delegating to a sub-agent](../README.md#delegating-to-a-sub-agent)). Settings outside `profiles` (like `codeIntel.repoMapTokens`, `context.warnPercent`, `context.handoffPercent`) apply globally ([Settings](../README.md#settings)).
 
@@ -134,11 +130,11 @@ Shipped profiles have no prices. Add `pricing` (USD per million tokens, `0` to `
 
 ## The ChatGPT subscription profile
 
-`chatgpt/gpt-6.1-sol` uses a ChatGPT subscription instead of an API key (`responses` protocol, `openai` prompt):
+`chatgpt/gpt-6.3-astra` uses a ChatGPT subscription instead of an API key (`responses` protocol, `openai` prompt):
 
 ```sh
 codeninja login chatgpt                  # add --device in headless or SSH sessions
-codeninja --profile chatgpt/gpt-6.1-sol
+codeninja --profile chatgpt/gpt-6.3-astra
 ```
 
 Without a sign-in (CodeNinja's or an unexpired Codex CLI sign-in), starting or resuming exits with code 2. `codeninja profiles` always prints `Needs: codeninja login chatgpt` without reading credentials. See [Sign in with ChatGPT](../README.md#sign-in-with-chatgpt) and [The `responses` protocol](../README.md#the-responses-protocol).
@@ -171,7 +167,7 @@ To test this profile against the [end-to-end fixture](../tests/e2e/README.md#a-r
 
 ## The Claude profiles
 
-`Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5`, and `Claude Haiku 5.5` use `anthropic` (`protocol: "anthropic"`, `${ANTHROPIC_API_KEY}`, `promptVariant: "claude"`). Requests go to `https://api.anthropic.com/v1/messages` by default; set `ANTHROPIC_BASE_URL` (without `/v1`) for a proxy or gateway. See [The `anthropic` protocol](../README.md#the-anthropic-protocol).
+The starter profile `Claude Haiku 5.5` uses `anthropic` (`protocol: "anthropic"`, `${ANTHROPIC_API_KEY}`, `promptVariant: "claude"`). Requests go to `https://api.anthropic.com/v1/messages` by default; set `ANTHROPIC_BASE_URL` (without `/v1`) for a proxy or gateway. See [The `anthropic` protocol](../README.md#the-anthropic-protocol).
 
 - Leave `sampling` unset on Claude 5: Anthropic returns HTTP 400 for non-default `temperature`, `topP`, or `topK`.
 - `max_tokens` defaults to `32000` (thinking plus answer); override via `"extras": { "max_tokens": 64000 }`.
@@ -189,7 +185,7 @@ To test this profile against the [end-to-end fixture](../tests/e2e/README.md#a-r
 
 ### Verification status
 
-All four passed single-turn live checks; `Claude Haiku 5.5` also passed live `Read`, prompt caching, signed thinking replay, `--resume`, and `ANTHROPIC_BASE_URL`. Opus, Sonnet, and Fable aren't tested live with tool calls or thinking replay yet.
+`Claude Haiku 5.5` passed live checks for single-turn requests, `Read`, prompt caching, signed thinking replay, `--resume`, and `ANTHROPIC_BASE_URL`.
 
 Implemented from docs and recorded streams (unverified live): `redacted_thinking`, first-event SSE error retries (`rate_limit_error`, `api_error`, `timeout_error`, `overloaded_error`), text or tool calls interleaved with thinking blocks, and forced `tool_choice` with adaptive thinking.
 
@@ -197,7 +193,7 @@ Implemented from docs and recorded streams (unverified live): `redacted_thinking
 
 ### Verified providers and quirks
 
-- Fireworks works across all four open-weight models (tool calls, prompt caching, `stream_options.include_usage`, `top_k` on Qwen3.8, `reasoning_content` replay, malformed tool-call recovery). It rejects `preserve_thinking` (HTTP 400), so Fireworks profiles omit it.
+- Earlier Fireworks profiles passed the [fixture runs](#runs). Fireworks rejected `preserve_thinking` (HTTP 400), so the Qwen4 Max profile omits it.
 - Moonshot's international endpoint (`https://api.moonshot.ai/v1`) works for `kimi-k3` on `chat-completions`, `responses`, and `anthropic` (including `preserve_thinking`, usage streaming, and `reasoning_content` replay). Kimi K3 requires `top_p: 0.95` (Moonshot rejects `1.0` with HTTP 400; Fireworks accepts `0.95`). Keys are region-specific (`api.moonshot.ai` keys won't work on the shipped `api.moonshot.cn` endpoint and vice versa), so override `providers.moonshot` or add a [custom provider](../README.md#custom-providers):
 
 ```json
@@ -211,11 +207,11 @@ Implemented from docs and recorded streams (unverified live): `redacted_thinking
 }
 ```
 
-- DeepSeek accepts only `low`, `high`, `xhigh`, and `max` (Together rejected `medium` with HTTP 400), so both DeepSeek profiles omit `medium`. No Together profiles ship.
+- [DeepSeek's API](https://api-docs.deepseek.com/quick_start/pricing) serves V4.1 Flash 1214 as `deepseek-flash`. This is a rolling API name, not a version pin. The profile offers `low`, `high`, `xhigh`, and `max` (Together rejected `medium` with HTTP 400).
 
 ### Unverified vendor endpoints and workarounds
 
-Direct endpoints for Zhipu (`GLM-5.3`), DeepSeek (`DeepSeek-V4.1-Flash`), DashScope (`Qwen3.8`), and Moonshot China (`api.moonshot.cn`) haven't been tested live, so `stream_options.include_usage`, `preserve_thinking`, `reasoning_effort`, `top_k`, or `reasoning_content` replay may be rejected there.
+The Zhipu, DeepSeek, Moonshot China, Mistral and Fireworks Qwen4 Max starter profiles haven't been tested live. Support for `stream_options.include_usage`, `preserve_thinking`, `reasoning_effort`, `top_k`, and `reasoning_content` replay varies by endpoint.
 
 Workarounds when a Chat Completions endpoint rejects a field:
 
@@ -267,6 +263,6 @@ The [offline runner](../tests/evals/README.md#controlled-rehearsals) swaps only 
 
 ## Runs
 
-All four Fireworks profiles (`fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8`) passed the end-to-end fixture workflow (plan mode, `Edit`, tests, skills, MCP tools, `--resume`) with zero protocol errors, zero repair retries, zero `Edit` failures, and 74-87% prompt cache hits.
+The four previous Fireworks profiles (`fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8`) passed the end-to-end fixture workflow (plan mode, `Edit`, tests, skills, MCP tools, `--resume`) with zero protocol errors, zero repair retries, zero `Edit` failures, and 74-87% prompt cache hits.
 
 Completed requests and timeouts are logged as `provider` entries in `<sessionId>.log.jsonl` (user cancellations aren't logged). See [success-signal.md](success-signal.md#reproducing) for full runs and how to reproduce them.

@@ -7,7 +7,7 @@
 {
   // Without a selection, use the first main profile with locally available credentials.
   // An explicit choice does NOT fall back to another profile if credentials are missing.
-  // "defaultProfile": "GLM-5.3",
+  // "defaultProfile": "GLM 5.4",
   // One level, not a list. Omit to use the selected profile's default effort.
   // "effort": "high",
 
@@ -31,9 +31,19 @@
       "apiKey": "${MOONSHOT_API_KEY}",
       "protocol": "chat-completions"
     },
-    "dashscope": {
-      "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-      "apiKey": "${DASHSCOPE_API_KEY}",
+    "openai": {
+      "endpoint": "https://api.openai.com/v1",
+      "apiKey": "${OPENAI_API_KEY}",
+      "protocol": "responses"
+    },
+    "openrouter": {
+      "endpoint": "https://openrouter.ai/api/v1",
+      "apiKey": "${OPENROUTER_API_KEY}",
+      "protocol": "chat-completions"
+    },
+    "mistral": {
+      "endpoint": "https://api.mistral.ai/openai/v1",
+      "apiKey": "${MISTRAL_API_KEY}",
       "protocol": "chat-completions"
     },
     "fireworks": {
@@ -51,15 +61,16 @@
     }
   },
 
-  // Unlike providers, profiles are seeded in a new user file, not supplied on every load.
+  // CodeNinja copies these profiles into your user settings only when it creates the file.
+  // Upgrades won't add or restore profiles. Run `codeninja profiles defaults` to see the latest list.
   // Names match case-insensitively. Later definitions replace whole profiles, not individual fields.
   // main profiles can also serve children; sub profiles are only for delegated work.
   "profiles": [
     {
-      "name": "GLM-5.3",
+      "name": "GLM 5.4",
       "type": "main",
       "provider": "zhipu",
-      "model": "glm-5.3",
+      "model": "glm-5.4",
       // Allowed levels, default first. Do not include the reserved word 'default'.
       "effort": "high|low|medium|xhigh",
       // Optional description for model selection and routing.
@@ -82,64 +93,33 @@
       "loopLimit": 3
     },
     {
-      "name": "DeepSeek-V4.1-Flash", "type": "main", "provider": "deepseek", "model": "deepseek-flash",
+      // DeepSeek serves V4.1 Flash 1214 under the API name deepseek-flash.
+      "name": "DeepSeek Flash", "type": "main", "provider": "deepseek", "model": "deepseek-flash",
       "effort": "high|low|xhigh|max", "sampling": { "temperature": 1 },
       "promptVariant": "deepseek", "editFormat": "searchReplace", "extras": { "preserve_thinking": true },
       "contextWindow": 1000000, "loopLimit": 3
     },
     {
-      "name": "Kimi K3", "type": "main", "provider": "moonshot", "model": "kimi-k3",
-      "effort": "high|low|medium|xhigh", "sampling": { "temperature": 1, "topP": 0.95 },
+      "name": "Kimi K3.1 Pro", "type": "main", "provider": "moonshot", "model": "kimi-k3.1-pro",
+      "effort": "high|low|max", "sampling": { "temperature": 1, "topP": 0.95 },
       "promptVariant": "kimi", "editFormat": "searchReplace", "extras": { "preserve_thinking": true },
       "contextWindow": 1048576, "loopLimit": 3
     },
     {
-      "name": "Qwen3.8", "type": "main", "provider": "dashscope", "model": "qwen3.8",
-      "effort": "high|low|medium|xhigh", "sampling": { "temperature": 1, "topP": 0.95, "topK": 20 },
-      "promptVariant": "qwen", "editFormat": "searchReplace", "extras": { "preserve_thinking": true, "top_k": 20 },
-      "contextWindow": 1000000, "loopLimit": 3
+      "name": "Mistral 5 Flash", "type": "main", "provider": "mistral", "model": "mistral-5-flash",
+      "effort": "high|low|max", "promptVariant": "default", "editFormat": "searchReplace",
+      "contextWindow": 1048576, "loopLimit": 3
     },
     {
-      "name": "fireworks/glm-5.3", "type": "main", "provider": "fireworks", "model": "accounts/fireworks/models/glm-5p3",
-      "effort": "high|low|medium|xhigh", "sampling": { "temperature": 1 },
-      "promptVariant": "glm", "editFormat": "searchReplace", "contextWindow": 1048576, "loopLimit": 3
-    },
-    {
-      "name": "fireworks/deepseek-v4.1-flash", "type": "main", "provider": "fireworks",
-      "model": "accounts/fireworks/models/deepseek-v4p1-flash",
-      "effort": "high|low|xhigh|max", "sampling": { "temperature": 1 },
-      "promptVariant": "deepseek", "editFormat": "searchReplace", "contextWindow": 1048576, "loopLimit": 3
-    },
-    {
-      "name": "fireworks/kimi-k3", "type": "main", "provider": "fireworks", "model": "accounts/fireworks/models/kimi-k3",
-      "effort": "high|low|medium|xhigh", "sampling": { "temperature": 1, "topP": 0.95 },
-      "promptVariant": "kimi", "editFormat": "searchReplace", "contextWindow": 1048576, "loopLimit": 3
-    },
-    {
-      "name": "fireworks/qwen3.8", "type": "main", "provider": "fireworks", "model": "accounts/fireworks/models/qwen3p8-2p4t-a95b",
+      "name": "Qwen4 Max", "type": "main", "provider": "fireworks", "model": "accounts/fireworks/models/qwen4-max",
       "effort": "high|low|medium|xhigh", "sampling": { "temperature": 1, "topP": 0.95, "topK": 20 },
       "promptVariant": "qwen", "editFormat": "searchReplace", "extras": { "top_k": 20 },
-      "contextWindow": 262144, "loopLimit": 3
+      "contextWindow": 1000000, "loopLimit": 3
     },
     {
-      "name": "chatgpt/gpt-6.1-sol", "type": "main", "provider": "chatgpt", "model": "gpt-6.1-sol",
+      "name": "GPT Astra", "type": "main", "provider": "chatgpt", "model": "gpt-6.3-astra",
       "effort": "high|low|medium|xhigh", "cost": "subscription",
       "promptVariant": "openai", "editFormat": "searchReplace", "contextWindow": 272000, "loopLimit": 3
-    },
-    {
-      "name": "Claude Opus 5.5", "type": "main", "provider": "anthropic", "model": "claude-opus-5-5",
-      "effort": "high|low|medium|xhigh|max", "promptVariant": "claude", "editFormat": "searchReplace",
-      "contextWindow": 1000000, "loopLimit": 3
-    },
-    {
-      "name": "Claude Fable 5.1", "type": "main", "provider": "anthropic", "model": "claude-fable-5-1",
-      "effort": "high|low|medium|xhigh|max", "promptVariant": "claude", "editFormat": "searchReplace",
-      "contextWindow": 1000000, "loopLimit": 3
-    },
-    {
-      "name": "Claude Sonnet 5.5", "type": "main", "provider": "anthropic", "model": "claude-sonnet-5-5",
-      "effort": "high|low|medium|xhigh|max", "promptVariant": "claude", "editFormat": "searchReplace",
-      "contextWindow": 1000000, "loopLimit": 3
     },
     {
       "name": "Claude Haiku 5.5", "type": "main", "provider": "anthropic", "model": "claude-haiku-5-5",
@@ -183,16 +163,13 @@
     "bash": {
       "timeout": 600,
       "readOnlyPrefixes": [
-        "git log", "git diff", "git show", "git status", "git blame",
-        "ls", "cat", "head", "tail", "wc", "pwd", "grep", "rg"
+        "git log", "git diff", "git show", "git status", "git blame", "ls", "cat", "head", "tail", "wc", "pwd", "grep", "rg"
       ]
     },
     "powershell": {
       "timeout": 600,
       "readOnlyPrefixes": [
-        "git log", "git diff", "git show", "git status", "git blame",
-        "Get-ChildItem", "Get-Content", "Get-Item", "Get-Location", "Select-String", "Test-Path", "Resolve-Path",
-        "ls", "dir", "cat", "pwd", "rg"
+        "git log", "git diff", "git show", "git status", "git blame", "Get-ChildItem", "Get-Content", "Get-Item", "Get-Location", "Select-String", "Test-Path", "Resolve-Path", "ls", "dir", "cat", "pwd", "rg"
       ]
     },
     // Read with full:true fails rather than truncating a selection above this limit.
@@ -201,16 +178,23 @@
   "search": {
     // Include ignored files by default. Symbol discovery always honors ignore rules.
     "respectIgnore": false,
-    // Additional patterns for Search, Grep and Glob, e.g. ["*.secret", "config/credentials/**"].
-    // Lists combine across layers. No ! negation. Doesn't prevent direct Read or shell access.
-    "sensitiveFiles": []
+    // Hide matches from Search, Grep, Glob, Symbols and the repo map. Read and shell can still open them.
+    // Names match anywhere. Patterns with / match paths relative to the project root.
+    // Lists combine across layers; no ! negation. CodeNinja also hides .env* variants except
+    // .env.example, .env.sample and .env.template. Add ".env*" to hide those templates too.
+    "sensitiveFiles": [
+      ".env", "*.pem", "*.key", "*.pfx", "*.p12", "id_*", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "secrets.*", "auth.json", "credentials.json", ".mcp.json",
+      ".git", ".git/**", "**/.git/**", ".claude/**", "**/.claude/**", ".codeninja/**", "**/.codeninja/**", ".ssh/**", "**/.ssh/**", ".aws/**", "**/.aws/**"
+    ]
   },
+  // Default token budget for the repository file list included in the model's prompt. 0 disables it.
   "codeIntel": { "repoMapTokens": 4096 },
   "harness": {
     // standard: full tool set. lean: Read, Grep, Edit, Write and shell; smaller map.
     // minimal: Bash only in a verified trusted Docker worker, no map. custom: explicit list.
     // Only standard starts MCP servers. Hiding tools does not restrict what an allowed shell can do.
-    // Optional map override (0 disables it; minimal only accepts 0):
+    // Optional override of codeIntel.repoMapTokens for this preset. Lean caps it at 512;
+    // minimal only accepts 0. Changing presets clears the previous preset's override.
     // "repoMapTokens": 512,
     // Only for preset custom. Use distinct, case-sensitive names and at most the selected shell.
     // RequestInput requires Agent; plan mode needs Write. Example for a Bash host:
@@ -242,7 +226,9 @@
     "archive": false
   },
   "handoff": {
-    // Identify test commands in session history for the handoff; not a list to execute.
+    // A handoff carries the result and last lines of output from the latest matching shell command
+    // into the next session. Include your project's test command here (e.g. "make check") so it
+    // gets recognized. CodeNinja searches the session history; it doesn't run these commands.
     "testCommands": ["dotnet test", "npm test", "pytest", "go test", "cargo test"]
   },
 
@@ -359,8 +345,9 @@
     }
   },
   "logging": {
-    // Optional additional operator log. Use an absolute path or ~/. The session diagnostics
-    // log is separate and always on. Treat logs as private.
+    // Each session already has its own diagnostics log. To also collect logs from multiple
+    // sessions in one file, set file in your user settings. Give an absolute path or start it
+    // with ~/ for your home directory. Keep both kinds of log private.
     // "file": "~/.local/state/codeninja/operator.log",
     // Trace | Debug | Information | Warning | Error | Critical | None
     // Category keys may contain at most one '*'.

@@ -38,7 +38,7 @@ public sealed class SensitiveFilesSettingsTests : IDisposable
 
         var settings = Load();
 
-        Assert.Equal(["*.secret", "notes/*", "local/*"], settings.Search!.SensitiveFiles);
+        Assert.Equal([.. SearchSettings.DefaultSensitiveFiles, "*.secret", "notes/*", "local/*"], settings.Search!.SensitiveFiles);
         var matcher = SensitiveFiles.FromSettings(Project, settings);
         Assert.True(matcher.IsSensitive(Path.Combine(Project, "a.secret")));
         Assert.True(matcher.IsSensitive(Path.Combine(Project, "notes", "local.md")));
@@ -57,7 +57,7 @@ public sealed class SensitiveFilesSettingsTests : IDisposable
         File.WriteAllText(ProjectFile, projectJson);
         File.WriteAllText(LocalFile, projectJson);
 
-        Assert.Equal(["*.secret"], Load().Search!.SensitiveFiles);
+        Assert.Equal([.. SearchSettings.DefaultSensitiveFiles, "*.secret"], Load().Search!.SensitiveFiles);
 
         // Nor with a negated pattern: a "!" pattern is a settings error.
         File.WriteAllText(LocalFile, "{\"search\":{\"sensitiveFiles\":[\"!*.secret\"]}}");

@@ -361,8 +361,8 @@ public class ChatCompletionsClientTests
     public async Task AC5_ProfileExtrasAndEffort_AppearOnWire_AndProvenanceStamped()
     {
         var profile = new Profile(
-            Model: "qwen3.8",
-            Endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            Model: "mistral-5-flash",
+            Endpoint: "https://api.mistral.ai/openai/v1",
             Protocol: "chat-completions",
             Effort: "high",
             Extras: new Dictionary<string, JsonElement>
@@ -389,7 +389,7 @@ public class ChatCompletionsClientTests
             request.Headers.TryGetValue("session-affinity", out string? affinity) ? affinity : request.Headers["x-session-affinity"]);
         Assert.False(body.TryGetProperty("sessionAffinity", out _));
 
-        Assert.Equal("dashscope|qwen3.8|chat-completions", update.AdditionalProperties![OriginKey]);
+        Assert.Equal("mistral|mistral-5-flash|chat-completions", update.AdditionalProperties![OriginKey]);
     }
 
     [Theory]

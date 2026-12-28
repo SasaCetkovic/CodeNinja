@@ -11,7 +11,7 @@ public static class DefaultSettings
             Tools: new ToolSettings(MaxResultChars: ToolSettings.DefaultMaxResultChars, TimeoutSeconds: ToolSettings.DefaultTimeoutSeconds),
             Hooks: new HookSettings(),
             Jev: new JevSettings(),
-            Search: new SearchSettings(),
+            Search: new SearchSettings(SensitiveFiles: SearchSettings.DefaultSensitiveFiles),
             Claude: new ClaudeSettings(),
             CodeIntel: new CodeIntelSettings()
         );

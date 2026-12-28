@@ -84,7 +84,7 @@ public sealed class CommandLineProfileTests : IDisposable
         string[] headers = Lines(result.Stdout).Where(line => line.StartsWith("  - ", StringComparison.Ordinal)).ToArray();
         Assert.Equal("  - GLM-5.3:", headers[0]);
         Assert.Equal(["  - opencode:", "  - user-tier-only:", "  - project-only:"], headers[^3..]);
-        Assert.Equal(19, headers.Length);
+        Assert.Equal(13, headers.Length);
         Assert.Contains("      Model: user-tier-model", ProfileBlock(result.Stdout, "  - user-tier-only:"));
         Assert.Contains("      Model: project-model", ProfileBlock(result.Stdout, "  - project-only:"));
         Assert.Contains("      Endpoint: https://acme.example/v1", ProfileBlock(result.Stdout, "  - user-tier-only:"));
@@ -122,7 +122,7 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.Equal(["  - cx:", "      Type: sub", "      Provider: codex", "      Effort: low|medium|high|xhigh|max"],
             ProfileBlock(result.Stdout, "  - cx:"));
         Assert.DoesNotContain(ProfileBlock(result.Stdout, "  - opencode:"), line => line.Contains("Effort:", StringComparison.Ordinal));
-        string[] chatGpt = ProfileBlock(result.Stdout, "  - chatgpt/gpt-6.1-sol:");
+        string[] chatGpt = ProfileBlock(result.Stdout, "  - chatgpt/gpt-6.3-astra:");
         Assert.Contains("      Effort: high|low|medium|xhigh", chatGpt);
         Assert.Contains("      Cost: subscription", chatGpt);
         Assert.Contains("      Endpoint: https://chatgpt.com/backend-api/codex", chatGpt);
@@ -245,7 +245,7 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.Equal("", result.Stdout);
     }
 
-    // A project profile named "KIMI K3" replaces the shipped "Kimi K3" in its place and is listed once, under the
+    // A project profile named "KIMI K3.1 PRO" replaces the shipped "Kimi K3.1 Pro" in its place and is listed once, under the
     // project's spelling; --profile and defaultProfile in yet another case resolve to it, and the unset-variable error
     // names the settings name, not the spelling typed.
     [Fact]
@@ -255,9 +255,9 @@ public sealed class CommandLineProfileTests : IDisposable
         Environment.SetEnvironmentVariable(unsetVar, null);
         string settingsJson = $$"""
             {
-                "defaultProfile": "kimi k3",
+                "defaultProfile": "kimi k3.1 pro",
                 "providers": { "moonshot-unset": { "endpoint": "https://api.moonshot.cn/v1", "apiKey": "${{{unsetVar}}}" } },
-                "profiles": [ { "name": "KIMI K3", "type": "main", "provider": "moonshot-unset", "model": "project-kimi" } ]
+                "profiles": [ { "name": "KIMI K3.1 PRO", "type": "main", "provider": "moonshot-unset", "model": "project-kimi" } ]
             }
             """;
 
@@ -265,21 +265,21 @@ public sealed class CommandLineProfileTests : IDisposable
 
         Assert.True(listing.ExitCode == 0, listing.Stderr);
         var lines = Lines(listing.Stdout);
-        Assert.Single(lines, line => line == "  - KIMI K3:");
-        Assert.DoesNotContain("  - Kimi K3:", lines);
-        Assert.Equal(["  - GLM-5.3:", "  - DeepSeek-V4.1-Flash:", "  - KIMI K3:"],
+        Assert.Single(lines, line => line == "  - KIMI K3.1 PRO:");
+        Assert.DoesNotContain("  - Kimi K3.1 Pro:", lines);
+        Assert.Equal(["  - GLM-5.3:", "  - DeepSeek-V4.1-Flash-1214:", "  - KIMI K3.1 PRO:"],
             lines.Where(line => line.StartsWith("  - ", StringComparison.Ordinal)).Take(3));
-        Assert.Contains("      Model: project-kimi", ProfileBlock(listing.Stdout, "  - KIMI K3:"));
+        Assert.Contains("      Model: project-kimi", ProfileBlock(listing.Stdout, "  - KIMI K3.1 PRO:"));
 
-        foreach (string[] args in new[] { new[] { "--profile", "kimi k3", "--prompt", "hi" }, ["--prompt", "hi"] })
+        foreach (string[] args in new[] { new[] { "--profile", "kimi k3.1 pro", "--prompt", "hi" }, ["--prompt", "hi"] })
         {
             var result = await RunInProjectAsync(settingsJson, args);
 
             Assert.Equal(2, result.ExitCode);
             string line = Assert.Single(Lines(result.Stderr), l => l.Contains(unsetVar, StringComparison.Ordinal));
-            Assert.Contains("'KIMI K3'", line);
-            Assert.DoesNotContain("'kimi k3'", result.Stderr);
-            Assert.DoesNotContain("'Kimi K3'", result.Stderr);
+            Assert.Contains("'KIMI K3.1 PRO'", line);
+            Assert.DoesNotContain("'kimi k3.1 pro'", result.Stderr);
+            Assert.DoesNotContain("'Kimi K3.1 Pro'", result.Stderr);
         }
     }
 }

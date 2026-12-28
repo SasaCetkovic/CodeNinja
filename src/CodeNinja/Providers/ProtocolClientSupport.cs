@@ -37,8 +37,6 @@ internal static class ProtocolClientSupport
         new("deepseek.com", "deepseek"),
         new("moonshot.cn", "moonshot"),
         new("kimi", "moonshot"),
-        new("dashscope.aliyuncs.com", "dashscope"),
-        new("aliyun", "dashscope"),
         new("fireworks.ai", "fireworks"),
         new("openrouter.ai", "openrouter"),
         new("openai.com", "openai")
@@ -161,6 +159,11 @@ internal static class ProtocolClientSupport
         if (IsOnHost(endpoint, "api.anthropic.com"))
         {
             return _AnthropicProvider;
+        }
+
+        if (IsOnHost(endpoint, "api.mistral.ai"))
+        {
+            return "mistral";
         }
 
         foreach (var (fragment, provider) in _providerFragments)

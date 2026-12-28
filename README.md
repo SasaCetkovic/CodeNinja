@@ -188,7 +188,9 @@ Most changes need a restart. `context.warnPercent` applies live; `handoff.testCo
 
 ## Model profiles
 
-A [profile](docs/model-profiles.md) pairs a model with a provider. Use `/profile` to see your options, `/profile <name>` to switch, or `/config defaultProfile "Kimi K3"` to set a default.
+A [profile](docs/model-profiles.md) pairs a model with a provider. Use `/profile` to see your options, `/profile <name>` to switch, or `/config defaultProfile "Kimi K3.1 Pro"` to set a default.
+
+CodeNinja loads built-in providers on every start but copies the starter profiles only when creating your user file. To adopt a new profile, copy it from `codeninja profiles defaults`. OpenAI and OpenRouter come with provider settings only; add your own profiles to use them.
 
 ```bash
 codeninja profiles            # effective configuration
@@ -217,7 +219,7 @@ To use Moonshot's international API instead of the built-in China endpoint, add 
     "name": "kimi-intl",
     "type": "main",
     "provider": "moonshot-ai",
-    "model": "kimi-k3",
+    "model": "kimi-k3.1-pro",
     "promptVariant": "kimi",
     "sampling": { "temperature": 1, "topP": 0.95 }
   }]
@@ -245,7 +247,7 @@ OpenAI doesn't officially support this login for third-party tools, so it may st
 ```bash
 codeninja login chatgpt          # add --device on a headless machine
 codeninja login status
-codeninja --profile chatgpt/gpt-6.1-sol
+codeninja --profile chatgpt/gpt-6.3-astra
 ```
 
 Tokens are saved in `~/.local/state/codeninja/auth.json` (or `$XDG_STATE_HOME/codeninja/auth.json`). CodeNinja can also reuse an unexpired Codex CLI login from `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`), though it can't read the OS keyring. `codeninja logout chatgpt` only clears CodeNinja's credentials and leaves a Codex login intact.
@@ -273,7 +275,9 @@ Pass `--harness lean` or set `"harness": {"preset":"lean","repoMapTokens":256}` 
 
 ### Sensitive files
 
-Searches include ignored files by default (`search.respectIgnore: true` honors ignore rules). `Search`, `Grep`, and `Glob` hide `.env*` (except `.env.example`, `.env.sample`, `.env.template`), `*.pem`, `*.key`, `*.pfx`, `id_*`, `.npmrc`, `secrets.*`, and `auth.json`. Add patterns via `{"search": {"sensitiveFiles": ["*.secret", "config/credentials/**"]}}`. This reduces accidental exposure, though explicit `Read` or shell commands can still open secrets.
+Searches include ignored files by default (`search.respectIgnore: true` honors ignore rules). `Search`, `Grep`, `Glob`, `Symbols`, and the repository map hide common credential files and the contents of `.git`, `.claude`, `.codeninja`, `.ssh`, and `.aws` directories. `.env*` files are hidden except `.env.example`, `.env.sample`, and `.env.template`. See [the default patterns](settings.default.jsonc).
+
+Add patterns via `{"search": {"sensitiveFiles": ["*.secret", "config/credentials/**"]}}`. Names match anywhere; patterns with `/` match paths relative to the project root. Lists combine across settings layers. This filter also excludes matching files from [undo checkpoints](docs/undo.md), but explicit `Read` and shell commands can still open them.
 
 ### Tool output truncation
 

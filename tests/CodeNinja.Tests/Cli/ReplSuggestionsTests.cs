@@ -273,7 +273,7 @@ public sealed class ReplSuggestionsTests : IDisposable
         Assert.Equal(["AGENTS.md"], Items(At(source, "@AGENTS")));
         Assert.Equal(["ignored/notes.md"], Items(At(source, "@notes")));
         Assert.Equal(["debug.log"], Items(At(source, "@debug")));
-        Assert.Equal([".codeninja/settings.local.json"], Items(At(source, "@settings.local")));
+        Assert.Null(At(source, "@settings.local"));
         Assert.Equal(["README.md"], Items(At(source, "@README")));
 
         Assert.Null(At(source, "@.env"));

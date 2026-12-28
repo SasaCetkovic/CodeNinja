@@ -197,7 +197,7 @@ public sealed class ReplAnthropicTests : IDisposable
 }
 
 /// <summary>
-/// The start with only <c>ANTHROPIC_API_KEY</c> set and no profile chosen: it falls back to <c>Claude Opus 5.5</c> on the
+/// The start with only <c>ANTHROPIC_API_KEY</c> set and no profile chosen: it falls back to <c>Claude Haiku 5.5</c> on the
 /// Anthropic client, whose requests go to <c>ANTHROPIC_BASE_URL</c> when it is set, else <c>https://api.anthropic.com</c>.
 /// The variables are process-wide, so this runs in the <c>SequentialCli</c> collection and puts every one it touches
 /// back. The provider is a scripted handler: no request leaves the process.
@@ -210,7 +210,7 @@ public sealed class ReplAnthropicDefaultProviderTests : IDisposable
     private static readonly string[] Variables =
     [
         "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ZHIPU_API_KEY", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY",
-        "DASHSCOPE_API_KEY", "FIREWORKS_API_KEY", "CODENINJA_PROJECT_ROOT"
+        "MISTRAL_API_KEY", "FIREWORKS_API_KEY", "CODENINJA_PROJECT_ROOT"
     ];
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-repl-anthropic-default-").FullName;
@@ -236,7 +236,7 @@ public sealed class ReplAnthropicDefaultProviderTests : IDisposable
     [Theory]
     [InlineData(null, "https://api.anthropic.com/v1/messages", null)]
     [InlineData("http://127.0.0.1:9/gw/", "http://127.0.0.1:9/gw/v1/messages", "http://127.0.0.1:9/gw")]
-    public async Task NoProfileChosen_OnlyTheAnthropicKeySet_RunsClaudeOpusOnTheAnthropicClient_AtTheBaseUrlOrTheAnthropicApi(
+    public async Task NoProfileChosen_OnlyTheAnthropicKeySet_RunsClaudeHaikuOnTheAnthropicClient_AtTheBaseUrlOrTheAnthropicApi(
         string? baseUrl, string expected, string? hashed)
     {
         Environment.SetEnvironmentVariable("ANTHROPIC_BASE_URL", baseUrl);
@@ -258,21 +258,21 @@ public sealed class ReplAnthropicDefaultProviderTests : IDisposable
         var request = Assert.Single(handler.Requests);
         Assert.Equal(expected, request.Uri.AbsoluteUri);
         Assert.Equal(Key, request.Headers["x-api-key"]);
-        Assert.Equal("claude-opus-5-5", request.Json().GetProperty("model").GetString());
+        Assert.Equal("claude-haiku-5-5", request.Json().GetProperty("model").GetString());
 
         // This project's one session records the fallback profile, the note and the endpoint's origin.
         string folder = SessionPaths.GetSessionFolder(Project, Path.Combine(UserRoot, "state"));
         string session = SessionFiles.Single(folder);
-        Assert.Equal("Claude Opus 5.5", SessionFiles.Lines(session)[0].GetProperty("profile").GetString());
+        Assert.Equal("Claude Haiku 5.5", SessionFiles.Lines(session)[0].GetProperty("profile").GetString());
         string origin = hashed is null
-            ? "anthropic|claude-opus-5-5|anthropic"
-            : "custom:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(hashed))) + "|claude-opus-5-5|anthropic";
+            ? "anthropic|claude-haiku-5-5|anthropic"
+            : "custom:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(hashed))) + "|claude-haiku-5-5|anthropic";
         Assert.Equal(origin, SessionFiles.Transcript(session)[^1].AdditionalProperties!["cn.origin"]?.ToString());
         var notes = File.ReadLines(Path.Combine(folder, SessionFiles.IdOf(session) + ".log.jsonl"))
             .Select(line => JsonDocument.Parse(line).RootElement.Clone())
             .Where(e => e.GetProperty("kind").GetString() == "startup-note")
             .Select(e => e.GetProperty("message").GetString())
             .ToList();
-        Assert.Contains("'Claude Opus 5.5'", Assert.Single(notes));
+        Assert.Contains("'Claude Haiku 5.5'", Assert.Single(notes));
     }
 }

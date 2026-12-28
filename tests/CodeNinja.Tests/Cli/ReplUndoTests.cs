@@ -329,7 +329,7 @@ public sealed partial class ReplUndoTests : IDisposable
     }
 
     [Fact]
-    public void CheckpointExclusionsCoverSensitiveAliasesAndOnlyTheRootChatTree()
+    public void CheckpointExclusionsCoverSensitiveAliasesAndNestedCodeNinjaDirectories()
     {
         var sensitive = new SensitiveFiles(Project, ["*.token", "/config/Caf\u00e9/*", "plain-??.txt"]);
         bool Excluded(string path) => WorkingTreeSnapshots.SensitivePath(sensitive, path);
@@ -339,8 +339,9 @@ public sealed partial class ReplUndoTests : IDisposable
         Assert.False(Excluded("sub/Config/Cafe\u0301/record"));
         Assert.True(Excluded(".CodeNinja/CHATS/old-session.jsonl"));
         Assert.Throws<IOException>(() => WorkingTreeSnapshots.CheckPath(Project, ".codeninja/chats/new.jsonl", sensitive, allowMissingParents: true));
-        Assert.False(Excluded("sub/.codeninja/chats/file"));
-        Assert.False(Excluded(".codeninja/chats-notes.txt"));
+        Assert.True(Excluded("sub/.codeninja/chats/file"));
+        Assert.True(Excluded(".codeninja/chats-notes.txt"));
+        Assert.False(Excluded(".codeninja-example/chats/file"));
         if (OperatingSystem.IsMacOS())
         {
             Assert.True(Excluded(".\u017fsh/config")); // APFS folds long s to s.

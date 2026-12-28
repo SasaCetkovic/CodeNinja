@@ -11,14 +11,14 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// The REPL's ChatGPT sign-in check where an unset <c>${VAR}</c> key is treated today (Story 14.3): child resolution
-/// and resume, on the built-in <c>chatgpt/gpt-6.1-sol</c> profile. The REPL gets one sign-in over this test's own
+/// and resume, on the built-in <c>chatgpt/gpt-6.3-astra</c> profile. The REPL gets one sign-in over this test's own
 /// folders, with a clock that never moves and an OAuth client without a network, so no developer folder is read and
 /// nothing is refreshed. Providers are fake handlers.
 /// </summary>
 public sealed class ReplChatGptSignInCheckTests : IDisposable
 {
     /// <summary>The built-in ChatGPT profile.</summary>
-    private const string ChatGpt = "chatgpt/gpt-6.1-sol";
+    private const string ChatGpt = "chatgpt/gpt-6.3-astra";
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-repl-chatgpt-check-").FullName;
     private readonly SeededSecrets _secrets = new();
@@ -132,7 +132,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
         }
 
         // A refused child is the Agent call's result in the parent's next request; nothing else is sent.
-        Assert.Equal(starts ? ["parent-model", "gpt-6.1-sol", "parent-model"] : ["parent-model", "parent-model"],
+        Assert.Equal(starts ? ["parent-model", "gpt-6.3-astra", "parent-model"] : ["parent-model", "parent-model"],
             handler.Requests.Select(r => r.GetProperty("model").GetString()));
         string result = ToolResult(handler.Requests[^1]);
         if (starts)
@@ -185,7 +185,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
 
         // The next turn continues the recorded session on its profile.
         var request = Assert.Single(handler.Requests);
-        Assert.Equal("gpt-6.1-sol", request.GetProperty("model").GetString());
+        Assert.Equal("gpt-6.3-astra", request.GetProperty("model").GetString());
         Assert.Contains(request.GetProperty("messages").EnumerateArray(), m =>
             m.GetProperty("role").GetString() == "assistant" && m.TryGetProperty("content", out var content) && content.ToString() == "first");
         Assert.Equal([path], SessionFiles.All(Sessions));

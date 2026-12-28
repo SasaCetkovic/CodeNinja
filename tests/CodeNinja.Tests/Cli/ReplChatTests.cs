@@ -1639,7 +1639,7 @@ public sealed class ReplChatTests : IDisposable
         Directory.CreateDirectory(Chats);
         // SessionChat respects an existing ignore file, even one that doesn't ignore its JSONL.
         File.WriteAllText(Path.Combine(Chats, ".gitignore"), "# local rules\n");
-        var target = Path.Combine(Project, ".codeninja", "chats-notes.txt");
+        var target = Path.Combine(Project, "chats-notes.txt");
         var parent = new Handler(Agent(), Text("ANSWER: private-answer"), Text("done"));
         var child = new Handler(Call("ChatPost", new { text = "private-post" }, "post"),
             Call("RequestInput", new { question = "private-question" }, "ask"),
@@ -1657,7 +1657,7 @@ public sealed class ReplChatTests : IDisposable
         var output = _stdout.ToString();
         Assert.Contains("Preview turns", output);
         var previews = output[output.IndexOf("Preview turns", StringComparison.Ordinal)..];
-        Assert.True(previews.Contains("added .codeninja/chats-notes.txt", StringComparison.Ordinal), previews + _stderr);
+        Assert.True(previews.Contains("added chats-notes.txt", StringComparison.Ordinal), previews + _stderr);
         Assert.Contains("excluded .codeninja/chats (sensitive)", previews);
         Assert.DoesNotContain("private-", previews);
         Assert.Contains("Restored verified files", previews);
