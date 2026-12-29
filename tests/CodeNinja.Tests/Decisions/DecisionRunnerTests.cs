@@ -140,6 +140,7 @@ public class DecisionRunnerTests
             DecisionPointId.ClaudeDialog => settings with { Claude = new JevClaudeSettings(pointSettings) },
             DecisionPointId.InputEscalate => settings with { Input = new JevInputSettings(Escalate: pointSettings) },
             DecisionPointId.InputReply => settings with { Input = new JevInputSettings(Reply: pointSettings) },
+            DecisionPointId.AgyDialog => settings with { Agy = new JevAgySettings(pointSettings) },
             _ => throw new ArgumentOutOfRangeException(nameof(point))
         };
     }
@@ -184,7 +185,7 @@ public class DecisionRunnerTests
         }
     }
 
-    /// <summary>Each point has its own threshold (all seven differ); without one the default 0.7 applies.</summary>
+    /// <summary>Each point has its own threshold; without one the default 0.7 applies.</summary>
     [Theory]
     [InlineData(DecisionPointId.SearchRerank, 0.61, true)]
     [InlineData(DecisionPointId.SubagentRoute, 0.62, true)]
@@ -193,6 +194,7 @@ public class DecisionRunnerTests
     [InlineData(DecisionPointId.ClaudeDialog, 0.65, true)]
     [InlineData(DecisionPointId.InputEscalate, 0.66, true)]
     [InlineData(DecisionPointId.InputReply, 0.67, true)]
+    [InlineData(DecisionPointId.AgyDialog, 0.68, true)]
     [InlineData(DecisionPointId.SubagentRoute, 0.7, false)]
     public async Task Run_ConfidenceAtThePointsThreshold_IsUsed_AndJustBelowFallsBackAsLowConfidence(DecisionPointId point,
         double threshold, bool configured)
@@ -204,6 +206,7 @@ public class DecisionRunnerTests
                 Skill: new JevSkillSettings(new JevDecisionPointSettings(0.63)),
                 Hook: new JevHookSettings(new JevDecisionPointSettings(0.64)),
                 Claude: new JevClaudeSettings(new JevDecisionPointSettings(0.65)),
+                Agy: new JevAgySettings(new JevDecisionPointSettings(0.68)),
                 Input: new JevInputSettings(new JevDecisionPointSettings(0.66), new JevDecisionPointSettings(0.67)))
             : null;
         var diagnostics = new CapturingDiagnostics();
@@ -234,6 +237,7 @@ public class DecisionRunnerTests
     [InlineData(DecisionPointId.ClaudeDialog, "claude.dialog")]
     [InlineData(DecisionPointId.InputEscalate, "input.escalate")]
     [InlineData(DecisionPointId.InputReply, "input.reply")]
+    [InlineData(DecisionPointId.AgyDialog, "agy.dialog")]
     public async Task Run_PointDisabled_FallsBackWithoutRequestAndLogsDisabled(DecisionPointId point, string name)
     {
         var settings = WithPointEnabled(point, false);
@@ -289,6 +293,7 @@ public class DecisionRunnerTests
             Hook: new JevHookSettings(new JevDecisionPointSettings(Enabled: true)),
             Enabled: enabled,
             Claude: new JevClaudeSettings(new JevDecisionPointSettings(Enabled: true)),
+            Agy: new JevAgySettings(new JevDecisionPointSettings(Enabled: true)),
             Input: new JevInputSettings(new JevDecisionPointSettings(Enabled: true), new JevDecisionPointSettings(Enabled: true)));
         var decisions = new DecisionRunner(Client(handler), settings, diagnostics.LoggerFor<DecisionRunner>(), TimeProvider.System);
 
@@ -307,7 +312,7 @@ public class DecisionRunnerTests
 
         Assert.Equal(0, handler.RequestCount);
         Assert.Equal(0, builds);
-        Assert.Equal(["search.rerank", "subagent.route", "skill.hint", "hook.askBrake", "claude.dialog", "input.escalate", "input.reply"],
+        Assert.Equal(["search.rerank", "subagent.route", "skill.hint", "hook.askBrake", "claude.dialog", "input.escalate", "input.reply", "agy.dialog"],
             diagnostics.Events.Select(e => Assert.IsType<DecisionLogEntry>(e.Fields).Point));
         Assert.All(diagnostics.Events, e =>
         {

@@ -8,14 +8,14 @@ using CodeNinja.Tools;
 namespace CodeNinja.Tests.Cli;
 
 /// <summary>
-/// A tmux for interactive claude children that records every command (with the stdin of <c>load-buffer -</c>) and
+/// A tmux for interactive children that records every command (with the stdin of <c>load-buffer -</c>) and
 /// answers like one: <c>split-window</c> opens <c>%1</c>, <c>%2</c>, …, <c>list-panes</c> lists the open panes as 100 by
 /// 60 cells, <c>display-message</c> says whether a pane's process runs (<c>0</c>), is dead (<c>1</c>) or the pane is gone
 /// (a failure), <c>capture-pane</c> shows <see cref="Screen"/>, <c>/exit</c> typed into a pane closes it unless
 /// <see cref="KeepOnExit"/>, and <c>kill-pane</c> closes one. <see cref="OnCommand"/> sees each command, its input and the
 /// pane a split opened, outside the lock.
 /// </summary>
-internal sealed class ClaudeTmux : ITmuxRunner
+internal sealed class InteractiveTmux : ITmuxRunner
 {
     private readonly Lock _lock = new();
     private readonly List<string> _open = [];
@@ -122,7 +122,7 @@ internal sealed class ClaudeTmux : ITmuxRunner
 
 /// <summary>
 /// Plays one claude child's Claude Code: sends hook JSON straight to the relay its pane's <c>--settings</c> name, as the
-/// hidden <c>claude-relay hook</c> would, and keeps each reply.
+/// hidden <c>interactive-relay hook</c> would, and keeps each reply.
 /// </summary>
 internal sealed class FakeClaude(string socket, string token, string pane)
 {
@@ -153,7 +153,7 @@ internal sealed class FakeClaude(string socket, string token, string pane)
                 hook[property.Name] = property.Value;
         }
 
-        string? reply = await ClaudeRelayCommand.ExchangeAsync(Socket, Token, JsonSerializer.Serialize(hook, TestJson.Options), CancellationToken.None);
+        string? reply = await InteractiveRelayCommand.ExchangeAsync(Socket, Token, JsonSerializer.Serialize(hook, TestJson.Options), CancellationToken.None);
         Replies.Enqueue((hookEvent, reply));
         return reply;
     }
@@ -175,7 +175,7 @@ internal sealed class FakeClaude(string socket, string token, string pane)
 }
 
 /// <summary>
-/// Wires a <see cref="ClaudeTmux"/> to fake claudes: each claude split starts one (<see cref="OnStart"/>, a
+/// Wires an <see cref="InteractiveTmux"/> to fake claudes: each claude split starts one (<see cref="OnStart"/>, a
 /// <c>SessionStart</c> by default), and each paste into its pane runs <see cref="OnPaste"/> with the pasted text and the
 /// paste's number (from 1). The steps run on the thread pool; <see cref="Done"/> surfaces their failures.
 /// </summary>
@@ -192,7 +192,7 @@ internal sealed class ClaudeScript
         Tmux.OnCommand = Handle;
     }
 
-    public ClaudeTmux Tmux { get; } = new();
+    public InteractiveTmux Tmux { get; } = new();
 
     public Func<FakeClaude, Task> OnStart { get; set; } = claude => claude.SessionStart();
 

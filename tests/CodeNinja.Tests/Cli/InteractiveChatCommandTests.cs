@@ -3,15 +3,15 @@ using CodeNinja.Session;
 
 namespace CodeNinja.Tests.Cli;
 
-public sealed class ClaudeChatCommandTests : IDisposable
+public sealed class InteractiveChatCommandTests : IDisposable
 {
     private readonly ChatRoom _room;
 
-    public ClaudeChatCommandTests()
+    public InteractiveChatCommandTests()
     {
-        var folder = Directory.CreateTempSubdirectory("cn-claude-chat-").FullName;
+        var folder = Directory.CreateTempSubdirectory("cn-interactive-chat-").FullName;
         var chat = new SessionChat(folder, "root", new SessionChatLimits(100, 50, 10));
-        chat.AddMember("agent-1", "claude child");
+        chat.AddMember("agent-1", "interactive child");
         chat.AddMember("agent-2", "another child");
         _room = new ChatRoom(chat, maxWakeRuns: 0, CancellationToken.None);
     }
@@ -23,7 +23,7 @@ public sealed class ClaudeChatCommandTests : IDisposable
     }
 
     private string Run(string arguments, string agent = "agent-1") =>
-        ClaudeChatCommand.Run(_room, agent, "codeninja-chat " + arguments);
+        InteractiveChatCommand.Run(_room, agent, "codeninja-chat " + arguments);
 
     [Theory]
     [InlineData("--resolves 1")]
@@ -82,9 +82,9 @@ public sealed class ClaudeChatCommandTests : IDisposable
     [Fact]
     public void ClaimsOffsetTakesANonnegativeIntAndTheUsualReadLimit()
     {
-        Assert.Equal(new ClaudeChatRead(0, 50, ClaimsOffset: 0), ClaudeChatCommand.Parse("codeninja-chat read --claims-offset 0"));
-        Assert.Equal(new ClaudeChatRead(0, 200, ClaimsOffset: int.MaxValue),
-            ClaudeChatCommand.Parse("codeninja-chat read --limit 999 --claims-offset 2147483647"));
+        Assert.Equal(new InteractiveChatRead(0, 50, ClaimsOffset: 0), InteractiveChatCommand.Parse("codeninja-chat read --claims-offset 0"));
+        Assert.Equal(new InteractiveChatRead(0, 200, ClaimsOffset: int.MaxValue),
+            InteractiveChatCommand.Parse("codeninja-chat read --limit 999 --claims-offset 2147483647"));
     }
 
     [Fact]
@@ -152,8 +152,8 @@ public sealed class ClaudeChatCommandTests : IDisposable
     [InlineData("transfer a.cs main; echo x")]
     public void InvalidCommandsHaveNoEffect(string arguments)
     {
-        Assert.True(ClaudeChatCommand.IsChatCommand("codeninja-chat " + arguments));
-        Assert.Equal(ClaudeChatCommand.Usage, Run(arguments));
+        Assert.True(InteractiveChatCommand.IsChatCommand("codeninja-chat " + arguments));
+        Assert.Equal(InteractiveChatCommand.Usage, Run(arguments));
         Assert.Empty(_room.Chat.Messages);
         Assert.Empty(_room.Claims.Summary());
     }

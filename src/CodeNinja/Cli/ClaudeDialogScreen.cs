@@ -2,18 +2,6 @@ using System.Text.RegularExpressions;
 
 namespace CodeNinja.Cli;
 
-internal sealed record ClaudeDialog(string Screen, IReadOnlyList<string> Options, int Current, string Key)
-{
-    public IReadOnlyList<string> KeysFor(int option)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(option);
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(option, Options.Count);
-        var step = option > Current ? "Down" : "Up";
-
-        return [.. Enumerable.Repeat(step, Math.Abs(option - Current)), "Enter"];
-    }
-}
-
 internal static partial class ClaudeDialogScreen
 {
     private const string _Footer = "Enter to confirm";
@@ -24,7 +12,7 @@ internal static partial class ClaudeDialogScreen
         return screen?.Contains(_Footer, StringComparison.Ordinal) == true;
     }
 
-    public static ClaudeDialog? Parse(string? screen)
+    public static StartupDialog? Parse(string? screen)
     {
         if (string.IsNullOrEmpty(screen))
         {
@@ -84,7 +72,7 @@ internal static partial class ClaudeDialogScreen
         var question = Question(lines, start, first);
         var key = string.Join('\n', question.Select(line => line.Trim()).Concat(options));
 
-        return new ClaudeDialog(screen.TrimEnd(), options, cursor - first, key);
+        return new StartupDialog(screen.TrimEnd(), options, cursor - first, key);
     }
 
     // Claude sometimes leaves a blank line between the question and its options.

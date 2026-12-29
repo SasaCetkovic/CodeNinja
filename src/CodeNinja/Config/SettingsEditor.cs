@@ -678,7 +678,7 @@ public sealed partial class SettingsEditor
             new("jev.model", Live: false, Json(jev.Model))
         };
 
-        foreach (var point in new[] { "search.rerank", "subagent.route", "skill.hint", "hook.askBrake", "claude.dialog", "input.escalate", "input.reply" })
+        foreach (var point in new[] { "search.rerank", "subagent.route", "skill.hint", "hook.askBrake", "claude.dialog", "agy.dialog", "input.escalate", "input.reply" })
         {
             // An unset point is on once Jev is, at DecisionPoint.DefaultThreshold.
             keys.Add(new SettingsKey($"jev.{point}.enabled", Live: false, Json(true)));
@@ -709,6 +709,8 @@ public sealed partial class SettingsEditor
             new SettingsKey("agents.routing.policy", Live: false, Json(RoutingSettings.DefaultPolicy)),
             new SettingsKey("agents.claude.interactive", Live: false, Json(ClaudeRunnerSettings.DefaultInteractive)),
             new SettingsKey("agents.claude.idleMinutes", Live: false, Json(ClaudeRunnerSettings.DefaultIdleMinutes)),
+            new SettingsKey("agents.agy.interactive", Live: false, Json(AgyRunnerSettings.DefaultInteractive)),
+            new SettingsKey("agents.agy.idleMinutes", Live: false, Json(AgyRunnerSettings.DefaultIdleMinutes)),
             new SettingsKey("agents.questions.timeoutMinutes", Live: false, Json(QuestionSettings.DefaultTimeoutMinutes)),
             new SettingsKey("agents.questions.maxPerWindow", Live: false, Json(QuestionSettings.DefaultMaxPerWindow)),
             new SettingsKey("tmux.enabled", Live: false, Json(false)),

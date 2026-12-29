@@ -21,26 +21,26 @@ internal interface IClaudeRelayChild
     Task<string?> StopFailureAsync(JsonElement hook, CancellationToken cancellationToken);
 }
 
-internal static class ClaudeRelayProtocol
+internal static class InteractiveRelayProtocol
 {
-    // Claude Code ends hook input with a newline, but the relay requires the entire request on one line.
+    // Hook input may span multiple lines, but the relay requires the entire request on one line.
     public static byte[] Request(string token, string hookJson)
     {
         var hook = JsonElement.Parse(hookJson);
 
-        return JsonSerializer.SerializeToUtf8Bytes(new ClaudeRelayRequestDto(token, hook), CliJsonContext.Relaxed.ClaudeRelayRequestDto);
+        return JsonSerializer.SerializeToUtf8Bytes(new InteractiveRelayRequestDto(token, hook), CliJsonContext.Relaxed.InteractiveRelayRequestDto);
     }
 
     public static byte[] Reply(string? output)
     {
-        return JsonSerializer.SerializeToUtf8Bytes(new ClaudeRelayReplyDto(output), CliJsonContext.Relaxed.ClaudeRelayReplyDto);
+        return JsonSerializer.SerializeToUtf8Bytes(new InteractiveRelayReplyDto(output), CliJsonContext.Relaxed.InteractiveRelayReplyDto);
     }
 
     public static string? ReadReply(ReadOnlySpan<byte> line)
     {
         try
         {
-            return JsonSerializer.Deserialize(line, CliJsonContext.Relaxed.ClaudeRelayReplyDto)?.Output;
+            return JsonSerializer.Deserialize(line, CliJsonContext.Relaxed.InteractiveRelayReplyDto)?.Output;
         }
         catch (JsonException)
         {
@@ -81,7 +81,7 @@ internal static class ClaudeRelayProtocol
     }
 }
 
-internal sealed class ClaudeRelayServer : IAsyncDisposable
+internal sealed class InteractiveRelayServer : IAsyncDisposable
 {
     public const string SocketName = "r.sock";
 
@@ -89,13 +89,13 @@ internal sealed class ClaudeRelayServer : IAsyncDisposable
     public const int MaxRequestBytes = 32 * 1024 * 1024;
 
     private readonly Task _accepting;
-    private readonly ConcurrentDictionary<string, IClaudeRelayChild> _children = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Func<JsonElement, CancellationToken, Task<string?>>> _children = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Task, byte> _connections = new();
     private readonly Socket _listener;
     private readonly CancellationTokenSource _stop = new();
     private int _disposed;
 
-    private ClaudeRelayServer(Socket listener, string socketPath)
+    private InteractiveRelayServer(Socket listener, string socketPath)
     {
         _listener = listener;
         SocketPath = socketPath;
@@ -108,7 +108,7 @@ internal sealed class ClaudeRelayServer : IAsyncDisposable
     public string SocketPath { get; }
 
     /// <summary>Use an owner-only folder to restrict access to the relay socket.</summary>
-    public static ClaudeRelayServer Start(string folder)
+    public static InteractiveRelayServer Start(string folder)
     {
         var path = Path.Combine(folder, SocketName);
         var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -117,7 +117,7 @@ internal sealed class ClaudeRelayServer : IAsyncDisposable
             listener.Bind(new UnixDomainSocketEndPoint(path));
             listener.Listen(64);
 
-            return new ClaudeRelayServer(listener, path);
+            return new InteractiveRelayServer(listener, path);
         }
         catch
         {
@@ -130,8 +130,15 @@ internal sealed class ClaudeRelayServer : IAsyncDisposable
     public string Register(IClaudeRelayChild child)
     {
         ArgumentNullException.ThrowIfNull(child);
+
+        return RegisterHandler((hook, token) => AnswerClaudeAsync(child, hook, token));
+    }
+
+    public string RegisterHandler(Func<JsonElement, CancellationToken, Task<string?>> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
         var token = RandomNumberGenerator.GetHexString(32, lowercase: true);
-        _children[token] = child;
+        _children[token] = handler;
 
         return token;
     }
@@ -165,12 +172,12 @@ internal sealed class ClaudeRelayServer : IAsyncDisposable
     internal async Task<string?> AnswerAsync(ReadOnlyMemory<byte> line, CancellationToken cancellationToken)
     {
         JsonElement hook;
-        IClaudeRelayChild? child;
+        Func<JsonElement, CancellationToken, Task<string?>>? child;
         try
         {
             using var document = JsonDocument.Parse(line);
             var root = document.RootElement;
-            if (ClaudeRelayProtocol.StringProperty(root, "token") is not { } token || !_children.TryGetValue(token, out child) ||
+            if (InteractiveRelayProtocol.StringProperty(root, "token") is not { } token || !_children.TryGetValue(token, out child) ||
                 !root.TryGetProperty("hook", out var value) || value.ValueKind != JsonValueKind.Object)
             {
                 return null;
@@ -183,7 +190,12 @@ internal sealed class ClaudeRelayServer : IAsyncDisposable
             return null;
         }
 
-        return ClaudeRelayProtocol.EventName(hook) switch
+        return await child(hook, cancellationToken);
+    }
+
+    private static async Task<string?> AnswerClaudeAsync(IClaudeRelayChild child, JsonElement hook, CancellationToken cancellationToken)
+    {
+        return InteractiveRelayProtocol.EventName(hook) switch
         {
             "SessionStart" => await child.SessionStartAsync(hook, cancellationToken),
             "UserPromptSubmit" => await child.UserPromptSubmitAsync(hook, cancellationToken),
@@ -250,7 +262,7 @@ internal sealed class ClaudeRelayServer : IAsyncDisposable
                 output = null;
             }
 
-            await stream.WriteAsync(ClaudeRelayProtocol.Reply(output), _stop.Token);
+            await stream.WriteAsync(InteractiveRelayProtocol.Reply(output), _stop.Token);
             await stream.WriteAsync("\n"u8.ToArray(), _stop.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException or ObjectDisposedException)

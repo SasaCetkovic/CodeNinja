@@ -5,11 +5,6 @@ namespace CodeNinja.Cli;
 /// <summary>Claude Code merges <c>--settings</c> hooks with the user's own hooks, so both sets still run.</summary>
 internal static class ClaudeHookSettings
 {
-    // Stop needs longer because it waits for the SubagentStop hooks.
-    public const int StopTimeoutSeconds = 600;
-
-    public const int TimeoutSeconds = 30;
-
     private static readonly (string Event, string? Matcher)[] _events =
     [
         ("SessionStart", null),
@@ -27,17 +22,17 @@ internal static class ClaudeHookSettings
         ArgumentException.ThrowIfNullOrEmpty(socketPath);
         ArgumentException.ThrowIfNullOrEmpty(token);
 
-        List<string> words = [.. ownCommand, ClaudeRelayCommand.Name, ClaudeRelayCommand.HookName, "--socket", socketPath, "--token", token];
+        List<string> words = [.. ownCommand, InteractiveRelayCommand.Name, InteractiveRelayCommand.HookName, "--socket", socketPath, "--token", token];
         if (chatOnlyBash)
         {
-            words.Add(ClaudeRelayCommand.ChatOnlyBashOption);
+            words.Add(InteractiveRelayCommand.ChatOnlyBashOption);
         }
 
         var command = ShellQuote.Join(words);
         var hooks = new Dictionary<string, ClaudeHookMatcherDto[]>(_events.Length, StringComparer.Ordinal);
         foreach (var (name, matcher) in _events)
         {
-            var timeout = name == "Stop" ? StopTimeoutSeconds : TimeoutSeconds;
+            var timeout = name == "Stop" ? InteractiveRelayCommand.StopTimeoutSeconds : InteractiveRelayCommand.TimeoutSeconds;
             hooks[name] = [new ClaudeHookMatcherDto(matcher, [new ClaudeHookCommandDto("command", command, timeout)])];
         }
 

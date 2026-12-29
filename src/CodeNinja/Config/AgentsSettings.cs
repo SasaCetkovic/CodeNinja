@@ -2,12 +2,21 @@ using System.Text.Json.Serialization;
 
 namespace CodeNinja.Config;
 
+[method: JsonConstructor]
 public record AgentsSettings(
     [property: JsonPropertyName("runners")] Dictionary<string, string>? Runners = null,
     [property: JsonPropertyName("routing")] RoutingSettings? Routing = null,
     [property: JsonPropertyName("claude")] ClaudeRunnerSettings? Claude = null,
-    [property: JsonPropertyName("questions")] QuestionSettings? Questions = null)
+    [property: JsonPropertyName("questions")] QuestionSettings? Questions = null,
+    [property: JsonPropertyName("agy")] AgyRunnerSettings? Agy = null)
 {
+    // Keep the original constructor and positional pattern available to existing callers.
+    public AgentsSettings(Dictionary<string, string>? runners, RoutingSettings? routing, ClaudeRunnerSettings? claude, QuestionSettings? questions)
+        : this(runners, routing, claude, questions, null) { }
+
+    public void Deconstruct(out Dictionary<string, string>? runners, out RoutingSettings? routing, out ClaudeRunnerSettings? claude, out QuestionSettings? questions)
+        => (runners, routing, claude, questions) = (Runners, Routing, Claude, Questions);
+
     public const string AllTypes = "*";
 
     public const string CodeNinjaRunner = "codeninja";
@@ -40,11 +49,13 @@ public record RoutingSettings(
     }
 }
 
-public record ClaudeRunnerSettings(
-    [property: JsonPropertyName("interactive")]
-    bool? Interactive = null,
-    [property: JsonPropertyName("idleMinutes")]
-    int? IdleMinutes = null)
+public record ClaudeRunnerSettings(bool? Interactive = null, int? IdleMinutes = null) : InteractiveRunnerSettings(Interactive, IdleMinutes);
+
+public record AgyRunnerSettings(bool? Interactive = null, int? IdleMinutes = null) : InteractiveRunnerSettings(Interactive, IdleMinutes);
+
+public abstract record InteractiveRunnerSettings(
+    [property: JsonPropertyName("interactive")] bool? Interactive,
+    [property: JsonPropertyName("idleMinutes")] int? IdleMinutes)
 {
     public const bool DefaultInteractive = false;
 
@@ -55,6 +66,15 @@ public record ClaudeRunnerSettings(
 
     [JsonIgnore]
     public int EffectiveIdleMinutes => IdleMinutes ?? DefaultIdleMinutes;
+
+    internal static T Merge<T>(T lower, T higher) where T : InteractiveRunnerSettings
+    {
+        return higher with
+        {
+            Interactive = higher.Interactive ?? lower.Interactive,
+            IdleMinutes = higher.IdleMinutes ?? lower.IdleMinutes
+        };
+    }
 }
 
 public record QuestionSettings(

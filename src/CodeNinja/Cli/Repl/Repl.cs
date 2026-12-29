@@ -161,7 +161,7 @@ public partial class Repl : IAsyncDisposable
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _lspManager = new LspManager(_projectRoot, _settings.Lsp);
         (_tmuxPanes, _statusTmux) = CreateTmuxPanes(options);
-        _claudeTime = options.ClaudeTime ?? TimeProvider.System;
+        _interactiveTime = options.InteractiveTime ?? TimeProvider.System;
         _questionMinute = options.QuestionMinute ?? TimeSpan.FromMinutes(1);
         _questionTime = options.QuestionTime;
         KeepHerdrOptions(options);
@@ -260,9 +260,9 @@ public partial class Repl : IAsyncDisposable
 
         await ReleaseMcpConnectAsync();
 
-        // Wake runs still need the stores, and Claude panes need the relay until they close.
+        // Wake runs still need the stores, and interactive panes need the relay until they close.
         await CloseChatAtDisposeAsync();
-        await StopClaudeRelayAsync();
+        await StopInteractiveRelayAsync();
 
         // Stop the ticker first so nothing redraws the status pane while it closes.
         await StopStatusTickerAsync();
@@ -563,7 +563,7 @@ public partial class Repl : IAsyncDisposable
             await EnsureSessionStartAsync("startup", cancellationToken);
             await OpenStatusPaneAsync(cancellationToken);
             await StartInteractiveChatAsync(cancellationToken);
-            DecideInteractiveClaude(interactiveRepl: true);
+            DecideInteractiveRunners(interactiveRepl: true);
             _midTurnEnabled = true;
 
             string? pending = null;

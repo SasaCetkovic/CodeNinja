@@ -27,7 +27,9 @@ public record JevSettings(
     [property: JsonPropertyName("claude")]
     JevClaudeSettings? Claude = null,
     [property: JsonPropertyName("input")]
-    JevInputSettings? Input = null);
+    JevInputSettings? Input = null,
+    [property: JsonPropertyName("agy")]
+    JevAgySettings? Agy = null);
 
 public record JevSearchSettings([property: JsonPropertyName("rerank")] JevDecisionPointSettings? Rerank = null);
 
@@ -38,6 +40,8 @@ public record JevSkillSettings([property: JsonPropertyName("hint")] JevDecisionP
 public record JevHookSettings([property: JsonPropertyName("askBrake")] JevDecisionPointSettings? AskBrake = null);
 
 public record JevClaudeSettings([property: JsonPropertyName("dialog")] JevDecisionPointSettings? Dialog = null);
+
+public record JevAgySettings([property: JsonPropertyName("dialog")] JevDecisionPointSettings? Dialog = null);
 
 public record JevInputSettings(
     [property: JsonPropertyName("escalate")]

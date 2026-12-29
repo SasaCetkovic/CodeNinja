@@ -59,17 +59,18 @@ public sealed class SettingsCatalogTests
         Assert.Equal("true", SettingsEditor.Find("herdr.enabled")!.Default);
         Assert.False(SettingsEditor.Find("herdr.enabled")!.Live);
         Assert.Equal("\"balanced\"", SettingsEditor.Find("agents.routing.policy")!.Default);
-        Assert.Equal("false", SettingsEditor.Find("agents.claude.interactive")!.Default);
-        Assert.False(SettingsEditor.Find("agents.claude.interactive")!.Live);
-        Assert.Equal("30", SettingsEditor.Find("agents.claude.idleMinutes")!.Default);
-        Assert.False(SettingsEditor.Find("agents.claude.idleMinutes")!.Live);
+        foreach (var runner in new[] { "claude", "agy" })
+        {
+            Assert.Equal("false", SettingsEditor.Find($"agents.{runner}.interactive")!.Default);
+            Assert.False(SettingsEditor.Find($"agents.{runner}.interactive")!.Live);
+            Assert.Equal("30", SettingsEditor.Find($"agents.{runner}.idleMinutes")!.Default);
+            Assert.False(SettingsEditor.Find($"agents.{runner}.idleMinutes")!.Live);
+        }
         Assert.Equal("7", SettingsEditor.Find("agents.questions.timeoutMinutes")!.Default);
         Assert.False(SettingsEditor.Find("agents.questions.timeoutMinutes")!.Live);
         Assert.Equal("3", SettingsEditor.Find("agents.questions.maxPerWindow")!.Default);
         Assert.False(SettingsEditor.Find("agents.questions.maxPerWindow")!.Live);
-        Assert.Equal("0.7", SettingsEditor.Find("jev.claude.dialog.threshold")!.Default);
-        Assert.Equal("true", SettingsEditor.Find("jev.claude.dialog.enabled")!.Default);
-        foreach (string point in new[] { "input.escalate", "input.reply" })
+        foreach (string point in new[] { "claude.dialog", "agy.dialog", "input.escalate", "input.reply" })
         {
             Assert.Equal("0.7", SettingsEditor.Find($"jev.{point}.threshold")!.Default);
             Assert.Equal("true", SettingsEditor.Find($"jev.{point}.enabled")!.Default);

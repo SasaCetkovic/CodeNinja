@@ -83,6 +83,20 @@ public class SettingsPrecedenceAndMergeTests
     }
 
     [Fact]
+    public void Agy_EffectiveDefaultsApplyOnlyToUnsetKeys()
+    {
+        var defaults = new AgyRunnerSettings();
+        Assert.False(defaults.EffectiveInteractive);
+        Assert.Equal(30, defaults.EffectiveIdleMinutes);
+
+        var user = new Settings(Agents: new AgentsSettings(Agy: new AgyRunnerSettings(Interactive: true)));
+        var project = new Settings(Agents: new AgentsSettings(Agy: new AgyRunnerSettings(IdleMinutes: 1)));
+        var merged = SettingsLoader.MergeSettings(user, project);
+        Assert.True(merged.Agents?.Agy?.EffectiveInteractive);
+        Assert.Equal(1, merged.Agents?.Agy?.EffectiveIdleMinutes);
+    }
+
+    [Fact]
     public void MergeSettings_ProfileReplacesAsAWholeByName_InPlace()
     {
         var shipped = TestProfiles.ShippedSettings();
@@ -212,11 +226,16 @@ public class SettingsPrecedenceAndMergeTests
         { """{"agents":{"claude":{"interactive":true,"idleMinutes":10}}}""", """{"agents":{"claude":{"idleMinutes":5}}}""", "agents.claude", """{"interactive":true,"idleMinutes":5}""" },
         { """{"agents":{"claude":{"interactive":true}}}""", """{"agents":{"claude":{"interactive":false}}}""", "agents.claude.interactive", "false" },
         { """{"agents":{"routing":{"policy":"economy"}}}""", """{"agents":{"claude":{"interactive":true}}}""", "agents", """{"routing":{"policy":"economy"},"claude":{"interactive":true}}""" },
+        // agents.agy merges the same way, independently of agents.claude.
+        { """{"agents":{"agy":{"interactive":true,"idleMinutes":10}}}""", """{"agents":{"agy":{"idleMinutes":5}}}""", "agents.agy", """{"interactive":true,"idleMinutes":5}""" },
+        { """{"agents":{"agy":{"interactive":true,"idleMinutes":10}}}""", """{"agents":{"agy":{"interactive":false}}}""", "agents.agy", """{"interactive":false,"idleMinutes":10}""" },
+        { """{"agents":{"claude":{"idleMinutes":8}}}""", """{"agents":{"agy":{"interactive":true}}}""", "agents", """{"claude":{"idleMinutes":8},"agy":{"interactive":true}}""" },
         // agents.questions: scalars, key by key; a project layer may set them.
         { """{"agents":{"questions":{"timeoutMinutes":10,"maxPerWindow":5}}}""", """{"agents":{"questions":{"maxPerWindow":0}}}""", "agents.questions", """{"timeoutMinutes":10,"maxPerWindow":0}""" },
         { """{"agents":{"claude":{"interactive":true}}}""", """{"agents":{"questions":{"timeoutMinutes":2}}}""", "agents", """{"claude":{"interactive":true},"questions":{"timeoutMinutes":2}}""" },
-        // jev.claude.dialog: a point like the others, its keys merged by presence.
+        // The startup dialog points each merge their keys by presence.
         { """{"jev":{"claude":{"dialog":{"threshold":0.9,"enabled":false}}}}""", """{"jev":{"claude":{"dialog":{"threshold":0.8}}}}""", "jev.claude.dialog", """{"threshold":0.8,"enabled":false}""" },
+        { """{"jev":{"agy":{"dialog":{"threshold":0.9,"enabled":false}}}}""", """{"jev":{"agy":{"dialog":{"threshold":0.8}}}}""", "jev.agy.dialog", """{"threshold":0.8,"enabled":false}""" },
         // jev.input: two points, each merged key by key, and a layer that sets one keeps the other's.
         { """{"jev":{"input":{"escalate":{"threshold":0.9,"enabled":false},"reply":{"threshold":0.6}}}}""", """{"jev":{"input":{"escalate":{"threshold":0.8}}}}""", "jev.input", """{"escalate":{"threshold":0.8,"enabled":false},"reply":{"threshold":0.6}}""" },
         { """{"jev":{"input":{"reply":{"enabled":false}}}}""", """{"jev":{"input":{"reply":{"threshold":0.75}}}}""", "jev.input.reply", """{"threshold":0.75,"enabled":false}""" },

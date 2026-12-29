@@ -6,15 +6,15 @@ using CodeNinja.Decisions;
 namespace CodeNinja.Tests.Agents;
 
 /// <summary>
-/// The <c>claude.dialog</c> decision point: one <c>option</c> choice over the dialog's labels, the state
+/// The <c>claude.dialog</c> and <c>agy.dialog</c> decision points: one <c>option</c> choice over the dialog's labels, the state
 /// <c>{dialog, task, mode}</c> with the screen cut to 8,000 UTF-8 bytes, a confident pick read back as its label, and no
 /// opinion otherwise (the dialog is left to the user).
 /// </summary>
-public sealed class ClaudeDialogPointTests
+public sealed class StartupDialogPointTests
 {
     private static readonly ClaudeDialogPoint Point = new();
 
-    private static ClaudeDialogInput Input(string screen = "Trust this folder?", string task = "explain  the\nmap") =>
+    private static StartupDialogInput Input(string screen = "Trust this folder?", string task = "explain  the\nmap") =>
         new(screen, ["No, exit", "Yes, I trust this folder", "No, exit"], task, "plan");
 
     private static DecisionResult Result(string? choice, double? confidence)
@@ -43,6 +43,25 @@ public sealed class ClaudeDialogPointTests
     }
 
     [Fact]
+    public void Agy_UsesItsOwnQuestionAndSettingsButTheSameStateChoiceAndFallback()
+    {
+        var agy = new AgyDialogPoint();
+        var input = Input();
+        var request = agy.BuildRequest(input);
+
+        Assert.Equal("agy.dialog", agy.Name);
+        var question = Assert.IsType<ChoiceQuestion>(Assert.Single(request.Questions));
+        Assert.Contains("Antigravity CLI", question.Instructions);
+        Assert.DoesNotContain("Claude", question.Instructions);
+        Assert.Equal("option", question.Id);
+        Assert.Equal(["No, exit", "Yes, I trust this folder"], question.Options.Keys);
+        Assert.Equal(Point.BuildRequest(input).State.ToWireText(), request.State.ToWireText());
+        Assert.Equal("No, exit", agy.Interpret(input, Result("No, exit", 0.95), 0.7)?.Value);
+        Assert.Null(agy.Interpret(input, Result("Yes", 0.95), 0.7));
+        Assert.Null(agy.Fallback(input));
+    }
+
+    [Fact]
     public void BuildRequest_CutsTheScreenTo8000Bytes_RuneSafe()
     {
         string screen = new string('a', 7_998) + "😀😀";
@@ -50,8 +69,8 @@ public sealed class ClaudeDialogPointTests
         var state = JsonDocument.Parse(Point.BuildRequest(Input(screen)).State.ToWireText()).RootElement;
 
         string dialog = state.GetProperty("dialog").GetString()!;
-        Assert.True(Encoding.UTF8.GetByteCount(dialog) <= ClaudeDialogPoint.MaxDialogBytes);
-        Assert.EndsWith("a" + ClaudeDialogPoint.Ellipsis, dialog);
+        Assert.True(Encoding.UTF8.GetByteCount(dialog) <= StartupDialogPoint.MaxDialogBytes);
+        Assert.EndsWith("a" + StartupDialogPoint.Ellipsis, dialog);
     }
 
     [Fact]

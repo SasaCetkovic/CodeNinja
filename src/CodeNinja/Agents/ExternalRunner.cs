@@ -93,6 +93,30 @@ public static class ExternalRunner
         return args;
     }
 
+    public static IReadOnlyList<string> InteractiveAgyArguments(ExternalRunRequest request, string hookFolder)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(hookFolder);
+        if (request.Runner != Agy || request.Tools is not null)
+        {
+            throw new ArgumentException("Expected an agy runner without a tools allow-list", nameof(request));
+        }
+
+        // The hooks belong to this pane, not to a shared server or to the user's workspace.
+        List<string> args = ["--no-server", "--add-dir", hookFolder];
+        foreach (var directory in request.AdditionalDirectories ?? [])
+        {
+            args.AddRange(["--add-dir", directory]);
+        }
+
+        AddAgyArguments(request, args);
+        AddModelAndEffort(request, args);
+        // Never interpret agent input as a slash command or shell escape.
+        args.AddRange(["-i", "CodeNinja task:\n" + request.Prompt]);
+
+        return args;
+    }
+
     public static bool LeavesOutBash(IReadOnlyList<string>? tools)
     {
         return tools is not null && !tools.Contains(_BashTool, StringComparer.Ordinal);

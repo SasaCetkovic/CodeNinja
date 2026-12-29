@@ -99,11 +99,11 @@ internal sealed record JsonLineErrorEvent(
     [property: JsonPropertyName("message")] string Message,
     [property: JsonPropertyName("canceled")] bool Canceled) : JsonLineEvent;
 
-internal sealed record ClaudeRelayRequestDto(
+internal sealed record InteractiveRelayRequestDto(
     [property: JsonPropertyName("token")] string Token,
     [property: JsonPropertyName("hook")] JsonElement Hook);
 
-internal sealed record ClaudeRelayReplyDto(
+internal sealed record InteractiveRelayReplyDto(
     [property: JsonPropertyName("output")] string? Output);
 
 internal sealed record ClaudeHookDenySpecific(
@@ -163,8 +163,8 @@ internal sealed record ToolEstimateDto(
 [JsonSerializable(typeof(TurnManifest))]
 [JsonSerializable(typeof(TurnRecovery))]
 [JsonSerializable(typeof(JsonLineEvent))]
-[JsonSerializable(typeof(ClaudeRelayRequestDto))]
-[JsonSerializable(typeof(ClaudeRelayReplyDto))]
+[JsonSerializable(typeof(InteractiveRelayRequestDto))]
+[JsonSerializable(typeof(InteractiveRelayReplyDto))]
 [JsonSerializable(typeof(ClaudeHookDenyReply))]
 [JsonSerializable(typeof(ClaudeHookContextReply))]
 [JsonSerializable(typeof(ClaudeHookBlockReply))]

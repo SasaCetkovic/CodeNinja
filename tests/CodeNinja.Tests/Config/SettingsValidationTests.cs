@@ -49,7 +49,13 @@ public class SettingsValidationTests
     [InlineData("""{ "agents": { "routing": { "policy": "cheapest" } } }""", "agents.routing.policy")]
     [InlineData("""{ "agents": { "routing": { "deniedProviders": [""] } } }""", "agents.routing.deniedProviders")]
     [InlineData("""{ "agents": { "routing": { "ceiling": 1 } } }""", "agents.routing.ceiling")]
-    // The claude children's keys: a boolean, a positive integer, and nothing else.
+    // Both interactive runners accept a boolean, a positive integer, and nothing else.
+    [InlineData("""{ "agents": { "agy": true } }""", "agents.agy")]
+    [InlineData("""{ "agents": { "agy": { "interactive": "yes" } } }""", "agents.agy.interactive")]
+    [InlineData("""{ "agents": { "agy": { "idleMinutes": 0 } } }""", "agents.agy.idleMinutes")]
+    [InlineData("""{ "agents": { "agy": { "idleMinutes": -1 } } }""", "agents.agy.idleMinutes")]
+    [InlineData("""{ "agents": { "agy": { "idleMinutes": 1.5 } } }""", "agents.agy.idleMinutes")]
+    [InlineData("""{ "agents": { "agy": { "panes": true } } }""", "agents.agy.panes")]
     [InlineData("""{ "agents": { "claude": { "interactive": "yes" } } }""", "agents.claude.interactive")]
     [InlineData("""{ "agents": { "claude": { "idleMinutes": 0 } } }""", "agents.claude.idleMinutes")]
     [InlineData("""{ "agents": { "claude": { "idleMinutes": 1.5 } } }""", "agents.claude.idleMinutes")]
@@ -63,6 +69,9 @@ public class SettingsValidationTests
     [InlineData("""{ "agents": { "questions": { "timeout": 7 } } }""", "agents.questions.timeout")]
     [InlineData("""{ "jev": { "claude": { "dialog": { "threshold": 2 } } } }""", "jev.claude.dialog.threshold")]
     [InlineData("""{ "jev": { "claude": { "prompt": {} } } }""", "jev.claude.prompt")]
+    [InlineData("""{ "jev": { "agy": { "dialog": { "threshold": 2 } } } }""", "jev.agy.dialog.threshold")]
+    [InlineData("""{ "jev": { "agy": { "dialog": { "enabled": "true" } } } }""", "jev.agy.dialog.enabled")]
+    [InlineData("""{ "jev": { "agy": { "prompt": {} } } }""", "jev.agy.prompt")]
     // jev.input holds exactly the two question points.
     [InlineData("""{ "jev": { "input": { "escalate": { "threshold": -0.1 } } } }""", "jev.input.escalate.threshold")]
     [InlineData("""{ "jev": { "input": { "reply": { "enabled": "yes" } } } }""", "jev.input.reply.enabled")]

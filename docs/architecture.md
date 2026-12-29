@@ -98,7 +98,7 @@ The CLI exposes [`Agent`](../src/CodeNinja/Cli/Repl/ReplSubagents.cs) as a tool.
 
 A child can't widen the parent's mode or delegate again. Parent and child share a working tree with separate `WriteSequencer` instances, so their edits can overlap. External runners launch another CLI with its own tools and credentials, so CodeNinja rejects conversation forks and restricted edit scopes whose file writes it can't check.
 
-The main agent and in-process children share a chat at `.codeninja/chats/<sessionId>.jsonl` under the project root, and interactive Claude panes can join it. When a child calls [`RequestInput`](../src/CodeNinja/Cli/Repl/ReplQuestions.cs), `Repl` asks the main model using a snapshot of the main conversation, keeping tool definitions intact with execution disabled and adding nothing to the main transcript. If a human decision is needed, CodeNinja can open a tmux question pane or use a suggested default. The child gets the answer as a tool result, and other agents can read the question and its resolution in chat.
+The main agent and in-process children share a chat at `.codeninja/chats/<sessionId>.jsonl` under the project root, and interactive Claude and Agy panes can join it. When a child calls [`RequestInput`](../src/CodeNinja/Cli/Repl/ReplQuestions.cs), `Repl` asks the main model using a snapshot of the main conversation, keeping tool definitions intact with execution disabled and adding nothing to the main transcript. If a human decision is needed, CodeNinja can open a tmux question pane or use a suggested default. The child gets the answer as a tool result, and other agents can read the question and its resolution in chat.
 
 ### Session chat records
 
@@ -113,7 +113,9 @@ The main agent and in-process children share a chat at `.codeninja/chats/<sessio
 
 [File claims](../src/CodeNinja/Cli/ChatClaims.cs) compare and update one normalized project-relative path at a time in the live room, without filesystem access or symlink resolution. They survive idle periods but not resume, clear or handoff. They don't change mode gates or write scopes. The first message or request page previews at most 10 claims and 1,024 path characters. For a path-sorted claims-only page, pass `claims_offset` (zero-based) and optionally `limit` (default 50, maximum 200). This ignores `after_id`, never advances a cursor and can't be combined with `requests_only`.
 
-Interactive Claude children use `codeninja-chat claim <path>`, `release <path>`, `transfer <path> <agent>`, `post --request`, `post --resolves <id>` (or `--resolves=<id>`), `read --requests-only` and `read --claims-offset <n>` through the same room.
+[Interactive runners](../src/CodeNinja/Cli/Repl/ReplInteractiveRunners.cs) share a tmux pane lifecycle and an owner-only Unix socket relay. Claude Code receives hooks via `--settings`. Agy loads a private `.agents/hooks.json` via `--add-dir`; its first `PreInvocation` identifies the root conversation and waits for chat registration. On `Stop`, CodeNinja reads the current turn's completed model response from the reported transcript. Agy's nested conversations cannot answer on behalf of the child. Wakes reopen a closed pane with `--conversation` for Agy or `--resume` for Claude.
+
+Interactive Claude and Agy children use `codeninja-chat claim <path>`, `release <path>`, `transfer <path> <agent>`, `post --request`, `post --resolves <id>` (or `--resolves=<id>`), `read --requests-only` and `read --claims-offset <n>` through the same room.
 
 ## Component boundaries
 

@@ -9,5 +9,6 @@ public enum DecisionPointId
     HookAskBrake,
     ClaudeDialog,
     InputEscalate,
-    InputReply
+    InputReply,
+    AgyDialog
 }

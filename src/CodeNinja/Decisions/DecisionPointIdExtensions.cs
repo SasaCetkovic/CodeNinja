@@ -14,6 +14,7 @@ public static class DecisionPointIdExtensions
             DecisionPointId.ClaudeDialog => "claude.dialog",
             DecisionPointId.InputEscalate => "input.escalate",
             DecisionPointId.InputReply => "input.reply",
+            DecisionPointId.AgyDialog => "agy.dialog",
             _ => throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown decision point.")
         };
     }
@@ -39,6 +40,7 @@ public static class DecisionPointIdExtensions
             DecisionPointId.ClaudeDialog => settings?.Claude?.Dialog,
             DecisionPointId.InputEscalate => settings?.Input?.Escalate,
             DecisionPointId.InputReply => settings?.Input?.Reply,
+            DecisionPointId.AgyDialog => settings?.Agy?.Dialog,
             _ => throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown decision point.")
         };
     }

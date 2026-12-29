@@ -250,6 +250,11 @@
       "interactive": false,
       "idleMinutes": 30
     },
+    "agy": {
+      // Interactive Antigravity children have their own idle timeout, in positive whole minutes.
+      "interactive": false,
+      "idleMinutes": 30
+    },
     "questions": {
       // Blocking RequestInput questions, separate from nonblocking chat requests.
       "timeoutMinutes": 7,
@@ -339,6 +344,7 @@
     "skill": { "hint": { "enabled": true, "threshold": 0.7 } },
     "hook": { "askBrake": { "enabled": true, "threshold": 0.7 } },
     "claude": { "dialog": { "enabled": true, "threshold": 0.7 } },
+    "agy": { "dialog": { "enabled": true, "threshold": 0.7 } },
     "input": {
       "escalate": { "enabled": true, "threshold": 0.7 },
       "reply": { "enabled": true, "threshold": 0.7 }

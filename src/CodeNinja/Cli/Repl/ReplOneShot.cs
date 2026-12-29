@@ -15,7 +15,7 @@ public partial class Repl
         using var logScope = _logger.BeginScope(_logContext);
         var trimmedPrompt = prompt.Trim();
 
-        DecideInteractiveClaude(interactiveRepl: false);
+        DecideInteractiveRunners(interactiveRepl: false);
 
         // Usage errors must not start a JSONL stream.
         if (!TryReadOneShotGoal(trimmedPrompt, out var goal, out var goalError))

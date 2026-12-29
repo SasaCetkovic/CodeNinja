@@ -68,6 +68,7 @@ public static class UserSettingsFile
             Agents = new AgentsSettings(
                 Routing: new RoutingSettings(RoutingSettings.DefaultPolicy),
                 Claude: new ClaudeRunnerSettings(ClaudeRunnerSettings.DefaultInteractive, ClaudeRunnerSettings.DefaultIdleMinutes),
+                Agy: new AgyRunnerSettings(AgyRunnerSettings.DefaultInteractive, AgyRunnerSettings.DefaultIdleMinutes),
                 Questions: new QuestionSettings(QuestionSettings.DefaultTimeoutMinutes, QuestionSettings.DefaultMaxPerWindow)),
             Tmux = new TmuxSettings(false, false),
             Chat = new ChatSettings(

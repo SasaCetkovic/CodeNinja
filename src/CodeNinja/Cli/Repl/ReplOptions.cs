@@ -72,7 +72,7 @@ public sealed record ReplOptions
 
     public Func<string, string?>? HerdrEnvironment { get; init; }
 
-    public TimeProvider? ClaudeTime { get; init; }
+    public TimeProvider? InteractiveTime { get; init; }
 
     // Tests can exercise agents.questions.timeoutMinutes without waiting full minutes.
     public TimeSpan? QuestionMinute { get; init; }

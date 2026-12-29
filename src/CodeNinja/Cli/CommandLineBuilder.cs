@@ -92,7 +92,7 @@ internal sealed partial class CommandLineBuilder
         rootCommand.Add(TmuxPaneCommand.Create(_streams));
         rootCommand.Add(TmuxChatCommand.Create(_streams));
         rootCommand.Add(TmuxStatusCommand.Create(_streams));
-        rootCommand.Add(ClaudeRelayCommand.Create(_streams));
+        rootCommand.Add(InteractiveRelayCommand.Create(_streams));
 
         rootCommand.SetAction((parseResult, cancellationToken) => _scopes.RunAsync<SessionCommand>(session => CommandFailures.RunAsync(
             () => RunRootAsync(parseResult, options, session, cancellationToken),

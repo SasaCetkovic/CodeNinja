@@ -331,6 +331,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             WarnIgnoredJevKey(filePath, "jev.input.reply.enabled", "turn a Jev decision point on", stderr, ignoredKeys);
         }
 
+        if (jev.Agy?.Dialog?.Enabled == true)
+        {
+            jev = jev with { Agy = jev.Agy with { Dialog = jev.Agy.Dialog with { Enabled = null } } };
+            WarnIgnoredJevKey(filePath, "jev.agy.dialog.enabled", "turn a Jev decision point on", stderr, ignoredKeys);
+        }
+
         return ReferenceEquals(jev, settings.Jev) ? settings : settings with { Jev = jev };
     }
 
@@ -833,7 +839,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "deniedproviders", _nonEmptyStrings }
     });
 
-    private static readonly FrozenDictionary<string, Rule> _claudeRunnerRules = Rules(new()
+    private static readonly FrozenDictionary<string, Rule> _interactiveRunnerRules = Rules(new()
     {
         { "interactive", _booleanValue },
         { "idleminutes", PositiveInt("") }
@@ -848,7 +854,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     private static readonly FrozenDictionary<string, Rule> _agentsRules = Rules(new()
     {
         { "routing", Object(_routingRules) },
-        { "claude", Object(_claudeRunnerRules) },
+        { "claude", Object(_interactiveRunnerRules) },
+        { "agy", Object(_interactiveRunnerRules) },
         { "questions", Object(_questionRules) },
         {
             "runners", (f, k, v) =>
@@ -902,6 +909,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "skill", JevGroup("hint") },
         { "hook", JevGroup("askBrake") },
         { "claude", JevGroup("dialog") },
+        { "agy", JevGroup("dialog") },
         { "input", JevGroup("escalate", "reply") }
     });
 
@@ -1727,12 +1735,11 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 MergeObjects(l.Routing, h.Routing, (lr, hr) => new RoutingSettings(
                     hr.Policy ?? lr.Policy,
                     UnionPatterns(lr.DeniedProviders, hr.DeniedProviders))),
-                MergeObjects(l.Claude, h.Claude, (lc, hc) => new ClaudeRunnerSettings(
-                    hc.Interactive ?? lc.Interactive,
-                    hc.IdleMinutes ?? lc.IdleMinutes)),
+                MergeObjects(l.Claude, h.Claude, InteractiveRunnerSettings.Merge),
                 MergeObjects(l.Questions, h.Questions, (lq, hq) => new QuestionSettings(
                     hq.TimeoutMinutes ?? lq.TimeoutMinutes,
-                    hq.MaxPerWindow ?? lq.MaxPerWindow)))),
+                    hq.MaxPerWindow ?? lq.MaxPerWindow)),
+                MergeObjects(l.Agy, h.Agy, InteractiveRunnerSettings.Merge))),
 
             MergeObjects(lower.Lsp, higher.Lsp, (l, h) => new LspSettings(MergeDictionary(l.Servers, h.Servers), h.Timeout ?? l.Timeout)),
             MergeObjects(lower.Logging, higher.Logging, (l, h) => new LoggingSettings(MergeDictionary(l.LogLevel, h.LogLevel), h.File ?? l.File)),
@@ -1869,6 +1876,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             Skill: MergeObjects(l.Skill, h.Skill, (lg, hg) => new JevSkillSettings(MergeJevPoint(lg.Hint, hg.Hint))),
             Hook: MergeObjects(l.Hook, h.Hook, (lg, hg) => new JevHookSettings(MergeJevPoint(lg.AskBrake, hg.AskBrake))),
             Claude: MergeObjects(l.Claude, h.Claude, (lg, hg) => new JevClaudeSettings(MergeJevPoint(lg.Dialog, hg.Dialog))),
+            Agy: MergeObjects(l.Agy, h.Agy, (lg, hg) => new JevAgySettings(MergeJevPoint(lg.Dialog, hg.Dialog))),
             Input: MergeObjects(l.Input, h.Input, (lg, hg) => new JevInputSettings(MergeJevPoint(lg.Escalate, hg.Escalate), MergeJevPoint(lg.Reply, hg.Reply)))));
     }
 

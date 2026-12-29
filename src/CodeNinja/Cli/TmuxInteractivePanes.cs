@@ -2,8 +2,8 @@ namespace CodeNinja.Cli;
 
 internal sealed partial class TmuxPanes
 {
-    // Claude runs in the pane itself, so feed cleanup must not close it.
-    public async Task<TmuxClaudeOpening> OpenClaudeAsync(TmuxClaudeRequest request, CancellationToken cancellationToken)
+    // The interactive runner lives in the pane itself, so feed cleanup must not close it.
+    public async Task<TmuxInteractiveOpening> OpenInteractiveAsync(TmuxInteractiveRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         var failures = new List<TmuxFailure>();
@@ -13,7 +13,7 @@ internal sealed partial class TmuxPanes
         }
         catch (OperationCanceledException)
         {
-            return new TmuxClaudeOpening(null, failures);
+            return new TmuxInteractiveOpening(null, failures);
         }
 
         try
@@ -21,7 +21,7 @@ internal sealed partial class TmuxPanes
             if (!await CloseAsync(_panes.OfType<TmuxPane>().Where(p => p.Finished).ToList(), failures, cancellationToken) ||
                 await PlaceAsync(failures, cancellationToken) is not { } placement)
             {
-                return new TmuxClaudeOpening(null, failures);
+                return new TmuxInteractiveOpening(null, failures);
             }
 
             List<string> split = ["split-window", "-d", .. placement.Flags];
@@ -39,13 +39,13 @@ internal sealed partial class TmuxPanes
                     failures.Add(new TmuxFailure("split-window", result.Succeeded ? "no pane id in its output" : result.Error ?? "failed"));
                 }
 
-                return new TmuxClaudeOpening(null, failures);
+                return new TmuxInteractiveOpening(null, failures);
             }
 
-            var pane = new TmuxClaudePane(id);
+            var pane = new TmuxInteractivePane(id);
             _panes.Add(pane);
 
-            // Otherwise Claude Code overwrites the pane title with its session name.
+            // Keep the runner from overwriting the pane title with its session name.
             var keep = await RunAsync(["set-option", "-p", "-t", id, "allow-set-title", "off"], cancellationToken);
             if (keep is { Succeeded: false })
             {
@@ -58,7 +58,7 @@ internal sealed partial class TmuxPanes
                 failures.Add(new TmuxFailure("select-pane", title.Error ?? "failed"));
             }
 
-            return new TmuxClaudeOpening(pane, failures);
+            return new TmuxInteractiveOpening(pane, failures);
         }
         finally
         {
@@ -67,7 +67,7 @@ internal sealed partial class TmuxPanes
     }
 
     // A bracketed paste keeps embedded newlines from submitting a partial prompt.
-    public async Task<TmuxFailure?> PasteAsync(TmuxClaudePane pane, string buffer, string text, CancellationToken cancellationToken)
+    public async Task<TmuxFailure?> PasteAsync(TmuxInteractivePane pane, string buffer, string text, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
         ArgumentNullException.ThrowIfNull(text);
@@ -77,7 +77,7 @@ internal sealed partial class TmuxPanes
                ?? await SendAsync("send-keys", ["send-keys", "-t", pane.Id, "Enter"], null, cancellationToken);
     }
 
-    public Task<TmuxFailure?> SendKeysAsync(TmuxClaudePane pane, IReadOnlyList<string> keys, CancellationToken cancellationToken)
+    public Task<TmuxFailure?> SendKeysAsync(TmuxInteractivePane pane, IReadOnlyList<string> keys, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
         ArgumentNullException.ThrowIfNull(keys);
@@ -85,7 +85,7 @@ internal sealed partial class TmuxPanes
         return SendAsync("send-keys", ["send-keys", "-t", pane.Id, .. keys], null, cancellationToken);
     }
 
-    public async Task<TmuxFailure?> TypeAsync(TmuxClaudePane pane, string text, CancellationToken cancellationToken)
+    public async Task<TmuxFailure?> TypeAsync(TmuxInteractivePane pane, string text, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
         ArgumentNullException.ThrowIfNull(text);
@@ -94,7 +94,7 @@ internal sealed partial class TmuxPanes
                ?? await SendAsync("send-keys", ["send-keys", "-t", pane.Id, "Enter"], null, cancellationToken);
     }
 
-    public async Task<string?> CaptureAsync(TmuxClaudePane pane, CancellationToken cancellationToken)
+    public async Task<string?> CaptureAsync(TmuxInteractivePane pane, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
 
@@ -102,7 +102,7 @@ internal sealed partial class TmuxPanes
     }
 
     // tmux may close the pane with its process, leaving no pane to report pane_dead.
-    public async Task<TmuxPaneState?> PaneStateAsync(TmuxClaudePane pane, CancellationToken cancellationToken)
+    public async Task<TmuxPaneState?> PaneStateAsync(TmuxInteractivePane pane, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
         var result = await RunAsync(["display-message", "-p", "-t", pane.Id, "#{pane_dead}"], cancellationToken);
@@ -115,7 +115,7 @@ internal sealed partial class TmuxPanes
         };
     }
 
-    public async Task<IReadOnlyList<TmuxFailure>> CloseClaudeAsync(TmuxClaudePane pane, bool kill, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<TmuxFailure>> CloseInteractiveAsync(TmuxInteractivePane pane, bool kill, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pane);
         var failures = new List<TmuxFailure>();

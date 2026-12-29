@@ -11,33 +11,33 @@ namespace CodeNinja.Cli;
 public partial class Repl
 {
     // Startup includes time spent answering dialogs before SessionStart.
-    internal static readonly TimeSpan ClaudeStartTimeout = TimeSpan.FromMinutes(5);
-    internal static readonly TimeSpan ClaudePoll = TimeSpan.FromMilliseconds(500);
-    internal static readonly TimeSpan ClaudeExitGrace = TimeSpan.FromSeconds(5);
-    internal static readonly TimeSpan ClaudeRunPoll = TimeSpan.FromSeconds(2);
+    internal static readonly TimeSpan InteractiveStartTimeout = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan InteractivePoll = TimeSpan.FromMilliseconds(500);
+    internal static readonly TimeSpan InteractiveExitGrace = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan InteractiveRunPoll = TimeSpan.FromSeconds(2);
 
     // ITimer rejects longer intervals.
     private static readonly TimeSpan _MaxTimerInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
-    private sealed partial class ClaudeChild : IClaudeRelayChild
+    private sealed partial class InteractiveChild : IClaudeRelayChild
     {
         private readonly ITimer _idleTimer;
         private readonly Lock _lock = new();
         private readonly Repl _repl;
         private readonly ExternalRunRequest _request;
         private int _earlierMessages;
-        private ClaudePaste? _pending;
+        private InteractivePaste? _pending;
         private bool _released;
-        private ClaudeRun? _run;
+        private InteractiveRun? _run;
         private TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private string? _token;
         private bool _typedTurn;
 
-        public ClaudeChild(
+        public InteractiveChild(
             Repl repl,
             ChildScope scope,
             string agentId,
-            string claudeSessionId,
+            string? claudeSessionId,
             string description,
             string jsonLabel,
             string started,
@@ -58,15 +58,18 @@ public partial class Repl
             Buffer = "codeninja-" + Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture) + "-" + agentId;
             using (ExecutionContext.SuppressFlow())
             {
-                _idleTimer = repl._claudeTime.CreateTimer(_ => OnIdle(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                _idleTimer = repl._interactiveTime.CreateTimer(_ => OnIdle(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             }
 
-            _token = repl.ClaudeRelay.Register(this);
+            _token = IsAgy ? repl.InteractiveRelay.RegisterHandler(AnswerAgyAsync) : repl.InteractiveRelay.Register(this);
         }
 
         public ChildScope Scope { get; }
         public string AgentId { get; }
-        public string ClaudeSessionId { get; }
+        private string? ClaudeSessionId { get; }
+        private bool IsAgy => _request.Runner == ExternalRunner.Agy;
+        private string DialogLeft => IsAgy ? "answer Antigravity CLI's dialog in its pane" : ClaudeDialogLeft;
+        private StartupDialog? Dialog(string? screen) => IsAgy ? AgyDialogScreen.Parse(screen) : ClaudeDialogScreen.Parse(screen);
         public string Description { get; }
 
         public string JsonLabel { get; }
@@ -79,7 +82,7 @@ public partial class Repl
         public SemaphoreSlim Gate { get; } = new(1, 1);
 
         private string Buffer { get; }
-        private TmuxClaudePane? Pane { get; set; }
+        private TmuxInteractivePane? Pane { get; set; }
 
         private TmuxPanes Tmux => _repl._tmuxPanes!;
 
@@ -91,7 +94,7 @@ public partial class Repl
             }
         }
 
-        public async Task<string?> StartAsync(bool resume, CancellationToken cancellationToken)
+        public async Task<string?> StartAsync(bool resume, CancellationToken cancellationToken, Func<string>? wakeText = null)
         {
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (_lock)
@@ -99,20 +102,41 @@ public partial class Repl
                 _started = started;
             }
 
-            var settings = ClaudeHookSettings.Build(Tmux.OwnCommand, _repl.ClaudeRelay.SocketPath, _token!, ExternalRunner.LeavesOutBash(_request.Tools));
+            IReadOnlyList<string> arguments;
+            if (IsAgy)
+            {
+                try
+                {
+                    _agyFolder ??= AgyHooks.CreateFolder(Tmux.OwnCommand, _repl.InteractiveRelay.SocketPath, _token!);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    return "error: child failed: cannot prepare agy hooks: " + DisplayText.OneLine(ex.Message);
+                }
+
+                _agySubmission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var request = resume ? _request with { ResumeId = _agyConversation, Prompt = wakeText!() } : _request;
+                arguments = ExternalRunner.InteractiveAgyArguments(request, _agyFolder);
+            }
+            else
+            {
+                var settings = ClaudeHookSettings.Build(Tmux.OwnCommand, _repl.InteractiveRelay.SocketPath, _token!, ExternalRunner.LeavesOutBash(_request.Tools));
+                arguments = ExternalRunner.InteractiveClaudeArguments(_request, ClaudeSessionId!, resume, settings);
+            }
+
             List<string> command =
             [
                 "env", .. HerdrSettings.PaneVariables.SelectMany(variable => new[] { "-u", variable }),
-                _request.Executable, .. ExternalRunner.InteractiveClaudeArguments(_request, ClaudeSessionId, resume, settings)
+                _request.Executable, .. arguments
             ];
 
             var title = $"Agent {ChildLabel(Scope.Child.SessionId)}: {DisplayText.Safe(Description)}";
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _repl._lifetime.Token);
-            var opening = await Tmux.OpenClaudeAsync(new TmuxClaudeRequest(title, _repl._projectRoot, command), linked.Token);
+            var opening = await Tmux.OpenInteractiveAsync(new TmuxInteractiveRequest(title, _repl._projectRoot, command), linked.Token);
             _repl.LogTmuxFailures(opening.Failures);
             if (opening.Pane is not { } pane)
             {
-                return Canceled(cancellationToken) ?? "error: child failed: cannot open a tmux pane for claude";
+                return Canceled(cancellationToken) ?? $"error: child failed: cannot open a tmux pane for {_request.Runner}";
             }
 
             lock (_lock)
@@ -121,19 +145,19 @@ public partial class Repl
             }
 
             var outcome = await WaitForStartAsync(pane, started, cancellationToken);
-            if (outcome == ClaudeStart.Started)
+            if (outcome == InteractiveStart.Started)
             {
                 return null;
             }
 
-            await ClosePaneAsync(pane, outcome == ClaudeStart.Gone ? TmuxPaneState.Gone : TmuxPaneState.Alive);
+            await ClosePaneAsync(pane, outcome == InteractiveStart.Gone ? TmuxPaneState.Gone : TmuxPaneState.Alive);
 
-            return outcome == ClaudeStart.Canceled ? Canceled(cancellationToken) ?? "error: canceled" : ClaudeDidNotStart;
+            return outcome == InteractiveStart.Canceled ? Canceled(cancellationToken) ?? "error: canceled" : IsAgy ? "error: child failed: agy did not start" : ClaudeDidNotStart;
         }
 
-        public async Task<string?> EnsureOpenAsync(CancellationToken cancellationToken)
+        public async Task<string?> EnsureOpenAsync(Func<string> wakeText, CancellationToken cancellationToken)
         {
-            TmuxClaudePane? pane;
+            TmuxInteractivePane? pane;
             lock (_lock)
             {
                 if (_released)
@@ -161,7 +185,7 @@ public partial class Repl
                 }
             }
 
-            if (await StartAsync(resume: true, cancellationToken) is { } error)
+            if (await StartAsync(resume: true, cancellationToken, wakeText) is { } error)
             {
                 return error;
             }
@@ -171,10 +195,10 @@ public partial class Repl
             return null;
         }
 
-        private async Task<ClaudeStart> WaitForStartAsync(TmuxClaudePane pane, TaskCompletionSource started, CancellationToken cancellationToken)
+        private async Task<InteractiveStart> WaitForStartAsync(TmuxInteractivePane pane, TaskCompletionSource started, CancellationToken cancellationToken)
         {
-            var time = _repl._claudeTime;
-            var deadline = time.GetUtcNow() + ClaudeStartTimeout;
+            var time = _repl._interactiveTime;
+            var deadline = time.GetUtcNow() + InteractiveStartTimeout;
             var asked = new HashSet<string>(StringComparer.Ordinal);
             var unreadTold = false;
             try
@@ -186,60 +210,73 @@ public partial class Repl
                         case TmuxPaneState.Alive:
                             break;
                         case null:
-                            return ClaudeStart.Canceled;
+                            return InteractiveStart.Canceled;
                         case var state:
-                            return started.Task.IsCompleted ? ClaudeStart.Started : state == TmuxPaneState.Gone ? ClaudeStart.Gone : ClaudeStart.Exited;
+                            return started.Task.IsCompleted ? InteractiveStart.Started : state == TmuxPaneState.Gone ? InteractiveStart.Gone : InteractiveStart.Exited;
                     }
 
                     var screen = started.Task.IsCompleted ? null : await Tmux.CaptureAsync(pane, cancellationToken);
-                    if (ClaudeDialogScreen.Parse(screen) is { } dialog)
+                    if (Dialog(screen) is { } dialog)
                     {
                         if (asked.Add(dialog.Key))
                         {
                             await AnswerDialogAsync(pane, dialog, cancellationToken);
                         }
                     }
-                    else if (!unreadTold && ClaudeDialogScreen.HasFooter(screen))
+                    else if (!unreadTold && (IsAgy ? AgyDialogScreen.HasFooter(screen) : ClaudeDialogScreen.HasFooter(screen)))
                     {
                         // A dialog CodeNinja cannot read is the user's to answer.
                         unreadTold = true;
-                        _repl.ChildStatus(Scope.Child.SessionId, ClaudeDialogLeft);
+                        _repl.ChildStatus(Scope.Child.SessionId, DialogLeft);
                     }
 
                     var remaining = deadline - time.GetUtcNow();
                     if (remaining <= TimeSpan.Zero)
                     {
-                        return started.Task.IsCompleted ? ClaudeStart.Started : ClaudeStart.TimedOut;
+                        return started.Task.IsCompleted ? InteractiveStart.Started : InteractiveStart.TimedOut;
                     }
 
-                    await Task.WhenAny(started.Task, Task.Delay(remaining < ClaudePoll ? remaining : ClaudePoll, time, cancellationToken));
+                    await Task.WhenAny(started.Task, Task.Delay(remaining < InteractivePoll ? remaining : InteractivePoll, time, cancellationToken));
                     cancellationToken.ThrowIfCancellationRequested();
                 }
 
-                return ClaudeStart.Started;
+                return InteractiveStart.Started;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                return ClaudeStart.Canceled;
+                return InteractiveStart.Canceled;
             }
         }
 
-        private async Task AnswerDialogAsync(TmuxClaudePane pane, ClaudeDialog dialog, CancellationToken cancellationToken)
+        private async Task AnswerDialogAsync(TmuxInteractivePane pane, StartupDialog dialog, CancellationToken cancellationToken)
         {
-            var input = new ClaudeDialogInput(dialog.Screen, dialog.Options, Description, Mode.ToWire());
-            var decision = await _repl._decisions.RunAsync(_repl._claudeDialogPoint, input, cancellationToken);
+            var input = new StartupDialogInput(dialog.Screen, dialog.Options, Description, Mode.ToWire());
+            StartupDialogPoint point = IsAgy ? _repl._agyDialogPoint : _repl._claudeDialogPoint;
+            var decision = await _repl._decisions.RunAsync(point, input, cancellationToken);
             var option = decision.Value is { } label ? IndexOf(dialog.Options, label) : -1;
             if (option < 0)
             {
-                _repl.ChildStatus(Scope.Child.SessionId, ClaudeDialogLeft);
+                _repl.ChildStatus(Scope.Child.SessionId, DialogLeft);
 
                 return;
+            }
+
+            if (IsAgy)
+            {
+                // The user might have answered or moved the selection while Jev was running.
+                var current = Dialog(await Tmux.CaptureAsync(pane, cancellationToken));
+                if (current is null || current.Key != dialog.Key || _started.Task.IsCompleted)
+                {
+                    return;
+                }
+
+                dialog = current;
             }
 
             if (await Tmux.SendKeysAsync(pane, dialog.KeysFor(option), cancellationToken) is { } failure)
             {
                 _repl.LogTmuxFailures([failure]);
-                _repl.ChildStatus(Scope.Child.SessionId, ClaudeDialogLeft);
+                _repl.ChildStatus(Scope.Child.SessionId, DialogLeft);
             }
         }
 
@@ -259,7 +296,7 @@ public partial class Repl
         // Sending /exit during a dialog would confirm the highlighted option with Enter.
         private async Task ExitPaneAsync()
         {
-            TmuxClaudePane? pane;
+            TmuxInteractivePane? pane;
             lock (_lock)
             {
                 pane = Pane;
@@ -271,7 +308,8 @@ public partial class Repl
             }
 
             using var closing = new CancellationTokenSource();
-            if (ClaudeDialogScreen.Parse(await Tmux.CaptureAsync(pane, closing.Token)) is not null)
+            // We cannot recognize all of Agy's mid-run dialogs. Don't send Enter on its behalf.
+            if (IsAgy || ClaudeDialogScreen.Parse(await Tmux.CaptureAsync(pane, closing.Token)) is not null)
             {
                 await ClosePaneAsync(pane, TmuxPaneState.Alive);
 
@@ -285,18 +323,18 @@ public partial class Repl
                 _repl.LogTmuxFailures([failure]);
             }
 
-            var time = _repl._claudeTime;
-            var deadline = time.GetUtcNow() + ClaudeExitGrace;
+            var time = _repl._interactiveTime;
+            var deadline = time.GetUtcNow() + InteractiveExitGrace;
             while (state == TmuxPaneState.Alive && time.GetUtcNow() < deadline)
             {
-                await Task.Delay(ClaudePoll, time, closing.Token);
+                await Task.Delay(InteractivePoll, time, closing.Token);
                 state = await Tmux.PaneStateAsync(pane, closing.Token);
             }
 
             await ClosePaneAsync(pane, state ?? TmuxPaneState.Alive);
         }
 
-        private async Task ClosePaneAsync(TmuxClaudePane pane, TmuxPaneState state)
+        private async Task ClosePaneAsync(TmuxInteractivePane pane, TmuxPaneState state)
         {
             lock (_lock)
             {
@@ -307,39 +345,41 @@ public partial class Repl
             }
 
             using var closing = new CancellationTokenSource();
-            _repl.LogTmuxFailures(await Tmux.CloseClaudeAsync(pane, kill: state != TmuxPaneState.Gone, closing.Token));
+            _repl.LogTmuxFailures(await Tmux.CloseInteractiveAsync(pane, kill: state != TmuxPaneState.Gone, closing.Token));
         }
 
-        public async Task<string> RunAsync(string text, ClaudePaste kind, CancellationToken cancellationToken)
+        public async Task<string> RunAsync(string text, InteractivePaste kind, CancellationToken cancellationToken)
         {
-            TmuxClaudePane pane;
-            var run = new ClaudeRun();
+            TmuxInteractivePane pane;
+            var run = new InteractiveRun();
             lock (_lock)
             {
-                pane = Pane ?? throw new InvalidOperationException("The claude child has no pane.");
+                pane = Pane ?? throw new InvalidOperationException("The interactive child has no pane.");
                 _run = run;
                 _pending = kind;
             }
 
             _idleTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            ClaudeStop? pendingReply = null;
+            InteractiveStop? pendingReply = null;
             try
             {
                 Commit(new UserExchangeUnit(new ChatMessage(ChatRole.User, text)));
-                // The paste ends with Enter, which could accept a pending dialog.
-                await WaitWhileDialogAsync(pane, cancellationToken);
-                // Claude Code interprets a leading ! as a shell command and / as a slash command.
-                var pasted = text.StartsWith('!') || text.StartsWith('/') ? " " + text : text;
-                if (await Tmux.PasteAsync(pane, Buffer, pasted, cancellationToken) is { } failure)
+                if (Interlocked.Exchange(ref _agySubmission, null) is { } submission)
                 {
-                    if (Canceled(cancellationToken) is { } canceled)
+                    // Agy has already submitted -i. Release PreInvocation now that chat and the stop channel are ready.
+                    submission.TrySetResult();
+                }
+                else
+                {
+                    // The paste ends with Enter, which could accept a pending dialog.
+                    await WaitWhileDialogAsync(pane, cancellationToken);
+                    var pasted = text.StartsWith('!') || text.StartsWith('/') ? " " + text : text;
+                    if (await Tmux.PasteAsync(pane, Buffer, pasted, cancellationToken) is { } failure)
                     {
-                        return canceled;
+                        _repl.LogTmuxFailures([failure]);
+
+                        return Canceled(cancellationToken) ?? $"error: child failed: cannot paste into {_request.Runner}'s pane: " + DisplayText.OneLine(failure.Error);
                     }
-
-                    _repl.LogTmuxFailures([failure]);
-
-                    return "error: child failed: cannot paste into claude's pane: " + DisplayText.OneLine(failure.Error);
                 }
 
                 var stop = await NextStopAsync(run, pane, cancellationToken);
@@ -350,7 +390,7 @@ public partial class Repl
 
                 Commit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, stop.Message)));
                 pendingReply = stop;
-                var stopHooks = new StopHookLoop<ClaudeStop>
+                var stopHooks = new StopHookLoop<InteractiveStop>
                 {
                     Hooks = Scope.Hooks,
                     HookEvent = "SubagentStop",
@@ -360,7 +400,7 @@ public partial class Repl
                     {
                         var reason = ExternalContinuationText(stopResult);
                         Commit(new UserExchangeUnit(new ChatMessage(ChatRole.User, reason)));
-                        current.Reply.TrySetResult(ClaudeRelayProtocol.Block(reason));
+                        current.Reply.TrySetResult(IsAgy ? AgyHooks.Decision("continue", reason) : InteractiveRelayProtocol.Block(reason));
                         var next = await NextStopAsync(run, pane, cancellationToken);
                         pendingReply = next;
                         if (next.Message is not null)
@@ -385,7 +425,7 @@ public partial class Repl
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                // Claude may still be waiting for the Stop reply even after cancellation.
+                // The runner may still be waiting for the Stop reply even after cancellation.
                 Scope.Outcome = "canceled";
 
                 return "error: canceled";
@@ -411,7 +451,7 @@ public partial class Repl
             }
         }
 
-        private async Task<string> EndedAsync(ClaudeStop stop, CancellationToken cancellationToken)
+        private async Task<string> EndedAsync(InteractiveStop stop, CancellationToken cancellationToken)
         {
             if (stop.Failure is { } failure)
             {
@@ -420,7 +460,7 @@ public partial class Repl
 
             if (stop.Exited)
             {
-                TmuxClaudePane? pane;
+                TmuxInteractivePane? pane;
                 lock (_lock)
                 {
                     pane = Pane;
@@ -433,21 +473,21 @@ public partial class Repl
 
                 Room.SetClosed(AgentId, true);
 
-                return "error: child failed: claude exited";
+                return $"error: child failed: {_request.Runner} exited";
             }
 
             return Canceled(cancellationToken) ?? "error: canceled";
         }
 
-        // Waiting on the hook alone can hang if Claude exits or needs the user to answer a dialog.
-        private async Task<ClaudeStop> NextStopAsync(ClaudeRun run, TmuxClaudePane pane, CancellationToken cancellationToken)
+        // Waiting on the hook alone can hang if the runner exits or needs the user to answer a dialog.
+        private async Task<InteractiveStop> NextStopAsync(InteractiveRun run, TmuxInteractivePane pane, CancellationToken cancellationToken)
         {
             var next = run.Stops.Reader.ReadAsync(cancellationToken).AsTask();
             try
             {
                 while (true)
                 {
-                    await Task.WhenAny(next, Task.Delay(ClaudeRunPoll, _repl._claudeTime, cancellationToken));
+                    await Task.WhenAny(next, Task.Delay(InteractiveRunPoll, _repl._interactiveTime, cancellationToken));
                     if (next.IsCompletedSuccessfully)
                     {
                         return next.Result;
@@ -456,12 +496,12 @@ public partial class Repl
                     cancellationToken.ThrowIfCancellationRequested();
                     if (await Tmux.PaneStateAsync(pane, cancellationToken) is { } state and not TmuxPaneState.Alive)
                     {
-                        return ClaudeStop.ClaudeExited(state);
+                        return InteractiveStop.RunnerExited(state);
                     }
 
-                    if (ClaudeDialogScreen.Parse(await Tmux.CaptureAsync(pane, cancellationToken)) is { } dialog && run.Dialogs.Add(dialog.Key))
+                    if (Dialog(await Tmux.CaptureAsync(pane, cancellationToken)) is { } dialog && run.Dialogs.Add(dialog.Key))
                     {
-                        _repl.ChildStatus(Scope.Child.SessionId, ClaudeDialogLeft);
+                        _repl.ChildStatus(Scope.Child.SessionId, DialogLeft);
                     }
                 }
             }
@@ -473,22 +513,22 @@ public partial class Repl
                     _repl.LogTmuxFailures([failure]);
                 }
 
-                return ClaudeStop.Canceled;
+                return InteractiveStop.Canceled;
             }
         }
 
-        private async Task WaitWhileDialogAsync(TmuxClaudePane pane, CancellationToken cancellationToken)
+        private async Task WaitWhileDialogAsync(TmuxInteractivePane pane, CancellationToken cancellationToken)
         {
             var told = false;
-            while (ClaudeDialogScreen.Parse(await Tmux.CaptureAsync(pane, cancellationToken)) is not null)
+            while (Dialog(await Tmux.CaptureAsync(pane, cancellationToken)) is not null)
             {
                 if (!told)
                 {
                     told = true;
-                    _repl.ChildStatus(Scope.Child.SessionId, ClaudeDialogLeft);
+                    _repl.ChildStatus(Scope.Child.SessionId, DialogLeft);
                 }
 
-                await Task.Delay(ClaudePoll, _repl._claudeTime, cancellationToken);
+                await Task.Delay(InteractivePoll, _repl._interactiveTime, cancellationToken);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -523,7 +563,9 @@ public partial class Repl
                     return;
                 }
 
-                var idle = TimeSpan.FromMinutes(_repl._settings.Agents?.Claude?.EffectiveIdleMinutes ?? ClaudeRunnerSettings.DefaultIdleMinutes);
+                var agents = _repl._settings.Agents;
+                InteractiveRunnerSettings? settings = IsAgy ? agents?.Agy : agents?.Claude;
+                var idle = TimeSpan.FromMinutes(settings?.EffectiveIdleMinutes ?? InteractiveRunnerSettings.DefaultIdleMinutes);
                 _idleTimer.Change(idle < _MaxTimerInterval ? idle : _MaxTimerInterval, Timeout.InfiniteTimeSpan);
             }
         }
@@ -552,7 +594,7 @@ public partial class Repl
 
                     await ExitPaneAsync();
                     Room.SetClosed(AgentId, true);
-                    _repl.LogChat("closed", AgentId, null, "idle for agents.claude.idleMinutes");
+                    _repl.LogChat("closed", AgentId, null, $"idle for agents.{_request.Runner}.idleMinutes");
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -601,22 +643,28 @@ public partial class Repl
             }
 
             _idleTimer.Dispose();
+            Interlocked.Exchange(ref _agySubmission, null)?.TrySetCanceled();
+            if (Interlocked.Exchange(ref _agyFolder, null) is { } folder)
+            {
+                PrivateRuntimeFolder.TryDelete(folder);
+            }
+
             if (Interlocked.Exchange(ref _token, null) is { } token)
             {
-                _repl.UnregisterClaude(token);
+                _repl.UnregisterInteractiveChild(token);
             }
         }
     }
 
-    private sealed class ClaudeRun
+    private sealed class InteractiveRun
     {
-        public Channel<ClaudeStop> Stops { get; } = Channel.CreateUnbounded<ClaudeStop>(new UnboundedChannelOptions { SingleReader = true });
+        public Channel<InteractiveStop> Stops { get; } = Channel.CreateUnbounded<InteractiveStop>(new UnboundedChannelOptions { SingleReader = true });
 
         /// <summary>Touched only by the run's own flow.</summary>
         public HashSet<string> Dialogs { get; } = new(StringComparer.Ordinal);
     }
 
-    private sealed class ClaudeStop(string? message, bool exited = false, TmuxPaneState paneState = TmuxPaneState.Alive, string? failure = null)
+    private sealed class InteractiveStop(string? message, bool exited = false, TmuxPaneState paneState = TmuxPaneState.Alive, string? failure = null)
     {
         public string? Message { get; } = message;
 
@@ -628,20 +676,20 @@ public partial class Repl
 
         public TaskCompletionSource<string?> Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public static ClaudeStop Canceled => new(null);
+        public static InteractiveStop Canceled => new(null);
 
-        public static ClaudeStop ClaudeExited(TmuxPaneState state)
+        public static InteractiveStop RunnerExited(TmuxPaneState state)
         {
-            return new ClaudeStop(null, exited: true, state);
+            return new InteractiveStop(null, exited: true, state);
         }
 
-        public static ClaudeStop TurnFailed(string failure)
+        public static InteractiveStop TurnFailed(string failure)
         {
-            return new ClaudeStop(null, failure: failure);
+            return new InteractiveStop(null, failure: failure);
         }
     }
 
-    private enum ClaudeStart
+    private enum InteractiveStart
     {
         Started,
         Exited,

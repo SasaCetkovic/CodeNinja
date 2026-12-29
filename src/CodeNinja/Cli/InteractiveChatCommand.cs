@@ -3,15 +3,15 @@ using CodeNinja.Tools;
 
 namespace CodeNinja.Cli;
 
-internal closed record ClaudeChatRequest;
+internal closed record InteractiveChatRequest;
 
-internal sealed record ClaudeChatPost(string Text, IReadOnlyList<string> Mentions, bool Request = false, long? Resolves = null) : ClaudeChatRequest;
+internal sealed record InteractiveChatPost(string Text, IReadOnlyList<string> Mentions, bool Request = false, long? Resolves = null) : InteractiveChatRequest;
 
-internal sealed record ClaudeChatRead(long After, int Limit, bool RequestsOnly = false, int? ClaimsOffset = null) : ClaudeChatRequest;
+internal sealed record InteractiveChatRead(long After, int Limit, bool RequestsOnly = false, int? ClaimsOffset = null) : InteractiveChatRequest;
 
-internal sealed record ClaudeChatClaim(string Action, string Path, string? To = null) : ClaudeChatRequest;
+internal sealed record InteractiveChatClaim(string Action, string Path, string? To = null) : InteractiveChatRequest;
 
-internal static class ClaudeChatCommand
+internal static class InteractiveChatCommand
 {
     public const string Name = "codeninja-chat";
 
@@ -42,7 +42,7 @@ internal static class ClaudeChatCommand
         return BashReadOnlyCheck.Tokenize(trimmed) is [Name, ..];
     }
 
-    public static ClaudeChatRequest? Parse(string command)
+    public static InteractiveChatRequest? Parse(string command)
     {
         ArgumentNullException.ThrowIfNull(command);
         if (command.Contains("$(", StringComparison.Ordinal) || command.Contains('`') ||
@@ -55,8 +55,8 @@ internal static class ClaudeChatCommand
         {
             "post" => ParsePost(rest),
             "read" => ParseRead(rest),
-            "claim" or "release" when rest is [var path] => new ClaudeChatClaim(verb, path),
-            "transfer" when rest is [var path, var to] => new ClaudeChatClaim(verb, path, to),
+            "claim" or "release" when rest is [var path] => new InteractiveChatClaim(verb, path),
+            "transfer" when rest is [var path, var to] => new InteractiveChatClaim(verb, path, to),
             _ => null
         };
     }
@@ -67,14 +67,14 @@ internal static class ClaudeChatCommand
 
         return Parse(command) switch
         {
-            ClaudeChatPost post => room.Post(agent, post.Text, post.Mentions, request: post.Request, resolves: post.Resolves),
-            ClaudeChatRead read => room.Read(agent, read.After, read.Limit, requestsOnly: read.RequestsOnly, claimsOffset: read.ClaimsOffset),
-            ClaudeChatClaim claim => room.Claims.Change(agent, claim.Action, claim.Path, claim.To, room.Chat),
+            InteractiveChatPost post => room.Post(agent, post.Text, post.Mentions, request: post.Request, resolves: post.Resolves),
+            InteractiveChatRead read => room.Read(agent, read.After, read.Limit, requestsOnly: read.RequestsOnly, claimsOffset: read.ClaimsOffset),
+            InteractiveChatClaim claim => room.Claims.Change(agent, claim.Action, claim.Path, claim.To, room.Chat),
             null => Usage
         };
     }
 
-    private static ClaudeChatPost? ParsePost(List<string> words)
+    private static InteractiveChatPost? ParsePost(List<string> words)
     {
         var mentions = new List<string>();
         var request = false;
@@ -147,10 +147,10 @@ internal static class ClaudeChatCommand
             break;
         }
 
-        return i < words.Count ? new ClaudeChatPost(string.Join(' ', words.Skip(i)), mentions, request, resolves) : null;
+        return i < words.Count ? new InteractiveChatPost(string.Join(' ', words.Skip(i)), mentions, request, resolves) : null;
     }
 
-    private static ClaudeChatRead? ParseRead(List<string> words)
+    private static InteractiveChatRead? ParseRead(List<string> words)
     {
         long after = 0;
         long limit = ChatTools.DefaultReadLimit;
@@ -196,6 +196,6 @@ internal static class ClaudeChatCommand
             return null;
         }
 
-        return new ClaudeChatRead(Math.Max(0, after), (int)Math.Clamp(limit, 1, _MaxReadLimit), requestsOnly, claimsOffset);
+        return new InteractiveChatRead(Math.Max(0, after), (int)Math.Clamp(limit, 1, _MaxReadLimit), requestsOnly, claimsOffset);
     }
 }

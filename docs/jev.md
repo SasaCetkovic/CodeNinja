@@ -1,6 +1,6 @@
 # Jev decisions
 
-Jev is an optional TypeSafe model that can handle [seven decisions](#decision-points) in CodeNinja, such as ranking search results, suggesting skills, and choosing sub-agent models. You can turn each decision on or off separately. If Jev times out, fails, or isn't confident enough, CodeNinja continues as it would without Jev.
+Jev is an optional TypeSafe model that can handle [eight decisions](#decision-points) in CodeNinja, such as ranking search results, suggesting skills, and choosing sub-agent models. You can turn each decision on or off separately. If Jev times out, fails, or isn't confident enough, CodeNinja continues as it would without Jev.
 
 > **Data sent to TypeSafe.** Jev is off by default. CodeNinja sends nothing to TypeSafe until you enable Jev in your [user settings](../README.md#settings) and supply an API key; exporting the key alone isn't enough.
 >
@@ -44,7 +44,7 @@ Configure Jev under `jev` in user, project, or project-local [settings files](..
 | `jev.<point>.enabled` | boolean | `true` | Toggles one point while Jev is on. Project files: `false` only. |
 | `jev.<point>.threshold` | number | `0.7` | Confidence threshold in `[0, 1]`; lower scores fall back (`low-confidence`). |
 
-Valid `<point>` names: `search.rerank`, `subagent.route`, `skill.hint`, `hook.askBrake`, `claude.dialog`, `input.escalate`, and `input.reply`.
+Valid `<point>` names: `search.rerank`, `subagent.route`, `skill.hint`, `hook.askBrake`, `claude.dialog`, `agy.dialog`, `input.escalate`, and `input.reply`.
 
 Example user settings:
 
@@ -125,9 +125,13 @@ Otherwise, or on fallback, the call proceeds.
 
 ### `claude.dialog`
 
-Answers each distinct startup dialog in an [interactive `claude` child](../README.md#interactive-claude-children) (`agents.claude.interactive`) pane before `SessionStart` (such as workspace trust, permissions warnings, or `.mcp.json` approval). Print-mode children and mid-run dialogs are never handled. Claude Code's 5-minute startup timeout includes time spent waiting on Jev or you.
+Answers each distinct startup dialog in an [interactive `claude` child](../README.md#interactive-claude-and-agy-children) (`agents.claude.interactive`) pane before `SessionStart` (such as workspace trust, permissions warnings, or `.mcp.json` approval). Print-mode children and mid-run dialogs are never handled. Claude Code's 5-minute startup timeout includes time spent waiting on Jev or you.
 
 Jev sees the dialog screen text, option labels, the child's task description, and its mode (`ask`, `plan`, or `edit`). When Jev is confident, CodeNinja selects the choice in the pane (Claude Code saves answers like folder trust so they don't return). On fallback, CodeNinja leaves the dialog for you and prints `Agent <n>: answer Claude Code's dialog in its pane`.
+
+### `agy.dialog`
+
+In an [interactive Agy pane](../README.md#interactive-claude-and-agy-children), Jev can answer the Antigravity CLI workspace trust prompt before the first `PreInvocation`. It sees the same inputs as `claude.dialog`. CodeNinja checks the dialog again before sending keys. Agy may remember the answer. Disable `jev.agy.dialog.enabled` to always make that choice yourself. Other prompts are yours to answer; the five-minute startup timeout includes the wait.
 
 ### `input.escalate`
 
@@ -164,7 +168,7 @@ Checked in order; the first match sets `fallbackReason`:
 
 ## Decision log
 
-Each decision writes a `kind: "jev"` JSON line to `<sessionId>.log.jsonl` in your project's folder under `$XDG_STATE_HOME/codeninja/sessions/` (default `~/.local/state/codeninja/sessions/`). Child decisions (`search.rerank`, `hook.askBrake`, `claude.dialog`, `input.escalate`, `input.reply`) go to `<parentId>.<n>.log.jsonl`; `subagent.route` goes to the parent's log. Skipped points log nothing, while `disabled` and `no-key` still log a line.
+Each decision writes a `kind: "jev"` JSON line to `<sessionId>.log.jsonl` in your project's folder under `$XDG_STATE_HOME/codeninja/sessions/` (default `~/.local/state/codeninja/sessions/`). Child decisions (`search.rerank`, `hook.askBrake`, `claude.dialog`, `agy.dialog`, `input.escalate`, `input.reply`) go to `<parentId>.<n>.log.jsonl`; `subagent.route` goes to the parent's log. Skipped points log nothing, while `disabled` and `no-key` still log a line.
 
 To list a session's decisions:
 

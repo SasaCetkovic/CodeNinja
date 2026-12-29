@@ -51,7 +51,7 @@ Each stdout line is one compact UTF-8 JSON object terminated by `\n` (internal n
 
 Root events omit `agentId`. Sub-agent `toolCall`, `toolResult`, `usage`, `questionAsked`, and `questionResolved` events carry `agentId` (`<parentId>.<n>`). Key children by full `agentId`, not stderr's `<n>` suffix (`Agent <n>:`), since `<n>` is only unique within one session and can restart after a handoff. Sub-agents never emit `assistant`; their final answer lands in the parent's `Agent` `toolResult`.
 
-External runners and [harness profiles](../README.md#harness-profiles) emit only `subagentStart` and `subagentFinish` (no child `usage`, `toolCall`, or `toolResult`), using the external CLI's `toolCalls` count. One-shot runs always invoke Claude children via `claude -p`, never as [interactive claude children](../README.md#interactive-claude-children).
+External runners and [harness profiles](../README.md#harness-profiles) emit only `subagentStart` and `subagentFinish` (no child `usage`, `toolCall`, or `toolResult`), using the external CLI's `toolCalls` count. One-shot runs always use `claude -p` or `agy -p` for those runners, never [interactive panes](../README.md#interactive-claude-and-agy-children).
 
 CodeNinja children stay alive after their `Agent` call and can be woken by [session chat](../README.md#session-chat) mentions. Wake runs execute concurrently (interleaving with root events) and emit another `subagentStart`/`subagentFinish` for the same `agentId`, with `parentCallId: null`, `wokenBy` set to the triggering message ID, and no parent `toolResult`. Mentioning `main` in a one-shot run can reach the root inside a tool result, but never wakes `main` or triggers an interactive chat side reply (even during long `Agent` calls); `RequestInput` still works.
 

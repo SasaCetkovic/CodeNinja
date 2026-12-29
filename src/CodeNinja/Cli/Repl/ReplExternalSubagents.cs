@@ -83,10 +83,10 @@ public partial class Repl
         var effort = child.Effort;
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Unlike one-shot runners, an interactive Claude child must stay in the session chat.
-        if (runner == ExternalRunner.Claude && _interactiveClaude)
+        // Interactive runners stay in the session chat after returning their first answer.
+        if (runner == ExternalRunner.Claude && _interactiveClaude || runner == ExternalRunner.Agy && _interactiveAgy)
         {
-            return await RunInteractiveClaudeChildAsync(child, call, mode, executable, cancellationToken);
+            return await RunInteractiveChildAsync(child, call, mode, executable, cancellationToken);
         }
 
         var start = new ChildStart(

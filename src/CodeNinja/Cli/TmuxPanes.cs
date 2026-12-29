@@ -88,9 +88,9 @@ internal sealed record TmuxPaneRequest(string FeedPath, string Title, bool Reaso
 
 internal sealed record TmuxPaneOpening(TmuxPane? Pane, IReadOnlyList<TmuxFailure> Failures);
 
-internal sealed record TmuxClaudeRequest(string Title, string WorkingDirectory, IReadOnlyList<string> Command);
+internal sealed record TmuxInteractiveRequest(string Title, string WorkingDirectory, IReadOnlyList<string> Command);
 
-internal sealed record TmuxClaudeOpening(TmuxClaudePane? Pane, IReadOnlyList<TmuxFailure> Failures);
+internal sealed record TmuxInteractiveOpening(TmuxInteractivePane? Pane, IReadOnlyList<TmuxFailure> Failures);
 
 internal sealed record TmuxChatRequest(string FeedPath, string InboxPath);
 
@@ -639,7 +639,7 @@ internal sealed partial class TmuxPanes
 
         failures.Add(new TmuxFailure("list-panes", listed.Succeeded ? "it listed none of the sub-agent panes" : listed.Error ?? "failed"));
 
-        // A successful listing with no matches means our panes are gone (e.g. Claude's /exit).
+        // A successful listing with no matches means our panes are gone (e.g. after /exit).
         // If listing failed, the last pane may still be a valid target.
         return listed.Succeeded ? new TmuxPlacement(["-h", "-f"], _mainPane) : new TmuxPlacement(["-v"], _panes[^1].Id);
     }
@@ -841,7 +841,7 @@ internal abstract class TmuxAgentPane(string id)
     public string Id { get; } = id;
 }
 
-internal sealed class TmuxClaudePane(string id) : TmuxAgentPane(id);
+internal sealed class TmuxInteractivePane(string id) : TmuxAgentPane(id);
 
 internal sealed class TmuxPane : TmuxAgentPane
 {

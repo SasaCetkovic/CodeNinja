@@ -379,9 +379,23 @@ A named entry in `agents.runners` overrides `*`. For example, to send reviewers 
 
 Switching runtimes drops the type's `model` and `effort`. Selecting a harness profile still launches its CLI even if the runner is `codeninja`.
 
-#### Interactive Claude children
+#### Interactive Claude and Agy children
 
-In interactive sessions outside Windows, enable `agents.claude.interactive` and `tmux.enabled` to run Claude Code in a tmux pane. These children join session chat and close after `agents.claude.idleMinutes` of inactivity (default 30). Other sessions use print mode.
+Start CodeNinja inside tmux on macOS or Linux. Enable either runner independently to give its children native CLI panes:
+
+```json
+{
+  "tmux": { "enabled": true },
+  "agents": {
+    "agy": { "interactive": true, "idleMinutes": 30 },
+    "claude": { "interactive": true, "idleMinutes": 30 }
+  }
+}
+```
+
+This changes how selected runners launch, not which runner is selected. Each child joins session chat. You can type in its pane or mention it in chat. After `idleMinutes` of inactivity (default 30), the pane closes; a mention reopens the same conversation while the parent session is live. Both runners default to print mode, which is also used for one-shot runs, on Windows, or when tmux panes are unavailable.
+
+Agy (tested with 1.6.4) loads hooks from a temporary, private `--add-dir` folder, not your project's or user's `hooks.json`. CodeNinja reads the final answer from Agy's turn transcript. If prompted, answer workspace trust in the pane or configure [Jev startup decisions](docs/jev.md#agydialog).
 
 ## Session chat
 

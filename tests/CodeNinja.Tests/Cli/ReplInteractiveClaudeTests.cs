@@ -14,7 +14,7 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// Interactive claude children (<c>agents.claude.interactive</c>) through real <c>Agent</c> calls in the interactive REPL,
-/// with a fake tmux (<see cref="ClaudeTmux"/>) and Claude Code played by hook JSON sent straight to the relay
+/// with a fake tmux (<see cref="InteractiveTmux"/>) and Claude Code played by hook JSON sent straight to the relay
 /// (<see cref="FakeClaude"/>): the pane and its argv, the pasted task and the <c>Stop</c> answer, the conditions that
 /// keep print mode, dialogs answered by <c>claude.dialog</c> or left to the user, a claude that does not start, a blocking
 /// <c>SubagentStop</c>, Ctrl+C, chat delivery by hooks, wakes, <c>codeninja-chat</c>, a type without <c>Bash</c>, the idle
@@ -25,17 +25,17 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     // These cases require the actual relay, even though tmux and Claude Code are fakes.
     private const string NoRelay = "Interactive Claude needs a relay socket in a private Unix directory; Windows uses print mode";
 
-    private sealed class ClaudeRelayFactAttribute : FactAttribute
+    private sealed class InteractiveRelayFactAttribute : FactAttribute
     {
-        public ClaudeRelayFactAttribute()
+        public InteractiveRelayFactAttribute()
         {
             if (OperatingSystem.IsWindows()) Skip = NoRelay;
         }
     }
 
-    private sealed class ClaudeRelayTheoryAttribute : TheoryAttribute
+    private sealed class InteractiveRelayTheoryAttribute : TheoryAttribute
     {
-        public ClaudeRelayTheoryAttribute()
+        public InteractiveRelayTheoryAttribute()
         {
             if (OperatingSystem.IsWindows()) Skip = NoRelay;
         }
@@ -95,7 +95,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
                 SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(parent, disposeHandler: false), profile, sessionCallIds: ids),
                 SessionFolder = Sessions, ProfileName = "parent", UserHomeOverride = Home, InitialMode = mode,
                 XdgConfigHomeOverride = Path.Combine(_root, "config"),
-                HookExecutor = hooks, DecisionEngine = engine, ClaudeTime = time,
+                HookExecutor = hooks, DecisionEngine = engine, InteractiveTime = time,
                 ResolveExecutable = resolveExecutable ?? (name => name switch { "tmux" => Path.Combine(_root, "tmux"), "claude" => ClaudePath, _ => null }),
                 TmuxRunner = script.Tmux,
                 TmuxEnvironment = name => name switch { "TMUX" => "/tmp/tmux-1/default,1,0", "TMUX_PANE" => "%0", _ => null }
@@ -133,7 +133,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
 
     // ----- The run -----
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task AnAgentCallToClaude_RunsClaudeInItsOwnPane_PastesTheTask_ReturnsTheStopAnswer_AndKeepsThePane()
     {
         var script = new ClaudeScript
@@ -167,7 +167,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
             "split-window", "-d", "-h", "-f", "-t", "%0", "-c", Project, "-P", "-F", "#{pane_id} #{pane_width}", "--",
             "env", .. HerdrSettings.PaneVariables.SelectMany(v => new[] { "-u", v }), ClaudePath,
             "--session-id", claudeSession, "--permission-mode", "plan",
-            "--append-system-prompt", Repl.ClaudeChatPromptBlock("agent-1"),
+            "--append-system-prompt", Repl.InteractiveChatPromptBlock("agent-1"),
             "--name", $"CodeNinja {childId}: ask claude",
             "--disallowed-tools", Disallowed + ",ExitPlanMode",
             "--settings", ClaudeHookSettings.Build(TmuxPanes.ViewerCommand(Environment.ProcessPath!, Environment.GetCommandLineArgs()[0]), claude.Socket, claude.Token, false)
@@ -237,14 +237,14 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     }
 
     [Fact]
-    public void InteractiveClaudeBlocker_NamesTheFirstConditionThatFails()
+    public void InteractiveRunnerBlocker_NamesTheFirstConditionThatFails()
     {
-        Assert.Equal("this is a one-shot run", Repl.InteractiveClaudeBlocker(false, false, false, true));
-        Assert.Equal("this is a one-shot run", Repl.InteractiveClaudeBlocker(false, true, true, false));
-        Assert.Equal("tmux.enabled is off", Repl.InteractiveClaudeBlocker(true, false, false, false));
-        Assert.Equal("the tmux panes are not available", Repl.InteractiveClaudeBlocker(true, true, false, false));
-        Assert.Equal("CodeNinja runs on Windows", Repl.InteractiveClaudeBlocker(true, true, true, true));
-        Assert.Null(Repl.InteractiveClaudeBlocker(true, true, true, false));
+        Assert.Equal("this is a one-shot run", Repl.InteractiveRunnerBlocker(false, false, false, true));
+        Assert.Equal("this is a one-shot run", Repl.InteractiveRunnerBlocker(false, true, true, false));
+        Assert.Equal("tmux.enabled is off", Repl.InteractiveRunnerBlocker(true, false, false, false));
+        Assert.Equal("the tmux panes are not available", Repl.InteractiveRunnerBlocker(true, true, false, false));
+        Assert.Equal("CodeNinja runs on Windows", Repl.InteractiveRunnerBlocker(true, true, true, true));
+        Assert.Null(Repl.InteractiveRunnerBlocker(true, true, true, false));
     }
 
     [Fact]
@@ -300,12 +300,12 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         return new DecisionResult("jev-1.13.0", answers, raw.RootElement.Clone());
     }
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task ATrustDialog_IsAnsweredByTheDecisionPoint_WithDownThenEnter_BeforeTheTask()
     {
         bool dialog = true;
         var script = new ClaudeScript();
-        script.Tmux.Screen = _ => Volatile.Read(ref dialog) ? ClaudeRelayTests.TrustDialog : "";
+        script.Tmux.Screen = _ => Volatile.Read(ref dialog) ? InteractiveRelayTests.TrustDialog : "";
         script.OnStart = _ => Task.CompletedTask;
         script.OnCommand = args =>
         {
@@ -346,12 +346,12 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.Equal("claude.dialog", jev.GetProperty("point").GetString());
     }
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task WithoutJev_TheDialogIsLeftToTheUser_WithOneStatusLine_AndNoKeys()
     {
         var answered = false;
         var script = new ClaudeScript();
-        script.Tmux.Screen = _ => Volatile.Read(ref answered) ? "" : ClaudeRelayTests.TrustDialog;
+        script.Tmux.Screen = _ => Volatile.Read(ref answered) ? "" : InteractiveRelayTests.TrustDialog;
         // The user answers it in the pane: claude starts once CodeNinja has looked at the screen twice.
         script.OnStart = async claude =>
         {
@@ -376,7 +376,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
 
     // ----- A claude that does not start -----
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task AClaudeThatExitsBeforeSessionStart_FailsTheCall_AndItsPaneIsKilled()
     {
         var script = new ClaudeScript();
@@ -398,7 +398,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.Contains("Agent 1: failed (0 tool calls)", Stderr());
     }
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task NoSessionStartWithinFiveMinutes_FailsTheCall_AndKillsThePane()
     {
         var time = new ManualTimeProvider();
@@ -434,7 +434,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
             Task.FromResult(new HookProcessOutput(0, answer(), "", false, TimeSpan.Zero));
     }
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task ABlockingSubagentStop_IsTheReplyToThatStop_AndTheNextStopAnswers_UpToTheCap()
     {
         int stops = 0;
@@ -475,7 +475,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     }
 
     /// <summary>A turn that fails (an API error) ends with StopFailure instead of Stop: the run fails, and nothing waits.</summary>
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task AFailedTurn_EndsTheRunWithItsError()
     {
         var script = new ClaudeScript
@@ -498,7 +498,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.Equal(transcript, Transcript());
     }
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task CtrlCDuringARun_SendsEscape_WaitsForNoStop_AndTheChildStaysAMember()
     {
         ConsoleTerminal? terminal = null;
@@ -538,7 +538,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
 
     // ----- The chat -----
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task AMessageForTheChildMidRun_ComesWithItsNextPostToolUse()
     {
         string? delivered = null;
@@ -578,7 +578,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.Contains("\"sender\":\"agent-1\",\"text\":\"looked at the tests\",\"mentions\":[]", ChatText());
     }
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task AMentionWakesTheIdleChild_WithTheWakePromptAndTheMessageAsOnePaste_AndItsPostsReachTheChat()
     {
         var rootServed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -651,7 +651,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         return response;
     }
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task ATypeWithoutBash_GetsBashForTheChatAlone_AndEveryOtherShellCommandIsDenied()
     {
         WriteAgentType("reader", "tools: Read\n");
@@ -678,11 +678,11 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.Equal(Disallowed + ",ExitPlanMode,mcp__*", split[Array.IndexOf(split, "--disallowed-tools") + 1]);
         Assert.EndsWith(" --chat-only-bash", JsonDocument.Parse(split[Array.IndexOf(split, "--settings") + 1]).RootElement
             .GetProperty("hooks").GetProperty("PreToolUse")[0].GetProperty("hooks")[0].GetProperty("command").GetString());
-        Assert.Equal(ClaudeRelayCommand.NoShellReason, ls);
+        Assert.Equal(InteractiveRelayCommand.NoShellReason, ls);
         Assert.Equal("posted message #1 as agent-1; it is stored, not yet read.", post);
     }
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task ChatOnlyBash_HandlesClaimsAndRequestsInPreToolUse_WithoutRunningTheShell()
     {
         WriteAgentType("reader", "tools: Read\n");
@@ -774,7 +774,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         }
     }
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task AnIdleChild_IsClosedAfterIdleMinutes_ShowsAsClosed_AndAMentionReopensItWithResume()
     {
         var time = new ManualTimeProvider();
@@ -839,7 +839,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     }
 
     /// <summary>A reopen whose claude does not start ends the wake run with its error and logs one <c>reopenFailed</c>.</summary>
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task AReopenThatDoesNotStart_EndsTheWakeRun_WithAReopenFailedDiagnostic()
     {
         var time = new ManualTimeProvider();
@@ -879,7 +879,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.Single(script.Tmux.Named("load-buffer"));
     }
 
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task ClearingTheSession_TypesExit_AndKillsAPaneStillThereAfterFiveSeconds()
     {
         var time = new ManualTimeProvider();
@@ -923,7 +923,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     /// comes with its PostToolUse, it starts no status line or count, and the idle timer firing during it closes nothing;
     /// its Stop starts the idle time again.
     /// </summary>
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task ATurnTypedIntoThePane_IsRecorded_GetsTheChat_AndHoldsOffTheIdleClose()
     {
         var time = new ManualTimeProvider();
@@ -968,7 +968,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     }
 
     /// <summary>A child that joins a chat that already holds messages gets the join block on its task's prompt.</summary>
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task ATaskJoiningAChatWithMessages_GetsTheJoinBlockOnItsPrompt()
     {
         string? joined = null;
@@ -995,7 +995,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     }
 
     /// <summary>A claude that exits after its task, with no Stop, fails the run, and the member shows as closed.</summary>
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task AClaudeThatExitsDuringARun_FailsIt_AndTheMemberShowsAsClosed()
     {
         var time = new ManualTimeProvider();
@@ -1036,7 +1036,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     }
 
     /// <summary>A claude that exits while idle (an /exit typed in its pane) is reopened with --resume by a mention.</summary>
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task AClaudeThatExitsWhileIdle_IsReopenedWithResumeByAMention()
     {
         var script = new ClaudeScript
@@ -1075,7 +1075,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     }
 
     /// <summary>The type's body comes first in the appended system prompt, then a blank line and the chat block.</summary>
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task ATypesBody_ComesBeforeTheChatBlock_InTheAppendedSystemPrompt()
     {
         WriteAgentType("brief", "", "Be brief.\n");
@@ -1087,14 +1087,14 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         }
 
         var split = script.Tmux.Named("split-window").Single(a => a.Contains("--settings"));
-        Assert.Equal("Be brief.\n\n" + Repl.ClaudeChatPromptBlock("agent-1"), split[Array.IndexOf(split, "--append-system-prompt") + 1]);
+        Assert.Equal("Be brief.\n\n" + Repl.InteractiveChatPromptBlock("agent-1"), split[Array.IndexOf(split, "--append-system-prompt") + 1]);
     }
 
     /// <summary>
     /// A task that starts with <c>/</c> (a slash command) or <c>!</c> (a shell command in Claude Code) is pasted after one
     /// space, a plain prompt, and recorded as given.
     /// </summary>
-    [ClaudeRelayTheory]
+    [InteractiveRelayTheory]
     [InlineData("/compact the map")]
     [InlineData("!rm -rf build")]
     public async Task ATaskThatStartsWithASlashOrABang_IsPastedAfterOneSpace_AndRecordedAsGiven(string task)
@@ -1124,7 +1124,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     /// A dialog the pane shows during a run (a permission question) writes one status line, however often the run looks;
     /// one still shown when the session ends gets kill-pane, with no /exit typed, whose Enter would confirm it.
     /// </summary>
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task ADialogDuringARun_WritesOneStatusLine_AndADialogAtTheEnd_IsKilledWithoutTypingExit()
     {
         var time = new ManualTimeProvider();
@@ -1138,7 +1138,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
             for (int i = 0; i < 2; i++)
             {
                 int captures = script.Tmux.Named("capture-pane").Length;
-                time.Advance(Repl.ClaudeRunPoll);
+                time.Advance(Repl.InteractiveRunPoll);
                 await WaitUntil(() => script.Tmux.Named("capture-pane").Length > captures);
             }
 
@@ -1159,7 +1159,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     }
 
     /// <summary>An idle time above what a timer takes is cut to its limit instead of failing the run.</summary>
-    [ClaudeRelayFact]
+    [InteractiveRelayFact]
     public async Task AnIdleTimeAboveTheTimersLimit_IsCutToIt()
     {
         var script = new ClaudeScript();

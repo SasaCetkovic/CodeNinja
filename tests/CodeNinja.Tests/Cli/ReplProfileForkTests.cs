@@ -23,7 +23,7 @@ public sealed class ReplProfileForkTests : IDisposable
             await release.Task.WaitAsync(Wait, token);
             return ScriptedProvider.Text("side reply");
         });
-        var tmux = new ClaudeTmux
+        var tmux = new InteractiveTmux
         {
             OnCommand = (args, _, _) =>
             {

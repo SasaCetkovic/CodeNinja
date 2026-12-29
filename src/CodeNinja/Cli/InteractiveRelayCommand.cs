@@ -5,11 +5,16 @@ using System.Text.Json;
 
 namespace CodeNinja.Cli;
 
-internal static class ClaudeRelayCommand
+internal static class InteractiveRelayCommand
 {
-    public const string Name = "claude-relay";
+    public const string Name = "interactive-relay";
 
     public const string HookName = "hook";
+
+    public const int TimeoutSeconds = 30;
+
+    // Stop needs longer because it waits for the SubagentStop hooks.
+    public const int StopTimeoutSeconds = 600;
 
     public const string ChatOnlyBashOption = "--chat-only-bash";
 
@@ -25,7 +30,7 @@ internal static class ClaudeRelayCommand
         var socket = new Option<string>("--socket") { Description = "The relay's Unix socket", Required = true };
         var token = new Option<string>("--token") { Description = "The child's token", Required = true };
         var chatOnlyBash = new Option<bool>(ChatOnlyBashOption) { Description = "Deny Bash when the relay does not answer" };
-        var hook = new Command(HookName, "Pass one Claude Code hook call to CodeNinja and print its answer");
+        var hook = new Command(HookName, "Pass one interactive sub-agent hook call to CodeNinja and print its answer");
         hook.Add(socket);
         hook.Add(token);
         hook.Add(chatOnlyBash);
@@ -37,7 +42,9 @@ internal static class ClaudeRelayCommand
             streams.Out,
             cancellationToken));
 
-        var command = new Command(Name, "The hooks of an interactive claude sub-agent") { Hidden = true };
+        var command = new Command(Name, "The hooks of an interactive sub-agent") { Hidden = true };
+        // Already-running Claude sessions may have the old command in their hook settings.
+        command.Aliases.Add("claude-relay");
         command.Add(hook);
 
         return command;
@@ -72,7 +79,7 @@ internal static class ClaudeRelayCommand
                 reply = null;
             }
 
-            reply ??= ClaudeRelayProtocol.Deny(NoShellReason);
+            reply ??= InteractiveRelayProtocol.Deny(NoShellReason);
         }
         else
         {
@@ -92,7 +99,7 @@ internal static class ClaudeRelayCommand
     {
         try
         {
-            var request = ClaudeRelayProtocol.Request(token, hookJson);
+            var request = InteractiveRelayProtocol.Request(token, hookJson);
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cancellationToken);
             await using var stream = new NetworkStream(socket, ownsSocket: false);
@@ -100,8 +107,8 @@ internal static class ClaudeRelayCommand
             await stream.WriteAsync("\n"u8.ToArray(), cancellationToken);
             socket.Shutdown(SocketShutdown.Send);
 
-            return await ClaudeRelayServer.ReadLineAsync(stream, ClaudeRelayServer.MaxRequestBytes, cancellationToken) is { } line
-                ? ClaudeRelayProtocol.ReadReply(line)
+            return await InteractiveRelayServer.ReadLineAsync(stream, InteractiveRelayServer.MaxRequestBytes, cancellationToken) is { } line
+                ? InteractiveRelayProtocol.ReadReply(line)
                 : null;
         }
         catch (Exception ex) when (ex is SocketException or IOException or JsonException or ArgumentException or ObjectDisposedException)
@@ -116,7 +123,7 @@ internal static class ClaudeRelayCommand
         {
             using var document = JsonDocument.Parse(Encoding.UTF8.GetBytes(hookJson));
 
-            return ClaudeRelayProtocol.EventName(document.RootElement) == "PreToolUse";
+            return InteractiveRelayProtocol.EventName(document.RootElement) == "PreToolUse";
         }
         catch (JsonException)
         {
