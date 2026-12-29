@@ -102,6 +102,22 @@ Exhausting retries ends with `error` (`message` includes `empty reply`, `cancele
 
 Recovery attempts go to the session diagnostics log, not stdout, as `kind: "recovery"` with `cause` (e.g. `emptyReply`, `contextOverflow`), one-based `attempt`, and `disposition` (e.g. `retry`, `accepted`, `exhausted`, `handoff`, `declined`), without provider bodies or discarded reasoning. If the last retry after an empty reply returns a malformed tool call, `invalidToolCall` marks the fallback to an error result for the model.
 
+## Request recovery
+
+CodeNinja repairs only the pending provider request. It keeps the original instructions, user input and completed tool results. The following actions share `tools.maxRepairs` with [empty replies](#empty-replies) (default `2`; `0` disables repairs):
+
+- **Unsupported options:** If Chat Completions, Responses or Anthropic explicitly rejects `temperature`, `top_p`, `top_k`, `frequency_penalty` or `presence_penalty`, CodeNinja can omit that field for this request. Chat Completions can also drop `stream_options` when its only setting is `include_usage: true`; token counts may then be unavailable. A rejection of a second field can use the next repair. The profile doesn't change.
+- **Malformed tool calls:** If the model names an unavailable tool, sends invalid arguments or signals a tool call without providing one, CodeNinja gives it a temporary correction specific to the problem. A new correction replaces the previous one. Discarded calls never execute.
+- **Prompt policy errors:** See [below](#prompt-policy-errors).
+
+Provider validation repairs apply to HTTP `400`/`422` and recognized stream errors before output. They don't apply after partial output, tool calls or a refusal, or for unknown errors, authentication failures or cancellation. A rejected request emits `usage` with `outcome: "error"` and no `assistant`. The next request has `purpose: "repair"`. The session diagnostics log records `cause: "unsupportedParameter"` or `"invalidPrompt"`. Corrections use fixed local instructions, never provider advice, and don't enter the transcript.
+
+Separately, a server or overload error in the first stream event with no output or usage can use transport backoff, like a transient HTTP failure. Transport retries resend the same bytes and count as one provider attempt.
+
+### Prompt policy errors
+
+When Responses reports `invalid_prompt` and mentions “usage policy”, CodeNinja can add one temporary developer message asking for only permissible work and safe alternatives. If the provider supplies an error category it must be `invalid_request_error`. This covers HTTP validation errors, flat or nested `error` events and `response.failed`. A second policy rejection ends the request. Profiles that replace `input` via `extras` cannot receive the instruction and aren't retried for this error.
+
 ## Handoff
 
 When context fills up in a trusted project, [automatic handoff](../README.md#automatic-handoff) continues in a new session within the same stream (`start` isn't repeated; the new session ID is in `handoff.to`).

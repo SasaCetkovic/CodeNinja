@@ -32,6 +32,8 @@ public sealed class RepairChatClient : DelegatingChatClient
 
     // Must match CodeNinja.Tools.InvalidToolCallTool.Name; Providers cannot reference Tools.
     private const string _InvalidToolCallName = "InvalidToolCall";
+    private const string _SafeScope = "Follow all safety policies and prior instructions. Skip any disallowed parts of the request. " +
+        "Continue only with permissible work. Briefly explain any limits and offer safe alternatives where possible.";
 
     private static readonly string[] _reasoningMarkers =
     [
@@ -93,6 +95,9 @@ public sealed class RepairChatClient : DelegatingChatClient
 
         var attempt = 0;
         var emptyRepairs = 0;
+        var promptRepaired = false;
+        var parameterRepaired = false;
+        ChatMessage? toolHint = null;
         var disposition = "failed";
         try
         {
@@ -100,19 +105,36 @@ public sealed class RepairChatClient : DelegatingChatClient
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var state = new AttemptState(++attempt);
+                // Project only the latest correction onto this request, never onto FICC's history.
+                var input = toolHint == null ? request : request.Append(toolHint);
                 var stream = (retry || attempt > 1) && InnerClient is ProviderDiagnosticsChatClient diagnostics
-                    ? diagnostics.StreamAttemptAsync(request, options, repair: true, cancellationToken)
-                    : base.GetStreamingResponseAsync(request, options, cancellationToken);
-                await foreach (var update in stream)
+                    ? diagnostics.StreamAttemptAsync(input, options, repair: true, cancellationToken)
+                    : base.GetStreamingResponseAsync(input, options, cancellationToken);
+                await foreach (var update in ReadAttemptAsync(stream, state, promptRepaired, cancellationToken))
                 {
-                    if (!state.Hold(update))
-                    {
-                        yield return update;
-                    }
+                    yield return update;
                 }
 
-                // A canceled iterator can finish normally. A failed stream never reaches the outcome check.
+                // A canceled iterator can finish normally.
                 cancellationToken.ThrowIfCancellationRequested();
+                if (state.Rejection is { } rejection)
+                {
+                    if (rejection.Parameter is { } parameter)
+                    {
+                        options = RequestRecovery.WithoutParameter(options, parameter);
+                        parameterRepaired = true;
+                    }
+                    else
+                    {
+                        // A trailing system message becomes a Responses developer item. Preserve all history.
+                        request = [.. request, new ChatMessage(ChatRole.System, _SafeScope)];
+                        promptRepaired = true;
+                    }
+                    _logger.Recovery(rejection.Cause, attempt, "retry");
+                    yield return DiscardMarker(state, rejection.RetryReason);
+                    continue;
+                }
+
                 var calls = state.Held.SelectMany(u => u.Contents.OfType<FunctionCallContent>()).ToList();
                 if (IsPartialReply(state))
                 {
@@ -121,8 +143,8 @@ public sealed class RepairChatClient : DelegatingChatClient
                 }
 
                 var reasoning = state.Reasoning.ToString();
-                var reason = Judge(calls, toolNames, state.ToolCallsFinish, reasoning);
-                if (reason == null && calls.Count == 0 && !state.HasVisibleText)
+                var problem = Judge(calls, toolNames, state.ToolCallsFinish, reasoning);
+                if (problem == null && calls.Count == 0 && !state.HasVisibleText)
                 {
                     if (state.FinishReason != null && state.FinishReason != ChatFinishReason.Stop)
                     {
@@ -144,27 +166,65 @@ public sealed class RepairChatClient : DelegatingChatClient
                     continue;
                 }
 
-                if (reason != null && attempt <= _maxRepairs)
+                if (problem != null && attempt <= _maxRepairs)
                 {
-                    yield return Discard(state, reason, calls, reasoning);
+                    toolHint = new ChatMessage(ChatRole.System, toolNames.Count == 0 || options?.ToolMode is NoneChatToolMode
+                        ? "No tools are available for this request. Answer directly without tool calls."
+                        : problem.Hint);
+                    yield return Discard(state, problem.Reason, calls, reasoning);
                     continue;
                 }
 
-                foreach (var update in Release(state, toolNames, reason != null, calls, reasoning))
+                foreach (var update in Release(state, toolNames, problem != null, calls, reasoning))
                 {
                     yield return update;
                 }
 
-                disposition = reason == null ? "accepted" : "invalidToolCall";
+                disposition = problem == null ? "accepted" : "invalidToolCall";
                 yield break;
             }
         }
         finally
         {
+            var outcome = cancellationToken.IsCancellationRequested ? "canceled" : disposition;
             if (emptyRepairs > 0 || disposition == "exhausted")
             {
-                _logger.Recovery("emptyReply", attempt, cancellationToken.IsCancellationRequested ? "canceled" : disposition);
+                _logger.Recovery("emptyReply", attempt, outcome);
             }
+            if (promptRepaired)
+            {
+                _logger.Recovery("invalidPrompt", attempt, outcome);
+            }
+            if (parameterRepaired)
+            {
+                _logger.Recovery("unsupportedParameter", attempt, outcome);
+            }
+        }
+    }
+
+    private async IAsyncEnumerable<ChatResponseUpdate> ReadAttemptAsync(IAsyncEnumerable<ChatResponseUpdate> stream, AttemptState state, bool promptRepaired, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await using var updates = stream.GetAsyncEnumerator(cancellationToken);
+        bool more;
+        try
+        {
+            more = await updates.MoveNextAsync();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TurnFailureException && state.Attempt <= _maxRepairs &&
+            ex.InnerException is RequestRejectionException { CanRetry: true } rejection && (rejection.Parameter != null || !promptRepaired))
+        {
+            state.Rejection = rejection;
+            yield break;
+        }
+
+        // Only the very first read can trigger request repair, even if later updates are held.
+        while (more)
+        {
+            if (!state.Hold(updates.Current))
+            {
+                yield return updates.Current;
+            }
+            more = await updates.MoveNextAsync();
         }
     }
 
@@ -278,16 +338,22 @@ public sealed class RepairChatClient : DelegatingChatClient
 
     private static AIContent RewriteMalformed(AIContent content, HashSet<string> toolNames)
     {
-        return content is FunctionCallContent call && IsMalformed(call, toolNames)
+        return content is FunctionCallContent call && CallProblem(call, toolNames) != null
             ? CreateInvalidCall(call.CallId, call.Name, RawArguments(call))
             : content;
     }
 
-    private static string? Judge(List<FunctionCallContent> calls, HashSet<string> toolNames, bool toolCallsFinish, string reasoning)
+    // Reason is diagnostic and may contain provider output. Only fixed local hints go into instructions.
+    private sealed record ToolProblem(string Reason, string Hint);
+
+    private const string _NameHint = "Use the exact case-sensitive name of a tool provided for this request. If none applies, answer directly.";
+    private const string _NativeHint = "No native tool call was received. If a tool is needed, use the native tool-calling interface, not markup in text or reasoning. Otherwise answer directly.";
+
+    private static ToolProblem? Judge(List<FunctionCallContent> calls, HashSet<string> toolNames, bool toolCallsFinish, string reasoning)
     {
         if (toolCallsFinish && calls.Count == 0)
         {
-            return "tool_calls finish with no tool calls";
+            return new ToolProblem("tool_calls finish with no tool calls", _NativeHint);
         }
 
         foreach (var call in calls)
@@ -300,35 +366,30 @@ public sealed class RepairChatClient : DelegatingChatClient
 
         if (calls.Count == 0 && ExtractReasoningCall(reasoning) != null)
         {
-            return "tool call inside reasoning";
+            return new ToolProblem("tool call inside reasoning", _NativeHint);
         }
 
         return null;
     }
 
-    private static string? CallProblem(FunctionCallContent call, HashSet<string> toolNames)
+    private static ToolProblem? CallProblem(FunctionCallContent call, HashSet<string> toolNames)
     {
         if (string.IsNullOrWhiteSpace(call.Name))
         {
-            return "tool call with no name";
+            return new ToolProblem("tool call with no name", "A tool name was missing. " + _NameHint);
         }
 
         if (!toolNames.Contains(call.Name))
         {
-            return $"unknown tool '{call.Name}'";
+            return new ToolProblem($"unknown tool '{call.Name}'", "A tool name was not recognized. " + _NameHint);
         }
 
         if (call.Exception != null)
         {
-            return $"unparseable arguments for {call.Name}";
+            return new ToolProblem($"unparseable arguments for {call.Name}", "Tool arguments could not be parsed. Supply one complete JSON object matching the tool's input schema.");
         }
 
         return null;
-    }
-
-    private static bool IsMalformed(FunctionCallContent call, HashSet<string> toolNames)
-    {
-        return string.IsNullOrWhiteSpace(call.Name) || !toolNames.Contains(call.Name) || call.Exception != null;
     }
 
     private static string? ExtractReasoningCall(string reasoning)
@@ -417,6 +478,8 @@ public sealed class RepairChatClient : DelegatingChatClient
         public object? Origin => _origin;
 
         public bool HasVisibleText { get; private set; }
+
+        public RequestRejectionException? Rejection { get; set; }
 
         public bool Hold(ChatResponseUpdate update)
         {

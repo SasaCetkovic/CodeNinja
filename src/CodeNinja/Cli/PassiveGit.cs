@@ -10,7 +10,7 @@ internal sealed class PassiveGit : IDisposable
     private readonly DirectoryInfo _metadata = Directory.CreateTempSubdirectory("codeninja-git-");
     private string GitDir => _metadata.FullName;
 
-    public static ProcessStartInfo Start(string root)
+    public static ProcessStartInfo Start(string root, bool pinRoot = false)
     {
         // GIT_CONFIG_GLOBAL does not disable Git's implicit $XDG_CONFIG_HOME/git/{ignore,attributes}.
         var empty = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
@@ -36,6 +36,8 @@ internal sealed class PassiveGit : IDisposable
             start.Environment.Remove(key);
         }
 
+        // Git accepts a linked worktree's gitfile here. A missing or invalid marker must not trigger upward discovery.
+        if (pinRoot) start.Environment["GIT_DIR"] = Path.Combine(root, ".git");
         start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
         start.Environment["GIT_CONFIG_GLOBAL"] = empty;
         start.Environment["GIT_ATTR_NOSYSTEM"] = "1";
@@ -56,6 +58,11 @@ internal sealed class PassiveGit : IDisposable
     internal void PrepareIgnore(string common)
     {
         Initialize();
+        CopyExcludes(common);
+    }
+
+    internal void CopyExcludes(string common)
+    {
         var info = Path.Combine(common, "info");
         if (TurnNode.Inspect(info) is { Directory: false }) throw new IOException("Unsafe Git info directory.");
         var exclude = Path.Combine(info, "exclude");
@@ -83,7 +90,25 @@ internal sealed class PassiveGit : IDisposable
         return run.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
     }
 
-    public Dictionary<string, string> Prepare(string root, string index, string objects, string format, string? store = null)
+    // A periodically refreshed pane must not stream an unbounded or special file, or wait for a whole copy to cancel.
+    internal async Task CopyPaneIndexAsync(string index, CancellationToken cancellationToken)
+    {
+        if (TurnNode.Inspect(index) is not { } entry) return;
+        if (!entry.Regular || entry.Size > 16 * 1024 * 1024) throw new IOException("Unsafe or oversized Git index.");
+
+        await using var source = new FileStream(index, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 4096, useAsync: true);
+        await using var target = new FileStream(Path.Combine(GitDir, "index"), FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true);
+        var buffer = new byte[64 * 1024];
+        for (var remaining = entry.Size; remaining > 0; remaining -= buffer.Length)
+        {
+            var chunk = buffer.AsMemory(0, (int)Math.Min(remaining, buffer.Length));
+            await source.ReadExactlyAsync(chunk, cancellationToken);
+            await target.WriteAsync(chunk, cancellationToken);
+        }
+        if (source.Length != entry.Size) throw new IOException("Git index changed while copying.");
+    }
+
+    public Dictionary<string, string> Prepare(string root, string? index, string objects, string format, string? store = null)
     {
         Initialize();
         if (format == "sha256")
@@ -107,26 +132,34 @@ internal sealed class PassiveGit : IDisposable
 
     // Reconstruct just HEAD for a status request. Never copy or follow refs or include paths supplied
     // by the checkout. The branch name goes in a file's contents, not a path or command line.
-    public async Task<ProcessRunResult> StatusAsync(string root, IReadOnlyDictionary<string, string> environment,
-        bool porcelain, ProcessRunOptions options, CancellationToken cancellationToken)
+    private async Task<string> PrepareHeadAsync(string root, GitStatusPurpose purpose, ProcessRunOptions options, CancellationToken cancellationToken)
     {
-        var branch = Start(root);
+        const string prefix = "refs/heads/";
+        var pane = purpose == GitStatusPurpose.StatusPane;
+        if (pane) options = options with { MaxCapturedChars = 16_384 };
+        var branch = Start(root, pinRoot: pane);
         branch.ArgumentList.Add("symbolic-ref");
         branch.ArgumentList.Add("--quiet");
         branch.ArgumentList.Add("HEAD");
         var symbol = await ProcessRunner.RunAsync(branch, options, cancellationToken);
         var name = symbol.StandardOutput.TrimEnd('\r', '\n');
-        var attached = symbol.ExitCode == 0 && !symbol.StdoutCapped && name.StartsWith("refs/heads/", StringComparison.Ordinal)
-                       && !name.Any(char.IsControl);
+        var attached = symbol.ExitCode == 0 && !symbol.StdoutCapped && name.StartsWith(prefix, StringComparison.Ordinal)
+                       && name.Length > prefix.Length && !name.Any(char.IsControl);
+        if (!attached && symbol.ExitCode != 1)
+        {
+            throw new IOException("Git branch is not available");
+        }
 
-        var head = Start(root);
+        var head = Start(root, pinRoot: pane);
         head.ArgumentList.Add("rev-parse");
         head.ArgumentList.Add("--verify");
+        head.ArgumentList.Add("--quiet");
         head.ArgumentList.Add("HEAD");
         var commit = await ProcessRunner.RunAsync(head, options, cancellationToken);
         var hash = commit.StandardOutput.Trim();
-        var hasHead = commit.ExitCode == 0 && hash.Length is 40 or 64 && hash.All(char.IsAsciiHexDigit);
-        if (!hasHead && (!attached || porcelain))
+        var hasHead = commit.ExitCode == 0 && !commit.StdoutCapped && hash.Length is 40 or 64 && hash.All(char.IsAsciiHexDigit);
+        // A missing commit on a named branch is normal before the first commit, but never enough to authorize cleanup.
+        if (!hasHead && (purpose == GitStatusPurpose.WorktreeCleanup || !attached || commit.ExitCode != 1))
         {
             throw new IOException("Git HEAD is not available");
         }
@@ -137,17 +170,29 @@ internal sealed class PassiveGit : IDisposable
             File.WriteAllText(Path.Combine(GitDir, "packed-refs"), $"{hash} {name}\n");
         }
 
+        return attached ? name[prefix.Length..] : "detached@" + hash[..7];
+    }
+
+    public async Task<(string Branch, ProcessRunResult Run)> StatusAsync(
+        string root,
+        IReadOnlyDictionary<string, string> environment,
+        GitStatusPurpose purpose,
+        ProcessRunOptions options,
+        CancellationToken cancellationToken)
+    {
+        var branch = await PrepareHeadAsync(root, purpose, options, cancellationToken);
         var status = Start(root);
         foreach (var (key, value) in environment)
         {
             status.Environment[key] = value;
         }
 
+        var porcelain = purpose != GitStatusPurpose.ChildContext;
         status.ArgumentList.Add("status");
         status.ArgumentList.Add("--ignore-submodules=all");
         status.ArgumentList.Add(porcelain ? "--porcelain" : "--short");
         status.ArgumentList.Add(porcelain ? "--untracked-files=all" : "--branch");
-        return await ProcessRunner.RunAsync(status, options, cancellationToken);
+        return (branch, await ProcessRunner.RunAsync(status, options, cancellationToken));
     }
 
     public void Dispose()

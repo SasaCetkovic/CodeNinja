@@ -70,11 +70,12 @@ public sealed class ReplToolActivityTests : IDisposable
         var settings = CreateSettings();
         return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), terminal, new ReplOptions {
             ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
-            ProfileName = "p", InitialMode = AgentMode.Edit,
+            ProfileName = "p", InitialMode = AgentMode.Edit, JsonLines = (terminal as OneShotTerminal)?.JsonLines,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
     }
 
-    private ConsoleTerminal Interactive(string input) => new(new StringReader(input), _stdout, _stderr, width: 200);
+    // Just wide enough for "Read src/a.txt", but narrower than the first Bash line.
+    private ConsoleTerminal Interactive(string input) => new(new StringReader(input), _stdout, _stderr, width: 14);
 
     // A real terminal echoes the typed prompt and its Enter, so the line after the prompt starts a new screen line; the
     // captured stdout has no echo, so the prompt is dropped here.
@@ -109,7 +110,7 @@ public sealed class ReplToolActivityTests : IDisposable
         var handler = new ScriptedHandler(
             [Content("Looking."), ToolCall("c1", "Read", new { file_path = file })],
             [ToolCall("c2", "Grep", new { pattern = "two" })],
-            [ToolCall("c3", "Bash", new { command = "  echo hi\necho there" })],
+            [ToolCall("c3", "Bash", new { command = "  echo 'hi'\necho there" })],
             [ToolCall("c4", "Edit", new { file_path = file, old_string = "two", new_string = "TWO" })],
             [Content("Done.")]);
         await using (var repl = await CreateReplAsync(handler, Interactive("fix it\n/exit\n")))
@@ -129,7 +130,7 @@ public sealed class ReplToolActivityTests : IDisposable
         Assert.EndsWith("Looking.", lines[Array.IndexOf(lines, "Read src/a.txt") - 1]);
         var activity = lines.Where(line => Regex.IsMatch(line, "^(Read|Grep|Bash|Edit) |^  ")).ToArray();
         Assert.Equal(
-            ["Read src/a.txt", "Grep two", "Bash echo hi", "Edit src/a.txt",
+            ["Read src/a.txt", "Grep two", "Bash   echo 'hi'", "  echo there", "Edit src/a.txt",
              "  @@ -1,3 +1,3 @@", "   one", "  -two", "  +TWO", "   three"],
             activity);
         AssertConsecutive(lines, "Edit src/a.txt", "  @@ -1,3 +1,3 @@", "   one", "  -two", "  +TWO", "   three");
@@ -155,7 +156,7 @@ public sealed class ReplToolActivityTests : IDisposable
         Assert.Contains("two", sent["c1"]);
         Assert.StartsWith("hi\nthere\n", sent["c3"]);
 
-        string[] display = ["Read src/a.txt", "Grep two", "Bash echo hi", "Edit src/a.txt", "@@ -1,3 +1,3 @@", "  -two", "  +TWO"];
+        string[] display = ["Read src/a.txt", "Grep two", "Bash   echo 'hi'", "  echo there", "Edit src/a.txt", "@@ -1,3 +1,3 @@", "  -two", "  +TWO"];
         foreach (string text in handler.Bodies.Append(File.ReadAllText(sessionFile)))
         {
             string decoded = JsonDecoded(text);
@@ -182,6 +183,22 @@ public sealed class ReplToolActivityTests : IDisposable
             Walk(doc.RootElement);
         }
         return builder.ToString();
+    }
+
+    [Fact]
+    public async Task JsonLinesKeepTheOriginalCommandWhileStderrShowsEverySanitizedLine()
+    {
+        const string command = "echo 'longer than the terminal'\necho '語😀\u001b[31m'";
+        var handler = new ScriptedHandler([ToolCall("c1", "Bash", new { command })], [Content("Done.")]);
+        using var terminal = new OneShotTerminal(_stdout, _stderr, width: 10, jsonLines: new JsonLinesOutput(_stdout));
+        await using var repl = await CreateReplAsync(handler, terminal);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        Assert.Equal(["Bash echo 'longer than the terminal'", "  echo '語😀_[31m'", ""], Lines(_stderr));
+        var events = _stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonElement.Parse(line));
+        var call = Assert.Single(events, e => e.GetProperty("type").GetString() == "toolCall");
+        Assert.Equal(command, call.GetProperty("input").GetProperty("command").GetString());
     }
 
     [Fact]

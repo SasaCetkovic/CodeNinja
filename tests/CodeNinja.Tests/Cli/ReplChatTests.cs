@@ -1722,6 +1722,32 @@ public sealed class ReplChatTests : IDisposable
         using var exclusive = File.Open(Path.Combine(Sessions, "undo.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
     }
 
+    [Fact]
+    public async Task CtrlCDuringCheckpointStartRecoversTheDequeuedFollowUp()
+    {
+        using var terminal = new WakeBarrierTerminal(new StringReader("spawn\n"), _stdout, _stderr) { FollowUp = "next task" };
+        var parent = WakingParent(terminal, Call("ChatPost", new { text = "go", mentions = new[] { "agent-1" } }, "ping"), Text("spawned"));
+        var child = new Handler(async (number, _, token) =>
+        {
+            if (number == 1) return Text("ready");
+            // Only the queued prompt starts a checkpoint. The first turn must not wait for this wake at completion.
+            TestGit.Run(Project, "init", "-q");
+            terminal.Woken.TrySetResult();
+            await Task.Delay(Wait, token);
+            return Text("unexpected completion");
+        });
+        await using var repl = await CreateAsync([parent, child], terminal);
+        var run = repl.RunAsync();
+        await terminal.Waiting.Task.WaitAsync(Wait);
+        terminal.HandleCancelKey();
+        Assert.Equal(0, await run.WaitAsync(Wait));
+
+        Assert.Equal(3, parent.Requests.Length);
+        Assert.Contains("ask> next task", _stdout.ToString());
+        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: next task", _stderr.ToString());
+        Assert.DoesNotContain("follow-up delivered", _stderr.ToString());
+    }
+
     [Theory]
     [InlineData(false, "next prompt")]
     [InlineData(true, "yes")]

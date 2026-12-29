@@ -36,36 +36,40 @@ internal sealed class ArchiveChatClient(IChatClient inner, ContextArchive archiv
             cancellationToken.ThrowIfCancellationRequested();
             await using var updates = SendAsync(archive.Project(original, retry ? null : proposal), options, retry, cancellationToken)
                 .GetAsyncEnumerator(cancellationToken);
-            bool more;
-            try
+            var received = false;
+            while (true)
             {
-                more = await updates.MoveNextAsync();
-            }
-            catch (Exception ex) when (Rejected(ex) && !cancellationToken.IsCancellationRequested)
-            {
-                if (retry)
+                bool more;
+                try
                 {
-                    throw new TurnFailureException("Provider rejected both context views. Use /context reset, disable context.archive or try /handoff.");
+                    more = await updates.MoveNextAsync();
                 }
-                warn("Provider rejected the context change; retrying once with the last accepted view.");
-                retry = true;
-                continue;
-            }
+                catch (Exception ex) when (!received && Rejected(ex) && !cancellationToken.IsCancellationRequested)
+                {
+                    if (retry)
+                    {
+                        throw new TurnFailureException("Provider rejected both context views. Use /context reset, disable context.archive or try /handoff.");
+                    }
+                    warn("Provider rejected the context change; retrying once with the last accepted view.");
+                    retry = true;
+                    break;
+                }
 
-            // Never retry after exposing any update. Until normal completion, disposal/cancellation
-            // leaves the last accepted sidecar untouched.
-            var received = more;
-            while (more)
-            {
-                yield return updates.Current;
-                more = await updates.MoveNextAsync();
+                if (!more)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (received && !retry)
+                    {
+                        archive.Accept(proposal);
+                    }
+                    yield break;
+                }
+
+                // Forward leading repair notifications immediately. Even an empty provider update closes rollback for good.
+                var update = updates.Current;
+                received = received || !RepairChatClient.IsDiscardMarker(update, out _) || update.Contents.Count != 0;
+                yield return update;
             }
-            cancellationToken.ThrowIfCancellationRequested();
-            if (received && !retry)
-            {
-                archive.Accept(proposal);
-            }
-            yield break;
         }
     }
 

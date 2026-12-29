@@ -195,6 +195,40 @@ public sealed class ReplTmuxTests : IDisposable
         "tmux-pane", feed, Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)
     ];
 
+    private sealed class QueuingTerminal(TextWriter output, TextWriter error)
+        : ConsoleTerminal(new StringReader("delegate\n"), output, error, width: 40, rewritableError: true), ITerminal
+    {
+        private bool _submitted;
+
+        IAsyncDisposable ITerminal.BeginMidTurnInput(Action<MidTurnInput> onInput, Func<MidTurnInput?> withdraw)
+        {
+            if (!_submitted)
+            {
+                _submitted = true;
+                onInput(new(MidTurnInputKind.FollowUp, "next task"));
+                onInput(new(MidTurnInputKind.Steer, "private steer"));
+            }
+            return base.BeginMidTurnInput(onInput, withdraw);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QueuedDeliveryStaysOnMainTerminal_EvenIfChildPaneFails(bool splitFails)
+    {
+        var tmux = new FakeTmux { Answer = args => splitFails && args.Contains("tmux-pane") ? TmuxResult.Failure("no space") : null };
+        using var terminal = new QueuingTerminal(_stdout, _stderr);
+        var parent = new Handler(Agent(), Text("first answer"), Text("second answer"));
+        await using var repl = await CreateAsync([parent, new Handler(Text("child answer"))], tmux, terminal);
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Contains(tmux.Named("split-window"), args => args.Contains("tmux-pane"));
+        var notices = Screen(_stderr.ToString()).Where(line => line.Contains(" delivered:", StringComparison.Ordinal));
+        Assert.Equal(["[#2] steer delivered: private steer", "[#1] follow-up delivered: next task"], notices);
+        Assert.DoesNotContain(tmux.Snapshots.Values, feed => feed.Contains("private steer") || feed.Contains("next task"));
+    }
+
     [Fact]
     public async Task Default_SettingUnset_RunsNoTmuxCommand_AndTheMainTerminalIsTheSameAsWithPanesOn()
     {
@@ -379,6 +413,22 @@ public sealed class ReplTmuxTests : IDisposable
         // The main terminal still shows none of the child's text.
         Assert.DoesNotContain("CHILD", _stdout.ToString() + _stderr.ToString());
         Assert.Equal(["select-pane", "-t", "%1", "-T", "Agent 1: inspect_ repository"], tmux.Named("select-pane")[0]);
+    }
+
+    [Tools.PwshFact]
+    public async Task CodeNinjaChildPane_ShowsTheWholePowerShellCommandOnlyInTheChildPane()
+    {
+        var tmux = new FakeTmux();
+        var settings = Settings() with { Tools = new ToolSettings(Shell: Shells.PowerShell) };
+        var first = $"Write-Output '{new string('x', 120)}'";
+        var child = new Handler(Call("PowerShell", new { command = first + "\r\nWrite-Output 'second line'" }), Text("done"));
+        await using (var repl = await CreateAsync([new Handler(Agent()), child], tmux, settings: settings, mode: AgentMode.Edit))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        Assert.Contains($"PowerShell {first}\n  Write-Output 'second line'\n", tmux.Snapshots["%1"]);
+        Assert.DoesNotContain("Write-Output", _stdout.ToString() + _stderr.ToString());
     }
 
     [Fact]
@@ -962,6 +1012,35 @@ public sealed class ReplTmuxTests : IDisposable
         Assert.Equal(["%3", "%2", "%4", "%1"], tmux.Named("kill-pane").Select(c => c[2]));
         Assert.Contains("after clear", _stdout.ToString());
         Assert.Empty(PaneFiles());
+    }
+
+    [Fact]
+    public async Task StatusPane_ShowsGitAtThePrompt_AndRefreshesAfterATurn()
+    {
+        TestGit.Run(Project, "init", "-q", "-b", "first");
+        var parent = new Handler(Text("done"))
+        {
+            OnRequestAsync = token =>
+            {
+                TestGit.Run(Project, "symbolic-ref", "HEAD", "refs/heads/next");
+                return File.WriteAllTextAsync(Path.Combine(Project, "new.txt"), "new", token);
+            }
+        };
+        using var input = new GatedInput(null);
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using var repl = await CreateAsync([parent], new FakeTmux(), terminal, Settings(tmux: null, statusPane: true));
+        var running = Task.Run(() => repl.RunAsync());
+        await input.Reading(1).WaitAsync(TimeSpan.FromSeconds(10));
+        await Until(() => Status()?.Contains("Git first", StringComparison.Ordinal) == true);
+        Assert.Contains("Changes 0", Status());
+
+        input.Give("work");
+        await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+        await Until(() => Status()?.Contains("Git next", StringComparison.Ordinal) == true);
+        Assert.Contains("Changes 1", Status());
+        input.Give(null);
+        Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.DoesNotContain("Git next", _stdout.ToString() + _stderr);
     }
 
     [Fact]

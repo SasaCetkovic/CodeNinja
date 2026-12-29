@@ -30,18 +30,18 @@ public class DefaultProfilesTests
     /// <summary>Main profiles in fallback order.</summary>
     public static readonly IReadOnlyList<(string Name, Pinned Values)> Baseline =
     [
-        ("GLM-5.3", new("glm-5.3", "https://open.bigmodel.cn/api/paas/v4/", "${ZHIPU_API_KEY}", "chat-completions", false,
+        ("GLM 5.4", new("glm-5.4", "https://open.bigmodel.cn/api/paas/v4/", "${ZHIPU_API_KEY}", "chat-completions", false,
             """{"temperature":1}""", "high", "glm", """{"preserve_thinking":true}""", 1_000_000)),
-        ("DeepSeek-V4.1-Flash-1214", new("deepseek-flash", "https://api.deepseek.com/v1", "${DEEPSEEK_API_KEY}", "chat-completions", false,
+        ("DeepSeek Flash", new("deepseek-flash", "https://api.deepseek.com/v1", "${DEEPSEEK_API_KEY}", "chat-completions", false,
             """{"temperature":1}""", "high", "deepseek", """{"preserve_thinking":true}""", 1_000_000)),
         ("Kimi K3.1 Pro", new("kimi-k3.1-pro", "https://api.moonshot.cn/v1", "${MOONSHOT_API_KEY}", "chat-completions", false,
             """{"temperature":1,"topP":0.95}""", "high", "kimi", """{"preserve_thinking":true}""", 1_048_576)),
         ("Mistral 5 Flash", new("mistral-5-flash", "https://api.mistral.ai/openai/v1", "${MISTRAL_API_KEY}", "chat-completions", false,
             null, "high", "default", null, 1_048_576)),
-        ("fireworks/qwen4-max", new("accounts/fireworks/models/qwen4-max", "https://api.fireworks.ai/inference/v1",
+        ("Qwen4 Max", new("accounts/fireworks/models/qwen4-max", "https://api.fireworks.ai/inference/v1",
             "${FIREWORKS_API_KEY}", "chat-completions", false, """{"temperature":1,"topP":0.95,"topK":20}""", "high", "qwen",
             """{"top_k":20}""", 1_000_000)),
-        ("chatgpt/gpt-6.3-astra", new("gpt-6.3-astra", "https://chatgpt.com/backend-api/codex", null, "responses", true, null, "high",
+        ("GPT Astra", new("gpt-6.3-astra", "https://chatgpt.com/backend-api/codex", null, "responses", true, null, "high",
             "openai", null, 272_000)),
         ("Claude Haiku 5.5", new("claude-haiku-5-5", null, "${ANTHROPIC_API_KEY}", "anthropic", false, null, "high", "claude", null, 1_000_000))
     ];
@@ -69,7 +69,7 @@ public class DefaultProfilesTests
         Assert.Equal(Baseline.Select(b => b.Name), main.Select(p => p.Name));
         Assert.All(main, p => Assert.Equal(Profile.MainType, p.Type));
         Assert.All(main, p => Assert.Null(p.Description));
-        Assert.Equal(["chatgpt/gpt-6.3-astra"], shipped.Where(p => p.Cost is not null).Select(p => p.Name));
+        Assert.Equal(["GPT Astra"], shipped.Where(p => p.Cost is not null).Select(p => p.Name));
         Assert.Equal("subscription", shipped.Single(p => p.Cost is not null).Cost);
     }
 
@@ -146,7 +146,7 @@ public class DefaultProfilesTests
         Environment.SetEnvironmentVariable(variable, "secret");
         try
         {
-            var glm = DefaultProfiles.Load().Single(p => p.Name == "GLM-5.3");
+            var glm = DefaultProfiles.Load().Single(p => p.Name == "GLM 5.4");
             var overridden = SettingsLoader.MergeSettings(DefaultSettings.Get(), new Settings(Providers: new()
             {
                 ["zhipu"] = new ProviderDefinition("https://open.bigmodel.example/v4", "${" + variable + "}")
@@ -158,7 +158,7 @@ public class DefaultProfilesTests
             var unset = Assert.Throws<UnsetEnvironmentVariableException>(() => ProfileResolver.ResolveProfile(
                 overridden with { Providers = new() { ["zhipu"] = new("https://e", "${" + variable + "_UNSET}") } }, glm));
             Assert.Equal(variable + "_UNSET", unset.VariableName);
-            Assert.Contains("GLM-5.3", unset.Message);
+            Assert.Contains("GLM 5.4", unset.Message);
         }
         finally
         {
@@ -195,7 +195,7 @@ public class DefaultProfilesTests
     {
         string json = DefaultProfiles.Json();
 
-        Assert.StartsWith("{\n  \"profiles\": [\n    {\n      \"name\": \"GLM-5.3\",\n", json.ReplaceLineEndings("\n"));
+        Assert.StartsWith("{\n  \"profiles\": [\n    {\n      \"name\": \"GLM 5.4\",\n", json.ReplaceLineEndings("\n"));
         Assert.EndsWith("}\n", json);
         string file = Path.Combine(Directory.CreateTempSubdirectory("cn-default-profiles-").FullName, "settings.json");
         try

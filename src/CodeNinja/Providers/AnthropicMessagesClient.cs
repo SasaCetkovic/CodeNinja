@@ -24,10 +24,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
 
     private const int _OverloadedStatusCode = 529;
 
-    // Anthropic can report the equivalent of HTTP 429, 500, 504 or 529 inside a successful stream.
-    private static readonly HashSet<string> _transientErrorTypes =
-        new(["rate_limit_error", "api_error", "timeout_error", "overloaded_error"], StringComparer.Ordinal);
-
     /// <summary>Schema keywords the API refuses at the top level of a tool's <c>input_schema</c>.</summary>
     private static readonly string[] _topLevelCombinators = ["oneOf", "allOf", "anyOf"];
 
@@ -64,7 +60,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
 
     private protected override bool IsTransientFirstEvent(SseEvent item)
     {
-        return StreamState.IsTransientError(item);
+        return RequestRecovery.IsTransientFirstEvent(item, anthropic: true);
     }
 
     private protected override ProtocolStreamState CreateStreamState(string? secret)
@@ -123,6 +119,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             (body.Extras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal))[key] = value;
         }
 
+        RequestRecovery.Apply(options, body.ClearDeclaredProperty, body.Extras);
         return JsonSerializer.SerializeToUtf8Bytes(body, ProvidersJsonContext.Default.AnthropicRequest);
     }
 
@@ -373,30 +370,6 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
             ? JsonSerializer.Serialize(_blocks.Select(b => b.ToEntry()).ToList(), ProvidersJsonContext.Default.ListAnthropicRecordedEntry)
             : null;
 
-        // Leave malformed events to Handle so a retry doesn't hide the parse error.
-        public static bool IsTransientError(SseEvent item)
-        {
-            if (item.IsBlank)
-            {
-                return false;
-            }
-
-            try
-            {
-                var root = item.Json().RootElement;
-                if (root.ValueKind != JsonValueKind.Object || (Text(root, "type") ?? item.EventType) != "error")
-                {
-                    return false;
-                }
-
-                return Text(ErrorOf(root), "type") is { } type && _transientErrorTypes.Contains(type);
-            }
-            catch (JsonException)
-            {
-                return false;
-            }
-        }
-
         // Anthropic's input_tokens excludes cache reads and writes; MEAI's input count includes both.
         public override UsageDetails? Usage
         {
@@ -444,10 +417,15 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
                 return null;
             }
 
-            switch (Text(root, "type") ?? item.EventType)
+            var type = Text(root, "type") ?? item.EventType;
+            BeforeOutput &= type is "ping" or "error" || type == "message_start" &&
+                root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object &&
+                (!message.TryGetProperty("content", out var content) || content.ValueKind == JsonValueKind.Array && content.GetArrayLength() == 0);
+            switch (type)
             {
                 case "message_start":
                     StartMessage(root);
+                    BeforeOutput &= !HasGeneratedTokens;
 
                     return null;
 
@@ -474,7 +452,7 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
 
                 case "error":
                     ReadUsage(root);
-                    throw StreamError(root);
+                    throw Rejection(root, "Anthropic stream error") ?? StreamError(root);
 
                 default:
                     // ping, and events a later API version adds.

@@ -135,6 +135,7 @@ public sealed class ResponsesClient : ProtocolChatClient
             AddBodyExtra(body, key, value);
         }
 
+        RequestRecovery.Apply(options, body.ClearDeclaredProperty, body.Extras);
         return JsonSerializer.SerializeToUtf8Bytes(body, ProvidersJsonContext.Default.ResponsesRequest);
     }
 
@@ -391,8 +392,19 @@ public sealed class ResponsesClient : ProtocolChatClient
                 return null;
             }
 
-            switch (Text(root, "type") ?? item.EventType)
+            var type = Text(root, "type") ?? item.EventType;
+            // Some output (tool arguments, encrypted reasoning, refusals) never yields a live update.
+            // Only lifecycle metadata may precede a recoverable prompt rejection.
+            BeforeOutput = BeforeOutput && IsBeforeOutput(type, root);
+            switch (type)
             {
+                case "response.created":
+                case "response.queued":
+                case "response.in_progress":
+                    ReadUsage(root);
+                    BeforeOutput &= !HasGeneratedTokens;
+                    return null;
+
                 case "response.refusal.delta":
                 case "response.refusal.done":
                     _refused = true;
@@ -483,21 +495,31 @@ public sealed class ResponsesClient : ProtocolChatClient
             Terminal = true;
         }
 
+        private static bool IsBeforeOutput(string type, JsonElement root)
+        {
+            if (type is not ("response.created" or "response.queued" or "response.in_progress" or "response.failed" or "error"))
+            {
+                return false;
+            }
+
+            var source = root.TryGetProperty("response", out var response) && response.ValueKind == JsonValueKind.Object ? response : root;
+            return !source.TryGetProperty("output", out var output) || output.ValueKind == JsonValueKind.Array && output.GetArrayLength() == 0;
+        }
+
         private TurnFailureException Failed(JsonElement root)
         {
-            JsonElement? failure = root.TryGetProperty("response", out var failed) && failed.ValueKind == JsonValueKind.Object &&
-                                   failed.TryGetProperty("error", out var failedError) && failedError.ValueKind == JsonValueKind.Object
-                ? failedError
-                : null;
-
-            return new TurnFailureException($"Responses request failed: {DescribeError(failure)}");
+            if (root.TryGetProperty("response", out var failed) && failed.ValueKind == JsonValueKind.Object &&
+                failed.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
+            {
+                return Rejection(failed, "Responses request failed") ?? new TurnFailureException($"Responses request failed: {DescribeError(error)}");
+            }
+            return new TurnFailureException("Responses request failed: no error details");
         }
 
         private TurnFailureException StreamError(JsonElement root)
         {
-            var error = root.TryGetProperty("error", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
-
-            return new TurnFailureException($"Responses stream error: {DescribeError(error)}");
+            var nested = root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object;
+            return Rejection(root, "Responses stream error") ?? new TurnFailureException($"Responses stream error: {DescribeError(nested ? error : root)}");
         }
 
         private AIContent? HandleItemDone(JsonElement root)

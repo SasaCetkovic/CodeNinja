@@ -8,7 +8,7 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// The profile a new session starts with when none is chosen, through <see cref="Program.Main"/>: the first run seeds the
-/// shipped profiles into the (empty) user settings file, and the start takes <c>GLM-5.3</c> when its key is set, else the
+/// shipped profiles into the (empty) user settings file, and the start takes <c>GLM 5.4</c> when its key is set, else the
 /// first usable <c>main</c> profile in settings order with a note in the session log only, else exit 2 with one line
 /// that says what each needs. A chosen profile keeps its unset-variable error. Every key used by a shipped profile is
 /// unset for each test and put back afterwards; a test sets fixture values only. The provider is a fake client and the
@@ -131,14 +131,14 @@ public sealed class StartProfileCliTests : IDisposable
         }
     }
 
-    // The candidates are tried in their documented order: GLM-5.3 when its key is set, without a note; else the first
+    // The candidates are tried in their documented order: GLM 5.4 when its key is set, without a note; else the first
     // usable one, with a note in the session log only. Each direct API below takes precedence over Fireworks.
     [Theory]
-    [InlineData("ZHIPU_API_KEY", "GLM-5.3", "glm-5.3")]
-    [InlineData("DEEPSEEK_API_KEY", "DeepSeek-V4.1-Flash-1214", "deepseek-flash")]
+    [InlineData("ZHIPU_API_KEY", "GLM 5.4", "glm-5.4")]
+    [InlineData("DEEPSEEK_API_KEY", "DeepSeek Flash", "deepseek-flash")]
     [InlineData("MOONSHOT_API_KEY", "Kimi K3.1 Pro", "kimi-k3.1-pro")]
     [InlineData("MISTRAL_API_KEY", "Mistral 5 Flash", "mistral-5-flash")]
-    [InlineData("FIREWORKS_API_KEY", "fireworks/qwen4-max", "accounts/fireworks/models/qwen4-max")]
+    [InlineData("FIREWORKS_API_KEY", "Qwen4 Max", "accounts/fireworks/models/qwen4-max")]
     public async Task NoProfileChosen_UsesTheFirstUsableCandidateInOrder_WithANoteInTheSessionLogOnly(string variable, string profile, string model)
     {
         Environment.SetEnvironmentVariable("FIREWORKS_API_KEY", "fixture-fireworks-key");
@@ -150,7 +150,7 @@ public sealed class StartProfileCliTests : IDisposable
         Assert.Equal("OK\n", result.Stdout);
         Assert.Equal((model, "fixture-key"), Assert.Single(_requests));
         Assert.Equal(profile, RecordedProfile());
-        if (profile == "GLM-5.3")
+        if (profile == "GLM 5.4")
         {
             Assert.DoesNotContain("note:", result.Stderr);
             Assert.Empty(StartupNotes());
@@ -172,9 +172,9 @@ public sealed class StartProfileCliTests : IDisposable
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.True(File.Exists(Marker)); // Positive control for the early-exit cases below.
-        AssertNoteInLogOnly("chatgpt/gpt-6.3-astra", result);
+        AssertNoteInLogOnly("GPT Astra", result);
         Assert.Equal("gpt-6.3-astra", Assert.Single(_requests).Model);
-        Assert.Equal("chatgpt/gpt-6.3-astra", RecordedProfile());
+        Assert.Equal("GPT Astra", RecordedProfile());
     }
 
     // The one line names what each candidate needs: a key variable, or the ChatGPT sign-in.
@@ -251,24 +251,24 @@ public sealed class StartProfileCliTests : IDisposable
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task ChosenGlm53_ZhipuKeyUnset_KeepsTheUnsetVariableError(bool viaSettings, bool interactive)
+    public async Task ChosenGlm_ZhipuKeyUnset_KeepsTheUnsetVariableError(bool viaSettings, bool interactive)
     {
         Environment.SetEnvironmentVariable("FIREWORKS_API_KEY", "fixture-fireworks-key");
         string[] args = interactive ? [] : ["-p", "hi"];
         if (viaSettings)
         {
-            WriteSettings(new() { ["defaultProfile"] = "GLM-5.3" });
+            WriteSettings(new() { ["defaultProfile"] = "GLM 5.4" });
         }
         else
         {
-            args = ["--profile", "GLM-5.3", .. args];
+            args = ["--profile", "GLM 5.4", .. args];
         }
 
         var result = await RunAsync(args, interactive ? ["hi"] : null);
 
         Assert.Equal(2, result.ExitCode);
         string line = Assert.Single(Lines(result.Stderr), l => l.Contains("ZHIPU_API_KEY", StringComparison.Ordinal));
-        Assert.Contains("'GLM-5.3'", line);
+        Assert.Contains("'GLM 5.4'", line);
         Assert.DoesNotContain("note:", result.Stderr);
         Assert.DoesNotContain("usable", result.Stderr);
         Assert.Empty(_requests);

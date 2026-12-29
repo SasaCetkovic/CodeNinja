@@ -7,6 +7,8 @@ namespace CodeNinja.Cli;
 public partial class Repl
 {
     private static readonly TimeSpan _StatusTick = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan _GitRefreshInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan _GitRefreshCooldown = TimeSpan.FromSeconds(3);
 
     // Serializes rendering, so frames reach the file in order.
     private readonly Lock _statusLock = new();
@@ -14,6 +16,8 @@ public partial class Repl
 
     // Cache the fill so neither the ticker nor provider callbacks have to estimate it.
     private ContextFill? _statusContext;
+    private GitSummary? _statusGit;
+    private bool _statusGitRequested;
     private bool _statusIdle;
     private TmuxStatusPane? _statusPane;
     private long _statusStarted = Stopwatch.GetTimestamp();
@@ -76,6 +80,8 @@ public partial class Repl
     private void EndStatusIdle()
     {
         Volatile.Write(ref _statusIdle, false);
+        // Refresh when we next return to the prompt, not once per tool or provider callback.
+        Volatile.Write(ref _statusGitRequested, true);
         RenderStatus();
     }
 
@@ -214,7 +220,8 @@ public partial class Repl
                 Working: !Volatile.Read(ref _statusIdle),
                 context with { Window = view.Window },
                 view.Root.ExchangeUnits.Count(u => u is UserExchangeUnit),
-                Volatile.Read(ref _statusAgents));
+                Volatile.Read(ref _statusAgents),
+                Volatile.Read(ref _statusGit));
             pane.Write(StatusLines.Format(snapshot, Stopwatch.GetElapsedTime(Volatile.Read(ref _statusStarted))));
         }
     }
@@ -225,7 +232,44 @@ public partial class Repl
         _statusTickerStop = stop;
         using (ExecutionContext.SuppressFlow())
         {
-            _statusTicker = Task.Run(() => TickStatusAsync(stop.Token), stop.Token);
+            _statusTicker = Task.Run(() => Task.WhenAll(TickStatusAsync(stop.Token), PollStatusGitAsync(stop.Token)), stop.Token);
+        }
+    }
+
+    // One reader per open pane. A slow status cannot hold up the clock, the prompt or another render.
+    private async Task PollStatusGitAsync(CancellationToken cancellationToken)
+    {
+        if (_settings.Restricted)
+        {
+            return;
+        }
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            if (Volatile.Read(ref _statusIdle))
+            {
+                Volatile.Write(ref _statusGitRequested, false);
+            }
+
+            var git = await WorkingTreeSnapshots.PaneStatusAsync(_projectRoot, cancellationToken);
+            Volatile.Write(ref _statusGit, git);
+            RenderStatus();
+
+            // Don't retry failed or unavailable Git probes after every command.
+            if (git is null)
+            {
+                await Task.Delay(_GitRefreshInterval, cancellationToken);
+                continue;
+            }
+
+            // Coalesce quick commands. Also pick up edits during long turns and changes made outside CodeNinja.
+            var refreshed = Stopwatch.GetTimestamp();
+            do
+            {
+                await Task.Delay(_GitRefreshCooldown, cancellationToken);
+            }
+            while (Stopwatch.GetElapsedTime(refreshed) < _GitRefreshInterval &&
+                   !(Volatile.Read(ref _statusIdle) && Volatile.Read(ref _statusGitRequested)));
         }
     }
 

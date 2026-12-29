@@ -13,7 +13,7 @@ using Microsoft.Extensions.Logging;
 namespace CodeNinja.Tools;
 
 // The result owns these submissions until it commits or returns them to the inbox.
-internal sealed record SteerBatch(long Order, string[] Inputs, Action Restore);
+internal sealed record SteerBatch(long Order, string[] Inputs, Action Restore, Action Delivered);
 
 /// <summary>
 ///     A failed or blocked call must return a result to the model without throwing into FICC or terminating the turn.
@@ -126,12 +126,16 @@ public sealed class ToolInvoker
         }
 
         // Parallel calls can finish in a different order than the editor submissions they deliver.
-        var inputs = batches.OrderBy(pair => pair.Value.Order).SelectMany(pair => pair.Value.Inputs).ToArray();
+        batches.Sort((a, b) => a.Value.Order.CompareTo(b.Value.Order));
+        var inputs = batches.SelectMany(pair => pair.Value.Inputs).ToArray();
         return (inputs, () =>
         {
             foreach (var pair in batches)
             {
-                _resultSteers.TryRemove(pair);
+                if (_resultSteers.TryRemove(pair))
+                {
+                    pair.Value.Delivered();
+                }
             }
         });
     }

@@ -156,7 +156,8 @@ public sealed class ToolInvokerTests : IDisposable
     [InlineData(true)]
     public async Task AbortedToolBatch_RecoversOnlySteersWithoutCommittedResults(bool partialCommit)
     {
-        var inbox = new MidTurnInbox();
+        var delivered = new List<long>();
+        var inbox = new MidTurnInbox(steerDelivered: input => delivered.Add(input.Id));
         var invoker = CreateInvoker();
         invoker.ResultSuffixWithSteers = token =>
         {
@@ -197,6 +198,7 @@ public sealed class ToolInvokerTests : IDisposable
         Assert.Equal(2, outputs.Count);
         Assert.All(outputs, output => Assert.Contains("duplicate", Assert.IsType<string>(output)));
         Assert.Equal(partialCommit ? ["duplicate"] : Array.Empty<string>(), session.Transcript.SelectMany(PromptProvenance.GetSteers));
+        Assert.Equal(partialCommit ? [5L] : Array.Empty<long>(), delivered);
 
         inbox.SaveDrafts();
         Assert.Equal("  first\nline  ", inbox.TakeDraft()?.Text);
@@ -208,10 +210,13 @@ public sealed class ToolInvokerTests : IDisposable
         Assert.Null(inbox.TakeDraft());
     }
 
-    [Fact]
-    public async Task PreparingResultSteers_CanBeRetriedUntilTheTranscriptIsCommitted()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PreparingResultSteers_CanBeRetriedUntilTheTranscriptIsCommitted(bool partialRetry)
     {
-        var inbox = new MidTurnInbox();
+        var delivered = new List<long>();
+        var inbox = new MidTurnInbox(steerDelivered: input => delivered.Add(input.Id));
         var invoker = CreateInvoker();
         invoker.ResultSuffixWithSteers = token => ("suffix", inbox.TakeSteers(token));
         var tool = Tool("Probe", (_, _) => Task.FromResult("ok"));
@@ -221,13 +226,16 @@ public sealed class ToolInvokerTests : IDisposable
         await invoker.InvokeAsync(Context(tool, "a"), CancellationToken.None);
         Assert.Null(inbox.WithdrawNewest());
 
-        // The first save fails. A partial retry commits only the result for a.
+        // The first save fails. Retry either both results in reverse order or only the result for a.
         Assert.Equal(["first", "second"], invoker.PrepareResultSteers(["a", "b"]).Inputs);
-        var retry = invoker.PrepareResultSteers(["a"]);
-        Assert.Equal(["second"], retry.Inputs);
+        var retry = invoker.PrepareResultSteers(partialRetry ? ["a"] : ["a", "b"]);
+        Assert.Equal(partialRetry ? new[] { "second" } : ["first", "second"], retry.Inputs);
+        Assert.Empty(delivered);
         retry.Commit!();
+        retry.Commit();
         invoker.RestoreUncommittedResultSteers();
-        Assert.Equal("first", inbox.WithdrawNewest()?.Text);
+        Assert.Equal(partialRetry ? new[] { 2L } : [1L, 2L], delivered);
+        if (partialRetry) Assert.Equal("first", inbox.WithdrawNewest()?.Text);
         Assert.Null(inbox.WithdrawNewest());
         Assert.Empty(invoker.PrepareResultSteers(["a", "b"]).Inputs);
     }

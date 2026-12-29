@@ -85,7 +85,11 @@ public sealed class ModelMeterTests : IDisposable
         var second = handler.Requests[1];
         var final = handler.Requests[3];
         Assert.Empty(Meters(initial));
-        Assert.Equal(second.Body, handler.Requests[2].Body);
+        var retry = handler.Requests[2].Messages();
+        Assert.Equal(second.Messages().Select(m => m.GetRawText()), retry.SkipLast(1).Select(m => m.GetRawText()));
+        Assert.Equal("system", retry[^1].GetProperty("role").GetString());
+        Assert.Contains("case-sensitive", Content(retry[^1]));
+        Assert.DoesNotContain(Content(retry[^1])!, final.Body);
         Assert.Equal([FirstBlock], Meters(second));
         Assert.Equal([FirstBlock, FirstBlock.Replace("round=\"1\"", "round=\"2\"").Replace("0.0018", "0.0054")], Meters(final));
         var messages = second.Messages();

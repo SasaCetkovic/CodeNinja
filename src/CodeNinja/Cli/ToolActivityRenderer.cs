@@ -35,7 +35,7 @@ public sealed class ToolActivityRenderer
     public void Started(ToolCallStarted call)
     {
         ArgumentNullException.ThrowIfNull(call);
-        var line = FormatCallLine(call.Function.Name, call.Arguments, _terminal.Width);
+        var line = FormatCall(call.Function.Name, call.Arguments, _terminal.Width);
         lock (_lock)
         {
             _terminal.WriteToolActivity(line + "\n");
@@ -64,7 +64,7 @@ public sealed class ToolActivityRenderer
             return;
         }
 
-        var line = FormatCallLine(call.Function.Name, call.Arguments, width);
+        var line = FormatCall(call.Function.Name, call.Arguments, width);
         lock (_lock)
         {
             var block = !call.Started || !ReferenceEquals(_lastCall, call.Context)
@@ -140,8 +140,13 @@ public sealed class ToolActivityRenderer
     }
 
     // Strip untrusted escapes before adding color so tool names can't inject ANSI or distort the measured width.
-    private string FormatCallLine(string name, AIFunctionArguments arguments, int width)
+    private string FormatCall(string name, AIFunctionArguments arguments, int width)
     {
+        if (name is BashTool.Name or PowerShellTool.Name)
+        {
+            return FormatShellCall(name, ToolArgs.GetString(arguments, "command") ?? string.Empty);
+        }
+
         var fitted = Fit(CallLine(name, arguments), width);
         if (!_terminal.UseColor)
         {
@@ -155,6 +160,32 @@ public sealed class ToolActivityRenderer
         }
 
         return TerminalStyle.ToolName(safeName) + fitted[safeName.Length..];
+    }
+
+    // Leave wrapping to the terminal so long lines also stay intact in redirected output.
+    // Only the two built-in shell names reach here. Sanitize each command line before indenting continuations.
+    private string FormatShellCall(string name, string command)
+    {
+        var text = new StringBuilder(_terminal.UseColor ? TerminalStyle.ToolName(name) : name);
+        using var lines = new StringReader(command);
+        var first = true;
+        while (lines.ReadLine() is { } line)
+        {
+            if (!first)
+            {
+                text.Append('\n');
+            }
+
+            if (line.Length > 0)
+            {
+                text.Append(first ? " " : _Indent);
+                text.Append(line.Contains('\t') ? string.Join('\t', line.Split('\t').Select(DisplayText.Safe)) : DisplayText.Safe(line));
+            }
+
+            first = false;
+        }
+
+        return text.ToString();
     }
 
     private string FormatOutcomeLine(ToolCallOutcome outcome, string text, int width)
@@ -189,7 +220,6 @@ public sealed class ToolActivityRenderer
             LspTool.Name => LspArgument(arguments),
             GrepTool.Name or GlobTool.Name => ToolArgs.GetString(arguments, "pattern"),
             SearchTool.Name => ToolArgs.GetString(arguments, "query"),
-            BashTool.Name or PowerShellTool.Name => FirstLine(ToolArgs.GetString(arguments, "command")?.TrimStart()),
             SkillActivation.Name => ToolArgs.GetString(arguments, "name"),
             "Agent" => ToolArgs.GetString(arguments, "description"),
             ChatTools.PostName => ChatPostArgument(arguments),

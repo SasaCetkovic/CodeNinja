@@ -1,10 +1,13 @@
 using System.Net;
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
+using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tests.Contracts;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 using Conversation = CodeNinja.Session.Session;
 
 namespace CodeNinja.Tests.Session;
@@ -237,6 +240,86 @@ public sealed class ContextArchiveUnitTests
         _archive.IndexCommitted();
         Assert.Empty(_archive.Entries);
         Assert.Null(_archive.TakeProposal());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreOutputRepairMarkersPassThroughWithoutBlockingTheSingleRollback(bool rejectAgain)
+    {
+        Commit(("source", "Read", Body, ""));
+        var entry = Assert.Single(_archive.Entries);
+        Stage(entry.Id);
+        var client = new ScriptedChatClient();
+        client.OnGetStreamingResponse = (_, _) => Attempt();
+        var repair = new RepairChatClient(client, 1, NullLogger<RepairChatClient>.Instance);
+        using var wrapper = new ArchiveChatClient(repair, _archive, _warnings.Add);
+        await using var updates = wrapper.GetStreamingResponseAsync(_session.Transcript).GetAsyncEnumerator();
+        foreach (var request in new[] { 1, 3 })
+        {
+            Assert.True(await updates.MoveNextAsync());
+            Assert.True(RepairChatClient.IsDiscardMarker(updates.Current, out _));
+            Assert.Equal(request, client.RequestsReceived.Count);
+        }
+        if (rejectAgain)
+        {
+            var error = await Assert.ThrowsAsync<TurnFailureException>(() => updates.MoveNextAsync().AsTask());
+            Assert.Contains("rejected both context views", error.Message);
+        }
+        else
+        {
+            Assert.True(await updates.MoveNextAsync());
+            Assert.Equal("done", updates.Current.Text);
+            Assert.False(await updates.MoveNextAsync());
+        }
+        Assert.Equal([entry.Reference, entry.Reference, Body, Body], client.RequestsReceived.Select(request => Values(request)[0]));
+        Assert.Single(_warnings);
+        Assert.False(_archive.Archived(entry.Id));
+
+        async IAsyncEnumerable<ChatResponseUpdate> Attempt()
+        {
+            await Task.Yield();
+            switch (client.RequestsReceived.Count)
+            {
+                case 1 or 3:
+                    var rejection = new RequestRejectionException("temperature", canRetry: true);
+                    throw new HttpRequestException(rejection.Message, rejection, HttpStatusCode.BadRequest);
+                case 2:
+                    throw new HttpRequestException("invalid tool_result", null, HttpStatusCode.BadRequest);
+                case 4 when rejectAgain:
+                    throw new TurnFailureException("invalid_request_error: invalid function_call_output");
+                default:
+                    yield return new ChatResponseUpdate(ChatRole.Assistant, "done");
+                    break;
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("partial")]
+    [InlineData(null)]
+    public async Task ADiscardMarkerAfterAProviderUpdateDoesNotReopenRollback(string? text)
+    {
+        Commit(("source", "Read", Body, ""));
+        var entry = Assert.Single(_archive.Entries);
+        Stage(entry.Id);
+        var output = text == null ? new ChatResponseUpdate() : new ChatResponseUpdate(ChatRole.Assistant, text);
+        var malformed = new ChatResponseUpdate { Contents = [new FunctionCallContent("call", "MissingTool", null)] };
+        var client = new ScriptedChatClient();
+        client.OnGetStreamingResponse = (_, _) => client.RequestsReceived.Count == 1
+            ? new[] { output, malformed }.ToAsyncEnumerable()
+            : throw new HttpRequestException("invalid tool_result", null, HttpStatusCode.BadRequest);
+        var repair = new RepairChatClient(client, 1, NullLogger<RepairChatClient>.Instance);
+        using var wrapper = new ArchiveChatClient(repair, _archive, _warnings.Add);
+        await using var updates = wrapper.GetStreamingResponseAsync(_session.Transcript).GetAsyncEnumerator();
+        Assert.True(await updates.MoveNextAsync());
+        Assert.Same(output, updates.Current);
+        Assert.True(await updates.MoveNextAsync());
+        Assert.True(RepairChatClient.IsDiscardMarker(updates.Current, out _));
+        await Assert.ThrowsAsync<HttpRequestException>(() => updates.MoveNextAsync().AsTask());
+        Assert.Equal(2, client.RequestsReceived.Count);
+        Assert.Empty(_warnings);
+        Assert.False(_archive.Archived(entry.Id));
     }
 
     [Theory]

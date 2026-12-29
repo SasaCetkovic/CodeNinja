@@ -11,14 +11,14 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// The REPL's ChatGPT sign-in check where an unset <c>${VAR}</c> key is treated today (Story 14.3): child resolution
-/// and resume, on the built-in <c>chatgpt/gpt-6.3-astra</c> profile. The REPL gets one sign-in over this test's own
+/// and resume, on the built-in <c>GPT Astra</c> profile. The REPL gets one sign-in over this test's own
 /// folders, with a clock that never moves and an OAuth client without a network, so no developer folder is read and
 /// nothing is refreshed. Providers are fake handlers.
 /// </summary>
 public sealed class ReplChatGptSignInCheckTests : IDisposable
 {
     /// <summary>The built-in ChatGPT profile.</summary>
-    private const string ChatGpt = "chatgpt/gpt-6.3-astra";
+    private const string ChatGpt = "GPT Astra";
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-repl-chatgpt-check-").FullName;
     private readonly SeededSecrets _secrets = new();

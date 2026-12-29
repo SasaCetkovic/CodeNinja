@@ -30,6 +30,12 @@ A command gets the smaller of its `timeout` (or the 120,000 ms default) and the 
 
 `tools.timeoutSeconds` (default `120`) applies to other tool calls, including [MCP](mcp.md) requests. It does **not** shorten a running shell command, though it caps how long a queued command can wait for an earlier write or command in the same batch before starting. Hook, MCP connection, and [LSP](lsp.md) timeouts are separate.
 
+## Command display
+
+Tool activity shows the full Bash or PowerShell command in the interactive terminal, on stderr in one-shot runs, and in CodeNinja sub-agent panes. Long lines wrap in the terminal. Additional command lines are indented, and terminal controls such as escape characters appear as `_`. Avoid putting secrets in commands: they can appear in scrollback or captured stderr.
+
+This formatting does not change the command sent to the shell, the [JSONL](jsonl-output.md) `toolCall.input`, or the limits on command output.
+
 ## How a command ends
 
 - A completed command returns combined stdout and stderr, followed by `exit code: <n>`.

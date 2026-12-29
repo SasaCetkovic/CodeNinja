@@ -80,6 +80,9 @@ public abstract class ProtocolChatClient : IChatClient
         // Built once: every attempt sends the same bytes.
         var body = BuildRequestBody(chatMessages, options, effectiveModelId, origin);
 
+        // If a profile replaces input, a temporary Responses developer item would never reach the provider.
+        var allowPromptRepair = this is ResponsesClient && !ProtocolClientSupport.BodyExtras(Profile).Any(extra => extra.Key == "input");
+        var recovery = new RequestRecovery(body, allowPromptRepair, this is ChatCompletionsClient);
         var request = new SseRequest(
             HttpClient,
             ct => PrepareRequestAsync(body, ct),
@@ -87,9 +90,11 @@ public abstract class ProtocolChatClient : IChatClient
             FailureHint,
             _maxRetries,
             _initialBackoff,
-            IsTransientFirstEvent: IsTransientFirstEvent);
+            IsTransientFirstEvent: IsTransientFirstEvent,
+            Recovery: recovery);
         await using var attempt = await ProtocolClientSupport.OpenAsync(request, cancellationToken);
         var state = CreateStreamState(attempt.Secret);
+        state.Recovery = recovery;
         observe?.Invoke(state);
 
         var stamp = new AdditionalPropertiesDictionary { [ProtocolClientSupport.OriginKey] = origin };
@@ -235,7 +240,7 @@ public abstract class ProtocolChatClient : IChatClient
 
     private protected virtual bool IsTransientFirstEvent(SseEvent item)
     {
-        return false;
+        return RequestRecovery.IsTransientFirstEvent(item);
     }
 
     private protected virtual string? FailureHint(HttpStatusCode statusCode)

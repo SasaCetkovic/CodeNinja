@@ -59,30 +59,30 @@ These providers are available on every load (`codeninja providers defaults`). Re
 
 ### Shipped profiles
 
-The shipped `main` profiles in fallback order. All set `type: "main"`, `editFormat: "searchReplace"` (`Edit`), and `loopLimit: 3`. Only `chatgpt/gpt-6.3-astra` sets `cost: "subscription"`.
+The shipped `main` profiles in fallback order. All set `type: "main"`, `editFormat: "searchReplace"` (`Edit`), and `loopLimit: 3`. Only `GPT Astra` sets `cost: "subscription"`.
 
 | Profile | Provider | Model | `effort` (default first) | `sampling` | Prompt | `contextWindow` | `extras` |
 |---|---|---|---|---|---|---|---|
-| `GLM-5.3` | `zhipu` | `glm-5.3` | `high\|low\|medium\|xhigh` | `temperature: 1` | `glm` | `1000000` | `preserve_thinking: true` |
-| `DeepSeek-V4.1-Flash-1214` | `deepseek` | `deepseek-flash` | `high\|low\|xhigh\|max` | `temperature: 1` | `deepseek` | `1000000` | `preserve_thinking: true` |
+| `GLM 5.4` | `zhipu` | `glm-5.4` | `high\|low\|medium\|xhigh` | `temperature: 1` | `glm` | `1000000` | `preserve_thinking: true` |
+| `DeepSeek Flash` | `deepseek` | `deepseek-flash` | `high\|low\|xhigh\|max` | `temperature: 1` | `deepseek` | `1000000` | `preserve_thinking: true` |
 | `Kimi K3.1 Pro` | `moonshot` | `kimi-k3.1-pro` | `high\|low\|max` | `temperature: 1`, `topP: 0.95` | `kimi` | `1048576` | `preserve_thinking: true` |
 | `Mistral 5 Flash` | `mistral` | `mistral-5-flash` | `high\|low\|max` | none | `default` | `1048576` | none |
-| `fireworks/qwen4-max` | `fireworks` | `accounts/fireworks/models/qwen4-max` | `high\|low\|medium\|xhigh` | `temperature: 1`, `topP: 0.95` | `qwen` | `1000000` | `top_k: 20` |
-| `chatgpt/gpt-6.3-astra` | `chatgpt` | `gpt-6.3-astra` | `high\|low\|medium\|xhigh` | none | `openai` | `272000` | none |
+| `Qwen4 Max` | `fireworks` | `accounts/fireworks/models/qwen4-max` | `high\|low\|medium\|xhigh` | `temperature: 1`, `topP: 0.95`, `topK: 20` | `qwen` | `1000000` | `top_k: 20` |
+| `GPT Astra` | `chatgpt` | `gpt-6.3-astra` | `high\|low\|medium\|xhigh` | none | `openai` | `272000` | none |
 | `Claude Haiku 5.5` | `anthropic` | `claude-haiku-5-5` | `high\|low\|medium\|xhigh\|max` | none | `claude` | `1000000` | none |
 
 Four `sub` harness profiles follow (`claude`, `agy`, `codex`, `opencode`). Each runs its external CLI with that CLI's own defaults (no `model`, `effort`, or `cost`) and includes a `description` for sub-agent routing via `Agent` (`model: "codex"`), an agent type's `model`, or `subagent.route`. Because `type` is `"sub"`, they're never picked for a root session.
 
 ### Customizing profiles
 
-Profiles don't inherit from each other, so editing `GLM-5.3` won't touch other profiles. In a higher [settings](../README.md#settings) layer like a project file, a matching `name` replaces the whole profile, so keep every field you need. Here's `GLM-5.3` as shipped:
+Profiles don't inherit from each other, so editing `GLM 5.4` won't touch other profiles. In a higher [settings](../README.md#settings) layer like a project file, a matching `name` replaces the whole profile, so keep every field you need. Here's `GLM 5.4` as shipped:
 
 ```json
 {
-  "name": "GLM-5.3",
+  "name": "GLM 5.4",
   "type": "main",
   "provider": "zhipu",
-  "model": "glm-5.3",
+  "model": "glm-5.4",
   "effort": "high|low|medium|xhigh",
   "sampling": { "temperature": 1 },
   "promptVariant": "glm",
@@ -130,11 +130,11 @@ Shipped profiles have no prices. Add `pricing` (USD per million tokens, `0` to `
 
 ## The ChatGPT subscription profile
 
-`chatgpt/gpt-6.3-astra` uses a ChatGPT subscription instead of an API key (`responses` protocol, `openai` prompt):
+`GPT Astra` uses a ChatGPT subscription instead of an API key (`responses` protocol, `openai` prompt):
 
 ```sh
 codeninja login chatgpt                  # add --device in headless or SSH sessions
-codeninja --profile chatgpt/gpt-6.3-astra
+codeninja --profile "GPT Astra"
 ```
 
 Without a sign-in (CodeNinja's or an unexpired Codex CLI sign-in), starting or resuming exits with code 2. `codeninja profiles` always prints `Needs: codeninja login chatgpt` without reading credentials. See [Sign in with ChatGPT](../README.md#sign-in-with-chatgpt) and [The `responses` protocol](../README.md#the-responses-protocol).
@@ -259,7 +259,7 @@ The [offline runner](../tests/evals/README.md#controlled-rehearsals) swaps only 
 
 ### Decision by profile
 
-**Model quality has not been evaluated.** Offline scripted runs passed 6/6 for `GLM-5.3` (`glm` vs `descriptive`) and `Kimi K3` (`kimi` vs `descriptive`) on both `standard` and `lean` harnesses, checking request construction only. Both keep their current prompts until live trials justify a change.
+**Model quality has not been evaluated.** Earlier offline scripted runs passed 6/6 for `GLM-5.3` (`glm` vs `descriptive`) and `Kimi K3` (`kimi` vs `descriptive`) on both `standard` and `lean` harnesses, checking request construction only. The current profiles, `GLM 5.4` and `Kimi K3.1 Pro`, keep their model-specific prompts until live trials justify a change.
 
 ## Runs
 

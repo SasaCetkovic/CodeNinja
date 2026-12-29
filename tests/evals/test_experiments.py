@@ -22,7 +22,7 @@ class ExperimentTests(unittest.TestCase):
         for name in experiments.NAMES:
             with self.subTest(name=name):
                 pair = experiments.pair(name)
-                profile = profiles["Kimi K3.1 Pro" if name.startswith("kimi-") else "GLM-5.3"]
+                profile = profiles["Kimi K3.1 Pro" if name.startswith("kimi-") else "GLM 5.4"]
                 self.assertEqual(profile["model"], pair["model"])
                 self.assertEqual(profile["effort"].split("|")[0], pair["effort"])
                 self.assertEqual({k: profile[k] for k in pair["profile"]}, pair["profile"])

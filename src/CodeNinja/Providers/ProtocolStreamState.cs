@@ -17,6 +17,24 @@ internal abstract class ProtocolStreamState(string? secret)
 {
     public ToolCallAccumulator Calls { get; } = new();
 
+    public RequestRecovery? Recovery { get; set; }
+    protected bool BeforeOutput { get; set; } = true;
+
+    protected bool HasGeneratedTokens => Usage is { OutputTokenCount: > 0 } or { ReasoningTokenCount: > 0 };
+
+    // Tool calls, signed reasoning, refusals and generated tokens may not yield live updates.
+    protected TurnFailureException? Rejection(JsonElement root, string prefix)
+    {
+        if (Recovery?.FromError(root) is not { } rejection)
+        {
+            return null;
+        }
+        var message = $"{prefix}: {rejection.Message}";
+        return BeforeOutput && !Calls.HasCalls && !HasGeneratedTokens
+            ? new TurnFailureException(message, rejection)
+            : new TurnFailureException(message);
+    }
+
     public virtual UsageDetails? Usage { get; protected set; }
 
     // MEAI has no fields for these. Keep them out of messages and read them from this request's state.

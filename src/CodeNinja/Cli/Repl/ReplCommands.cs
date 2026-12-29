@@ -213,7 +213,7 @@ public partial class Repl
         return FindSlashCommand(CommandWord(input).ToLowerInvariant())?.RunsBeforeLoad == true;
     }
 
-    private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken = default)
+    private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken, FollowUpDelivery? delivery)
     {
         var words = CommandWords(input);
         var command = new CommandInput(input, words, words[0].ToLowerInvariant());
@@ -226,6 +226,9 @@ public partial class Repl
                 return false;
             }
 
+            // Built-ins run locally. Delivery is dispatch, not successful completion of the command.
+            delivery?.Commit();
+            delivery?.RecordHistory();
             return await builtIn.RunAsync(this, command, cancellationToken);
         }
 

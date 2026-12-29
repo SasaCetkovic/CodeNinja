@@ -180,7 +180,7 @@ public class UserSettingsFileTests : IDisposable
         var file = SettingsLoader.LoadAndValidateSettingsFile(SettingsPath);
         Assert.Equal(DefaultProfiles.Load().Select(p => p.Name), file.Profiles!.Select(p => p.Name));
         Assert.Equal(SearchSettings.DefaultSensitiveFiles, file.Search!.SensitiveFiles);
-        Assert.Equal("GLM-5.3", file.Profiles![0].Name);
+        Assert.Equal("GLM 5.4", file.Profiles![0].Name);
         Assert.Null(file.DefaultProfile);
         Assert.Null(file.Tools!.Shell);
         // providers stays unwritten: the shipped definitions are the defaults layer, so a seeded file keeps resolving.

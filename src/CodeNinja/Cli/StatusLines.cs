@@ -3,7 +3,14 @@ using CodeNinja.Tools;
 
 namespace CodeNinja.Cli;
 
-internal sealed record StatusSnapshot(string Profile, AgentMode Mode, bool Working, ContextFill Context, int Turns, int Agents);
+internal sealed record StatusSnapshot(
+    string Profile,
+    AgentMode Mode,
+    bool Working,
+    ContextFill Context,
+    int Turns,
+    int Agents,
+    GitSummary? Git = null);
 
 // Keep pane updates out of model requests, transcripts and diagnostics.
 internal static class StatusLines
@@ -14,19 +21,24 @@ internal static class StatusLines
     {
         ArgumentNullException.ThrowIfNull(snapshot);
 
-        var first = string.Join(
-            _Separator,
-            "Session " + Clock(elapsed),
-            "Profile " + DisplayText.Safe(snapshot.Profile),
-            "Mode " + snapshot.Mode.ToWire(),
-            snapshot.Working ? "Working" : "Idle");
-        var second = string.Join(
-            _Separator,
-            "Context " + Context(snapshot.Context),
-            "Turns " + snapshot.Turns.ToString(CultureInfo.InvariantCulture),
-            "Agents " + snapshot.Agents.ToString(CultureInfo.InvariantCulture));
+        var clock = Clock(elapsed);
+        var profile = DisplayText.Safe(snapshot.Profile);
+        var mode = snapshot.Mode.ToWire();
+        var state = snapshot.Working ? "Working" : "Idle";
+        var context = "Context " + Context(snapshot.Context);
+        var turns = "Turns " + snapshot.Turns.ToString(CultureInfo.InvariantCulture);
+        var agents = "Agents " + snapshot.Agents.ToString(CultureInfo.InvariantCulture);
 
-        return first + "\n" + second + "\n";
+        // Fit a typical frame in 80 columns. Clip long profile and branch names independently, never the count behind them.
+        if (snapshot.Git is { } git)
+        {
+            var changes = "Changes " + git.Changes.ToString(CultureInfo.InvariantCulture);
+            return string.Join(" · ", clock, mode, state, turns, agents, profile) + "\n" +
+                   string.Join(" · ", context, changes, "Git " + DisplayText.Safe(git.Branch)) + "\n";
+        }
+
+        return string.Join(_Separator, "Session " + clock, "Profile " + profile, "Mode " + mode, state) + "\n" +
+               string.Join(_Separator, context, turns, agents) + "\n";
     }
 
     // TimeSpan.Hours would wrap at 24 in long-running sessions.

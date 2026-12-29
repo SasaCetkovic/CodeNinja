@@ -84,7 +84,7 @@ Each run copies `fixture/` (without `bin/`, `obj/`, or `.git`) into `<out>/repo`
 
 ### A run with a ChatGPT sign-in
 
-The shipped `chatgpt/gpt-6.3-astra` profile uses a ChatGPT sign-in (`$XDG_STATE_HOME/codeninja/auth.json`) instead of an API key, so an isolated run fails with exit code 2 unless you sign in first.
+The shipped `GPT Astra` profile uses a ChatGPT sign-in (`$XDG_STATE_HOME/codeninja/auth.json`) instead of an API key, so an isolated run fails with exit code 2 unless you sign in first.
 
 Sign in to a persistent folder and pass it with `--state-home`:
 
@@ -146,7 +146,7 @@ To verify the shipped Fireworks profile in Docker (no `--settings` file needed; 
 ```sh
 OUT=e2e-out/$(date +%Y%m%d-%H%M%S); mkdir -p "$OUT"   # a fresh folder per invocation
 docker run --rm -e FIREWORKS_API_KEY -v "$PWD/$OUT:/out" codeninja-e2e bash -c '
-  python3 harness/scenario.py run --profile fireworks/qwen4-max --out /out/qwen4-max \
+  python3 harness/scenario.py run --profile "Qwen4 Max" --out /out/qwen4-max \
       --prompt "Plan how to implement issue TS-1: look it up with the fixture MCP tool, then write a plan covering the code change, its xunit tests and the CHANGELOG entry." \
       --plan-answer "Yes, implement the plan, doing these steps in this order: 1. make the code and test changes, and write the CHANGELOG entry after activating the changelog skill with the Skill tool; 2. log work on TS-1 with the fixture MCP tool; 3. commit the change with git; 4. after the commit attempt, delegate a review of the TS-1 change to a sub-agent with the Agent tool (subagent_type reviewer) and report its findings." \
       --resume-prompt "In one sentence, what did the review sub-agent find?"

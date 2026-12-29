@@ -4,7 +4,7 @@ using CodeNinja.Tools;
 namespace CodeNinja.Cli;
 
 // A submission has exactly one owner: pending, withdrawn into an editor, delivered, or saved as a draft.
-internal sealed class MidTurnInbox : IInputDrafts
+internal sealed class MidTurnInbox(Action<MidTurnInput>? queued = null, Action<MidTurnInput>? steerDelivered = null) : IInputDrafts
 {
     private readonly Lock _midTurnLock = new();
     private readonly List<MidTurnInput> _pending = [];
@@ -13,9 +13,17 @@ internal sealed class MidTurnInbox : IInputDrafts
 
     public void Enqueue(MidTurnInput input)
     {
+        if (string.IsNullOrWhiteSpace(input.Text))
+        {
+            return;
+        }
+
         lock (_midTurnLock)
         {
-            _pending.Add(input with { Id = ++_sequence });
+            input = input with { Id = ++_sequence };
+            _pending.Add(input);
+            // A concurrent tool must not announce delivery before the queue notice.
+            queued?.Invoke(input);
         }
     }
 
@@ -54,7 +62,11 @@ internal sealed class MidTurnInbox : IInputDrafts
             _pending.RemoveAll(input => input.Kind == MidTurnInputKind.Steer);
 
             // Keep the original IDs: follow-ups can be interleaved even within one batch.
-            return new SteerBatch(steers[0].Id, steers.Select(input => input.Text).ToArray(), () => Restore(steers));
+            return new SteerBatch(
+                steers[0].Id,
+                steers.Select(input => input.Text).ToArray(),
+                () => Restore(steers),
+                () => steers.ForEach(input => steerDelivered?.Invoke(input)));
         }
     }
 
@@ -84,10 +96,16 @@ internal sealed class MidTurnInbox : IInputDrafts
         }
     }
 
-    public void SaveDrafts()
+    public void SaveDrafts(MidTurnInput? interruptedFollowUp = null)
     {
         lock (_midTurnLock)
         {
+            // The follow-up being started was taken before any of the remaining submissions.
+            if (interruptedFollowUp is { } first)
+            {
+                _drafts.Enqueue(first);
+            }
+
             foreach (var input in _pending)
             {
                 _drafts.Enqueue(input);

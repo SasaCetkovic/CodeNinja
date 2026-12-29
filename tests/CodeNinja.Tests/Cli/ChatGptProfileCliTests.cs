@@ -8,7 +8,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tests.Cli;
 
 /// <summary>
-/// The built-in <c>chatgpt/gpt-6.3-astra</c> profile through <see cref="Program.Main"/> (Story 14.3): its <c>openai</c>
+/// The built-in <c>GPT Astra</c> profile through <see cref="Program.Main"/> (Story 14.3): its <c>openai</c>
 /// prompt, and the sign-in check at session start, resume, <c>/profile</c> and <c>/resume</c>. Every run isolates
 /// <c>HOME</c>, <c>XDG_CONFIG_HOME</c>, <c>XDG_STATE_HOME</c> and <c>CODEX_HOME</c> to one temporary user root, so the
 /// developer's state and <c>~/.codex</c> folders are never read. The provider is a fake client: no request leaves the
@@ -18,7 +18,7 @@ namespace CodeNinja.Tests.Cli;
 public sealed class ChatGptProfileCliTests : IDisposable
 {
     private const string Model = "gpt-6.3-astra";
-    private const string ProfileName = "chatgpt/" + Model;
+    private const string ProfileName = "GPT Astra";
     private const string Login = "codeninja login chatgpt";
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-chatgpt-profile-").FullName;
@@ -135,7 +135,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
     public static TheoryData<string[], bool> StartCommands => new()
     {
         { ["--profile", ProfileName, "-p", "x"], false },
-        { ["--profile", "CHATGPT/GPT-6.3-ASTRA", "-p", "x"], false },
+        { ["--profile", "GPT ASTRA", "-p", "x"], false },
         { ["--profile", ProfileName], true },
         { ["-p", "x"], false },
         { [], true }

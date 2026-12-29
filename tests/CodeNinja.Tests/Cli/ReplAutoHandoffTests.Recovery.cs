@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Session;
@@ -22,6 +23,7 @@ public sealed partial class ReplAutoHandoffTests
         var input = new { file_path = Marker, content = "committed" };
         return (protocol, kind) switch
         {
+            (_, "marker") => Stream(protocol, "reasoning").Replace("private thought", "<tool_call>private thought", StringComparison.Ordinal),
             (Chat, "doneOnly") => ChatStream(),
             (Chat, "write") => ChatStream(ToolCall("saved", "Write", input), Usage(10)),
             (Chat, "placeholder") => ChatStream("""{"choices":[{"delta":{"refusal":""}}]}""", ToolCall("saved", "Write", input)),
@@ -44,6 +46,7 @@ public sealed partial class ReplAutoHandoffTests
                 """{"type":"content_block_stop","index":0}""", AnthropicFixtures.MessageDelta("end_turn"), AnthropicFixtures.Stop),
             (Chat, "overflow") => ChatStream("""{"error":{"code":"context_length_exceeded","message":"body-private"}}"""),
             (Responses, "overflow") => ResponsesFixtures.Events("""{"type":"response.failed","response":{"error":{"code":"context_length_exceeded","message":"body-private"}}}"""),
+            (Responses, "invalidPrompt") => ResponsesFixtures.Events(ResponsesFixtures.Created, ResponsesFixtures.InvalidPrompt),
             (Anthropic, "overflow") => AnthropicFixtures.Events("""{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: body-private"}}"""),
             (Chat, "refusal") => ChatStream("""{"choices":[{"delta":{"refusal":"no"}}]}""", """{"choices":[{"finish_reason":"stop"}]}"""),
             (Responses, "refusal") => ResponsesFixtures.Events("""{"type":"response.refusal.delta","delta":"no"}""", ResponsesFixtures.Completed()),
@@ -169,6 +172,103 @@ public sealed partial class ReplAutoHandoffTests
         Assert.DoesNotContain("body-private", log);
         Assert.DoesNotContain("body-private", _stdout.ToString());
         Assert.DoesNotContain("body-private", _stderr.ToString());
+    }
+
+    [Theory]
+    [InlineData(Chat, "system")]
+    [InlineData(Responses, "developer")]
+    [InlineData(Anthropic, "user")]
+    public async Task ToolMarkerAfterWrite_AddsOnlyTemporaryNativeCallGuidanceWithoutReplayingTheTool(string protocol, string role)
+    {
+        var (exit, events, handler, writes) = await RunScript(protocol, "write", "marker", "Done");
+        Assert.True(exit == 0, _stderr.ToString());
+        Assert.Equal(1, writes);
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal(["turn", "turn", "repair"], events.Where(e => Type(e) == "usage").Select(e => e.GetProperty("purpose").GetString()));
+
+        // The entire original request survives, including the completed call and result. Anthropic
+        // merges the text into the same user message, after the tool_result block.
+        var retry = JsonNode.Parse(handler.Requests[2].Body)!;
+        var messages = retry[protocol == Responses ? "input" : "messages"]!.AsArray();
+        Assert.Equal(role, messages[^1]!["role"]!.GetValue<string>());
+        var items = protocol == Anthropic ? messages[^1]!["content"]!.AsArray() : messages;
+        var hint = items[^1]!.ToJsonString();
+        Assert.Contains("native tool-calling interface", hint);
+        Assert.DoesNotContain("private thought", hint);
+        items.RemoveAt(items.Count - 1);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(handler.Requests[1].Body), retry));
+        var session = SessionFiles.Single(Sessions);
+        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool, ChatRole.Assistant], SessionFiles.Transcript(session).Select(m => m.Role));
+        Assert.DoesNotContain("native tool-calling interface", LockedFile.Read(session));
+    }
+
+    [Theory]
+    [InlineData("marker", "invalidPrompt")]
+    [InlineData("invalidPrompt", "marker")]
+    public async Task ResponsesToolGuidanceAndSafetyScope_SurviveEachOther(string first, string second)
+    {
+        var (exit, _, handler, _) = await RunScript(Responses, first, second, "Done");
+        Assert.True(exit == 0, _stderr.ToString());
+        Assert.Equal(3, handler.Requests.Count);
+        var original = handler.Requests[0].Input();
+        var retry = handler.Requests[2].Input();
+        Assert.Equal(original.Select(i => i.GetRawText()), retry.SkipLast(2).Select(i => i.GetRawText()));
+        Assert.All(retry.TakeLast(2), item => Assert.Equal("developer", item.GetProperty("role").GetString()));
+        Assert.Contains("only with permissible work", handler.Requests[2].Body);
+        Assert.Contains("native tool-calling interface", handler.Requests[2].Body);
+    }
+
+    [Fact]
+    public async Task InvalidPromptAfterWrite_AddsOnlyTemporarySafetyGuidanceWithoutReplayingTheTool()
+    {
+        var (exit, events, handler, writes) = await RunScript(Responses, "write", "invalidPrompt", "Done");
+        Assert.True(exit == 0, _stderr.ToString());
+        Assert.Equal(1, writes);
+        Assert.Equal(3, handler.Requests.Count);
+        var rejected = handler.Requests[1];
+        var repair = handler.Requests[2];
+        Assert.Equal(rejected.Json().GetProperty("instructions").GetString(), repair.Json().GetProperty("instructions").GetString());
+        Assert.Contains("Save marker once", rejected.Body);
+        Assert.Single(rejected.Input("function_call_output"));
+        Assert.Equal(rejected.Input().Select(i => i.GetRawText()), repair.Input().SkipLast(1).Select(i => i.GetRawText()));
+        var hint = repair.Input()[^1];
+        Assert.Equal("developer", hint.GetProperty("role").GetString());
+        var text = hint.GetProperty("content")[0].GetProperty("text").GetString();
+        Assert.Contains("Skip any disallowed parts", text);
+        Assert.Contains("only with permissible work", text);
+        Assert.Contains("safe alternatives", text);
+        Assert.DoesNotContain("advice-on-prompting", repair.Body);
+        Assert.Equal(["start", "usage", "assistant", "toolCall", "toolResult", "usage", "usage", "assistant", "result"], events.Select(Type));
+        Assert.Equal("error", events[5].GetProperty("outcome").GetString());
+        Assert.Equal("turn", events[5].GetProperty("purpose").GetString());
+        Assert.Equal("repair", events[6].GetProperty("purpose").GetString());
+        Assert.Equal("Done", events[^1].GetProperty("text").GetString());
+        var session = SessionFiles.Single(Sessions);
+        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool, ChatRole.Assistant], SessionFiles.Transcript(session).Select(m => m.Role));
+        Assert.DoesNotContain("Skip any disallowed parts", LockedFile.Read(session));
+        Assert.Empty(HandoffFiles());
+    }
+
+    [Fact]
+    public async Task RepeatedInvalidPrompt_ReportsBothAttemptsWithoutAnAnswerOrHandoff()
+    {
+        var (exit, events, handler, writes) = await RunScript(Responses, "invalidPrompt", "invalidPrompt", "write");
+        Assert.Equal(1, exit);
+        Assert.Equal(0, writes);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(["start", "usage", "usage", "error"], events.Select(Type));
+        var usage = events.Where(e => Type(e) == "usage");
+        Assert.Equal(["turn", "repair"], usage.Select(e => e.GetProperty("purpose").GetString()));
+        Assert.All(usage, e => Assert.Equal("error", e.GetProperty("outcome").GetString()));
+        Assert.Contains("invalid_prompt", events[^1].GetProperty("message").GetString());
+        Assert.DoesNotContain("advice-on-prompting", _stdout.ToString());
+        Assert.Empty(HandoffFiles());
+
+        var session = SessionFiles.Single(Sessions);
+        var log = Path.Combine(Sessions, SessionFiles.IdOf(session) + ".log.jsonl");
+        var recovery = SessionFiles.Lines(log).Where(e => e.GetProperty("kind").GetString() == "recovery");
+        Assert.All(recovery, e => Assert.Equal("invalidPrompt", e.GetProperty("cause").GetString()));
+        Assert.Equal(["retry", "failed"], recovery.Select(e => e.GetProperty("disposition").GetString()));
     }
 
     [Fact]

@@ -12,4 +12,5 @@ internal sealed record SseRequest(
     int MaxRetries,
     TimeSpan InitialBackoff,
     TimeProvider? Time = null,
-    Func<SseEvent, bool>? IsTransientFirstEvent = null);
+    Func<SseEvent, bool>? IsTransientFirstEvent = null,
+    RequestRecovery? Recovery = null);

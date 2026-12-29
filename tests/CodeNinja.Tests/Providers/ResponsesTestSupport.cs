@@ -51,6 +51,7 @@ internal static class ResponsesFixtures
     }
 
     public const string Created = """{"type":"response.created","response":{"id":"resp_test","status":"in_progress"}}""";
+    public const string InvalidPrompt = """{"type":"error","error":{"type":"invalid_request_error","code":"invalid_prompt","message":"Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting"}}""";
 
     public static string Completed(string usage = """{"input_tokens":10,"output_tokens":2,"total_tokens":12}""") =>
         """{"type":"response.completed","response":{"id":"resp_test","status":"completed","usage":""" + usage + "}}";

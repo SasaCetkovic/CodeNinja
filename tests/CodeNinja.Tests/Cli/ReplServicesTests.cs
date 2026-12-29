@@ -15,7 +15,7 @@ namespace CodeNinja.Tests.Cli;
 /// </summary>
 public sealed class ReplServicesTests : IDisposable
 {
-    private const string ChatGpt = "chatgpt/gpt-6.3-astra";
+    private const string ChatGpt = "GPT Astra";
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-repl-services-").FullName;
     private ServiceProvider? _provider;

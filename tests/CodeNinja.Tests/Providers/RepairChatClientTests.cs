@@ -238,6 +238,20 @@ public class RepairChatClientTests
         var updates = await Collect(repair);
 
         Assert.Equal(2, inner.Requests.Count);
+        Assert.Equal(inner.Requests[0], inner.Requests[1].SkipLast(1));
+        var hint = inner.Requests[1][^1];
+        Assert.Equal(ChatRole.System, hint.Role);
+        Assert.Contains(kind switch
+        {
+            "unknown tool" => "not recognized",
+            "no name" => "missing",
+            "unparseable" => "JSON object",
+            _ => "native tool-calling interface"
+        }, hint.Text);
+        Assert.DoesNotContain("partial", hint.Text);
+        Assert.DoesNotContain("Foo", hint.Text);
+        Assert.DoesNotContain("file_path", hint.Text);
+        Assert.DoesNotContain(kind, hint.Text);
         var logged = Assert.Single(log.Events);
         Assert.Equal("retry", logged.Kind);
         Assert.Same(Assert.Single(discarded), logged.Fields);
@@ -344,7 +358,44 @@ public class RepairChatClientTests
     }
 
     [Fact]
-    public async Task LaterRequests_FilterDiscardedMessages_AndRetryResendsSameMessages()
+    public async Task MalformedRetries_ReplaceTheHintAndNeverPromoteProviderText()
+    {
+        var inner = new AttemptsClient(
+            [Calls("m1", Call("c1", "injected tool name", "{}"))],
+            [Calls("m2", Call("c2", "Read", "injected invalid arguments"))],
+            [Reasoning("m3", "<tool_call>injected reasoning")],
+            [Finish("m4", ChatFinishReason.Stop)],
+            [Text("m5", "done")]);
+        using var repair = new RepairChatClient(inner, 4, NullLogger<RepairChatClient>.Instance);
+        ChatMessage[] history = [new(ChatRole.System, "policy"), new(ChatRole.User, "q")];
+        var result = await repair.GetResponseAsync(history, Options);
+        Assert.Equal("done", result.Text);
+        Assert.Equal(history, inner.Requests[0]);
+        Assert.All(inner.Requests.Skip(1), request =>
+        {
+            Assert.Equal(history, request.SkipLast(1));
+            Assert.Equal(ChatRole.System, request[^1].Role);
+            Assert.DoesNotContain("injected", request[^1].Text);
+        });
+        Assert.Contains("case-sensitive", inner.Requests[1][^1].Text);
+        Assert.Contains("JSON object", inner.Requests[2][^1].Text);
+        Assert.DoesNotContain("case-sensitive", inner.Requests[2][^1].Text);
+        Assert.Contains("native tool-calling interface", inner.Requests[3][^1].Text);
+        Assert.DoesNotContain("JSON object", inner.Requests[3][^1].Text);
+        Assert.Equal(inner.Requests[3], inner.Requests[4]); // An empty stop still retries the same request.
+    }
+
+    [Fact]
+    public async Task MalformedAttemptWithoutTools_AsksForADirectAnswer()
+    {
+        var inner = new AttemptsClient([Finish("m1", ChatFinishReason.ToolCalls)], [Text("m2", "done")]);
+        using var repair = new RepairChatClient(inner, 1, NullLogger<RepairChatClient>.Instance);
+        await repair.GetResponseAsync([new ChatMessage(ChatRole.User, "q")]);
+        Assert.Contains("without tool calls", inner.Requests[1][^1].Text);
+    }
+
+    [Fact]
+    public async Task LaterRequests_FilterDiscardedMessages_AndOmitTheTemporaryHint()
     {
         var inner = new AttemptsClient(
             [Text("m1", "bad"), Calls("m1", Call("c1", "Foo", "{}"))],
@@ -354,7 +405,8 @@ public class RepairChatClientTests
 
         var first = new List<ChatMessage> { new(ChatRole.User, "q") };
         await Collect(repair, first);
-        Assert.Equal(inner.Requests[0].Select(m => m.Text), inner.Requests[1].Select(m => m.Text));
+        Assert.Equal(first, inner.Requests[1].SkipLast(1));
+        Assert.Equal(ChatRole.System, inner.Requests[1][^1].Role);
 
         var history = new List<ChatMessage>(first)
         {

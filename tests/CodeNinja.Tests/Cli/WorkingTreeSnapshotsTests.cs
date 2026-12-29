@@ -141,6 +141,98 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
     }
 
     [Fact]
+    public async Task PaneStatusCountsPorcelainEntriesAndIndividualUntrackedFilesWithoutTouchingGitMetadata()
+    {
+        var repo = NewRepository("repo", "-b", "topic/one");
+        Write(repo, ".gitignore", "*.ignored\n");
+        Write(repo, "both", "before\n");
+        Write(repo, "unstaged", "before\n");
+        Write(repo, "old name", "rename me\n");
+        TestGit.Commit(repo);
+        Assert.Equal(new GitSummary("topic/one", 0), await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None));
+
+        Write(repo, "both", "staged\n");
+        Write(repo, "added", "new\n");
+        TestGit.Run(repo, "add", "both", "added");
+        TestGit.Run(repo, "mv", "old name", "new name");
+        Write(repo, "both", "modified again\n");
+        File.Delete(Path.Combine(repo, "unstaged"));
+        Write(repo, "new/one", "one\n");
+        Write(repo, OperatingSystem.IsWindows() ? "new/two" : "new/two\nlines", "two\n");
+        Write(repo, "new/file.ignored", "ignored\n");
+        var before = TestGit.Fingerprint(repo);
+
+        Assert.Equal(new GitSummary("topic/one", 6), await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None));
+        Assert.Equal(before, TestGit.Fingerprint(repo));
+    }
+
+    [Fact]
+    public async Task PaneStatusInALinkedWorktreeUsesItsOwnBranchAndIndexAndCommonExcludes()
+    {
+        var repo = NewRepository();
+        Write(repo, "tracked", "before\n");
+        TestGit.Commit(repo);
+        var linked = Path.Combine(_root, "linked");
+        TestGit.Run(repo, "worktree", "add", "-q", "-b", "topic/linked", linked);
+        Write(repo, ".git/info/exclude", "ignored\n");
+        Write(linked, "ignored", "ignored\n");
+        Write(linked, "tracked", "staged\n");
+        TestGit.Run(linked, "add", "tracked");
+        Assert.Equal(new GitSummary("topic/linked", 1), await WorkingTreeSnapshots.PaneStatusAsync(linked, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task PaneStatusIncludesUnbornAndDetachedHeads_ButCleanupStillRequiresACommit()
+    {
+        var repo = NewRepository("repo", "-b", "new");
+        Write(repo, "added", "new\n");
+        TestGit.Run(repo, "add", "added");
+        Assert.Equal(new GitSummary("new", 1), await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None));
+        await Assert.ThrowsAsync<IOException>(() => WorkingTreeSnapshots.StatusAsync(repo, true, new CodeNinja.Config.ProcessRunOptions(), CancellationToken.None));
+
+        TestGit.Commit(repo);
+        var id = TestGit.Run(repo, "rev-parse", "HEAD")[..7];
+        TestGit.Run(repo, "checkout", "-q", "--detach");
+        Write(repo, "added", "changed\n");
+        Assert.Equal(new GitSummary("detached@" + id, 1), await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PaneStatusNeverDiscoversAParentRepositoryThroughAnInvalidProjectMarker(bool directory)
+    {
+        var repo = NewRepository("repo", "-b", "parent");
+        var child = Directory.CreateDirectory(Path.Combine(repo, "nested")).FullName;
+        if (directory) Directory.CreateDirectory(Path.Combine(child, ".git"));
+        else Write(child, ".git", "gitdir: missing\n");
+        Assert.Null(await WorkingTreeSnapshots.PaneStatusAsync(child, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task PaneIndexCopyIsBoundedAndCancellable()
+    {
+        using var view = new PassiveGit();
+        var index = Path.Combine(_root, "index");
+        using (var stream = File.Create(index)) stream.SetLength(16 * 1024 * 1024 + 1);
+        await Assert.ThrowsAsync<IOException>(() => view.CopyPaneIndexAsync(index, CancellationToken.None));
+
+        File.WriteAllText(index, "index");
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => view.CopyPaneIndexAsync(index, stop.Token));
+    }
+
+    [Fact]
+    public async Task PaneStatusIsAbsentForPlainDirectoriesAndFailedInspections()
+    {
+        Assert.Null(await WorkingTreeSnapshots.PaneStatusAsync(_root, CancellationToken.None));
+        var repo = NewRepository();
+        Write(repo, ".git/index", "not an index");
+        Assert.Null(await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task PassiveSnapshotsAndChildStatusNeverRunLocalFiltersOrFsmonitor()
     {
         var repo = NewRepository();
@@ -161,6 +253,7 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
         var status = await WorkingTreeSnapshots.StatusAsync(repo, false, new CodeNinja.Config.ProcessRunOptions(), CancellationToken.None);
         Assert.Equal(0, status.ExitCode);
         Assert.Contains(" M a.txt", status.StandardOutput);
+        Assert.Equal(1, (await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None))?.Changes);
         Assert.False(File.Exists(marker));
 
         TestGit.Run(repo, "config", "--unset", "filter.check.process");

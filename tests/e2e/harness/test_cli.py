@@ -165,12 +165,12 @@ class CliBasicsTests(IsolatedCliTestCase):
         proc = self.run_basic("profiles")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("Available model profiles:", proc.stdout)
-        self.assertRegex(proc.stdout, r"(?m)^\s+- fireworks/qwen4-max:$")
+        self.assertRegex(proc.stdout, r"(?m)^\s+- Qwen4 Max:$")
         # The shipped profiles are data: the first run wrote them into the new user settings file.
         with open(os.path.join(self.root, "config", "codeninja", "settings.json"), encoding="utf-8") as f:
             seeded = json.load(f)
-        self.assertEqual(seeded["profiles"][0]["name"], "GLM-5.3")
-        self.assertIn("fireworks/qwen4-max", [p["name"] for p in seeded["profiles"]])
+        self.assertEqual(seeded["profiles"][0]["name"], "GLM 5.4")
+        self.assertIn("Qwen4 Max", [p["name"] for p in seeded["profiles"]])
 
     def test_profiles_defaults_prints_the_shipped_profiles(self):
         proc = self.run_basic("profiles", "defaults")
@@ -178,7 +178,7 @@ class CliBasicsTests(IsolatedCliTestCase):
         self.assertTrue(proc.stdout.startswith('{\n  "profiles": [\n'), proc.stdout[:80])
         profiles = json.loads(proc.stdout)["profiles"]
         self.assertEqual(len(profiles), 11)
-        self.assertEqual(profiles[0]["name"], "GLM-5.3")
+        self.assertEqual(profiles[0]["name"], "GLM 5.4")
         # The seven main profiles, then the four harness profiles.
         self.assertTrue(all(p["type"] == "main" for p in profiles[:7]))
         self.assertEqual([p["name"] for p in profiles[7:]], ["claude", "agy", "codex", "opencode"])

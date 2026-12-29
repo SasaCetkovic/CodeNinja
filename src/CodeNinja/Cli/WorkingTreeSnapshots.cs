@@ -21,6 +21,8 @@ public sealed record SnapshotResult(SnapshotStatus Status, string Text)
     }
 }
 
+internal sealed record GitSummary(string Branch, int Changes);
+
 public static partial class WorkingTreeSnapshots
 {
     private const string _ObjectStoreName = "baseline-objects";
@@ -29,15 +31,59 @@ public static partial class WorkingTreeSnapshots
 
     internal static async Task<ProcessRunResult> StatusAsync(string projectRoot, bool porcelain, ProcessRunOptions options, CancellationToken cancellationToken)
     {
-        var (status, repository) = await LocateAsync(projectRoot, options.Timeout ?? _gitTimeout, cancellationToken);
+        var purpose = porcelain ? GitStatusPurpose.WorktreeCleanup : GitStatusPurpose.ChildContext;
+        return (await ReadStatusAsync(projectRoot, purpose, options, cancellationToken)).Run;
+    }
+
+    internal static async Task<GitSummary?> PaneStatusAsync(string projectRoot, CancellationToken cancellationToken)
+    {
+        // Project discovery stops at a .git directory or file. Don't probe plain directories or climb into a parent repo.
+        if (!Path.Exists(Path.Combine(projectRoot, ".git")))
+        {
+            return null;
+        }
+
+        try
+        {
+            // Share one deadline across discovery, index copy, HEAD probes and status.
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            var options = new ProcessRunOptions(KillWhenCapped: true);
+            var (branch, run) = await ReadStatusAsync(projectRoot, GitStatusPurpose.StatusPane, options, deadline.Token);
+            if (run.ExitCode != 0 || run.StdoutCapped || run.StandardError.Length != 0)
+            {
+                return null;
+            }
+
+            // Porcelain v1 quotes embedded newlines. Renames and paths changed in both index and tree each occupy one line.
+            return new GitSummary(branch, run.StandardOutput.AsSpan().Count('\n'));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // Optional display only: even a native filesystem probe failure must not fault the ticker at shutdown.
+            return null;
+        }
+    }
+
+    private static async Task<(string Branch, ProcessRunResult Run)> ReadStatusAsync(string projectRoot, GitStatusPurpose purpose, ProcessRunOptions options, CancellationToken cancellationToken)
+    {
+        var pane = purpose == GitStatusPurpose.StatusPane;
+        var (status, repository) = await LocateAsync(projectRoot, options.Timeout ?? _gitTimeout, cancellationToken, pinRoot: pane);
         if (repository is null)
         {
             throw new IOException(status.Status == SnapshotStatus.NotGit ? "not a Git repository" : status.Text);
         }
 
         using var view = new PassiveGit();
-        var environment = view.Prepare(projectRoot, repository.IndexPath, repository.ObjectsPath, repository.Format);
-        return await view.StatusAsync(projectRoot, environment, porcelain, options, cancellationToken);
+        var environment = view.Prepare(projectRoot, pane ? null : repository.IndexPath, repository.ObjectsPath, repository.Format);
+        if (pane)
+        {
+            await view.CopyPaneIndexAsync(repository.IndexPath, cancellationToken);
+            // In linked worktrees the common info/exclude is beside objects, not beside the worktree's index.
+            view.CopyExcludes(Path.GetDirectoryName(repository.ObjectsPath)!);
+        }
+
+        return await view.StatusAsync(projectRoot, environment, purpose, options, cancellationToken);
     }
 
     private static string ObjectStorePath(string sessionFolder)
@@ -199,7 +245,7 @@ public static partial class WorkingTreeSnapshots
         return lines;
     }
 
-    private static async Task<GitLocation> LocateAsync(string projectRoot, TimeSpan timeout, CancellationToken cancellationToken)
+    private static async Task<GitLocation> LocateAsync(string projectRoot, TimeSpan timeout, CancellationToken cancellationToken, bool pinRoot = false)
     {
         var run = await RunGitAsync(
             projectRoot,
@@ -207,7 +253,8 @@ public static partial class WorkingTreeSnapshots
             ["rev-parse", "--is-inside-work-tree", "--git-path", "index", "--git-path", "objects", "--show-object-format"],
             null,
             timeout,
-            cancellationToken);
+            cancellationToken,
+            pinRoot);
 
         if (run.Failure != null)
         {
@@ -226,7 +273,7 @@ public static partial class WorkingTreeSnapshots
             return new GitLocation(SnapshotResult.NotGit, null);
         }
 
-        if (lines[1].Length == 0 || lines[2].Length == 0)
+        if (lines[1].Length == 0 || lines[2].Length == 0 || pinRoot && lines is not [_, _, _, "sha1" or "sha256", ""])
         {
             return new GitLocation(SnapshotResult.Failed("unexpected git rev-parse output"), null);
         }
@@ -336,12 +383,13 @@ public static partial class WorkingTreeSnapshots
         IReadOnlyList<string> arguments,
         IReadOnlyDictionary<string, string>? environment,
         TimeSpan timeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool pinRoot = false)
     {
         try
         {
             // Resolve Git inside the try so a missing executable counts as a startup failure.
-            var start = PassiveGit.Start(projectRoot);
+            var start = PassiveGit.Start(projectRoot, pinRoot);
 
             foreach (var argument in arguments)
             {
@@ -357,7 +405,14 @@ public static partial class WorkingTreeSnapshots
             }
 
             // A diff is read whole: /diff pages it, and the snapshot steps need every byte.
-            var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(timeout, int.MaxValue), cancellationToken);
+            var options = command == "rev-parse"
+                ? new ProcessRunOptions(timeout, 65_536, KillWhenCapped: true)
+                : new ProcessRunOptions(timeout, int.MaxValue);
+            var run = await ProcessRunner.RunAsync(start, options, cancellationToken);
+            if (run.StdoutCapped || run.StderrCapped)
+            {
+                return new GitRun(-1, string.Empty, string.Empty, $"git {command} output exceeded its limit");
+            }
 
             return run.TimedOut
                 ? new GitRun(-1, string.Empty, string.Empty, $"git {command} timed out after {timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s")

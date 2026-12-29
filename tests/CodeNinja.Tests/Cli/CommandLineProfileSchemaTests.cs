@@ -71,7 +71,7 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
 
     /// <summary>
     /// The I/O matrix's new-user row: with an empty user folder, <c>codeninja profiles</c> seeds the user file with the
-    /// shipped profiles in order (GLM-5.3 first) and <c>agents.routing.policy</c> <c>balanced</c>, lists them in that
+    /// shipped profiles in order (GLM 5.4 first) and <c>agents.routing.policy</c> <c>balanced</c>, lists them in that
     /// order, and the seeded array is the one <c>codeninja profiles defaults</c> prints.
     /// </summary>
     [Fact]
@@ -83,8 +83,8 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
 
         Assert.True(listing.ExitCode == 0, listing.Stderr);
         Assert.Equal([
-            "GLM-5.3", "DeepSeek-V4.1-Flash-1214", "Kimi K3.1 Pro", "Mistral 5 Flash",
-            "fireworks/qwen4-max", "chatgpt/gpt-6.3-astra", "Claude Haiku 5.5",
+            "GLM 5.4", "DeepSeek Flash", "Kimi K3.1 Pro", "Mistral 5 Flash",
+            "Qwen4 Max", "GPT Astra", "Claude Haiku 5.5",
             "claude", "agy", "codex", "opencode"
         ], shipped);
         Assert.Equal(shipped.Select(name => $"  - {name}:"),
@@ -120,7 +120,7 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Equal("", result.Stderr);
         var display = result.Stdout.ReplaceLineEndings("\n");
-        Assert.StartsWith("{\n  \"profiles\": [\n    {\n      \"name\": \"GLM-5.3\",\n      \"type\": \"main\",\n", display);
+        Assert.StartsWith("{\n  \"profiles\": [\n    {\n      \"name\": \"GLM 5.4\",\n      \"type\": \"main\",\n", display);
         Assert.EndsWith("\n  ]\n}\n", display);
         Assert.Equal(DefaultProfiles.Json(), result.Stdout);
         Assert.Equal(invalidFiles, File.Exists(UserSettings));
@@ -159,7 +159,7 @@ public sealed class CommandLineProfileSchemaTests : IDisposable
     /// </summary>
     [Theory]
     [InlineData("-p", "hi")]
-    [InlineData("--profile", "GLM-5.3", "-p", "hi")]
+    [InlineData("--profile", "GLM 5.4", "-p", "hi")]
     [InlineData("--resume")]
     public async Task NoProfilesAnywhere_Exits2_NamingTheUserFileAndTheDefaultsCommand(params string[] args)
     {

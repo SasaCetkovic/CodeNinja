@@ -390,7 +390,7 @@ internal static class ProtocolClientSupport
         // A "prompt is too long" rejection keeps its body, so ContextOverflow recognizes it.
         if (!response.IsSuccessStatusCode)
         {
-            await ThrowForStatusAsync(response, cancellationToken, prepared.Secret, request.FailureHint(response.StatusCode));
+            await ThrowForStatusAsync(response, cancellationToken, prepared.Secret, request);
         }
 
         return new SendOutcome(response, null);
@@ -532,7 +532,7 @@ internal static class ProtocolClientSupport
     }
 
     // The status alone rarely identifies a rejected parameter. Redact the body before truncating it.
-    private static async Task ThrowForStatusAsync(HttpResponseMessage response, CancellationToken cancellationToken, string? secret = null, string? hint = null)
+    private static async Task ThrowForStatusAsync(HttpResponseMessage response, CancellationToken cancellationToken, string? secret, SseRequest request)
     {
         using (response)
         {
@@ -547,6 +547,12 @@ internal static class ProtocolClientSupport
             }
 
             body = Redact(body, secret);
+            if ((int)response.StatusCode is 400 or 422 && request.Recovery?.FromHttp(body) is { } rejection)
+            {
+                throw new HttpRequestException($"Provider returned HTTP {(int)response.StatusCode}: {rejection.Message}", rejection, response.StatusCode);
+            }
+
+            var hint = request.FailureHint(response.StatusCode);
             if (body.Length > MaxErrorBodyChars)
             {
                 body = body[..MaxErrorBodyChars];

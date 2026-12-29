@@ -122,6 +122,7 @@ public partial class Repl : IAsyncDisposable
         CurrentProfile = initialProfile ?? throw new ArgumentNullException(nameof(initialProfile));
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
         _toolActivity = new ToolActivityRenderer(_terminal, _projectRoot);
+        _midTurn = new MidTurnInbox(ShowQueued, ShowDelivered);
 
         CurrentProfileName = options.ProfileName != null ? CanonicalProfileName(options.ProfileName) : FindProfileName(initialProfile);
         _hookExecutor = options.HookExecutor;
@@ -570,6 +571,7 @@ public partial class Repl : IAsyncDisposable
             while (!cancellationToken.IsCancellationRequested)
             {
                 string? line;
+                FollowUpDelivery? delivery = null;
 
                 var directive = TakeGoalDirective();
                 if (directive is { } goal)
@@ -581,13 +583,11 @@ public partial class Repl : IAsyncDisposable
                     line = pending;
                     pending = null;
                 }
-                else if (TakeFollowUp() is { } followUp)
+                else if (_midTurn.TakeFollowUp() is { } followUp)
                 {
-                    var safe = DisplayText.Safe(followUp);
-                    _terminal.WriteLine(_terminal.UseColor
-                        ? TerminalStyle.StyleSubmittedCommand(Prompt, safe)
-                        : $"{Prompt}{safe}");
-                    line = followUp;
+                    EchoFollowUp(followUp);
+                    line = followUp.Text;
+                    delivery = new FollowUpDelivery(this, followUp);
                     StartChatWindow();
                 }
                 else
@@ -622,7 +622,7 @@ public partial class Repl : IAsyncDisposable
                     BeginRootRun();
                     try
                     {
-                        outcome = await HandleInputAsync(line, directive, cancellationToken);
+                        outcome = await HandleInputAsync(line, directive, delivery, cancellationToken);
                     }
                     finally
                     {
@@ -651,7 +651,7 @@ public partial class Repl : IAsyncDisposable
         return 0;
     }
 
-    private async Task<InputOutcome> HandleInputAsync(string line, (string Condition, string Input)? goal, CancellationToken cancellationToken)
+    private async Task<InputOutcome> HandleInputAsync(string line, (string Condition, string Input)? goal, FollowUpDelivery? delivery, CancellationToken cancellationToken)
     {
         var trimmed = line.Trim();
         var directive = goal?.Condition;
@@ -672,7 +672,7 @@ public partial class Repl : IAsyncDisposable
         {
             if (!TryParseSkillCommand(trimmed, out skillName, out var skillPrompt))
             {
-                return await RunSlashCommandAsync(trimmed, cancellationToken);
+                return await RunSlashCommandAsync(trimmed, cancellationToken, delivery);
             }
 
             prompt = skillPrompt;
@@ -681,22 +681,28 @@ public partial class Repl : IAsyncDisposable
         try
         {
             using var checkpoints = await BeginCheckpointsAsync(cancellationToken);
-            return await RunPromptAsync(prompt, skillName, directive, goal?.Input ?? line, cancellationToken);
+            return await RunPromptAsync(prompt, skillName, directive, goal?.Input ?? line, delivery, cancellationToken);
         }
         catch (WakeDrainCanceledException)
         {
-            _midTurn.SaveDrafts();
+            _midTurn.SaveDrafts(delivery?.Pending);
             _terminal.WriteError("Turn canceled.");
             return InputOutcome.Continue;
         }
     }
 
-    private async Task<InputOutcome> RunSlashCommandAsync(string input, CancellationToken cancellationToken)
+    private async Task<InputOutcome> RunSlashCommandAsync(string input, CancellationToken cancellationToken, FollowUpDelivery? delivery = null)
     {
-        return await HandleSlashCommandAsync(input, cancellationToken) ? InputOutcome.End : InputOutcome.Continue;
+        return await HandleSlashCommandAsync(input, cancellationToken, delivery) ? InputOutcome.End : InputOutcome.Continue;
     }
 
-    private async Task<InputOutcome> RunPromptAsync(string prompt, string? skillName, string? directive, string editorInput, CancellationToken cancellationToken)
+    private async Task<InputOutcome> RunPromptAsync(
+        string prompt,
+        string? skillName,
+        string? directive,
+        string editorInput,
+        FollowUpDelivery? delivery,
+        CancellationToken cancellationToken)
     {
         var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken);
 
@@ -724,8 +730,13 @@ public partial class Repl : IAsyncDisposable
             ShowSkillCall(skillUnit);
         }
 
-        var result = await RunRootTurnAsync(prompt, contextBlocks, skillUnit, cancellationToken: cancellationToken,
-            provenance: PromptProvenance.FromEditor(editorInput));
+        var result = await RunRootTurnAsync(
+            prompt,
+            contextBlocks,
+            skillUnit,
+            cancellationToken: cancellationToken,
+            provenance: PromptProvenance.FromEditor(editorInput),
+            delivery: delivery);
 
         return await FinishTurnAsync(result, cancellationToken);
     }

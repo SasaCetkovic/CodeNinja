@@ -81,6 +81,7 @@ public class ChatCompletionsClient : ProtocolChatClient
         AddSamplingAndLimits(request, options);
         AddTools(request, options);
         AddBodyExtras(request);
+        RequestRecovery.Apply(options, request.ClearDeclaredProperty, request.Extras);
 
         return request;
     }
@@ -464,7 +465,12 @@ public class ChatCompletionsClient : ProtocolChatClient
             {
                 try
                 {
-                    ReadUsage(item.Json().RootElement);
+                    var root = item.Json().RootElement;
+                    ReadUsage(root);
+                    if (root.ValueKind == JsonValueKind.Object && StreamRejection(root) is { } rejection)
+                    {
+                        throw rejection;
+                    }
                 }
                 catch (JsonException)
                 {
@@ -526,6 +532,13 @@ public class ChatCompletionsClient : ProtocolChatClient
                 Usage.ReasoningTokenCount = Number(completion, "reasoning_tokens") ?? Usage.ReasoningTokenCount;
             }
             ReadBilling(usage, prompt);
+            BeforeOutput &= !HasGeneratedTokens;
+        }
+
+        private TurnFailureException? StreamRejection(JsonElement root)
+        {
+            BeforeOutput &= !root.TryGetProperty("choices", out var choices) || choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() == 0;
+            return Rejection(root, "SSE server returned error");
         }
 
         private StreamStep HandleChunk(JsonElement root)
@@ -533,7 +546,11 @@ public class ChatCompletionsClient : ProtocolChatClient
             ReadUsage(root);
             if (root.TryGetProperty("error", out var error))
             {
-                throw new TurnFailureException($"SSE server returned error: {error}");
+                throw StreamRejection(root) ?? new TurnFailureException($"SSE server returned error: {error}");
+            }
+            if (Text(root, "type") == "error")
+            {
+                throw StreamRejection(root) ?? new TurnFailureException($"SSE server returned error: {root}");
             }
 
             if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
@@ -541,6 +558,11 @@ public class ChatCompletionsClient : ProtocolChatClient
                 return StreamStep.None;
             }
 
+            // An initial role-only chunk carries no model output. In particular a buffered tool
+            // delta or refusal must close the retry window even when no update has been yielded.
+            BeforeOutput = BeforeOutput && choices.GetArrayLength() == 1 && choices[0].TryGetProperty("delta", out var delta) &&
+                delta.ValueKind == JsonValueKind.Object && delta.EnumerateObject().All(p => p.NameEquals("role") || p.NameEquals("content") &&
+                    (p.Value.ValueKind == JsonValueKind.Null || p.Value.ValueKind == JsonValueKind.String && p.Value.ValueEquals("")));
             return HandleChoice(choices[0]);
         }
 

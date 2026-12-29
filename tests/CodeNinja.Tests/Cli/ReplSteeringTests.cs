@@ -39,13 +39,17 @@ public sealed class ReplSteeringTests : IDisposable
     private sealed class PromptHook : IHookProcessExecutor
     {
         public List<string?> Prompts { get; } = [];
+        public string? BlockPrompt { get; init; }
 
         public Task<HookProcessOutput> ExecuteAsync(string command, string cwd, string stdinPayload, int? timeoutSeconds,
             CancellationToken cancellationToken = default)
         {
             using var payload = JsonDocument.Parse(stdinPayload);
-            Prompts.Add(payload.RootElement.GetProperty("prompt").GetString());
-            return Task.FromResult(new HookProcessOutput(0, "{}", "", false, TimeSpan.Zero));
+            var prompt = payload.RootElement.GetProperty("prompt").GetString();
+            Prompts.Add(prompt);
+            return Task.FromResult(prompt == BlockPrompt
+                ? new HookProcessOutput(2, "", "blocked by hook", false, TimeSpan.Zero)
+                : new HookProcessOutput(0, "{}", "", false, TimeSpan.Zero));
         }
     }
 
@@ -133,7 +137,8 @@ public sealed class ReplSteeringTests : IDisposable
         Assert.Contains("<cn-context kind=\"steer\">", toolResult);
         Assert.Contains(@"use <\/cn-context> JWT instead", toolResult);
         Assert.Contains("</cn-context>", toolResult);
-        Assert.Contains("steer queued (Ctrl+R to recall): use </cn-context> JWT instead", terminal.Errors);
+        Assert.Contains("[#1] steer queued (Ctrl+R to recall): use </cn-context> JWT instead", terminal.Errors);
+        Assert.Equal(["[#1] steer delivered: use </cn-context> JWT instead", "[#2] steer delivered: include an example"], terminal.DeliveryNotices);
 
         var transcript = SessionFiles.Transcript(SessionFiles.Single(Sessions));
         Assert.Equal(["inspect sample.txt", "use </cn-context> JWT instead", "include an example"], Repl.ExtractPromptHistory(transcript));
@@ -191,6 +196,7 @@ public sealed class ReplSteeringTests : IDisposable
         await RunAndCloseAsync(client, terminal);
         Assert.Equal(beforePrompt ? 1 : 2, client.RequestsReceived.Count);
         Assert.Equal(beforePrompt ? Array.Empty<string>() : ["late steer"], terminal.Delivered);
+        Assert.Equal(beforePrompt ? Array.Empty<string>() : ["[#1] steer delivered: late steer"], terminal.DeliveryNotices);
         Assert.Contains(terminal.Errors, line => line.Contains(beforePrompt ? "2 unsent drafts." : "1 unsent draft.") &&
             line.EndsWith(beforePrompt ? "[steer]: late steer" : "[follow-up]: next", StringComparison.Ordinal));
     }
@@ -243,8 +249,113 @@ public sealed class ReplSteeringTests : IDisposable
         var secondPrompt = client.RequestsReceived[2].Last(m => m.Role == ChatRole.User).Text;
         Assert.Contains("<cn-context kind=\"mode\">edit:", secondPrompt);
         Assert.EndsWith("second task", secondPrompt);
-        Assert.Contains("follow-up queued (Ctrl+R to recall): /edit", terminal.Errors);
-        Assert.Contains("follow-up queued (Ctrl+R to recall): second task", terminal.Errors);
+        Assert.Contains("[#1] follow-up queued (Ctrl+R to recall): /edit", terminal.Errors);
+        Assert.Contains("[#2] follow-up queued (Ctrl+R to recall): second task", terminal.Errors);
+        Assert.Equal(["[#1] follow-up delivered: /edit", "[#2] follow-up delivered: second task"], terminal.DeliveryNotices);
+    }
+
+    [Fact]
+    public async Task OnlyCommittedInputsAreAnnounced_BeforeTheirRequests_UsingOriginalIdsAndSafePreviews()
+    {
+        var terminal = new SteeringTestTerminal(["start"]);
+        var client = new ScriptedChatClient();
+        var counts = new List<int>();
+        client.OnGetStreamingResponse = (_, _) =>
+        {
+            counts.Add(terminal.DeliveryNotices.Length);
+            switch (client.RequestsReceived.Count)
+            {
+                case 1:
+                    terminal.EmitMidTurn(MidTurnInputKind.Steer, "same");
+                    terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "same");
+                    terminal.EmitMidTurn(MidTurnInputKind.Steer, "same");
+                    return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, [
+                        new FunctionCallContent("call_1", "Read", new Dictionary<string, object?> { ["file_path"] = Path.Combine(Project, "missing.txt") })
+                    ]));
+                case 3:
+                    terminal.EmitMidTurn(MidTurnInputKind.Steer, "  last\nline\u001b[0m  ");
+                    break;
+            }
+            return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "done"));
+        };
+
+        await RunAndCloseAsync(client, terminal);
+
+        Assert.Equal([0, 2, 3, 4], counts);
+        Assert.Equal(["same", "same", "same", "  last\nline\u001b[0m  "], terminal.Delivered);
+        Assert.Equal(["[#1] steer delivered: same", "[#3] steer delivered: same", "[#2] follow-up delivered: same", "[#4] steer delivered: last line_[0m"], terminal.DeliveryNotices);
+        Assert.Contains("[#4] steer queued (Ctrl+R to recall): last line_[0m", terminal.Errors);
+    }
+
+    [Fact]
+    public async Task RejectedFollowUps_AreNeverAnnouncedAsDelivered()
+    {
+        var terminal = new SteeringTestTerminal(["start"]);
+        var hook = new PromptHook { BlockPrompt = "blocked" };
+        var client = new ScriptedChatClient();
+        client.OnGetStreamingResponse = (_, _) =>
+        {
+            if (client.RequestsReceived.Count == 1)
+            {
+                terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "blocked");
+                terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "/unknown-command");
+                terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "accepted");
+                terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "  not committed  ");
+                terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "still pending");
+            }
+            else
+            {
+                terminal.FailRegistration = true;
+            }
+            return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "done"));
+        };
+
+        terminal.Recover = drafts =>
+        {
+            Assert.Equal("  not committed  ", drafts.TakeDraft()?.Text);
+            Assert.Equal("still pending", drafts.TakeDraft()?.Text);
+            Assert.Null(drafts.TakeDraft());
+            return null;
+        };
+        await using var repl = await CreateReplAsync(client, terminal, hook);
+        await repl.RunAsync();
+
+        Assert.Contains("2 unsent drafts. Ctrl+R edit, Ctrl+X discard next [follow-up]: not committed", terminal.Errors);
+        Assert.Equal(["accepted"], terminal.Delivered);
+        Assert.Equal(["start", "blocked", "accepted", "not committed"], hook.Prompts);
+        Assert.Contains("blocked by hook", terminal.Errors);
+        Assert.Contains("Error: before commit", terminal.Errors);
+        Assert.Equal(2, client.RequestsReceived.Count);
+        Assert.Equal(["[#3] follow-up delivered: accepted"], terminal.DeliveryNotices);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FollowUpCancellation_RecoversOnlyBeforePromptCommit(bool beforeCommit)
+    {
+        var terminal = new SteeringTestTerminal(["start"]);
+        var client = new ScriptedChatClient();
+        client.OnGetStreamingResponse = (_, _) =>
+        {
+            if (client.RequestsReceived.Count == 1)
+            {
+                terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "next");
+                terminal.EmitMidTurn(MidTurnInputKind.FollowUp, "later");
+                terminal.CancelRegistration = beforeCommit;
+                return StreamOf(new ChatResponseUpdate(ChatRole.Assistant, "done"));
+            }
+            terminal.CancelTurn();
+            return ThrowingStream(new OperationCanceledException());
+        };
+
+        await RunAndCloseAsync(client, terminal);
+
+        Assert.Equal(beforeCommit ? 1 : 2, client.RequestsReceived.Count);
+        Assert.Equal(beforeCommit ? Array.Empty<string>() : ["next"], terminal.Delivered);
+        Assert.Equal(beforeCommit ? Array.Empty<string>() : ["[#1] follow-up delivered: next"], terminal.DeliveryNotices);
+        Assert.Contains(terminal.Errors, line => line.Contains(beforeCommit ? "2 unsent drafts." : "1 unsent draft.") &&
+            line.EndsWith(beforeCommit ? "[follow-up]: next" : "[follow-up]: later", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -286,6 +397,7 @@ public sealed class ReplSteeringTests : IDisposable
         var result = Assert.Single(results, item => item.Result!.ToString()!.Contains("kind=\"steer\""));
         Assert.Contains("duplicate\n\ncorrection", result.Result!.ToString());
         Assert.Equal(["duplicate", "correction"], terminal.Delivered);
+        Assert.Equal(["[#1] steer delivered: duplicate", "[#3] steer delivered: correction"], terminal.DeliveryNotices);
         Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: not delivered", terminal.Errors);
         Assert.Equal(["read twice", "duplicate", "correction"], Repl.ExtractPromptHistory(SessionFiles.Transcript(SessionFiles.Single(Sessions))));
     }
@@ -353,6 +465,7 @@ public sealed class ReplSteeringTests : IDisposable
 
         Assert.Single(client.RequestsReceived);
         Assert.Empty(terminal.Delivered);
+        Assert.Empty(terminal.DeliveryNotices);
         Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", terminal.Errors);
     }
 
@@ -381,6 +494,7 @@ public sealed class ReplSteeringTests : IDisposable
 
         Assert.Equal(2, client.RequestsReceived.Count);
         Assert.Empty(terminal.Delivered);
+        Assert.Empty(terminal.DeliveryNotices);
         Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", terminal.Errors);
         Assert.Contains(terminal.Errors, line => line.Contains(canceled ? "goal check was canceled" : "goal check failed"));
     }
@@ -410,6 +524,7 @@ public sealed class ReplSteeringTests : IDisposable
         if (verdict == "impossible")
         {
             Assert.Empty(terminal.Delivered);
+            Assert.Empty(terminal.DeliveryNotices);
             Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", terminal.Errors);
         }
         else
@@ -443,6 +558,7 @@ public sealed class ReplSteeringTests : IDisposable
         Assert.Equal([2L, 3L, 1L, null], withdrawn.Select(input => input?.Id));
         Assert.Equal(["same", "edited", "same", null], withdrawn.Select(input => input?.Text));
         Assert.Empty(terminal.Delivered);
+        Assert.Empty(terminal.DeliveryNotices);
         Assert.Equal(["start"], Repl.ExtractPromptHistory(SessionFiles.Transcript(SessionFiles.Single(Sessions))));
     }
 
@@ -496,6 +612,7 @@ public sealed class ReplSteeringTests : IDisposable
         Assert.Contains(canceled ? "Turn canceled." : "Error: provider exploded", terminal.Errors);
         Assert.Equal(3, prompts);
         Assert.Empty(terminal.Delivered);
+        Assert.Empty(terminal.DeliveryNotices);
         Assert.Equal(3, client.RequestsReceived.Count);
         Assert.DoesNotContain("kind=\"mode\">edit:", client.RequestsReceived[1].Last(m => m.Role == ChatRole.User).Text);
         Assert.Contains("kind=\"mode\">edit:", client.RequestsReceived[2].Last(m => m.Role == ChatRole.User).Text);
@@ -814,6 +931,7 @@ public sealed class ReplSteeringTests : IDisposable
         private Action<MidTurnInput>? _activeHandler;
 
         public IReadOnlyList<string> Errors => _errors;
+        public string[] DeliveryNotices => _errors.Where(line => line.Contains(" delivered:", StringComparison.Ordinal)).ToArray();
         public bool ReasoningVisible { get; set; } = true;
         public int Width => 80;
 
@@ -858,9 +976,11 @@ public sealed class ReplSteeringTests : IDisposable
         public void WriteError(string error) => _errors.Add(error);
         public void WriteToolActivity(string lines) { }
         public bool FailRegistration { get; set; }
+        public bool CancelRegistration { get; set; }
         public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)
         {
             if (FailRegistration) throw new IOException("before commit");
+            if (CancelRegistration) cts.Cancel();
             _activeTurn = cts;
             return new Scope(() => _activeTurn = null);
         }

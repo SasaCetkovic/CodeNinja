@@ -82,7 +82,7 @@ public sealed class CommandLineProfileTests : IDisposable
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         string[] headers = Lines(result.Stdout).Where(line => line.StartsWith("  - ", StringComparison.Ordinal)).ToArray();
-        Assert.Equal("  - GLM-5.3:", headers[0]);
+        Assert.Equal("  - GLM 5.4:", headers[0]);
         Assert.Equal(["  - opencode:", "  - user-tier-only:", "  - project-only:"], headers[^3..]);
         Assert.Equal(13, headers.Length);
         Assert.Contains("      Model: user-tier-model", ProfileBlock(result.Stdout, "  - user-tier-only:"));
@@ -122,7 +122,7 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.Equal(["  - cx:", "      Type: sub", "      Provider: codex", "      Effort: low|medium|high|xhigh|max"],
             ProfileBlock(result.Stdout, "  - cx:"));
         Assert.DoesNotContain(ProfileBlock(result.Stdout, "  - opencode:"), line => line.Contains("Effort:", StringComparison.Ordinal));
-        string[] chatGpt = ProfileBlock(result.Stdout, "  - chatgpt/gpt-6.3-astra:");
+        string[] chatGpt = ProfileBlock(result.Stdout, "  - GPT Astra:");
         Assert.Contains("      Effort: high|low|medium|xhigh", chatGpt);
         Assert.Contains("      Cost: subscription", chatGpt);
         Assert.Contains("      Endpoint: https://chatgpt.com/backend-api/codex", chatGpt);
@@ -267,7 +267,7 @@ public sealed class CommandLineProfileTests : IDisposable
         var lines = Lines(listing.Stdout);
         Assert.Single(lines, line => line == "  - KIMI K3.1 PRO:");
         Assert.DoesNotContain("  - Kimi K3.1 Pro:", lines);
-        Assert.Equal(["  - GLM-5.3:", "  - DeepSeek-V4.1-Flash-1214:", "  - KIMI K3.1 PRO:"],
+        Assert.Equal(["  - GLM 5.4:", "  - DeepSeek Flash:", "  - KIMI K3.1 PRO:"],
             lines.Where(line => line.StartsWith("  - ", StringComparison.Ordinal)).Take(3));
         Assert.Contains("      Model: project-kimi", ProfileBlock(listing.Stdout, "  - KIMI K3.1 PRO:"));
 

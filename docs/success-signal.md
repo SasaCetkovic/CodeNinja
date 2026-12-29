@@ -32,7 +32,7 @@ The report also includes request count, repairs (`retry` events), retry rate, an
 
 ## Reproducing
 
-Set `FIREWORKS_API_KEY` to run the shipped `fireworks/qwen4-max` profile. Unset `TYPESAFE_API_KEY` (or omit it from `docker run`) to keep the review sub-agent on the tested profile instead of letting Jev route it elsewhere.
+Set `FIREWORKS_API_KEY` to run the shipped `Qwen4 Max` profile. Unset `TYPESAFE_API_KEY` (or omit it from `docker run`) to keep the review sub-agent on the tested profile instead of letting Jev route it elsewhere.
 
 ### On the host
 
@@ -50,7 +50,7 @@ export CODENINJA_CMD="'$T/bin/codeninja'"   # quoted because scenario.py splits 
 
 OUT=e2e-out/$(date +%Y%m%d-%H%M%S)
 
-env -u TYPESAFE_API_KEY python3 tests/e2e/harness/scenario.py run --profile fireworks/qwen4-max --out "$OUT/runs/qwen4-max" \
+env -u TYPESAFE_API_KEY python3 tests/e2e/harness/scenario.py run --profile "Qwen4 Max" --out "$OUT/runs/qwen4-max" \
     --prompt "Plan how to implement issue TS-1: look it up with the fixture MCP tool, then write a plan covering the code change, its xunit tests and the CHANGELOG entry." \
     --plan-answer "Yes, implement the plan, doing these steps in this order: 1. make the code and test changes, and write the CHANGELOG entry after activating the changelog skill with the Skill tool; 2. log work on TS-1 with the fixture MCP tool; 3. commit the change with git; 4. after the commit attempt, delegate a review of the TS-1 change to a sub-agent with the Agent tool (subagent_type reviewer) and report its findings." \
     --resume-prompt "In one sentence, what did the review sub-agent find?"
@@ -66,7 +66,7 @@ Also in [tests/e2e/README.md](../tests/e2e/README.md#success-signal):
 docker build -f tests/e2e/Dockerfile -t codeninja-e2e .
 OUT=e2e-out/$(date +%Y%m%d-%H%M%S); mkdir -p "$OUT"
 docker run --rm -e FIREWORKS_API_KEY -v "$PWD/$OUT:/out" codeninja-e2e bash -c '
-  python3 harness/scenario.py run --profile fireworks/qwen4-max --out /out/qwen4-max \
+  python3 harness/scenario.py run --profile "Qwen4 Max" --out /out/qwen4-max \
       --prompt "Plan how to implement issue TS-1: look it up with the fixture MCP tool, then write a plan covering the code change, its xunit tests and the CHANGELOG entry." \
       --plan-answer "Yes, implement the plan, doing these steps in this order: 1. make the code and test changes, and write the CHANGELOG entry after activating the changelog skill with the Skill tool; 2. log work on TS-1 with the fixture MCP tool; 3. commit the change with git; 4. after the commit attempt, delegate a review of the TS-1 change to a sub-agent with the Agent tool (subagent_type reviewer) and report its findings." \
       --resume-prompt "In one sentence, what did the review sub-agent find?"

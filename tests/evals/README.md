@@ -47,7 +47,7 @@ Each trial gets a fresh temp dir and clean environment via the [e2e harness](../
 
 ## Controlled rehearsals
 
-Use a current Debug build and fresh `--out` dirs. These [fixed configurations](experiments.py) test one setting at a time against the local fake server (mirroring `glm-5.3` or `kimi-k3` at high effort) and cannot be combined with `--pair` or `live`. Run the six standard comparisons from the checkout root ([archive](#archive-and-recall) runs separately):
+Use a current Debug build and fresh `--out` dirs. These [fixed configurations](experiments.py) test one setting at a time against the local fake server (mirroring `glm-5.4` or `kimi-k3.1-pro` at high effort) and cannot be combined with `--pair` or `live`. Run the six standard comparisons from the checkout root ([archive](#archive-and-recall) runs separately):
 
 ```sh
 for name in harness glm-standard glm-lean kimi-standard kimi-lean meter; do

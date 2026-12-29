@@ -100,17 +100,17 @@ public class SettingsPrecedenceAndMergeTests
     public void MergeSettings_ProfileReplacesAsAWholeByName_InPlace()
     {
         var shipped = TestProfiles.ShippedSettings();
-        var originalGlm = shipped.ProfileNamed("GLM-5.3");
+        var originalGlm = shipped.ProfileNamed("GLM 5.4");
         Assert.NotNull(originalGlm.EditFormat);
         Assert.NotNull(originalGlm.PromptVariant);
 
-        // A custom override redefining GLM-5.3 with only a model and a custom endpoint.
-        var customGlm = new Profile("GLM-5.3", Provider: "mine", Model: "custom-glm-model", Endpoint: "https://custom.endpoint/v1",
+        // A custom override redefining GLM 5.4 with only a model and a custom endpoint.
+        var customGlm = new Profile("GLM 5.4", Provider: "mine", Model: "custom-glm-model", Endpoint: "https://custom.endpoint/v1",
             ApiKey: "custom-key");
 
         var merged = SettingsLoader.MergeSettings(shipped, new Settings(Profiles: [customGlm]));
 
-        // GLM-5.3 is replaced as a whole (AD-13), not merged field by field, and keeps its place.
+        // GLM 5.4 is replaced as a whole (AD-13), not merged field by field, and keeps its place.
         Assert.Same(customGlm, merged.Profiles![0]);
         Assert.Null(merged.Profiles[0].EditFormat);
         Assert.Null(merged.Profiles[0].PromptVariant);

@@ -71,6 +71,9 @@ public class TurnLoop
         _tools = tools;
     }
 
+    // A queued prompt is delivered when recorded, even if the request or the rest of the turn fails.
+    internal Action? PromptCommitted { get; set; }
+
     /// <summary>Keep per-turn context in the user message so the cached system prefix stays unchanged.</summary>
     public async Task<TurnResult> RunTurnAsync(
         string userPrompt,
@@ -101,6 +104,7 @@ public class TurnLoop
         try
         {
             using var cancelRegistration = _terminal.RegisterTurnCancellation(linkedCts);
+            linkedCts.Token.ThrowIfCancellationRequested();
             CommitPrompt(userPrompt, contextBlocks, leadingUnit, provenance);
 
             var requestMessages = BuildRequest(stablePrefix);
@@ -183,6 +187,7 @@ public class TurnLoop
         var userMessage = new ChatMessage(ChatRole.User, userText);
         PromptProvenance.RecordPrompt(userMessage, userText.Length - userPrompt.Length, userPrompt, provenance);
         _session.CommitUserMessage(userMessage);
+        PromptCommitted?.Invoke();
         if (leadingUnit != null)
         {
             _session.CommitUnit(leadingUnit);

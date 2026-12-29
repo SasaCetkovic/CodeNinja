@@ -75,7 +75,7 @@ public sealed class ToolActivityRendererTests
             JsonSerializer.Serialize(new { file_path = Path.Combine(Project, "dir", "b.txt") }, TestJson.Options), TestJson.Options)!;
         Assert.Equal("Edit dir/b.txt", Line("Edit", wire));
 
-        // Each tool's main argument, whatever else the call has; a command's first non-blank line.
+        // Each tool's main argument, whatever else the call has.
         foreach (var (tool, key, value, expected) in new[]
         {
             ("Symbols", "name", "FrozenMap", "Symbols FrozenMap"),
@@ -86,8 +86,8 @@ public sealed class ToolActivityRendererTests
             ("Search", "query", "Frozen", "Search Frozen"),
             ("Skill", "name", "review-guide", "Skill review-guide"),
             ("Agent", "description", "inspect repository", "Agent inspect repository"),
-            ("Bash", "command", "  \n  git status\nls", "Bash git status"),
-            ("PowerShell", "command", "  \n  Get-ChildItem src\nls", "PowerShell Get-ChildItem src")
+            ("Bash", "command", "  git status\nls", "Bash   git status\n  ls"),
+            ("PowerShell", "command", "Get-ChildItem src\nls", "PowerShell Get-ChildItem src\n  ls")
         })
         {
             Assert.Equal(expected, Line(tool, new Dictionary<string, object?> { ["other"] = "x", [key] = value }));
@@ -140,12 +140,43 @@ public sealed class ToolActivityRendererTests
         Assert.Equal("ChatPost transfer src/file name.cs to @agent-2", Line("ChatPost", file));
     }
 
+    [Theory]
+    [InlineData("Bash", 40, false)]
+    [InlineData("PowerShell", 1, true)]
+    public void ShellCallsKeepEveryLineAndLetTheTerminalWrapWithoutSplittingUnicode(string tool, int width, bool color)
+    {
+        var renderer = Renderer(width);
+        _terminal.UseColor = color;
+        var longText = new string('a', 200) + "語😀e\u0301";
+        var command = $"echo {longText}\r\n\r\n  echo \u001b[31mred\u202e\u0007\recho {longText}\n";
+        var call = Call(tool, new Dictionary<string, object?> { ["command"] = JsonSerializer.SerializeToElement(command, TestJson.Options) });
+        renderer.Started(Started(call));
+        renderer.Completed(Completed(call, "ok"));
+
+        var name = color ? $"\u001b[38;5;208m{tool}\u001b[0m" : tool;
+        Assert.Equal($"{name} echo {longText}\n\n    echo _[31mred__\n  echo {longText}\n", Assert.Single(_terminal.Activity));
+    }
+
+    [Fact]
+    public void ShellCallsPreserveTabsAndBlankLinesButNotTerminalEscapes()
+    {
+        Assert.Equal("Bash\n  \tprintf 'a\tb'\n  \t_[0m", Line("Bash", new Dictionary<string, object?> { ["command"] = "\n\tprintf 'a\tb'\n\t\u001b[0m" }));
+        Assert.Equal("PowerShell", Line("PowerShell", new Dictionary<string, object?>()));
+    }
+
+    [Fact]
+    public void ShellCallsWithoutAStartStillShowTheWholeCommandButFitTheOutcome()
+    {
+        var renderer = Renderer(width: 14);
+        var call = Call("PowerShell", new Dictionary<string, object?> { ["command"] = "Get-ChildItem src\nGet-Date" });
+        renderer.Completed(Completed(call, "error: invalid timeout", ToolCallOutcome.Failed, started: false));
+        Assert.Equal("PowerShell Get-ChildItem src\n  Get-Date\n  error: inva…\n", Assert.Single(_terminal.Activity));
+    }
+
     [Fact]
     public void ControlsBecomeUnderscores_AndLinesAreCutByColumnsWithoutSplittingClustersOrWideCharacters()
     {
         Assert.Equal("Grep a_b_c d", Line("Grep", new Dictionary<string, object?> { ["pattern"] = "a\u001bb\u202Ec\nd" }));
-        Assert.Equal("Bash echo " + new string('a', 29) + "…",
-            Line("Bash", new Dictionary<string, object?> { ["command"] = "  echo " + new string('a', 200) + "\nls" }, width: 40));
 
         // A surrogate pair, a wide character and a letter with its marks are kept or dropped whole; an odd budget
         // leaves a column empty instead of half a wide character.
@@ -246,6 +277,7 @@ public sealed class ToolActivityRendererTests
     {
         public int TerminalWidth = 80;
         public bool Rewritable;
+        public bool UseColor { get; set; }
         public bool CanReplaceErrorLine => Rewritable;
         public void ReplaceErrorLine(string line) => Writes.Add("replace:" + line);
         public List<string> Writes { get; } = [];

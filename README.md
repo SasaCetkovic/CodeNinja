@@ -36,7 +36,7 @@ Restricted sessions only expose local file tools and ignore project settings and
 Run `codeninja profiles` to check which credentials each model needs. Export a provider key (like `ANTHROPIC_API_KEY`) or [sign in with ChatGPT](#sign-in-with-chatgpt), then start a session:
 
 ```bash
-codeninja --profile "Claude Sonnet 5.5"
+codeninja --profile "Claude Haiku 5.5"
 ```
 
 Running bare `codeninja` picks your default profile or the first [main profile](docs/model-profiles.md#shipped-profiles) with credentials. If you ask for a specific profile whose credentials are missing, CodeNinja exits instead of switching providers.
@@ -78,7 +78,9 @@ At `Implement in edit mode?`, press Enter to accept (keeping later prompts in ed
 
 File suggestions load in the background. Discovery has a two-second deadline; filtering a large file list can finish later.
 
-While a turn runs, start typing to steer at the next tool boundary (`steer>`) or press `Tab` to queue a follow-up (`queue>`). A steer counts as delivered when its transcript entry is committed. Press `Ctrl+R` on an empty line to recall undelivered messages, or to edit [unsent drafts](docs/interactive-input.md) after a failed or cancelled turn or a paused or impossible goal. Interrupted edits return at successive prompts, oldest first.
+While a turn runs, start typing to steer at the next tool boundary (`steer>`) or press `Tab` to queue a follow-up (`queue>`). Match the number in `[#1] steer queued` or `[#2] follow-up queued` to its `delivered` notice. Delivery means the message entered the transcript or a local command was dispatched, not that the work succeeded.
+
+Press `Ctrl+R` on an empty line to recall undelivered messages, or to edit [unsent drafts](docs/interactive-input.md) after a failed or cancelled turn or a paused or impossible goal. Interrupted edits return at successive prompts, oldest first.
 
 ### Scripts and one-shot runs
 
@@ -106,7 +108,9 @@ Run `/clear` to start fresh with the same profile and mode. It drops the goal, a
 
 Use `/fork` (or `/fork 3`) to create a [branch](docs/branching.md) after a completed turn. Both sessions share your working tree, while the branch starts with fresh usage totals and drops goals and added directory grants.
 
-If resume reports damage, run `codeninja session recover <id>` in the same project and trust level to preview and save an ask-mode copy without modifying the source or workspace ([recovery guide](docs/session-recovery.md)); check for effects of omitted commands before continuing. Empty replies retry automatically ([details](docs/jsonl-output.md#empty-replies)), and trusted interactive sessions offer a quick handoff if context overflows.
+If resume reports damage, run `codeninja session recover <id>` in the same project and trust level to preview and save an ask-mode copy without modifying the source or workspace ([recovery guide](docs/session-recovery.md)); check for effects of omitted commands before continuing. [Empty replies](docs/jsonl-output.md#empty-replies) retry automatically, and trusted interactive sessions offer a quick handoff if context overflows.
+
+CodeNinja [adjusts rejected requests](docs/jsonl-output.md#request-recovery) within `tools.maxRepairs` (default `2`). For example, it can omit an unsupported sampling option, ask the model to correct malformed tool arguments, or respond to a Responses `invalid_prompt` policy error by asking once for only permissible work and safe alternatives. It keeps your instructions and completed tool results. Unknown errors, missing credentials and refusals don't trigger these retries.
 
 ### Session diff
 
@@ -247,7 +251,7 @@ OpenAI doesn't officially support this login for third-party tools, so it may st
 ```bash
 codeninja login chatgpt          # add --device on a headless machine
 codeninja login status
-codeninja --profile chatgpt/gpt-6.3-astra
+codeninja --profile "GPT Astra"
 ```
 
 Tokens are saved in `~/.local/state/codeninja/auth.json` (or `$XDG_STATE_HOME/codeninja/auth.json`). CodeNinja can also reuse an unexpired Codex CLI login from `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`), though it can't read the OS keyring. `codeninja logout chatgpt` only clears CodeNinja's credentials and leaves a Codex login intact.
@@ -270,6 +274,8 @@ codeninja prompt reset glm     # overwrites the user copy only
 Pass `--harness lean` or set `"harness": {"preset":"lean","repoMapTokens":256}` to limit available tools without changing permissions. Presets are `standard` (default), `lean` (shell, `Read`, `Grep`, `Edit`, `Write`), `custom` (explicit built-ins), and `minimal` (Bash only, needs trusted [Docker execution](docs/isolation.md)). Trust and mode gates still apply; check `/context` or see [harness presets](docs/model-profiles.md#harness-presets).
 
 ### Shell tool
+
+Tool activity shows [full Bash and PowerShell commands](docs/shell-timeouts.md#command-display), including multiline scripts. Long lines wrap instead of being clipped. Avoid putting secrets in commands: they can appear in scrollback or captured stderr.
 
 `tools.shell` picks `bash` or `powershell` at startup. Commands run in a fresh shell at the project root with stdin closed, and ask or plan mode checks `tools.bash.readOnlyPrefixes` or `tools.powershell.readOnlyPrefixes`. Per-call timeouts are positive numbers in milliseconds, rounded up to whole milliseconds (default `120000`) and capped by `tools.bash.timeout` or `tools.powershell.timeout` in seconds (default `600`), and `Ctrl+C` cancels a running command ([shell timeouts](docs/shell-timeouts.md)). Other tools like MCP use `tools.timeoutSeconds` (default `120` s), and `tools.maxIterations` caps tool rounds per turn.
 
@@ -411,7 +417,9 @@ The [chat log](docs/architecture.md#session-chat-records) also records each chil
 
 ### Sub-agents in tmux panes
 
-Start inside tmux 2.6+ with `tmux.enabled: true` for per-child panes plus chat and question panes in interactive sessions; `tmux.statusPane: true` independently adds a two-line session and context bar. In the chat pane, type `@agent-1 What did you find?` to reach a child, or `@main` (or no mention) for a tool-free side reply; use the main prompt to assign work.
+Start inside tmux 2.6+ with `tmux.enabled: true` for per-child panes plus chat and question panes in interactive sessions. In the chat pane, type `@agent-1 What did you find?` to reach a child, or `@main` (or no mention) for a tool-free side reply; use the main prompt to assign work.
+
+`tmux.statusPane: true` independently adds a two-line session and context bar. In trusted Git working trees it also shows the branch or detached commit and a [change count](docs/security.md#passive-git-inspection). Staged and unstaged edits to the same file count once; untracked files count individually.
 
 ### The question pane
 
