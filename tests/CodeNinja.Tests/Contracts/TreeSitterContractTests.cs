@@ -1,10 +1,64 @@
+using System.Text;
 using CodeNinja.CodeIntel;
+using TreeSitter;
 
 namespace CodeNinja.Tests.Contracts;
 
 /// <summary>R5: pinned grammar loads, parses, and executes its matching tags query on every target platform.</summary>
 public class TreeSitterContractTests
 {
+    [Fact]
+    public void R5_IndexQueriesContainExactlyTheOriginalDefinitionPatternsInOrder()
+    {
+        foreach (var language in LanguageRegistry.Default.Definitions)
+        {
+            var grammar = LanguageRegistry.Default.LoadGrammar(language.GrammarName);
+            var tags = language.LoadTagsQuery();
+            var expected = Patterns(grammar, tags, definitionsOnly: true);
+            var actual = Patterns(grammar, language.IndexQuery(tags), definitionsOnly: false);
+            Assert.NotEmpty(expected);
+            Assert.Equal(expected, actual);
+        }
+
+        static List<string> Patterns(Language grammar, string text, bool definitionsOnly)
+        {
+            var bytes = Encoding.UTF8.GetBytes(text);
+            var query = new Query(grammar, bytes);
+            var definitions = Enumerable.Range(0, (int)query.CaptureCount).Select(i => (uint)i)
+                .Where(id => query.CaptureNameForId(id).StartsWith("definition.", StringComparison.Ordinal)).ToArray();
+            var patterns = new List<string>();
+            for (uint i = 0; i < query.PatternCount; i++)
+            {
+                if (!definitionsOnly || definitions.Any(id => query.CaptureQuantifierForId(i, id) != Quantifier.Zero))
+                {
+                    var start = (int)query.StartByteForPattern(i);
+                    var end = (int)query.EndByteForPattern(i);
+                    patterns.Add(Encoding.UTF8.GetString(bytes.AsSpan(start, end - start)).TrimEnd());
+                }
+            }
+
+            return patterns;
+        }
+    }
+
+    [Theory]
+    [InlineData(".cs", "namespace A.B { class Outer { record Inner { void M() { Call(); } } } class Next { delegate void D(); } }", "Outer,Inner,M,Next,D")]
+    [InlineData(".cs", "namespace A { interface I { void M(); } struct S { enum E { A } } }", "A,I,M,S,E")]
+    [InlineData(".cs", "namespace A; static class Ext { extension(string s) { public int Len() => s.Length; } }", "Ext,Len")]
+    [InlineData(".cs", "class A {\n# if DEBUG\n void First() {}\n#else\n void Other() {}\n#endif\n}", "A,First,Other")]
+    [InlineData(".cs", "class A { void Run() {\n#if DEBUG\nclass Local {}\n#endif\n} }", "A,Run,Local")]
+    [InlineData(".json", "{\"a\":{\"hidden\":3},\"b\":[{\"deep\":1}],\"\\u0063\":4} {\"more\":true}", "a,b,more")]
+    public void R5_ScopedDefinitionQueriesMatchFullTraversal(string extension, string source, string names)
+    {
+        var language = LanguageRegistry.Default.FindByPath("file" + extension)!;
+        var parser = new CodeParser();
+        var full = parser.Parse(language, source);
+        Assert.False(full.HasSyntaxErrors);
+        var definitions = parser.ParseDefinitions(language, source);
+        Assert.Equal(names, string.Join(',', definitions.Select(c => c.Name)));
+        Assert.Equal(full.Captures.Where(c => c.CaptureName.StartsWith("definition.", StringComparison.Ordinal)), definitions);
+    }
+
     [Theory]
     [InlineData(".cs", "class Widget { void Run() { this.Run(); } }", "definition.class", "Widget", "reference.send", "Run")]
     [InlineData(".go", "package main\nfunc helper() {}\nfunc main() { helper() }", "definition.function", "helper", "reference.call", "helper")]

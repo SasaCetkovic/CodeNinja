@@ -127,18 +127,36 @@ public static class RipgrepRunner
     }
 
     // Callers must start with BuildBaseArguments to apply the shared ignore rules.
-    public static async Task<RipgrepResult> RunAsync(
+    public static Task<RipgrepResult> RunAsync(
         IReadOnlyList<string> arguments,
         string workingDirectory,
         CancellationToken cancellationToken,
         string? standardInput = null,
         int? maxOutputChars = null)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<RipgrepResult>(cancellationToken);
+        }
+
+        ReadOnlyMemory<byte>? input = standardInput is null ? null : Encoding.Default.GetBytes(standardInput);
+
+        return RunWithInputAsync(arguments, workingDirectory, cancellationToken, input, maxOutputChars);
+    }
+
+    // ProcessRunner can finish before a pending write, so the input must not be a pooled buffer.
+    internal static async Task<RipgrepResult> RunWithInputAsync(
+        IReadOnlyList<string> arguments,
+        string workingDirectory,
+        CancellationToken cancellationToken,
+        ReadOnlyMemory<byte>? standardInput,
+        int? maxOutputChars = null)
+    {
         cancellationToken.ThrowIfCancellationRequested();
 
         var options = new ProcessRunOptions(
             MaxCapturedChars: maxOutputChars ?? int.MaxValue,
-            StandardInput: standardInput is null ? null : Encoding.Default.GetBytes(standardInput),
+            StandardInput: standardInput,
             KillWhenCapped: maxOutputChars is not null);
 
         ProcessRunResult run;

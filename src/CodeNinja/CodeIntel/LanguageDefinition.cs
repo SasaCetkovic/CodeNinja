@@ -1,6 +1,10 @@
 using System.Reflection;
+using System.Text;
 
 namespace CodeNinja.CodeIntel;
+
+// Only for rooted definition patterns. The original query still matches each candidate node.
+internal sealed record DefinitionTraversal(Func<string, bool> IsContainer, Func<ReadOnlySpan<char>, bool>? CanUse = null);
 
 public sealed class LanguageDefinition
 {
@@ -49,10 +53,44 @@ public sealed class LanguageDefinition
     private string QueryResourceName { get; }
     private string? SupplementQueryResourceName { get; }
     public Assembly QueryAssembly { get; }
+    internal DefinitionTraversal? Traversal { get; init; }
 
     public string LoadTagsQuery()
     {
         return _tagsQuery.Value;
+    }
+
+    // Only the pinned queries have this layout contract: each top-level pattern starts at column zero.
+    // TreeSitterContractTests checks the slices against the grammar's own parsed pattern boundaries.
+    internal string IndexQuery(string query)
+    {
+        if (!LanguageRegistry.Default.Definitions.Contains(this) || !query.Contains("@reference.", StringComparison.Ordinal))
+        {
+            return query;
+        }
+
+        var result = new StringBuilder(query.Length);
+        var start = 0;
+        foreach (var line in query.AsSpan().Split('\n'))
+        {
+            if (query.AsSpan()[line] is ['(' or '[', ..])
+            {
+                AppendDefinition(query.AsSpan(start, line.Start.Value - start));
+                start = line.Start.Value;
+            }
+        }
+
+        AppendDefinition(query.AsSpan(start));
+
+        return result.ToString();
+
+        void AppendDefinition(ReadOnlySpan<char> pattern)
+        {
+            if (pattern.Contains("@definition.", StringComparison.Ordinal))
+            {
+                result.Append(pattern);
+            }
+        }
     }
 
     private string ReadTagsQuery()

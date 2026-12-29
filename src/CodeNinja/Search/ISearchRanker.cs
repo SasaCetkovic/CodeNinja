@@ -23,9 +23,9 @@ public sealed class FallbackSearchRanker : ISearchRanker
     {
         ArgumentNullException.ThrowIfNull(hits);
 
-        return hits
-            .OrderBy(h => h.FilePath, StringComparer.Ordinal)
-            .ThenBy(h => h.LineNumber)
-            .ToList();
+        return OrderedHits(hits).ToList();
     }
+
+    internal static IOrderedEnumerable<SearchHit> OrderedHits(IEnumerable<SearchHit> hits) =>
+        hits.OrderBy(h => h.FilePath, StringComparer.Ordinal).ThenBy(h => h.LineNumber);
 }

@@ -1,3 +1,4 @@
+using System.Text;
 using CodeNinja.CodeIntel;
 
 namespace CodeNinja.Tests.CodeIntel;
@@ -40,6 +41,37 @@ public sealed class SymbolIndexCacheTests : IDisposable
 
         WriteWithTime(path, rewritten, settled.AddMinutes(minutesLater));
         Assert.Equal(expected, await NamesAsync(path));
+    }
+
+    [Theory]
+    [InlineData("utf-8", 8191)]
+    [InlineData("utf-16", 8191)]
+    [InlineData("utf-16BE", 31)]
+    [InlineData("utf-32", 31)]
+    [InlineData("utf-8", 150000)]
+    public async Task PooledAndLargeFilesKeepBomDecodingAndUtf16Ranges(string encoding, int offset)
+    {
+        var path = Path("names.json");
+        var source = "{\r\n" + new string(' ', offset - 4) + "\"😀café\": 1}";
+        await File.WriteAllTextAsync(path, source, Encoding.GetEncoding(encoding));
+        var definition = Assert.Single(await _index.ReadFileAsync(path, CancellationToken.None));
+        Assert.Equal("😀café", definition.Name);
+        Assert.Equal(new SourceLocation(offset, 1, offset - 3), definition.NameRange.Start);
+        Assert.Equal(offset + definition.Name.Length, definition.NameRange.End.Offset);
+    }
+
+    [Fact]
+    public async Task PooledReadsOnlyParseThePopulatedSliceAndKeepNamesAfterReuse()
+    {
+        var first = Path("first.py");
+        var second = Path("second.py");
+        await File.WriteAllTextAsync(first, OldSource);
+        await File.WriteAllTextAsync(second, NewSource);
+        var original = Assert.Single(await _index.ReadFileAsync(first, CancellationToken.None));
+        Assert.Equal("NewName", await NamesAsync(second));
+        await File.WriteAllTextAsync(second, "");
+        Assert.Empty(await _index.ReadFileAsync(second, CancellationToken.None));
+        Assert.Equal("OldName", original.Name);
     }
 
     [Fact]

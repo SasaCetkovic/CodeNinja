@@ -190,6 +190,32 @@ public sealed class SearchToolTests : IDisposable
     }
 
     [Fact]
+    public async Task Search_Utf8SymbolNames_MapToTheCorrectSourceLines()
+    {
+        Write("names.json", "{\n  \"Café\": 1,\n  \"skip\": 2,\n  \"東京😀\": 3\n}\n");
+
+        Assert.Equal(string.Join('\n', P("names.json") + ":2:key Café", P("names.json") + ":4:key 東京😀"),
+            await SearchAsync("^(Café|東京😀)$", "names.json"));
+    }
+
+    [Fact]
+    public async Task Search_JsonRecords_PreserveUnicodeSeparatorsAndUnterminatedLines()
+    {
+        Write("records.txt", "recordTarget\u2028middle\u0085end\r\nrecordTarget two\r\r\nrecordTarget last");
+
+        Assert.Equal(string.Join('\n', P("records.txt") + ":1:recordTarget\u2028middle\u0085end",
+            P("records.txt") + ":2:recordTarget two\r", P("records.txt") + ":3:recordTarget last"), await SearchAsync("recordTarget"));
+    }
+
+    [Fact]
+    public async Task Search_JsonByteRecords_DecodeAsUtf8WithReplacement()
+    {
+        File.WriteAllBytes(P("bytes.txt"), [.. "rawTarget "u8, 0xff, (byte)'\n']);
+
+        Assert.Equal(P("bytes.txt") + ":1:rawTarget \uFFFD", await SearchAsync("rawTarget"));
+    }
+
+    [Fact]
     public async Task Search_CombinesTextAndSymbols_DeduplicatesAndKeepsTextContent()
     {
         Write("union.cs", "class Target {}\n// Target text\nclass LaterTarget {}\n");

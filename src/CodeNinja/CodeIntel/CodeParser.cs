@@ -27,6 +27,15 @@ public sealed class CodeParser
     {
         ArgumentNullException.ThrowIfNull(language);
         ArgumentNullException.ThrowIfNull(source);
+
+        return ParseCore(language, source.AsMemory(), mode);
+    }
+
+    internal IReadOnlyList<TagCapture> ParseDefinitions(LanguageDefinition language, ReadOnlyMemory<char> source) =>
+        ParseCore(language, source, ParseMode.Definitions).Captures;
+
+    private static ParseResult ParseCore(LanguageDefinition language, ReadOnlyMemory<char> source, ParseMode mode)
+    {
         var stage = "managed grammar loading";
         try
         {
@@ -44,9 +53,9 @@ public sealed class CodeParser
                     stage = "embedded query loading";
                     var queryText = language.LoadTagsQuery();
                     stage = "tags query compilation";
-                    var tags = grammar.Compile(queryText);
+                    var tags = grammar.Compile(queryText, mode == ParseMode.Definitions);
                     stage = "tags query execution";
-                    captures = tags.Extract(root, input, mode == ParseMode.Definitions);
+                    captures = tags.Extract(root, input, mode == ParseMode.Definitions, language.Traversal);
                 }
 
                 stage = "syntax diagnostics";
@@ -71,13 +80,27 @@ public sealed class CodeParser
         private readonly Language _language = LanguageRegistry.Default.LoadGrammar(definition.GrammarName);
         private readonly Stack<Parser> _parsers = new();
         private Tags? _tags;
+        private Tags? _indexTags;
 
-        // The compiled query is read-only. Each parse gets its own parser and query cursor.
-        public Tags Compile(string queryText)
+        // Compile only the requested query. Don't run the reference patterns just to discard their matches.
+        public Tags Compile(string queryText, bool definitionsOnly)
         {
             lock (_parsers)
             {
-                return _tags ??= new Tags(new Query(_language, queryText));
+                if (!definitionsOnly)
+                {
+                    return _tags ??= new Tags(new Query(_language, queryText));
+                }
+
+                if (_indexTags is null)
+                {
+                    var indexQuery = definition.IndexQuery(queryText);
+                    _indexTags = indexQuery == queryText
+                        ? _tags ??= new Tags(new Query(_language, queryText))
+                        : new Tags(new Query(_language, indexQuery));
+                }
+
+                return _indexTags;
             }
         }
 
@@ -154,7 +177,7 @@ public sealed class CodeParser
             return false;
         }
 
-        public IReadOnlyList<TagCapture> Extract(Node root, SourceText source, bool definitionsOnly)
+        public IReadOnlyList<TagCapture> Extract(Node root, SourceText source, bool definitionsOnly, DefinitionTraversal? traversal)
         {
             var tags = new List<TagCapture>();
             // Cursors retain their largest capture buffers and references to nodes. Don't pool them.
@@ -162,30 +185,53 @@ public sealed class CodeParser
             // Filter before evaluating predicates rather than mutating the compiled pattern map:
             // TreeSitter.Managed 1.0.0's DisablePattern leaves the wildcard-root count stale.
             QueryTextProvider text = source.PredicateText;
-            cursor.Exec(_query, root);
-            while (cursor.NextMatch(out var match))
+            if (!definitionsOnly || traversal is null || root.HasError || traversal.CanUse?.Invoke(source.Span) == false)
             {
-                if ((definitionsOnly && !_definitionPatterns[match.PatternIndex]) || !match.SatisfiesTextPredicates(_query, text))
-                {
-                    continue;
-                }
-
-                foreach (var tag in match.Captures)
-                {
-                    var kind = _kinds[tag.Index];
-                    if (kind == Kind.Definition || (!definitionsOnly && kind == Kind.Reference))
-                    {
-                        AddNames(tags, source, match.Captures, tag);
-                    }
-                }
+                Match(root);
             }
-
-            if (cursor.DidExceedMatchLimit)
+            else
             {
-                throw new InvalidOperationException("Query cursor exceeded its match limit.");
+                // Limit pattern starts, not how far a pattern can reach to capture a name.
+                cursor.SetMaxStartDepth(0);
+                var walk = new TreeCursor(root);
+                Node node;
+                do
+                {
+                    node = walk.CurrentNode;
+                    if (node.IsNamed)
+                    {
+                        Match(node);
+                    }
+                } while (MoveNext(walk, node.ChildCount > 0 && traversal.IsContainer(node.Type)));
             }
 
             return Array.AsReadOnly(tags.Distinct().ToArray());
+
+            void Match(Node candidate)
+            {
+                cursor.Exec(_query, candidate);
+                while (cursor.NextMatch(out var match))
+                {
+                    if ((definitionsOnly && !_definitionPatterns[match.PatternIndex]) || !match.SatisfiesTextPredicates(_query, text))
+                    {
+                        continue;
+                    }
+
+                    foreach (var tag in match.Captures)
+                    {
+                        var kind = _kinds[tag.Index];
+                        if (kind == Kind.Definition || (!definitionsOnly && kind == Kind.Reference))
+                        {
+                            AddNames(tags, source, match.Captures, tag);
+                        }
+                    }
+                }
+
+                if (cursor.DidExceedMatchLimit)
+                {
+                    throw new InvalidOperationException("Query cursor exceeded its match limit.");
+                }
+            }
         }
 
         private void AddNames(List<TagCapture> tags, SourceText source, QueryCapture[] captures, QueryCapture tag)
@@ -222,9 +268,10 @@ public sealed class CodeParser
 
         var diagnostics = new List<SyntaxDiagnostic>();
         var cursor = new TreeCursor(root);
-        while (true)
+        Node node;
+        do
         {
-            var node = cursor.CurrentNode;
+            node = cursor.CurrentNode;
             if (node.IsError)
             {
                 diagnostics.Add(new SyntaxDiagnostic("ERROR", node.Type, source.Range(node)));
@@ -236,34 +283,43 @@ public sealed class CodeParser
             }
 
             // Errors may be anonymous, or nested inside another error. Skip whole healthy subtrees.
-            if (node.HasError && cursor.GotoFirstChild())
-            {
-                continue;
-            }
+        } while (MoveNext(cursor, node.HasError));
 
-            while (!cursor.GotoNextSibling())
+        return Array.AsReadOnly(diagnostics.ToArray());
+    }
+
+    private static bool MoveNext(TreeCursor cursor, bool descend)
+    {
+        if (descend && cursor.GotoFirstChild())
+        {
+            return true;
+        }
+
+        while (!cursor.GotoNextSibling())
+        {
+            if (!cursor.GotoParent())
             {
-                if (!cursor.GotoParent())
-                {
-                    return Array.AsReadOnly(diagnostics.ToArray());
-                }
+                return false;
             }
         }
+
+        return true;
     }
 
     // Keep UTF-16LE for error recovery and ranges. Bound the scratch space, not the size of files indexed.
     private sealed class SourceText : IParseInput, IDisposable
     {
         private const int ChunkChars = 8192;
-        private string _text;
+        private ReadOnlyMemory<char> _text;
         private readonly byte[] _buffer;
 
-        public SourceText(string text)
+        public SourceText(ReadOnlyMemory<char> text)
         {
             _text = text;
             _buffer = ArrayPool<byte>.Shared.Rent(Math.Min(text.Length, ChunkChars) * sizeof(char));
         }
 
+        public ReadOnlySpan<char> Span => _text.Span;
         InputEncoding IParseInput.Encoding => InputEncoding.Utf16LE;
         public DecodeFunction? Decode => null;
 
@@ -277,12 +333,12 @@ public sealed class CodeParser
 
             var length = Math.Min(ChunkChars, _text.Length - start);
             // The managed decoder treats a high surrogate at the end of a chunk as a complete character.
-            if (start + length < _text.Length && char.IsHighSurrogate(_text[start + length - 1]))
+            if (start + length < _text.Length && char.IsHighSurrogate(_text.Span[start + length - 1]))
             {
                 length--;
             }
 
-            var written = Encoding.Unicode.GetBytes(_text.AsSpan(start, length), _buffer);
+            var written = Encoding.Unicode.GetBytes(_text.Span.Slice(start, length), _buffer);
 
             return _buffer.AsMemory(0, written);
         }
@@ -290,15 +346,17 @@ public sealed class CodeParser
         public void Dispose()
         {
             // The pooled parser's lexer keeps its last IParseInput until the next parse.
-            _text = string.Empty;
+            _text = default;
             ArrayPool<byte>.Shared.Return(_buffer, clearArray: true);
         }
 
-        public string Name(Node node) => _text[Units(node.StartByte)..Units(node.EndByte)];
+        private ReadOnlySpan<char> Text(Node node) => _text.Span[Units(node.StartByte)..Units(node.EndByte)];
+
+        public string Name(Node node) => Text(node).ToString();
 
         public ReadOnlyMemory<byte> PredicateText(Node node)
         {
-            var text = _text.AsSpan(Units(node.StartByte), Units(node.EndByte - node.StartByte));
+            var text = Text(node);
             // A predicate may compare two captures, so each operand needs independent storage.
             var bytes = new byte[Encoding.UTF8.GetByteCount(text)];
             Encoding.UTF8.GetBytes(text, bytes);

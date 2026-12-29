@@ -60,13 +60,12 @@ public sealed class SearchEngine
         foreach (var hit in textHits.Concat(symbolHits))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var filePath = Path.GetFullPath(hit.FilePath);
-            if (!byFile.TryGetValue(filePath, out var byLine))
+            if (!byFile.TryGetValue(hit.FilePath, out var byLine))
             {
-                byFile[filePath] = byLine = new Dictionary<int, SearchHit>();
+                byFile[hit.FilePath] = byLine = new Dictionary<int, SearchHit>();
             }
 
-            byLine.TryAdd(hit.LineNumber, hit with { FilePath = filePath });
+            byLine.TryAdd(hit.LineNumber, hit);
         }
 
         // Sensitive hits must neither reach the ranker nor take up shortlist slots.
@@ -84,9 +83,7 @@ public sealed class SearchEngine
             }
         }
 
-        var candidates = FallbackSearchRanker.GrepOrder(kept)
-            .Take(_MaxShortlistEntries)
-            .ToList();
+        var candidates = FallbackSearchRanker.OrderedHits(kept).Take(_MaxShortlistEntries).ToList();
 
         var ranking = await _ranker.RankAsync(query, candidates, cancellationToken);
 
@@ -107,25 +104,28 @@ public sealed class SearchEngine
         IReadOnlyList<string> eligibleFiles,
         CancellationToken cancellationToken)
     {
-        var hits = new List<SearchHit>();
         if (!respectIgnore)
         {
             var argv = MatchArguments(query, respectIgnore: false);
             argv.AddRange(["--", scope]);
             var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken);
-            AddTextResult(result, hits, Directory.Exists(scope), cancellationToken);
+            var matches = ParseMatches(result.StandardOutput, cancellationToken);
+            if (result.ExitCode >= 2 && matches.Count == 0 && !(Directory.Exists(scope) && IsRecoverableTraversalFailure(result)))
+            {
+                throw new SearchException(result.FirstErrorLine);
+            }
 
-            return hits;
+            return matches;
         }
 
         // rg bypasses ignore rules for explicit paths, so only pass files admitted by discovery.
         if (eligibleFiles.Count == 0)
         {
-            await MatchNamesAsync(query, string.Empty, cancellationToken);
-
-            return hits;
+            // Validate the regex even when there are no files to search.
+            return await MatchNamesAsync(query, [], cancellationToken);
         }
 
+        var hits = new List<SearchHit>();
         string? error = null;
         var baseArguments = MatchArguments(query, respectIgnore: true);
         baseArguments.Add("--");
@@ -133,13 +133,11 @@ public sealed class SearchEngine
         {
             cancellationToken.ThrowIfCancellationRequested();
             var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken);
-            var records = ParseMatches(result.StandardOutput, cancellationToken);
+            hits.AddRange(ParseMatches(result.StandardOutput, cancellationToken));
             if (result.ExitCode >= 2 && !IsRecoverableTraversalFailure(result))
             {
                 error ??= result.FirstErrorLine;
             }
-
-            hits.AddRange(records.Select(record => new SearchHit(Path.GetFullPath(record.Path), record.LineNumber, record.Content)));
         }
 
         if (hits.Count == 0 && error is not null)
@@ -156,22 +154,6 @@ public sealed class SearchEngine
         argv.AddRange(["--json", "-e", query]);
 
         return argv;
-    }
-
-    private static void AddTextResult(RipgrepResult result, List<SearchHit> hits, bool directoryScope, CancellationToken cancellationToken)
-    {
-        var records = ParseMatches(result.StandardOutput, cancellationToken);
-
-        if (result.ExitCode >= 2 && records.Count == 0 &&
-            !(directoryScope && IsRecoverableTraversalFailure(result)))
-        {
-            throw new SearchException(result.FirstErrorLine);
-        }
-
-        foreach (var record in records)
-        {
-            hits.Add(new SearchHit(Path.GetFullPath(record.Path), record.LineNumber, record.Content));
-        }
     }
 
     private static bool IsRecoverableTraversalFailure(RipgrepResult result)
@@ -193,105 +175,144 @@ public sealed class SearchEngine
 
         // Match all names in one backend invocation so regex dialect and case sensitivity agree
         // with text retrieval and no per-definition backtracking timeout can accumulate.
-        var names = string.Join('\n', definitions.Select(definition => definition.Name)) + "\n";
-        var matches = await MatchNamesAsync(query, names, cancellationToken);
-        var hits = new List<SearchHit>();
-        foreach (var match in matches)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (match.LineNumber < 1 || match.LineNumber > definitions.Count)
-            {
-                continue;
-            }
-
-            var definition = definitions[match.LineNumber - 1];
-            hits.Add(new SearchHit(definition.FilePath, definition.NameLine, $"{definition.Kind} {definition.Name}"));
-        }
-
-        return hits;
+        return await MatchNamesAsync(query, definitions, cancellationToken);
     }
 
-    private async Task<List<MatchRecord>> MatchNamesAsync(string query, string names, CancellationToken cancellationToken)
+    private async Task<List<SearchHit>> MatchNamesAsync(string query, IReadOnlyList<SymbolDefinition> definitions, CancellationToken cancellationToken)
     {
         var argv = MatchArguments(query, respectIgnore: true);
         argv.AddRange(["--", "-"]);
-        var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, names);
+        var names = EncodeNames(definitions, cancellationToken);
+        var result = await RipgrepRunner.RunWithInputAsync(argv, _projectRoot, cancellationToken, names);
 
         if (result.ExitCode >= 2)
         {
             throw new SearchException(result.FirstErrorLine);
         }
 
-        return ParseMatches(result.StandardOutput, cancellationToken);
+        return ParseMatches(result.StandardOutput, cancellationToken, definitions);
     }
 
-    private static List<MatchRecord> ParseMatches(string output, CancellationToken cancellationToken)
+    private static byte[] EncodeNames(IReadOnlyList<SymbolDefinition> definitions, CancellationToken cancellationToken)
     {
-        var matches = new List<MatchRecord>();
-        var binaryPaths = new HashSet<string>(ProjectPaths.Comparer);
-        using var reader = new StringReader(output);
-        while (reader.ReadLine() is { } line)
+        // SymbolIndex guarantees one line per name. Include the final LF in the allocation.
+        var byteCount = definitions.Count;
+        foreach (var definition in definitions)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            using var document = JsonDocument.Parse(line);
-            var root = document.RootElement;
-            var type = root.GetProperty("type").GetString();
-            if (type == "end" && BinaryPath(root.GetProperty("data")) is { } binaryPath)
+            byteCount = checked(byteCount + Encoding.UTF8.GetByteCount(definition.Name));
+        }
+
+        var names = new byte[byteCount];
+        var offset = 0;
+        foreach (var definition in definitions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            offset += Encoding.UTF8.GetBytes(definition.Name, names.AsSpan(offset));
+            names[offset++] = (byte)'\n';
+        }
+
+        return names;
+    }
+
+    private static List<SearchHit> ParseMatches(string output, CancellationToken cancellationToken, IReadOnlyList<SymbolDefinition>? definitions = null)
+    {
+        var matches = new List<SearchHit>();
+        HashSet<string>? binaryPaths = null;
+        string? lastPath = null;
+
+        // Only LF delimits records. Unicode line separators can occur inside JSON strings.
+        foreach (var range in output.AsSpan().Split('\n'))
+        {
+            if (range.Start.Value == output.Length)
             {
-                binaryPaths.Add(binaryPath);
+                break;
             }
 
-            if (type == "match" && ReadMatch(root.GetProperty("data")) is { } match)
+            cancellationToken.ThrowIfCancellationRequested();
+            using var document = JsonDocument.Parse(output.AsMemory()[range]);
+            var root = document.RootElement;
+            var type = root.GetProperty("type"u8);
+            if (type.ValueEquals("match"u8) && ReadMatch(root.GetProperty("data"u8), definitions, lastPath) is { } match)
             {
                 matches.Add(match);
+                lastPath = match.FilePath;
+            }
+            else if (type.ValueEquals("end"u8))
+            {
+                var end = root.GetProperty("data"u8);
+                if (!end.TryGetProperty("binary_offset"u8, out var offset) || offset.ValueKind == JsonValueKind.Null)
+                {
+                    continue;
+                }
+
+                if (definitions is not null)
+                {
+                    return []; // All names belong to the same stdin stream.
+                }
+
+                binaryPaths ??= new HashSet<string>(ProjectPaths.Comparer);
+                binaryPaths.Add(Path.GetFullPath(Decode(end.GetProperty("path"u8))));
             }
         }
 
-        return matches.Where(match => !binaryPaths.Contains(match.Path)).ToList();
+        if (binaryPaths is not null)
+        {
+            matches.RemoveAll(match => binaryPaths.Contains(match.FilePath));
+        }
+
+        return matches;
     }
 
-    private static string? BinaryPath(JsonElement end)
+    private static SearchHit? ReadMatch(JsonElement data, IReadOnlyList<SymbolDefinition>? definitions, string? lastPath)
     {
-        return end.TryGetProperty("binary_offset", out var offset) && offset.ValueKind != JsonValueKind.Null
-            ? Decode(end.GetProperty("path"))
-            : null;
-    }
-
-    private static MatchRecord? ReadMatch(JsonElement data)
-    {
-        var number = data.GetProperty("line_number").GetInt32();
-
+        var number = data.GetProperty("line_number"u8).GetInt32();
         if (number <= 0)
         {
             return null;
         }
 
-        var content = Decode(data.GetProperty("lines"));
-        if (content.EndsWith('\n'))
+        // For stdin the line number alone identifies the symbol.
+        if (definitions is not null)
         {
-            content = content[..^1];
+            if (number > definitions.Count)
+            {
+                return null;
+            }
+
+            var definition = definitions[number - 1];
+
+            return new SearchHit(definition.FilePath, definition.NameLine, $"{definition.Kind} {definition.Name}");
         }
 
-        if (content.EndsWith('\r'))
-        {
-            content = content[..^1];
-        }
+        var path = data.GetProperty("path"u8);
+        var filePath = lastPath is not null && path.TryGetProperty("text"u8, out var text) && text.ValueEquals(lastPath)
+            ? lastPath
+            : Path.GetFullPath(Decode(path));
 
-        content = TruncateLine(content);
-
-        return new MatchRecord(Decode(data.GetProperty("path")), number, content);
+        return new SearchHit(filePath, number, PreviewLine(Decode(data.GetProperty("lines"u8))));
     }
 
     // rg --json ignores --max-columns.
-    private static string TruncateLine(string content)
+    private static string PreviewLine(string content)
     {
-        if (content.Length <= RipgrepRunner.MaxLineColumns)
+        var length = content.Length;
+        if (content.EndsWith('\n'))
         {
-            return content;
+            length--;
         }
 
-        var length = RipgrepRunner.MaxLineColumns;
+        if (length > 0 && content[length - 1] == '\r')
+        {
+            length--;
+        }
+
+        if (length <= RipgrepRunner.MaxLineColumns)
+        {
+            return content[..length];
+        }
+
+        length = RipgrepRunner.MaxLineColumns;
         if (char.IsHighSurrogate(content[length - 1]) && char.IsLowSurrogate(content[length]))
         {
             length--;
@@ -302,10 +323,8 @@ public sealed class SearchEngine
 
     private static string Decode(JsonElement value)
     {
-        return value.TryGetProperty("text", out var text)
+        return value.TryGetProperty("text"u8, out var text)
             ? text.GetString()!
-            : Encoding.UTF8.GetString(Convert.FromBase64String(value.GetProperty("bytes").GetString()!));
+            : Encoding.UTF8.GetString(value.GetProperty("bytes"u8).GetBytesFromBase64());
     }
-
-    private sealed record MatchRecord(string Path, int LineNumber, string Content);
 }

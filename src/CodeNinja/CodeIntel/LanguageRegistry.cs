@@ -10,7 +10,11 @@ public sealed class LanguageRegistry
 
     private LanguageRegistry()
     {
-        Register("C#", "c-sharp", [".cs"], static () => Grammars.CSharp.CSharpGrammar.Language, supplement: true);
+        // In the pinned C# grammar only these nodes can enclose declarations, except through #if.
+        Register("C#", "c-sharp", [".cs"], static () => Grammars.CSharp.CSharpGrammar.Language, supplement: true,
+            traversal: new DefinitionTraversal(static type => type is "compilation_unit" or "declaration_list" or "namespace_declaration"
+                or "class_declaration" or "interface_declaration" or "record_declaration" or "struct_declaration"
+                or "extension_declaration" or "extension_body", CanPruneCSharp));
         Register("Go", "go", [".go"], static () => Grammars.Go.GoGrammar.Language);
         Register("Python", "python", [".py"], static () => Grammars.Python.PythonGrammar.Language);
         Register("Rust", "rust", [".rs"], static () => Grammars.Rust.RustGrammar.Language);
@@ -23,7 +27,7 @@ public sealed class LanguageRegistry
         Register("C++", "cpp", [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tpp", ".inl", ".ixx", ".cppm"], static () => Grammars.Cpp.CppGrammar.Language, supplement: true);
         Register("CSS", "css", [".css"], static () => Grammars.Css.CssGrammar.Language);
         Register("HTML", "html", [".html", ".htm"], static () => Grammars.Html.HtmlGrammar.Language);
-        Register("JSON", "json", [".json"], static () => Grammars.Json.JsonGrammar.Language);
+        Register("JSON", "json", [".json"], static () => Grammars.Json.JsonGrammar.Language, traversal: new DefinitionTraversal(static _ => false));
         Register("Razor", "razor", [".razor", ".cshtml"], static () => Grammars.Razor.RazorGrammar.Language);
         Register("Swift", "swift", [".swift"], static () => Grammars.Swift.SwiftGrammar.Language);
         Register("TOML", "toml", [".toml"], static () => Grammars.Toml.TomlGrammar.Language);
@@ -40,16 +44,35 @@ public sealed class LanguageRegistry
         string grammar,
         string[] extensions,
         Func<Language> load,
-        bool supplement = false)
+        bool supplement = false,
+        DefinitionTraversal? traversal = null)
     {
         var family = grammar == "tsx" ? "typescript" : grammar;
         var resource = $"CodeNinja.CodeIntel.Queries.{family}";
-        var definition = new LanguageDefinition(name, grammar, extensions, resource + ".tags.scm", supplementQueryResourceName: supplement ? resource + ".supplement.scm" : null);
+        var definition = new LanguageDefinition(name, grammar, extensions, resource + ".tags.scm", supplementQueryResourceName: supplement ? resource + ".supplement.scm" : null)
+        {
+            Traversal = traversal
+        };
         _grammars.Add(grammar, load);
         foreach (var extension in definition.Extensions)
         {
             _extensions.Add(extension, definition);
         }
+    }
+
+    private static bool CanPruneCSharp(ReadOnlySpan<char> source)
+    {
+        // A conditional directive can introduce declarations even inside a statement block.
+        while (source.IndexOf('#') is var index && index >= 0)
+        {
+            source = source[(index + 1)..].TrimStart();
+            if (source.StartsWith("if", StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     internal Language LoadGrammar(string grammar) => _grammars[grammar]();
@@ -58,6 +81,8 @@ public sealed class LanguageRegistry
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        return _extensions.GetValueOrDefault(Path.GetExtension(path));
+        var extensions = _extensions.GetAlternateLookup<ReadOnlySpan<char>>();
+
+        return extensions.TryGetValue(Path.GetExtension(path.AsSpan()), out var language) ? language : null;
     }
 }

@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Collections.Concurrent;
+using System.Text;
 
 namespace CodeNinja.CodeIntel;
 
@@ -30,16 +32,48 @@ public sealed class SymbolIndex
         return _registry.FindByPath(path) is not null;
     }
 
-    private IReadOnlyList<SymbolDefinition> Extract(string filePath, string source)
+    private async Task<IReadOnlyList<TagCapture>> ReadDefinitionsAsync(string path, LanguageDefinition language, long length, CancellationToken cancellationToken)
     {
-        var language = _registry.FindByPath(filePath);
-
-        if (language is null)
+        // Length is a sizing hint, not a limit. Keep the usual BOM detection and UTF-8 fallback.
+        const int maxPooledChars = 128 * 1024;
+        var buffer = length is >= 0 and < maxPooledChars ? ArrayPool<char>.Shared.Rent((int)length + 1) : null;
+        try
         {
-            return [];
+            var source = buffer is null
+                ? (await File.ReadAllTextAsync(path, cancellationToken)).AsMemory()
+                : await ReadSourceAsync(path, buffer, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            return _parser.ParseDefinitions(language, source);
+        }
+        finally
+        {
+            if (buffer is not null)
+            {
+                ArrayPool<char>.Shared.Return(buffer, clearArray: true);
+            }
+        }
+    }
+
+    private static async Task<ReadOnlyMemory<char>> ReadSourceAsync(string path, char[] buffer, CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, new FileStreamOptions
+        {
+            Mode = FileMode.Open,
+            Access = FileAccess.Read,
+            Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
+            BufferSize = 1 // StreamReader already buffers the bytes.
+        });
+        var count = await reader.ReadBlockAsync(buffer.AsMemory(), cancellationToken);
+        if (count < buffer.Length)
+        {
+            return buffer.AsMemory(0, count);
         }
 
-        return ProjectDefinitions(filePath, _parser.ParseDefinitions(language, source));
+        // The file grew after the stat. Continue from the same reader without dropping any text.
+        var rest = await reader.ReadToEndAsync(cancellationToken);
+
+        return string.Concat(buffer.AsSpan(), rest).AsMemory();
     }
 
     public static IReadOnlyList<SymbolDefinition> ProjectDefinitions(string filePath, IEnumerable<TagCapture> captures)
@@ -85,7 +119,8 @@ public sealed class SymbolIndex
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!SupportsPath(filePath))
+        var language = _registry.FindByPath(filePath);
+        if (language is null)
         {
             return [];
         }
@@ -95,7 +130,7 @@ public sealed class SymbolIndex
         {
             // Stamp before reading so a concurrent write can't put stale definitions under the new stamp.
             var info = new FileInfo(key);
-            var stamp = info.Exists ? new FileStamp(info.LastWriteTimeUtc, info.Length) : null;
+            FileStamp? stamp = info.Exists ? new FileStamp(info.LastWriteTimeUtc, info.Length) : null;
             var statTime = DateTime.UtcNow;
 
             if (stamp is not null && _cache.TryGetValue(key, out var cached) && cached.Stamp == stamp)
@@ -103,13 +138,12 @@ public sealed class SymbolIndex
                 return cached.Definitions;
             }
 
-            var source = await File.ReadAllTextAsync(filePath, cancellationToken);
+            var captures = await ReadDefinitionsAsync(filePath, language, stamp?.Length ?? -1, cancellationToken);
+            var definitions = ProjectDefinitions(filePath, captures);
             cancellationToken.ThrowIfCancellationRequested();
-            var definitions = Extract(filePath, source);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (stamp is not null && statTime - stamp.LastWriteTimeUtc > _racyWindow)
+            if (stamp is { } current && statTime - current.LastWriteTimeUtc > _racyWindow)
             {
-                _cache[key] = new CacheEntry(stamp, definitions);
+                _cache[key] = new CacheEntry(current, definitions);
             }
             else
             {
@@ -157,7 +191,7 @@ public sealed class SymbolIndex
             }
         });
 
-        var definitions = new List<SymbolDefinition>();
+        var definitions = new List<SymbolDefinition>(perFile.Sum(file => file?.Count ?? 0));
         foreach (var fileDefinitions in perFile)
         {
             if (fileDefinitions is not null)
@@ -169,7 +203,7 @@ public sealed class SymbolIndex
         return definitions;
     }
 
-    private sealed record FileStamp(DateTime LastWriteTimeUtc, long Length);
+    private readonly record struct FileStamp(DateTime LastWriteTimeUtc, long Length);
 
     private sealed record CacheEntry(FileStamp Stamp, IReadOnlyList<SymbolDefinition> Definitions);
 }
