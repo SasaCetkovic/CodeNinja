@@ -183,19 +183,8 @@ public sealed class SearchEngine
 
     private async Task<List<SearchHit>> SearchSymbolsAsync(string query, IReadOnlyList<string> files, CancellationToken cancellationToken)
     {
-        var definitions = new List<SymbolDefinition>();
-        foreach (var file in files)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                definitions.AddRange(await _symbolIndex.ReadFileAsync(file, cancellationToken));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CodeParserException)
-            {
-                // A disappearing, unreadable or unparseable file must not discard healthy definitions or text hits.
-            }
-        }
+        // Discovery already returned ordered, unique paths. A parser fault must not discard other hits.
+        var definitions = await _symbolIndex.ReadFilesAsync(files, cancellationToken, skipParserFailures: true);
 
         if (definitions.Count == 0)
         {

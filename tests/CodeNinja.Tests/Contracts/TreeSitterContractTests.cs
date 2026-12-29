@@ -41,6 +41,15 @@ public class TreeSitterContractTests
             diagnostic + $" Missing {secondCapture} {secondName}.");
         Assert.True(result.Captures.All(c => source[c.NameRange.Start.Offset..c.NameRange.End.Offset] == c.Name),
             diagnostic + " Name ranges do not identify the symbol text.");
+
+        // The index must return the same definitions and ranges even when error recovery is active.
+        var parser = new CodeParser();
+        foreach (var input in new[] { source, source + "\r\n<\n" })
+        {
+            var full = parser.Parse(language, input);
+            var definitions = parser.ParseDefinitions(language, input);
+            Assert.Equal(full.Captures.Where(c => c.CaptureName.StartsWith("definition.", StringComparison.Ordinal)), definitions);
+        }
     }
 
     [Theory]

@@ -39,7 +39,7 @@ public sealed class SymbolIndex
             return [];
         }
 
-        return ProjectDefinitions(filePath, _parser.Parse(language, source).Captures);
+        return ProjectDefinitions(filePath, _parser.ParseDefinitions(language, source));
     }
 
     public static IReadOnlyList<SymbolDefinition> ProjectDefinitions(string filePath, IEnumerable<TagCapture> captures)
@@ -47,13 +47,29 @@ public sealed class SymbolIndex
         ArgumentNullException.ThrowIfNull(captures);
         var fullPath = Path.GetFullPath(filePath);
 
-        return Array.AsReadOnly(captures
-            .Where(c => c.CaptureName.StartsWith("definition.", StringComparison.Ordinal))
+        // Resolve overlapping captures in one pass instead of allocating and sorting a group for each symbol.
+        var selected = new Dictionary<(string Name, SourceRange Range), TagCapture>();
+        foreach (var capture in captures)
+        {
             // Outlines and Search's ripgrep input require one nonempty text line per symbol.
-            .Where(c => !string.IsNullOrWhiteSpace(c.Name) && !c.Name.AsSpan().ContainsAny('\r', '\n', '\0'))
-            .GroupBy(c => (c.Name, c.NodeRange))
-            .Select(group => group.OrderBy(c => c.CaptureName == "definition.method" ? 0 : 1)
-                .ThenBy(c => c.CaptureName, StringComparer.Ordinal).First())
+            if (!capture.CaptureName.StartsWith("definition.", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(capture.Name) || capture.Name.AsSpan().ContainsAny('\r', '\n', '\0'))
+            {
+                continue;
+            }
+
+            var key = (capture.Name, capture.NodeRange);
+            if (!selected.TryGetValue(key, out var current) || Prefer(capture.CaptureName, current.CaptureName))
+            {
+                selected[key] = capture;
+            }
+        }
+
+        if (selected.Count == 0)
+        {
+            return [];
+        }
+
+        return Array.AsReadOnly(selected.Values
             .OrderBy(c => c.NodeRange.Start.Offset)
             .ThenBy(c => c.NameRange.Start.Offset)
             .ThenBy(c => c.NodeRange.End.Offset)
@@ -61,6 +77,9 @@ public sealed class SymbolIndex
             .Select(c => new SymbolDefinition(fullPath, c.CaptureName["definition.".Length..], c.Name, c.NameRange, c.NodeRange))
             .ToArray());
     }
+
+    private static bool Prefer(string candidate, string current) =>
+        current != "definition.method" && (candidate == "definition.method" || string.CompareOrdinal(candidate, current) < 0);
 
     public async Task<IReadOnlyList<SymbolDefinition>> ReadFileAsync(string filePath, CancellationToken cancellationToken)
     {
@@ -107,25 +126,34 @@ public sealed class SymbolIndex
         }
     }
 
-    public async Task<IReadOnlyList<SymbolDefinition>> BuildAsync(IEnumerable<string> files, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<SymbolDefinition>> BuildAsync(IEnumerable<string> files, CancellationToken cancellationToken)
     {
-        var paths = files.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var paths = files.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
 
+        return ReadFilesAsync(paths, cancellationToken, skipParserFailures: false);
+    }
+
+    internal async Task<IReadOnlyList<SymbolDefinition>> ReadFilesAsync(IEnumerable<string> files, CancellationToken cancellationToken, bool skipParserFailures)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var paths = files.Where(SupportsPath).ToArray();
         if (paths.Length == 0)
         {
-            return new List<SymbolDefinition>();
+            return [];
         }
 
+        // Keep discovery order, not completion order: Search maps ripgrep line numbers back to this list.
         var perFile = new IReadOnlyList<SymbolDefinition>?[paths.Length];
-        await Parallel.ForEachAsync(Enumerable.Range(0, paths.Length), cancellationToken, async (index, token) =>
+        var options = new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = CodeParser.MaxParallelism };
+        await Parallel.ForAsync(0, paths.Length, options, async (index, token) =>
         {
             try
             {
                 perFile[index] = await ReadFileAsync(paths[index], token);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException || (skipParserFailures && ex is CodeParserException))
             {
-                // A disappearing or unreadable file must not discard healthy definitions; parser faults still throw.
+                // Both tools tolerate disappearing files. Only Search keeps text hits after a parser fault.
             }
         });
 

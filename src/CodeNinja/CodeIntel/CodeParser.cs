@@ -10,12 +10,20 @@ public sealed class CodeParser
     // Key by registration so custom queries have independent caches and can be collected.
     private static readonly ConditionalWeakTable<LanguageDefinition, Grammar> _grammars = new();
 
+    // Tree-sitter retains arena and per-thread buffers after a parse. Bound both indexing and idle parser pools.
+    internal static int MaxParallelism { get; } = Math.Min(Environment.ProcessorCount, 8);
+
+    private enum ParseMode { Syntax, Definitions, Full }
+
     public IReadOnlyList<SyntaxDiagnostic> ParseSyntax(LanguageDefinition language, string source) =>
-        ParseCore(language, source, includeTags: false).SyntaxDiagnostics;
+        ParseCore(language, source, ParseMode.Syntax).SyntaxDiagnostics;
 
-    public ParseResult Parse(LanguageDefinition language, string source) => ParseCore(language, source, includeTags: true);
+    internal IReadOnlyList<TagCapture> ParseDefinitions(LanguageDefinition language, string source) =>
+        ParseCore(language, source, ParseMode.Definitions).Captures;
 
-    private static ParseResult ParseCore(LanguageDefinition language, string source, bool includeTags)
+    public ParseResult Parse(LanguageDefinition language, string source) => ParseCore(language, source, ParseMode.Full);
+
+    private static ParseResult ParseCore(LanguageDefinition language, string source, ParseMode mode)
     {
         ArgumentNullException.ThrowIfNull(language);
         ArgumentNullException.ThrowIfNull(source);
@@ -27,22 +35,25 @@ public sealed class CodeParser
             stage = "managed parsing";
             using var input = new SourceText(source);
             ParseResult result;
-            using (var tree = parser.ParseStringEncoding(input.Bytes, InputEncoding.Utf16LE) ?? throw new InvalidOperationException("Parser returned no tree."))
+            using (var tree = parser.Parse(input) ?? throw new InvalidOperationException("Parser returned no tree."))
             {
                 var root = tree.RootNode;
                 IReadOnlyList<TagCapture> captures = [];
-                if (includeTags)
+                if (mode != ParseMode.Syntax)
                 {
                     stage = "embedded query loading";
                     var queryText = language.LoadTagsQuery();
                     stage = "tags query compilation";
                     var tags = grammar.Compile(queryText);
                     stage = "tags query execution";
-                    captures = tags.Extract(root, input);
+                    captures = tags.Extract(root, input, mode == ParseMode.Definitions);
                 }
 
                 stage = "syntax diagnostics";
-                result = new ParseResult(language.Name, root.HasError, captures) { SyntaxDiagnostics = SyntaxDiagnostics(root, input) };
+                result = new ParseResult(language.Name, root.HasError, captures)
+                {
+                    SyntaxDiagnostics = mode == ParseMode.Definitions ? Array.Empty<SyntaxDiagnostic>() : SyntaxDiagnostics(root, input)
+                };
             }
 
             // Never reuse a parser after a failed execution.
@@ -93,7 +104,7 @@ public sealed class CodeParser
         {
             lock (_parsers)
             {
-                if (_parsers.Count < Environment.ProcessorCount)
+                if (_parsers.Count < MaxParallelism)
                 {
                     _parsers.Push(parser);
                 }
@@ -101,21 +112,68 @@ public sealed class CodeParser
         }
     }
 
-    private sealed class Tags(Query query)
+    private sealed class Tags
     {
-        private readonly string[] _names = Enumerable.Range(0, (int)query.CaptureCount).Select(i => query.CaptureNameForId((uint)i)).ToArray();
+        private enum Kind { Other, Name, Definition, Reference }
 
-        public IReadOnlyList<TagCapture> Extract(Node root, SourceText source)
+        private readonly Query _query;
+        private readonly string[] _names;
+        private readonly Kind[] _kinds;
+        private readonly bool[] _definitionPatterns;
+
+        public Tags(Query query)
+        {
+            _query = query;
+            _names = Enumerable.Range(0, (int)query.CaptureCount).Select(i => query.CaptureNameForId((uint)i)).ToArray();
+            _kinds = _names.Select(Classify).ToArray();
+            _definitionPatterns = new bool[query.PatternCount];
+            for (uint pattern = 0; pattern < query.PatternCount; pattern++)
+            {
+                _definitionPatterns[pattern] = HasDefinition(pattern);
+            }
+        }
+
+        private static Kind Classify(string name) => name switch
+        {
+            "name" => Kind.Name,
+            _ when name.StartsWith("definition.", StringComparison.Ordinal) => Kind.Definition,
+            _ when name.StartsWith("reference.", StringComparison.Ordinal) => Kind.Reference,
+            _ => Kind.Other
+        };
+
+        private bool HasDefinition(uint pattern)
+        {
+            for (uint id = 0; id < _query.CaptureCount; id++)
+            {
+                if (_kinds[id] == Kind.Definition && _query.CaptureQuantifierForId(pattern, id) != Quantifier.Zero)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public IReadOnlyList<TagCapture> Extract(Node root, SourceText source, bool definitionsOnly)
         {
             var tags = new List<TagCapture>();
+            // Cursors retain their largest capture buffers and references to nodes. Don't pool them.
             var cursor = new QueryCursor();
-            // Matches (unlike NextMatch) evaluates text predicates. Only their operands must be UTF-8.
-            foreach (var match in cursor.Matches(query, root, node => Encoding.UTF8.GetBytes(source.Name(node))))
+            // Filter before evaluating predicates rather than mutating the compiled pattern map:
+            // TreeSitter.Managed 1.0.0's DisablePattern leaves the wildcard-root count stale.
+            QueryTextProvider text = source.PredicateText;
+            cursor.Exec(_query, root);
+            while (cursor.NextMatch(out var match))
             {
+                if ((definitionsOnly && !_definitionPatterns[match.PatternIndex]) || !match.SatisfiesTextPredicates(_query, text))
+                {
+                    continue;
+                }
+
                 foreach (var tag in match.Captures)
                 {
-                    var kind = _names[tag.Index];
-                    if (kind.StartsWith("definition.", StringComparison.Ordinal) || kind.StartsWith("reference.", StringComparison.Ordinal))
+                    var kind = _kinds[tag.Index];
+                    if (kind == Kind.Definition || (!definitionsOnly && kind == Kind.Reference))
                     {
                         AddNames(tags, source, match.Captures, tag);
                     }
@@ -138,7 +196,7 @@ public sealed class CodeParser
             var hasContained = false;
             foreach (var capture in captures)
             {
-                if (_names[capture.Index] == "name" && Contained(capture.Node))
+                if (_kinds[capture.Index] == Kind.Name && Contained(capture.Node))
                 {
                     hasContained = true;
                     break;
@@ -147,7 +205,7 @@ public sealed class CodeParser
 
             foreach (var capture in captures)
             {
-                if (_names[capture.Index] == "name" && (!hasContained || Contained(capture.Node)))
+                if (_kinds[capture.Index] == Kind.Name && (!hasContained || Contained(capture.Node)))
                 {
                     tags.Add(new TagCapture(source.Name(capture.Node), _names[tag.Index], source.Range(capture.Node), source.Range(tag.Node)));
                 }
@@ -193,26 +251,60 @@ public sealed class CodeParser
         }
     }
 
-    // Use the same UTF-16 input as the old binding: byte counts affect error recovery as well as ranges.
-    // One contiguous buffer avoids splitting surrogate pairs at the managed string reader's chunk boundary.
-    private sealed class SourceText : IDisposable
+    // Keep UTF-16LE for error recovery and ranges. Bound the scratch space, not the size of files indexed.
+    private sealed class SourceText : IParseInput, IDisposable
     {
-        private readonly string _text;
+        private const int ChunkChars = 8192;
+        private string _text;
         private readonly byte[] _buffer;
 
         public SourceText(string text)
         {
             _text = text;
-            _buffer = ArrayPool<byte>.Shared.Rent(checked(text.Length * sizeof(char)));
-            var length = Encoding.Unicode.GetBytes(text, _buffer);
-            Bytes = _buffer.AsMemory(0, length);
+            _buffer = ArrayPool<byte>.Shared.Rent(Math.Min(text.Length, ChunkChars) * sizeof(char));
         }
 
-        public ReadOnlyMemory<byte> Bytes { get; }
+        InputEncoding IParseInput.Encoding => InputEncoding.Utf16LE;
+        public DecodeFunction? Decode => null;
 
-        public void Dispose() => ArrayPool<byte>.Shared.Return(_buffer, clearArray: true);
+        public ReadOnlyMemory<byte> Read(uint byteIndex, Point position)
+        {
+            var start = Units(byteIndex);
+            if (start >= _text.Length)
+            {
+                return ReadOnlyMemory<byte>.Empty;
+            }
+
+            var length = Math.Min(ChunkChars, _text.Length - start);
+            // The managed decoder treats a high surrogate at the end of a chunk as a complete character.
+            if (start + length < _text.Length && char.IsHighSurrogate(_text[start + length - 1]))
+            {
+                length--;
+            }
+
+            var written = Encoding.Unicode.GetBytes(_text.AsSpan(start, length), _buffer);
+
+            return _buffer.AsMemory(0, written);
+        }
+
+        public void Dispose()
+        {
+            // The pooled parser's lexer keeps its last IParseInput until the next parse.
+            _text = string.Empty;
+            ArrayPool<byte>.Shared.Return(_buffer, clearArray: true);
+        }
 
         public string Name(Node node) => _text[Units(node.StartByte)..Units(node.EndByte)];
+
+        public ReadOnlyMemory<byte> PredicateText(Node node)
+        {
+            var text = _text.AsSpan(Units(node.StartByte), Units(node.EndByte - node.StartByte));
+            // A predicate may compare two captures, so each operand needs independent storage.
+            var bytes = new byte[Encoding.UTF8.GetByteCount(text)];
+            Encoding.UTF8.GetBytes(text, bytes);
+
+            return bytes;
+        }
 
         public SourceRange Range(Node node) => new(Location(node.StartByte, node.StartPoint), Location(node.EndByte, node.EndPoint));
 

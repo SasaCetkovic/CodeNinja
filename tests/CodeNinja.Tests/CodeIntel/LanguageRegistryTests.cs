@@ -68,6 +68,19 @@ public class LanguageRegistryTests
     }
 
     [Fact]
+    public void WildcardReferencesDoNotInterfereWithDefinitionPatternsOrPredicates()
+    {
+        var language = Fixture("Python", "python", "wildcard.scm");
+        const string source = "def skip(): pass\ndef keep(): pass\n";
+        var parser = new CodeParser();
+        var definition = Assert.Single(parser.ParseDefinitions(language, source));
+        Assert.Equal("keep", definition.Name);
+        var full = parser.Parse(language, source);
+        Assert.Contains(full.Captures, c => c.CaptureName == "reference.any" && c.Name == "skip");
+        Assert.Equal(definition, Assert.Single(full.Captures, c => c.CaptureName == "definition.function"));
+    }
+
+    [Fact]
     public void MalformedSourceReportsSyntaxErrorsWithoutContractFault()
     {
         var result = new CodeParser().Parse(LanguageRegistry.Default.FindByPath("sample.py")!, "def broken(:\n");
@@ -111,18 +124,26 @@ public class LanguageRegistryTests
         Assert.Equal("outer", source[outer.NameRange.Start.Offset..outer.NameRange.End.Offset]);
     }
 
-    [Fact]
-    public void SupplementaryCharacterAtStringChunkBoundaryKeepsNameAndPredicateRanges()
+    [Theory]
+    [InlineData(2047)]
+    [InlineData(8191)]
+    [InlineData(1048575)]
+    public void SupplementaryCharacterAtStringChunkBoundaryKeepsNameAndPredicateRanges(int offset)
     {
-        // The first surrogate starts at index 2047, the last unit in a 4096-byte UTF-16 chunk.
         const string key = "😀café";
-        var source = "{\r\n" + new string(' ', 2043) + "\"" + key + "\": 1}";
-        var result = new CodeParser().Parse(LanguageRegistry.Default.FindByPath("sample.json")!, source);
+        var source = "{\r\n" + new string(' ', offset - 4) + "\"" + key + "\": 1}";
+        var parser = new CodeParser();
+        var language = LanguageRegistry.Default.FindByPath("sample.json")!;
+        var result = parser.Parse(language, source);
         Assert.False(result.HasSyntaxErrors);
         var capture = Assert.Single(result.Captures);
         Assert.Equal(key, capture.Name);
-        Assert.Equal(new SourceLocation(2047, 1, 2044), capture.NameRange.Start);
-        Assert.Equal(new SourceLocation(2053, 1, 2050), capture.NameRange.End);
+        Assert.Equal(new SourceLocation(offset, 1, offset - 3), capture.NameRange.Start);
+        Assert.Equal(new SourceLocation(offset + key.Length, 1, offset + key.Length - 3), capture.NameRange.End);
+        Assert.Equal(capture, Assert.Single(parser.ParseDefinitions(language, source)));
+        var missing = Assert.Single(parser.ParseSyntax(language, source[..^1]));
+        Assert.Equal("MISSING", missing.Kind);
+        Assert.Equal(new SourceLocation(source.Length - 1, 1, source.Length - 4), missing.Range.Start);
     }
 
     [Theory]

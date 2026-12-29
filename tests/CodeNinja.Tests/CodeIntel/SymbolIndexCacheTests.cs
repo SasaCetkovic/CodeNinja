@@ -43,6 +43,35 @@ public sealed class SymbolIndexCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task ParallelReadsPreserveInputOrderAndSkipMissingAndUnsupportedFiles()
+    {
+        var files = Enumerable.Range(0, 50).Reverse().Select(i => Path($"sample{i:D2}.py")).ToArray();
+        foreach (var file in files)
+            await File.WriteAllTextAsync(file, OldSource);
+
+        var input = files.Append(Path("missing.py")).Append(Path("ignored.txt")).ToArray();
+        await File.WriteAllTextAsync(input[^1], OldSource);
+        var ordered = await _index.ReadFilesAsync(input, CancellationToken.None, skipParserFailures: true);
+        Assert.Equal(files, ordered.Select(d => d.FilePath));
+        var sorted = await _index.BuildAsync(input.Concat(files), CancellationToken.None);
+        Assert.Equal(files.Reverse(), sorted.Select(d => d.FilePath));
+    }
+
+    [Fact]
+    public async Task CancelledBatchDoesNotReturnPartialResults()
+    {
+        using var cts = new CancellationTokenSource();
+        IEnumerable<string> Paths()
+        {
+            yield return Path("first.py");
+            cts.Cancel();
+            yield return Path("last.py");
+        }
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _index.ReadFilesAsync(Paths(), cts.Token, skipParserFailures: true));
+    }
+
+    [Fact]
     public async Task RacyMtime_IsNeverCached()
     {
         var path = Path("racy.py");
