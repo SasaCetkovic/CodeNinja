@@ -16,7 +16,7 @@ On native Windows, install Git for Windows. Hooks need Bash even when the agent 
 
 ## Installation
 
-Download `codeninja.1.0.0.zip` from [GitHub Releases](https://github.com/SasaCetkovic/CodeNinja/releases) and unzip it into `./nupkg`. To build the packages yourself, run `dotnet pack src/CodeNinja -c Release -o ./nupkg` from the repo root instead.
+Download `codeninja.1.0.0.zip` from [GitHub Releases](https://github.com/SasaCetkovic/CodeNinja/releases) and unzip it into `./nupkg`. To build the portable tool package yourself, run `dotnet pack src/CodeNinja -c Release -o ./nupkg` from the repo root instead. A first source build needs NuGet and GitHub access for the [pinned grammar inputs and generator](docs/tree-sitter-grammars.md#generating-razor-and-swift).
 
 Install the global tool:
 
@@ -293,7 +293,7 @@ Results over `tools.maxResultChars` (default `10,000`) return an excerpt and a p
 
 `Symbols` outlines files and directories or finds definitions by exact name. `Search` matches the same names as well as file text. After a successful `Edit` or `Write`, CodeNinja reports syntax errors it finds on disk, without reverting the change. These checks use [Tree-sitter](docs/tree-sitter-grammars.md), not a compiler or language server.
 
-Bundled support covers Bash, C (`.h` included), C++, C#, CSS, Go, HTML, JavaScript/JSX, JSON, Python, Razor, Rust and TypeScript/TSX. Structural outlines include HTML IDs and plain headings, CSS selectors and keyframes, and top-level JSON keys. TOML tables and keys are bundled on Windows only. Swift requires a rebuilt grammar on every platform; [optional grammar builds](docs/tree-sitter-grammars.md#optional-grammar-builds) also enable TOML on Linux and macOS. Optional grammars load only from their installation paths. If a grammar is missing or incompatible, `Search` still matches text.
+The portable .NET tool and Native AOT builds bundle the same managed grammars: Bash, C (`.h` included), C++, C#, CSS, Go, HTML, JavaScript/JSX, JSON, Python, Razor, Rust, Swift, TOML and TypeScript/TSX. Structural outlines include HTML IDs and plain headings, CSS selectors and keyframes, top-level JSON keys, and TOML tables and keys. [Swift and Razor support is partial](docs/tree-sitter-grammars.md#queries-and-caveats); valid code can trigger syntax warnings. `Search` also matches text in unsupported files.
 
 ### LSP
 

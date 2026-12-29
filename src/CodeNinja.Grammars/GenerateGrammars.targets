@@ -1,0 +1,42 @@
+<Project>
+  <!-- Share only content-addressed inputs. Generated files and extracted tools belong to this build. -->
+  <PropertyGroup>
+    <GrammarInputs Condition="'$(GrammarInputs)' == ''">$(MSBuildProjectDirectory)/obj/inputs</GrammarInputs>
+    <GrammarOutput>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', '$(Configuration)', 'grammars'))</GrammarOutput>
+    <CliVersion>0.27.3</CliVersion>
+    <CliPlatform>$(NETCoreSdkPortableRuntimeIdentifier.Replace('osx-', 'macos-').Replace('win-', 'windows-'))</CliPlatform>
+    <CliHash Condition="'$(CliPlatform)' == 'linux-x64'">89ec9033f64b5880b46a15b3cc00c4683ac08f649315b79c88c43a3c65a374d2</CliHash>
+    <CliHash Condition="'$(CliPlatform)' == 'linux-arm64'">9dae6d93f89b8b436dc117e87b5cc45fbbb425b2188c24b0e70df369eebecc3b</CliHash>
+    <CliHash Condition="'$(CliPlatform)' == 'macos-x64'">e7cd16f9277b04563c66880ab18d7bad251811f2667a828ccd6c87a18915dc38</CliHash>
+    <CliHash Condition="'$(CliPlatform)' == 'macos-arm64'">981eac97d0855bf95dec20bcd454537c015a96399efb057072e49c6e939d2212</CliHash>
+    <CliHash Condition="'$(CliPlatform)' == 'windows-x64'">abe93e6f8c3ba46a35bea7abdb13c214c8c4699c9d38cfed5980c7c29b624081</CliHash>
+    <CliHash Condition="'$(CliPlatform)' == 'windows-arm64'">4e884df8fda837973e73646a95b1e714934f35a5e287b7269cc3746fcfdfea75</CliHash>
+    <CliExe>$(GrammarOutput)/tree-sitter</CliExe>
+    <CliExe Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(GrammarOutput)/tree-sitter.exe</CliExe>
+    <DotnetExe>$(DOTNET_HOST_PATH)</DotnetExe>
+    <DotnetExe Condition="'$(DotnetExe)' == ''">dotnet</DotnetExe>
+  </PropertyGroup>
+  <ItemGroup>
+    <GrammarInput Include="$(CliHash).zip" Sha256="$(CliHash)" Url="https://github.com/tree-sitter/tree-sitter/releases/download/v$(CliVersion)/tree-sitter-cli-$(CliPlatform).zip" />
+    <GrammarInput Include="@(Grammar->'%(Sha256).json')" Url="https://raw.githubusercontent.com/%(Source)/src/grammar.json" />
+    <Compile Include="@(Grammar->'$(GrammarOutput)/%(Identity)/%(Identity)Language.g.cs')" />
+  </ItemGroup>
+
+  <Target Name="GenerateGrammars" BeforeTargets="CoreCompile" Inputs="$(MSBuildProjectFullPath);$(MSBuildThisFileFullPath)"
+          Outputs="@(Grammar->'$(GrammarOutput)/%(Identity)/%(Identity)Language.g.cs')">
+    <Error Condition="'$(CliHash)' == ''" Text="Unsupported tree-sitter build host: $(CliPlatform)" />
+    <MakeDir Directories="$(GrammarInputs);@(Grammar->'$(GrammarOutput)/%(Identity)')" />
+    <ItemGroup>
+      <MissingInput Include="@(GrammarInput)" Condition="!Exists('$(GrammarInputs)/%(GrammarInput.Identity)')" />
+    </ItemGroup>
+    <DownloadFile Condition="'@(MissingInput)' != ''" SourceUrl="%(MissingInput.Url)" DestinationFolder="$(GrammarOutput)" DestinationFileName="%(MissingInput.Identity)" Retries="3" />
+    <VerifyFileHash Condition="'@(MissingInput)' != ''" File="$(GrammarOutput)/%(MissingInput.Identity)" Hash="%(MissingInput.Sha256)" Algorithm="SHA256" />
+    <Move Condition="'@(MissingInput)' != ''" SourceFiles="@(MissingInput->'$(GrammarOutput)/%(Identity)')" DestinationFolder="$(GrammarInputs)" />
+    <VerifyFileHash File="$(GrammarInputs)/%(GrammarInput.Identity)" Hash="%(GrammarInput.Sha256)" Algorithm="SHA256" />
+    <Unzip SourceFiles="$(GrammarInputs)/$(CliHash).zip" DestinationFolder="$(GrammarOutput)" SkipUnchangedFiles="false" />
+    <Exec Condition="!$([MSBuild]::IsOSPlatform('Windows'))" Command="chmod +x &quot;$(CliExe)&quot;" />
+    <Exec WorkingDirectory="$(GrammarOutput)/%(Grammar.Identity)" Command="&quot;$(CliExe)&quot; generate --abi 15 -o src &quot;$(GrammarInputs)/%(Grammar.Sha256).json&quot;" />
+    <Exec WorkingDirectory="$(GrammarOutput)/%(Grammar.Identity)"
+          Command="&quot;$(DotnetExe)&quot; --roll-forward Major &quot;$(NuGetPackageRoot)treesitter.managed.generator/$(GeneratorVersion)/tools/net10.0/any/ts2cs.dll&quot; generate src/parser.c --name %(Grammar.Identity) --namespace TreeSitter.Grammars.%(Grammar.Identity) --out ." />
+  </Target>
+</Project>

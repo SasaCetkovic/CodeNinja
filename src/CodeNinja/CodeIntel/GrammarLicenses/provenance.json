@@ -1,0 +1,110 @@
+[
+  {
+    "name": "binding",
+    "url": "https://raw.githubusercontent.com/sensboston/TreeSitter.Managed/d34a61e763ffafa550a699750001f70d1dc9b261/LICENSE",
+    "commit": "d34a61e763ffafa550a699750001f70d1dc9b261",
+    "licenseFile": "binding-LICENSE.txt"
+  },
+  {
+    "name": "icu",
+    "url": "https://raw.githubusercontent.com/sensboston/TreeSitter.Managed/d34a61e763ffafa550a699750001f70d1dc9b261/THIRD-PARTY-NOTICES.md",
+    "commit": "d34a61e763ffafa550a699750001f70d1dc9b261",
+    "licenseFile": "icu-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter/3fb7be49145acfb07e33b61ed5689e2b6771b2e9/LICENSE",
+    "commit": "3fb7be49145acfb07e33b61ed5689e2b6771b2e9",
+    "licenseFile": "tree-sitter-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-bash",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-bash/a06c2e4415e9bc0346c6b86d401879ffb44058f7/LICENSE",
+    "commit": "a06c2e4415e9bc0346c6b86d401879ffb44058f7",
+    "licenseFile": "tree-sitter-bash-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-c",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-c/b780e47fc780ddc8da13afa35a3f4ed5c157823d/LICENSE",
+    "commit": "b780e47fc780ddc8da13afa35a3f4ed5c157823d",
+    "licenseFile": "tree-sitter-c-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-cpp",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-cpp/c009222808634c1014f82438d4883753516a2c24/LICENSE",
+    "commit": "c009222808634c1014f82438d4883753516a2c24",
+    "licenseFile": "tree-sitter-cpp-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-c-sharp",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-c-sharp/e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71/LICENSE",
+    "commit": "e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71",
+    "licenseFile": "tree-sitter-c-sharp-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-css",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-css/dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f/LICENSE",
+    "commit": "dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f",
+    "licenseFile": "tree-sitter-css-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-go",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-go/2346a3ab1bb3857b48b29d779a1ef9799a248cd7/LICENSE",
+    "commit": "2346a3ab1bb3857b48b29d779a1ef9799a248cd7",
+    "licenseFile": "tree-sitter-go-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-html",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-html/73a3947324f6efddf9e17c0ea58d454843590cc0/LICENSE",
+    "commit": "73a3947324f6efddf9e17c0ea58d454843590cc0",
+    "licenseFile": "tree-sitter-html-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-javascript",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-javascript/58404d8cf191d69f2674a8fd507bd5776f46cb11/LICENSE",
+    "commit": "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+    "licenseFile": "tree-sitter-javascript-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-json",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-json/254c42a6476413b776221e03982ac8ae159eeb72/LICENSE",
+    "commit": "254c42a6476413b776221e03982ac8ae159eeb72",
+    "licenseFile": "tree-sitter-json-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-python",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-python/26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64/LICENSE",
+    "commit": "26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64",
+    "licenseFile": "tree-sitter-python-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-razor",
+    "url": "https://raw.githubusercontent.com/tris203/tree-sitter-razor/fe46ce5ea7d844e53d59bc96f2175d33691c61c5/LICENSE",
+    "commit": "fe46ce5ea7d844e53d59bc96f2175d33691c61c5",
+    "licenseFile": "tree-sitter-razor-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-rust",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-rust/77a3747266f4d621d0757825e6b11edcbf991ca5/LICENSE",
+    "commit": "77a3747266f4d621d0757825e6b11edcbf991ca5",
+    "licenseFile": "tree-sitter-rust-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-swift",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-swift/db675450dcc1478ee128c96ecc61c13272431aab/package.json",
+    "commit": "db675450dcc1478ee128c96ecc61c13272431aab",
+    "licenseFile": "tree-sitter-swift-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-toml",
+    "url": "https://raw.githubusercontent.com/tree-sitter-grammars/tree-sitter-toml/64b56832c2cffe41758f28e05c756a3a98d16f41/LICENSE",
+    "commit": "64b56832c2cffe41758f28e05c756a3a98d16f41",
+    "licenseFile": "tree-sitter-toml-LICENSE.txt"
+  },
+  {
+    "name": "tree-sitter-typescript",
+    "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-typescript/75b3874edb2dc714fb1fd77a32013d0f8699989f/LICENSE",
+    "commit": "75b3874edb2dc714fb1fd77a32013d0f8699989f",
+    "licenseFile": "tree-sitter-typescript-LICENSE.txt"
+  }
+]

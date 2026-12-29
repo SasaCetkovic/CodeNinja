@@ -202,16 +202,16 @@ class CodeParsingTests(IsolatedCliTestCase):
     def test_bundled_grammar_outlines(self):
         samples = {
             "build.sh": ("build() { :; }\n", "function build"),
+            "config.toml": ("[server]\n", "table server"),
             "data.json": ('{"items": [{"id": 1}]}', "key items"),
             "index.html": ('<img id="photo">\n  <br>', "id photo"),
             "lib.c": ("void run(void) {}", "function run"),
             "lib.cpp": ("void a::b::Box::reset() {}", "method reset"),
             "lib.h": ("#define LIMIT 12\n", "macro LIMIT"),
+            "main.swift": ("func helper() {}\n", "function helper"),
             "page.razor": ("@code { void Load() {} }", "method Load"),
             "style.css": (".card { color: red; }", "selector .card"),
         }
-        if os.name == "nt":
-            samples["config.toml"] = ("[server]\n", "table server")
         expected = []
         for name, (source, symbol) in sorted(samples.items()):
             path = os.path.join(self.project, name)

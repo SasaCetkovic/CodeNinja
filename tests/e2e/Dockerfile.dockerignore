@@ -1,7 +1,8 @@
 # Build context for tests/e2e/Dockerfile (context = repository root). Only what the image needs is sent:
-# the tool sources, README.md (packed into the tool), the fixture and the harness.
+# the tool sources, README.md and LICENSE (packed into the tool), the fixture and the harness.
 *
 !README.md
+!LICENSE
 !src/
 !tests/e2e/fixture/
 !tests/e2e/harness/

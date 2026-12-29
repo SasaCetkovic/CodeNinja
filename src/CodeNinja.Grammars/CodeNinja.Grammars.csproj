@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsPackable>false</IsPackable>
+    <GeneratorVersion>1.0.0</GeneratorVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TreeSitter.Managed" Version="1.0.0" />
+    <PackageDownload Include="TreeSitter.Managed.Generator" Version="[$(GeneratorVersion)]" />
+    <Grammar Include="Razor" Source="tris203/tree-sitter-razor/fe46ce5ea7d844e53d59bc96f2175d33691c61c5"
+             Sha256="cd2626a37aba3c56e6f478f1199d535ac088aede3e85fa58bb1ad58fef4419b2" />
+    <Grammar Include="Swift" Source="tree-sitter/tree-sitter-swift/db675450dcc1478ee128c96ecc61c13272431aab"
+             Sha256="41b11855ee10ebd5961f4058ef4065ab4f7e0b31b607839081f93215772d600e" />
+  </ItemGroup>
+
+  <!-- Neither grammar has a managed NuGet package. Convert the pinned grammar data, never execute grammar.js. -->
+  <Import Project="GenerateGrammars.targets" />
+</Project>

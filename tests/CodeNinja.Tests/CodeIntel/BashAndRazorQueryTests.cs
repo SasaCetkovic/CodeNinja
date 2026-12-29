@@ -75,6 +75,16 @@ public class BashAndRazorQueryTests
         Assert.Equal(section, source[scripts.NodeRange.Start.Offset..scripts.NodeRange.End.Offset]);
     }
 
+    [Theory]
+    [InlineData("$\"Hi {Call()}\"")]
+    [InlineData("$@\"Hi {Call()}\"")]
+    [InlineData("$$\"\"\"Hi {{Call() }}\"\"\"")]
+    public void RazorScannerPreservesCallsInsideInterpolatedStrings(string literal)
+    {
+        var captures = Parse("Greeting.razor", "@code { string Format() => " + literal + "; }");
+        Assert.Equal([("definition.method", "Format"), ("reference.call", "Call")], captures.Select(c => (c.CaptureName, c.Name)));
+    }
+
     [Fact]
     public void RazorSkipsBlankRoutesAndMissingNamesDuringErrorRecovery()
     {

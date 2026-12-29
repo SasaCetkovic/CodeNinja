@@ -8,7 +8,7 @@ using CodeNinja.Exceptions;
 namespace CodeNinja.Tests.CodeIntel;
 
 /// <summary>
-/// The native tree-sitter contract per runtime identifier (R5): data-only language registration, the shipped tags queries
+/// The managed tree-sitter contract (R5): grammar registration, the shipped tags queries
 /// and their pinned provenance, query directives and predicates, and the contract stages of a broken query.
 /// </summary>
 public class LanguageRegistryTests
@@ -81,7 +81,7 @@ public class LanguageRegistryTests
     {
         var error = Assert.Throws<CodeParserException>(() => new CodeParser().Parse(Fixture("Python", "python", resource), ""));
         Assert.Contains(stage, error.Message);
-        Assert.StartsWith("TreeSitter.DotNet 1.3.0 contract failed for Python (grammar python) on ", error.Message);
+        Assert.StartsWith("TreeSitter.Managed 1.0.0 contract failed for Python (grammar python) on ", error.Message);
         Assert.NotNull(error.InnerException);
     }
 
@@ -90,8 +90,8 @@ public class LanguageRegistryTests
     {
         var error = Assert.Throws<CodeParserException>(() =>
             new CodeParser().ParseSyntax(Fixture("Fixture language", "no-such-grammar", "missing.scm"), ""));
-        Assert.StartsWith("TreeSitter.DotNet 1.3.0 contract failed for Fixture language (grammar no-such-grammar) on ", error.Message);
-        Assert.Contains("native grammar loading", error.Message);
+        Assert.StartsWith("TreeSitter.Managed 1.0.0 contract failed for Fixture language (grammar no-such-grammar) on ", error.Message);
+        Assert.Contains("managed grammar loading", error.Message);
     }
 
     [Fact]
@@ -107,8 +107,22 @@ public class LanguageRegistryTests
         var outer = Assert.Single(result.Captures, c => c.Name == "outer" && c.CaptureName == "definition.function");
         Assert.Equal(1, outer.NameRange.Start.Line);
         Assert.Equal(4, outer.NameRange.Start.Column);
-        // Results remain readable after all native resources have been disposed.
+        // Results remain readable after the tree is disposed and the parser is returned.
         Assert.Equal("outer", source[outer.NameRange.Start.Offset..outer.NameRange.End.Offset]);
+    }
+
+    [Fact]
+    public void SupplementaryCharacterAtStringChunkBoundaryKeepsNameAndPredicateRanges()
+    {
+        // The first surrogate starts at index 2047, the last unit in a 4096-byte UTF-16 chunk.
+        const string key = "😀café";
+        var source = "{\r\n" + new string(' ', 2043) + "\"" + key + "\": 1}";
+        var result = new CodeParser().Parse(LanguageRegistry.Default.FindByPath("sample.json")!, source);
+        Assert.False(result.HasSyntaxErrors);
+        var capture = Assert.Single(result.Captures);
+        Assert.Equal(key, capture.Name);
+        Assert.Equal(new SourceLocation(2047, 1, 2044), capture.NameRange.Start);
+        Assert.Equal(new SourceLocation(2053, 1, 2050), capture.NameRange.End);
     }
 
     [Theory]
@@ -119,6 +133,8 @@ public class LanguageRegistryTests
     [InlineData("HTML", "html", ".html .htm")]
     [InlineData("JSON", "json", ".json")]
     [InlineData("Razor", "razor", ".razor .cshtml")]
+    [InlineData("Swift", "swift", ".swift")]
+    [InlineData("TOML", "toml", ".toml")]
     public void ExtensionsRouteCaseInsensitivelyToTheSameGrammar(string name, string grammar, string extensions)
     {
         var definition = Assert.Single(LanguageRegistry.Default.Definitions, d => d.GrammarName == grammar);
@@ -148,39 +164,79 @@ public class LanguageRegistryTests
     {
         var root = RepositoryRoot();
         var project = XDocument.Load(Path.Combine(root, "src/CodeNinja/CodeNinja.csproj"));
-        var binding = Assert.Single(project.Descendants("PackageReference"),
-            p => (string?)p.Attribute("Include") == "TreeSitter.DotNet");
-        var bindingVersion = (string?)binding.Attribute("Version");
-        Assert.False(string.IsNullOrWhiteSpace(bindingVersion));
+        const string bindingVersion = "1.0.0";
+        const string bindingCommit = "d34a61e763ffafa550a699750001f70d1dc9b261";
         var queries = Path.Combine(root, "src/CodeNinja/CodeIntel/Queries");
+        // TreeSitter.Managed's UPSTREAM.md, plus the two locally generated grammars (Razor and Swift).
         var expected = new Dictionary<string, string>
         {
-            ["c-sharp"] = "f05a2ca99d329de2e6c32f26a21c6169b2bfcbb7",
-            ["go"] = "2346a3ab1bb3857b48b29d779a1ef9799a248cd7",
-            ["python"] = "26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64",
-            ["rust"] = "261b20226c04ef601adbdf185a800512a5f66291",
-            ["typescript"] = "75b3874edb2dc714fb1fd77a32013d0f8699989f",
-            ["javascript"] = "58404d8cf191d69f2674a8fd507bd5776f46cb11",
             ["bash"] = "a06c2e4415e9bc0346c6b86d401879ffb44058f7",
-            ["c"] = "ae19b676b13bdcc13b7665397e6d9b14975473dd",
-            ["cpp"] = "12bd6f7e96080d2e70ec51d4068f2f66120dde35",
+            ["c"] = "b780e47fc780ddc8da13afa35a3f4ed5c157823d",
+            ["c-sharp"] = "e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71",
+            ["cpp"] = "c009222808634c1014f82438d4883753516a2c24",
             ["css"] = "dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f",
+            ["go"] = "2346a3ab1bb3857b48b29d779a1ef9799a248cd7",
             ["html"] = "73a3947324f6efddf9e17c0ea58d454843590cc0",
-            ["json"] = "001c28d7a29832b06b0e831ec77845553c89b56d",
+            ["javascript"] = "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+            ["json"] = "254c42a6476413b776221e03982ac8ae159eeb72",
+            ["python"] = "26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64",
             ["razor"] = "fe46ce5ea7d844e53d59bc96f2175d33691c61c5",
+            ["rust"] = "77a3747266f4d621d0757825e6b11edcbf991ca5",
             ["swift"] = "db675450dcc1478ee128c96ecc61c13272431aab",
-            ["toml"] = "342d9be207c2dba869b9967124c679b5e6fd0ebe"
+            ["toml"] = "64b56832c2cffe41758f28e05c756a3a98d16f41",
+            ["typescript"] = "75b3874edb2dc714fb1fd77a32013d0f8699989f"
         };
-        using var ledger = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "src/CodeNinja/CodeIntel/NativeLicenses/provenance.json")));
+
+        // TSX is packaged separately but shares the TypeScript repository and its query.
+        var grammars = expected.Keys.Append("tsx");
+        Assert.Equal(grammars.Order(), LanguageRegistry.Default.Definitions.Select(d => d.GrammarName).Order());
+        var packages = project.Descendants("PackageReference")
+            .Where(p => ((string?)p.Attribute("Include"))?.StartsWith("TreeSitter.", StringComparison.OrdinalIgnoreCase) == true)
+            .ToDictionary(p => p.Attribute("Include")!.Value.ToLowerInvariant(), p => (string?)p.Attribute("Version"));
+        var expectedPackages = grammars.Where(name => name is not ("razor" or "swift"))
+            .Select(name => "treesitter.managed.grammars." + name.Replace("-", "")).Append("treesitter.managed");
+        Assert.Equal(expectedPackages.Order(), packages.Keys.Order());
+        Assert.All(packages.Values, version => Assert.Equal(bindingVersion, version));
+
+        var generated = XDocument.Load(Path.Combine(root, "src/CodeNinja.Grammars/CodeNinja.Grammars.csproj"));
+        Assert.Equal(bindingVersion, Assert.Single(generated.Descendants("GeneratorVersion")).Value);
+        var generator = Assert.Single(generated.Descendants("PackageDownload"));
+        Assert.Equal("TreeSitter.Managed.Generator", (string?)generator.Attribute("Include"));
+        Assert.Equal("[$(GeneratorVersion)]", (string?)generator.Attribute("Version"));
+        var runtime = Assert.Single(generated.Descendants("PackageReference"));
+        Assert.Equal("TreeSitter.Managed", (string?)runtime.Attribute("Include"));
+        Assert.Equal(bindingVersion, (string?)runtime.Attribute("Version"));
+        var inputs = generated.Descendants("Grammar").ToDictionary(g => g.Attribute("Include")!.Value.ToLowerInvariant());
+        Assert.Equal(["razor", "swift"], inputs.Keys.Order());
+        foreach (var (name, input) in inputs)
+        {
+            Assert.EndsWith("/" + expected[name], (string?)input.Attribute("Source"));
+            Assert.Matches("^[a-f0-9]{64}$", (string?)input.Attribute("Sha256"));
+        }
+
+        var licenses = Path.Combine(root, "src/CodeNinja/CodeIntel/GrammarLicenses");
+        using var ledger = JsonDocument.Parse(File.ReadAllText(Path.Combine(licenses, "provenance.json")));
+        var notices = ledger.RootElement.EnumerateArray().ToDictionary(n => n.GetProperty("name").GetString()!);
+        var pins = expected.ToDictionary(pair => "tree-sitter-" + pair.Key, pair => pair.Value);
+        pins.Add("binding", bindingCommit);
+        pins.Add("icu", bindingCommit);
+        pins.Add("tree-sitter", "3fb7be49145acfb07e33b61ed5689e2b6771b2e9");
+        Assert.Equal(pins.Keys.Order(), notices.Keys.Order());
+        foreach (var (name, commit) in pins)
+        {
+            var notice = notices[name];
+            Assert.Equal(commit, notice.GetProperty("commit").GetString());
+            Assert.Contains($"/{commit}/", notice.GetProperty("url").GetString()!);
+            Assert.Equal(name + "-LICENSE.txt", notice.GetProperty("licenseFile").GetString());
+            Assert.Contains("Permission is hereby granted", File.ReadAllText(Path.Combine(licenses, name + "-LICENSE.txt")));
+        }
+
         Assert.Equal(expected.Keys.Order(), Directory.EnumerateDirectories(queries).Select(Path.GetFileName).Order());
         foreach (var (name, commit) in expected)
         {
-            var notice = Assert.Single(ledger.RootElement.EnumerateArray(), n => n.GetProperty("name").GetString() == "tree-sitter-" + name);
-            Assert.Equal(commit, notice.GetProperty("commit").GetString());
             using var provenance = JsonDocument.Parse(File.ReadAllText(Path.Combine(queries, name, "provenance.json")));
-            Assert.Equal("1.3.0", provenance.RootElement.GetProperty("bindingVersion").GetString());
             Assert.Equal(bindingVersion, provenance.RootElement.GetProperty("bindingVersion").GetString());
-            Assert.Equal("8cae484bc033dac6e492ed15166877f3d784850f", provenance.RootElement.GetProperty("bindingCommit").GetString());
+            Assert.Equal(bindingCommit, provenance.RootElement.GetProperty("bindingCommit").GetString());
             var sources = provenance.RootElement.GetProperty("sources").EnumerateArray().ToList();
             Assert.Equal(name == "typescript" ? 2 : 1, sources.Count);
             Assert.Equal(commit, sources.Last().GetProperty("grammarCommit").GetString());

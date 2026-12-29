@@ -1,6 +1,6 @@
 {
-  "bindingVersion": "1.3.0",
-  "bindingCommit": "8cae484bc033dac6e492ed15166877f3d784850f",
+  "bindingVersion": "1.0.0",
+  "bindingCommit": "d34a61e763ffafa550a699750001f70d1dc9b261",
   "sources": [
     {
       "url": "https://github.com/tree-sitter/tree-sitter-go/blob/2346a3ab1bb3857b48b29d779a1ef9799a248cd7/queries/tags.scm",

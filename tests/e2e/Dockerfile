@@ -2,7 +2,7 @@
 # CodeNinja e2e test image: .NET 11 SDK, rg 15.1.0, git, bash, python3, jq, codeninja installed from the locally
 # packed tool, plus the fixture repository and the scenario harness.
 #
-# Build from the repository root (the build context must be the repo root; README.md is packed into the tool):
+# Build from the repository root (the tool package includes README.md and LICENSE):
 #   docker build -f tests/e2e/Dockerfile -t codeninja-e2e .
 # See tests/e2e/README.md for running scenarios.
 
@@ -13,8 +13,9 @@ FROM ${DOTNET_SDK_IMAGE} AS pack
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1
 WORKDIR /build
-COPY README.md ./
+COPY README.md LICENSE ./
 COPY src/ ./src/
+# MSBuild also fetches the pinned inputs for the Razor and Swift grammars from GitHub.
 RUN dotnet pack src/CodeNinja -c Release -o /nupkg
 
 # ---- final: runtime prerequisites, tool, fixture and harness ---------------------------------------------------

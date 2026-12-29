@@ -274,7 +274,7 @@ public class NamespaceDependencyTests
         var failures = new List<string>();
         var references = DependencyScanner.Scan(Product, failures, includeExternal: true).ToList();
         Assert.Empty(failures);
-        var bindingReferences = references.Where(r => r.Target.Assembly.GetName().Name == "TreeSitter").ToList();
+        var bindingReferences = references.Where(r => IsTreeSitterReference(r)).ToList();
         Assert.NotEmpty(bindingReferences);
         Assert.Empty(BindingViolations(bindingReferences));
     }
@@ -323,12 +323,15 @@ public class NamespaceDependencyTests
     }
 
     private static IEnumerable<TypeReference> BindingViolations(IEnumerable<TypeReference> references) =>
-        references.Where(r => r.Target.Assembly.GetName().Name == "TreeSitter" && ComponentOf(r.Source) != "CodeIntel");
+        references.Where(r => IsTreeSitterReference(r) && ComponentOf(r.Source) != "CodeIntel");
+
+    private static bool IsTreeSitterReference(TypeReference reference) =>
+        reference.Target.Namespace is "TreeSitter" || reference.Target.Namespace?.StartsWith("TreeSitter.", StringComparison.Ordinal) == true;
 
     private sealed class BindingScannerFixture
     {
-        public TreeSitter.Node? Echo(TreeSitter.Node? node) => node;
-        public void BodyOnly() { using var parser = new TreeSitter.Parser(); }
+        public TreeSitter.Node Echo(TreeSitter.Node node) => node;
+        public void BodyOnly() { _ = new TreeSitter.Parser(); }
     }
 
     // One top-level product type per component, the first by full name, as the endpoint of synthetic edges.

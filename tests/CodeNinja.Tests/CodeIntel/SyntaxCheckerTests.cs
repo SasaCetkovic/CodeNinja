@@ -29,10 +29,8 @@ public sealed class SyntaxCheckerTests : IDisposable
             yield return (".html", "<h1>Title</h1>", "<h1>Title</h1");
             yield return (".json", "{\"theme\": 1}", "{\"theme\": 1");
             yield return (".razor", "@code { void Run() { Run(); } }", "@code { void Run() { return } }");
-            if (LanguageRegistry.Default.FindByPath("sample.swift") != null)
-                yield return (".swift", "func helper() {}\n", "func helper( {}\n");
-            if (LanguageRegistry.Default.FindByPath("sample.toml") != null)
-                yield return (".toml", "[server]\nport = 80\n", "a. = true\n");
+            yield return (".swift", "func helper() {}\n", "func helper( {}\n");
+            yield return (".toml", "[server]\nport = 80\n", "a. = true\n");
         }
     }
 

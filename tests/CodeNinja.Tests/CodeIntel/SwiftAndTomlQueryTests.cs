@@ -4,7 +4,7 @@ namespace CodeNinja.Tests.CodeIntel;
 
 public class SwiftAndTomlQueryTests
 {
-    [RegisteredLanguageFact(".swift")]
+    [Fact]
     public void SwiftCapturesTypesAndMembersButNotImportsLocalsOrParameterNames()
     {
         const string source = """
@@ -49,7 +49,7 @@ public class SwiftAndTomlQueryTests
         }, result.Captures.OrderBy(c => c.NameRange.Start.Offset).Select(c => (c.CaptureName, c.Name)));
     }
 
-    [RegisteredLanguageFact(".swift")]
+    [Fact]
     public void SwiftClassAndMethodRangesIncludeBodiesAndUseUtf16Offsets()
     {
         const string source = "// 😀\r\nclass Box {\r\n    func Target() {\r\n    }\r\n}\r\n";
@@ -63,7 +63,7 @@ public class SwiftAndTomlQueryTests
         Assert.Equal("func Target() {\r\n    }", source[method.NodeRange.Start.Offset..method.NodeRange.End.Offset]);
     }
 
-    [RegisteredLanguageFact(".swift")]
+    [Fact]
     public void SwiftErrorRecoveryDoesNotTagConformanceOrMissingNameAsDefinitions()
     {
         // This grammar treats the class name and colon as an ERROR in a conformance clause.
@@ -74,7 +74,7 @@ public class SwiftAndTomlQueryTests
             result.Captures.OrderBy(c => c.NameRange.Start.Offset).Select(c => (c.CaptureName, c.Name)));
     }
 
-    [RegisteredLanguageFact(".toml")]
+    [Fact]
     public void TomlCapturesWholeKeysAndRepeatedTablesButNotCommentsOrValues()
     {
         const string source = """
@@ -104,7 +104,7 @@ public class SwiftAndTomlQueryTests
         }, result.Captures.OrderBy(c => c.NameRange.Start.Offset).Select(c => (c.CaptureName, c.Name)));
     }
 
-    [RegisteredLanguageFact(".toml")]
+    [Fact]
     public void TomlTableSpansItsBodyAndPairHasUtf16NameRange()
     {
         const string source = "# 😀\r\n[server]\r\n\"😀\".port = 8080";
@@ -117,16 +117,5 @@ public class SwiftAndTomlQueryTests
         Assert.Equal("\"😀\".port", key.Name);
         Assert.Equal(new SourceRange(new(16, 2, 0), new(25, 2, 9)), key.NameRange);
         Assert.Equal("\"😀\".port = 8080", source[key.NodeRange.Start.Offset..key.NodeRange.End.Offset]);
-    }
-}
-
-public sealed class RegisteredLanguageFactAttribute : FactAttribute
-{
-    public RegisteredLanguageFactAttribute(string extension)
-    {
-        if (LanguageRegistry.Default.FindByPath("sample" + extension) is null)
-        {
-            Skip = $"No grammar registered for {extension}.";
-        }
     }
 }

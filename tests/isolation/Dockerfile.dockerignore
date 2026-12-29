@@ -1,5 +1,6 @@
 *
 !README.md
+!LICENSE
 !src/
 !tests/isolation/gateway.py
 **/bin/

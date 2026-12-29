@@ -18,8 +18,8 @@ Runs from the repository root and stops at the first failing step:
   evals    python3 -B -m unittest discover -s tests/evals -v (Python 3.11+ with SQLite). Uses the Debug build
            and a loopback fake provider, including with --no-tool; never runs live evaluations.
   gateway  run the in-memory isolation gateway tests (no Docker or network required)
-  tool     pack src/CodeNinja and install it into e2e-out/tools (emptied first; local package only); fails unless
-           the installed tool's CodeNinja.runtimeconfig.json turns reflection-based System.Text.Json off
+  tool     pack src/CodeNinja and install it into e2e-out/tools (emptied first; local package only); requires one
+           portable tool package with reflection-based System.Text.Json off in the installed CodeNinja.runtimeconfig.json
   harness  python3 -m unittest discover -s tests/e2e/harness -v, with CODENINJA_CMD set to the installed tool; the
            report (one line per test) is copied to e2e-out/run-all-harness.log, and any skipped test fails this step
            (except with --no-tool)
@@ -28,12 +28,10 @@ Runs from the repository root and stops at the first failing step:
            with CODENINJA_CMD set to the native binary and, when the tool step ran, E2E_REFERENCE_CMD set to the tool,
            so test_cli.py requires the same exit code, stdout, stderr and written files from both for --version,
            --help, prompt list, profiles and profiles defaults, and the same exit code, stdout and operator log
-           entries for its logging.file one-shot (with --no-tool, a note says nothing is compared). Fails unless the
-           IL warnings are exactly TreeSitter's known IL3050 and IL2091 on MarshalArrayItem, on any other warning in
-           the publish log (CS, NETSDK, MSB or NU: the publish builds Release without -warnaserror), when the output
-           holds a managed CodeNinja.dll or CodeNinja.runtimeconfig.json or no executable CodeNinja, or on any skipped
-           test (only with --aot; needs a C toolchain, clang or gcc, to link, and on Linux objcopy or llvm-objcopy
-           to strip the symbols; see docs/native-aot.md)
+           entries for its logging.file one-shot (with --no-tool, a note says nothing is compared). Fails on any
+           publish warning (including IL warnings), a managed entry point or runtimeconfig, a missing or non-executable
+           CodeNinja, native tree-sitter sidecars or any skipped test (only with --aot; needs a C toolchain, clang or
+           gcc, to link, and on Linux objcopy or llvm-objcopy to strip the symbols; see docs/native-aot.md)
   docker   docker build -f tests/e2e/Dockerfile -t codeninja-e2e .   (only with --docker; this image build
            also runs the fixture's tests, tests/e2e/fixture/TextStats.slnx)
 
@@ -123,6 +121,17 @@ begin() {  # begin <step> <what it runs>
   printf '\n==> %s: %s\n' "$1" "$2"
 }
 
+# Neither the portable tool nor the AOT binary should ship native tree-sitter libraries or optional grammar sidecars.
+check_no_native_grammars() {
+  local sidecars
+  sidecars="$(find "$1" \( -name 'libtree-sitter*.so*' -o -name 'libtree-sitter*.dylib' -o -name 'tree-sitter*.dll' \
+    -o -path '*/CodeIntel/Grammars' \) -print)"
+  if [[ -n $sidecars ]]; then
+    printf 'run-all: unexpected tree-sitter sidecars:\n%s\n' "$sidecars" >&2
+    exit 1
+  fi
+}
+
 begin build "dotnet build CodeNinja.slnx -warnaserror"
 dotnet build CodeNinja.slnx -warnaserror
 
@@ -143,14 +152,20 @@ else
   begin tool "pack and install codeninja into e2e-out/tools"
   # Empty first so rebuilding the same version always installs the current source.
   rm -rf -- "$TOOLS"
-  dotnet pack src/CodeNinja -c Release -o "$TOOLS/nupkg"
+  dotnet pack src/CodeNinja -c Release -warnaserror -o "$TOOLS/nupkg"
+  packages=("$TOOLS"/nupkg/*.nupkg)
+  if [[ ${#packages[@]} -ne 1 || ! -f ${packages[0]} ]]; then
+    echo "run-all: expected a single portable tool package in $TOOLS/nupkg" >&2
+    exit 1
+  fi
   cat > "$TOOLS/nuget.config" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <configuration><packageSources><clear /><add key="local" value="$TOOLS/nupkg" /></packageSources></configuration>
 EOF
   dotnet tool install codeninja --tool-path "$TOOLS/bin" --configfile "$TOOLS/nuget.config"
+  check_no_native_grammars "$TOOLS/bin"
   # The tool runs with reflection-based System.Text.Json off, as the native binary does (docs/native-aot.md)
-  runtimeconfig=("$TOOLS"/bin/.store/codeninja/*/codeninja*/*/tools/net11.0/*/CodeNinja.runtimeconfig.json)
+  runtimeconfig=("$TOOLS"/bin/.store/codeninja/*/codeninja/*/tools/net11.0/any/CodeNinja.runtimeconfig.json)
   reflection_switch='.runtimeOptions.configProperties["System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault"]'
   if [[ ${#runtimeconfig[@]} -ne 1 || ! -f ${runtimeconfig[0]} ]] ||
     [[ "$(jq "$reflection_switch" "${runtimeconfig[0]}")" != false ]]; then
@@ -187,29 +202,15 @@ if [[ $aot -eq 1 ]]; then
   rm -rf -- "$AOT"
   mkdir -p "$AOT"
   aot_log="$AOT/publish.log"
-  # TrimmerSingleWarn=false lists every trim and AOT warning by call site rather than one summary per assembly, so a new
-  # one (a product call site, or a package bump) fails the step; only TreeSitter.DotNet's known MarshalArrayItem ones
-  # may remain (docs/native-aot.md)
-  dotnet publish src/CodeNinja -c Release --use-current-runtime -p:PublishAot=true -p:TrimmerSingleWarn=false \
+  # Show every trim and AOT warning by call site, including those from dependencies. No exceptions.
+  dotnet publish src/CodeNinja -c Release --use-current-runtime -warnaserror -p:PublishAot=true -p:TrimmerSingleWarn=false \
     --artifacts-path "$AOT/build" -o "$AOT/bin" 2>&1 | tee "$aot_log"
-  # Exactly the known pair, so a new warning fails and so does a change to the pair, which the doc describes
-  warnings="$(grep "warning IL" "$aot_log" | sort -u || true)"
-  if [[ $(grep -c . <<<"$warnings") -ne 2 ]] ||
-    [[ $(grep -c 'warning IL3050: TreeSitter\.Native\.MarshalArrayItem<T>' <<<"$warnings") -ne 1 ]] ||
-    [[ $(grep -c 'warning IL2091: TreeSitter\.Native\.MarshalArrayItem<T>' <<<"$warnings") -ne 1 ]]; then
-    echo "run-all: the Native AOT publish's IL warnings are not exactly TreeSitter's IL3050 and IL2091 on MarshalArrayItem (see $aot_log; when the set changes, update docs/native-aot.md#treesitter-warning):" >&2
-    printf '%s\n' "${warnings:-(no IL warnings: did the AOT compiler run?)}" >&2
+  # Also catch warnings printed by tools that don't honor MSBuild's -warnaserror.
+  if grep -E 'warning (IL|CS|NETSDK|MSB|NU)[0-9]+' "$aot_log" >&2; then
+    echo "run-all: the Native AOT publish has warnings (see $aot_log)" >&2
     exit 1
   fi
-  # The publish builds Release without -warnaserror (it would turn the known IL pair into errors), so every other
-  # warning family is denied here: a compiler (CS), SDK (NETSDK), MSBuild (MSB) or NuGet (NU) warning that shows up only
-  # in the Release or AOT build must fail as it does in the Debug build step
-  other_warnings="$(grep -E 'warning (CS|NETSDK|MSB|NU)[0-9]+' "$aot_log" | sort -u || true)"
-  if [[ -n $other_warnings ]]; then
-    echo "run-all: the Native AOT publish has warnings other than the known IL pair (see $aot_log):" >&2
-    printf '%s\n' "$other_warnings" >&2
-    exit 1
-  fi
+  check_no_native_grammars "$AOT/bin"
   # A native build: no managed entry assembly or runtimeconfig, and an executable binary
   for managed in "$AOT/bin/CodeNinja.dll" "$AOT/bin/CodeNinja.runtimeconfig.json"; do
     if [[ -e $managed ]]; then

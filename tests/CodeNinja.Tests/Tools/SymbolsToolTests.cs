@@ -75,17 +75,9 @@ public sealed class SymbolsToolTests : IDisposable
         new object[] { ".json", "{\n  \"Target\": {\n    \"nested\": true\n  }\n}", "key Target", "key Target", "2-4", "2-4" },
         new object[] { ".razor", "@code {\n void Target() {\n }\n}", "method Target", "method Target", "2-3", "2-3" },
         new object[] { ".cshtml", "@section Target {\n <p>Hello</p>\n}", "section Target", "section Target", "1-3", "1-3" },
-        .. OptionalLanguageSources()
+        new object[] { ".toml", "[Box]\nTarget = 1\n", "table Box", "key Target", "1-2", "2-2" },
+        new object[] { ".swift", "class Box {\n    func Target() {\n    }\n}\n", "class Box", "method Target", "1-4", "2-3" }
     ];
-
-    private static IEnumerable<object[]> OptionalLanguageSources()
-    {
-        var index = new CodeNinja.CodeIntel.SymbolIndex();
-        if (index.SupportsPath("source.toml"))
-            yield return [".toml", "[Box]\nTarget = 1\n", "table Box", "key Target", "1-2", "2-2"];
-        if (index.SupportsPath("source.swift"))
-            yield return [".swift", "class Box {\n    func Target() {\n    }\n}\n", "class Box", "method Target", "1-4", "2-3"];
-    }
 
     [Theory]
     [MemberData(nameof(LanguageSources))]

@@ -1,115 +1,63 @@
+using TreeSitter;
+using Grammars = TreeSitter.Grammars;
+
 namespace CodeNinja.CodeIntel;
 
 public sealed class LanguageRegistry
 {
     private readonly Dictionary<string, LanguageDefinition> _extensions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Func<Language>> _grammars = new(StringComparer.Ordinal);
 
-    private LanguageRegistry(IEnumerable<LanguageDefinition> definitions)
+    private LanguageRegistry()
     {
-        ArgumentNullException.ThrowIfNull(definitions);
-        Definitions = Array.AsReadOnly(definitions.ToArray());
-        foreach (var definition in Definitions)
-        {
-            ArgumentNullException.ThrowIfNull(definition);
+        Register("C#", "c-sharp", [".cs"], static () => Grammars.CSharp.CSharpGrammar.Language, supplement: true);
+        Register("Go", "go", [".go"], static () => Grammars.Go.GoGrammar.Language);
+        Register("Python", "python", [".py"], static () => Grammars.Python.PythonGrammar.Language);
+        Register("Rust", "rust", [".rs"], static () => Grammars.Rust.RustGrammar.Language);
+        Register("TypeScript", "typescript", [".ts"], static () => Grammars.TypeScript.TypeScriptGrammar.Language, supplement: true);
+        Register("TypeScript TSX", "tsx", [".tsx"], static () => Grammars.Tsx.TsxGrammar.Language, supplement: true);
+        Register("JavaScript", "javascript", [".js", ".jsx", ".mjs", ".cjs"], static () => Grammars.JavaScript.JavaScriptGrammar.Language);
+        Register("Bash", "bash", [".sh", ".bash", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases"], static () => Grammars.Bash.BashGrammar.Language);
+        // Extension lookup is case insensitive. Treat .h (and .H) as C; use explicit C++ header suffixes for C++.
+        Register("C", "c", [".c", ".h"], static () => Grammars.C.CGrammar.Language, supplement: true);
+        Register("C++", "cpp", [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tpp", ".inl", ".ixx", ".cppm"], static () => Grammars.Cpp.CppGrammar.Language, supplement: true);
+        Register("CSS", "css", [".css"], static () => Grammars.Css.CssGrammar.Language);
+        Register("HTML", "html", [".html", ".htm"], static () => Grammars.Html.HtmlGrammar.Language);
+        Register("JSON", "json", [".json"], static () => Grammars.Json.JsonGrammar.Language);
+        Register("Razor", "razor", [".razor", ".cshtml"], static () => Grammars.Razor.RazorGrammar.Language);
+        Register("Swift", "swift", [".swift"], static () => Grammars.Swift.SwiftGrammar.Language);
+        Register("TOML", "toml", [".toml"], static () => Grammars.Toml.TomlGrammar.Language);
 
-            foreach (var extension in definition.Extensions)
-            {
-                if (!_extensions.TryAdd(extension, definition))
-                {
-                    throw new ArgumentException($"Extension '{extension}' has more than one language registration.", nameof(definitions));
-                }
-            }
-        }
+        Definitions = Array.AsReadOnly(_extensions.Values.Distinct().ToArray());
     }
 
+    public static LanguageRegistry Default { get; } = new();
     public IReadOnlyList<LanguageDefinition> Definitions { get; }
 
-    public static LanguageRegistry Default { get; } = new([
-        Bundled("C#", "c-sharp", [".cs"], supplement: true),
-        Bundled("Go", "go", [".go"]),
-        Bundled("Python", "python", [".py"]),
-        Bundled("Rust", "rust", [".rs"]),
-        Bundled("TypeScript", "typescript", [".ts"], supplement: true),
-        Bundled("TypeScript TSX", "tsx", [".tsx"], supplement: true),
-        Bundled("JavaScript", "javascript", [".js", ".jsx", ".mjs", ".cjs"]),
-        Bundled("Bash", "bash", [".sh", ".bash", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases"]),
-        // Extension lookup is case insensitive. Treat .h (and .H) as C; use explicit C++ header suffixes for C++.
-        Bundled("C", "c", [".c", ".h"], supplement: true),
-        Bundled("C++", "cpp", [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tpp", ".inl", ".ixx", ".cppm"], supplement: true),
-        Bundled("CSS", "css", [".css"]),
-        Bundled("HTML", "html", [".html", ".htm"]),
-        Bundled("JSON", "json", [".json"]),
-        Bundled("Razor", "razor", [".razor", ".cshtml"]),
-        .. PlatformGrammars()
-    ]);
-
-    private static LanguageDefinition Bundled(string name, string grammar, string[] extensions, bool supplement = false)
+    // Keep the large generated tables lazy. Explicit factories also root the grammar types for Native AOT.
+    private void Register(
+        string name,
+        string grammar,
+        string[] extensions,
+        Func<Language> load,
+        bool supplement = false)
     {
         var family = grammar == "tsx" ? "typescript" : grammar;
         var resource = $"CodeNinja.CodeIntel.Queries.{family}";
-
-        return new LanguageDefinition(name, grammar, extensions, resource + ".tags.scm", supplementQueryResourceName: supplement ? resource + ".supplement.scm" : null);
-    }
-
-    private static IEnumerable<LanguageDefinition> PlatformGrammars()
-    {
-        // TreeSitter.DotNet 1.3.0 ships TOML only on Windows. Its Windows Swift DLL uses unsupported ABI 10.
-        if (OperatingSystem.IsWindows())
+        var definition = new LanguageDefinition(name, grammar, extensions, resource + ".tags.scm", supplementQueryResourceName: supplement ? resource + ".supplement.scm" : null);
+        _grammars.Add(grammar, load);
+        foreach (var extension in definition.Extensions)
         {
-            yield return Bundled("TOML", "toml", [".toml"]);
-        }
-        else if (Optional("TOML", "toml", ".toml") is { } toml)
-        {
-            yield return toml;
-        }
-
-        if (Optional("Swift", "swift", ".swift") is { } swift)
-        {
-            yield return swift;
+            _extensions.Add(extension, definition);
         }
     }
 
-    internal static string OptionalGrammarPath(string grammar)
-    {
-        // Only look inside the application installation, never the project or the system library search path.
-        var filename = OperatingSystem.IsWindows() ? $"tree-sitter-{grammar}.dll"
-            : OperatingSystem.IsMacOS() ? $"libtree-sitter-{grammar}.dylib" : $"libtree-sitter-{grammar}.so";
-
-        return Path.Combine(AppContext.BaseDirectory, "CodeIntel", "Grammars", filename);
-    }
-
-    private static LanguageDefinition? Optional(string name, string grammar, string extension)
-    {
-        var path = OptionalGrammarPath(grammar);
-        if (!File.Exists(path))
-        {
-            return null;
-        }
-
-        var definition = new LanguageDefinition(name, grammar, [extension], $"CodeNinja.CodeIntel.Queries.{grammar}.tags.scm") { NativeLibraryPath = path };
-        try
-        {
-            // Check ABI and query compatibility once, before advertising the language to any tool.
-            new CodeParser().Parse(definition, string.Empty);
-            return definition;
-        }
-        catch (CodeParserException)
-        {
-            return null;
-        }
-    }
-
-    private LanguageDefinition? FindByExtension(string extension)
-    {
-        ArgumentNullException.ThrowIfNull(extension);
-
-        return _extensions.GetValueOrDefault(extension);
-    }
+    internal Language LoadGrammar(string grammar) => _grammars[grammar]();
 
     public LanguageDefinition? FindByPath(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        return FindByExtension(Path.GetExtension(path));
+        return _extensions.GetValueOrDefault(Path.GetExtension(path));
     }
 }

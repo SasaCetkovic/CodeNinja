@@ -45,7 +45,6 @@ public sealed class LanguageDefinition
 
     public string Name { get; }
     public string GrammarName { get; }
-    internal string? NativeLibraryPath { get; init; }
     public IReadOnlyList<string> Extensions { get; }
     private string QueryResourceName { get; }
     private string? SupplementQueryResourceName { get; }

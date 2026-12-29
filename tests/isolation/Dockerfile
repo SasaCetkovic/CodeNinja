@@ -4,12 +4,9 @@ ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 
 FROM base AS build
 WORKDIR /build
-COPY src/CodeNinja/CodeNinja.csproj src/CodeNinja/
-RUN dotnet restore src/CodeNinja
 COPY src/ src/
-COPY README.md ./
-RUN set -eu; case "$(dpkg --print-architecture)" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) exit 1 ;; esac; \
-    dotnet publish src/CodeNinja --no-restore -c Release -r linux-$arch --no-self-contained -o /app
+COPY README.md LICENSE ./
+RUN dotnet publish src/CodeNinja -c Release --no-self-contained -o /app
 
 FROM base
 RUN apt-get update && apt-get install -y --no-install-recommends git bash python3 curl ca-certificates \

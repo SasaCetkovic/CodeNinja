@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/CodeNinja/CodeNinja.csproj" />
+    <Project Path="src/CodeNinja.Grammars/CodeNinja.Grammars.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/CodeNinja.Tests/CodeNinja.Tests.csproj" />

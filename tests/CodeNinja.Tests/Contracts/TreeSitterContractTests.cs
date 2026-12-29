@@ -5,46 +5,6 @@ namespace CodeNinja.Tests.Contracts;
 /// <summary>R5: pinned grammar loads, parses, and executes its matching tags query on every target platform.</summary>
 public class TreeSitterContractTests
 {
-    public static IEnumerable<object[]> DataAndPlatformSamples()
-    {
-        yield return [".json", "{\"theme\": {\"color\": \"red\"}, \"items\": []}", "definition.key", "theme", "definition.key", "items"];
-        if (OperatingSystem.IsWindows() || LanguageRegistry.Default.FindByPath("sample.toml") != null)
-            yield return [".toml", "[server]\nport = 80\n", "definition.table", "server", "definition.key", "port"];
-        if (LanguageRegistry.Default.FindByPath("sample.swift") != null)
-            yield return [".swift", "class Box { func run() {} }\n", "definition.class", "Box", "definition.method", "run"];
-    }
-
-    [Theory]
-    [InlineData("swift")]
-    [InlineData("toml")]
-    public void R5_RegistersOnlyAvailableGrammars(string grammar)
-    {
-        var definition = LanguageRegistry.Default.FindByPath("sample." + grammar);
-        if (grammar == "toml" && OperatingSystem.IsWindows())
-        {
-            Assert.NotNull(definition);
-            Assert.Equal(grammar, definition.GrammarName);
-            Assert.Null(definition.NativeLibraryPath);
-            return;
-        }
-
-        var path = LanguageRegistry.OptionalGrammarPath(grammar);
-        if (definition == null)
-        {
-            // A present file is not proof of compatibility (notably the ABI 10 Swift parser).
-            if (File.Exists(path))
-            {
-                var candidate = new LanguageDefinition(grammar, grammar, ["." + grammar], $"CodeNinja.CodeIntel.Queries.{grammar}.tags.scm") { NativeLibraryPath = path };
-                Assert.Throws<CodeNinja.Exceptions.CodeParserException>(() => new CodeParser().Parse(candidate, string.Empty));
-            }
-            return;
-        }
-
-        Assert.Equal(grammar, definition.GrammarName);
-        Assert.Equal(path, definition.NativeLibraryPath);
-        Assert.True(File.Exists(path));
-    }
-
     [Theory]
     [InlineData(".cs", "class Widget { void Run() { this.Run(); } }", "definition.class", "Widget", "reference.send", "Run")]
     [InlineData(".go", "package main\nfunc helper() {}\nfunc main() { helper() }", "definition.function", "helper", "reference.call", "helper")]
@@ -60,7 +20,9 @@ public class TreeSitterContractTests
     [InlineData(".razor", "@code { void Run() { Run(); } }", "definition.method", "Run", "reference.call", "Run")]
     [InlineData(".html", "<main id='app'><h1>Welcome</h1></main>", "definition.id", "app", "definition.heading", "Welcome")]
     [InlineData(".css", ".card { color: red; } @keyframes pulse { from { opacity: 0; } }", "definition.selector", ".card", "definition.keyframes", "pulse")]
-    [MemberData(nameof(DataAndPlatformSamples))]
+    [InlineData(".json", "{\"theme\": {\"color\": \"red\"}, \"items\": []}", "definition.key", "theme", "definition.key", "items")]
+    [InlineData(".toml", "[server]\nport = 80\n", "definition.table", "server", "definition.key", "port")]
+    [InlineData(".swift", "class Box { func run() {} }\n", "definition.class", "Box", "definition.method", "run")]
     public void R5_AllSupportedGrammars_ParseAndExecuteMeaningfulTags(
         string extension,
         string source,

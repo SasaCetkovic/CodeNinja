@@ -3,7 +3,7 @@ using CodeNinja.CodeIntel;
 
 namespace CodeNinja.Tests.CodeIntel;
 
-/// <summary>A1: the parser rents native grammars and compiled queries from a per-language pool.</summary>
+/// <summary>A1: the parser shares immutable queries and rents a separate parser for each concurrent call.</summary>
 public sealed class CodeParserPoolTests
 {
     private static string Source(int n) =>
