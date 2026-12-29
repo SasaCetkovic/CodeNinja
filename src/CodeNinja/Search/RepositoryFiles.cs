@@ -244,13 +244,13 @@ public static class RepositoryFiles
         return ProjectPaths.TryRelative(directory, path) is not null;
     }
 
-    private static bool HasLinkAncestor(string scope, string root, bool includeRoot = true)
+    internal static bool HasLinkAncestor(string scope, string root, bool includeRoot = true)
     {
         for (var current = scope;
-             current is not null && IsWithin(current, root);
+             current is not null && ProjectPaths.TryRelative(root, current) is { } relative;
              current = Path.GetDirectoryName(current))
         {
-            if (!includeRoot && ProjectPaths.Comparer.Equals(current, root))
+            if (!includeRoot && relative.Length == 0)
             {
                 break;
             }

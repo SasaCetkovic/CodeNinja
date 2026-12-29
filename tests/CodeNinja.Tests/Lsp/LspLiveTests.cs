@@ -8,12 +8,55 @@ using Xunit.Abstractions;
 namespace CodeNinja.Tests.Lsp;
 
 /// <summary>
-/// The default language servers, run for real on a two-file project: definition and references across the files, hover
-/// and the outline. Each test is skipped when its server is not on PATH (<c>. ~/.local/lsp/env.sh</c> puts them there).
+/// Real navigation with the built-in servers and selected optional presets. Each test is skipped when its server
+/// is not on PATH (<c>. ~/.local/lsp/env.sh</c> puts the built-in servers there).
 /// </summary>
 [Collection("SequentialCli")]
 public sealed class LspLiveTests(ITestOutputHelper output)
 {
+    [LspServerFact("clangd")]
+    public Task ClangdPreset_NavigatesCpp() => CheckPresetAsync("clangd", "math.cpp",
+        "int twice(int value) { return value * 2; }", "int answer() { return twice(21); }");
+
+    [LspServerFact("sourcekit-lsp")]
+    public Task SourceKitPreset_NavigatesSwift() => CheckPresetAsync("swift", "math.swift",
+        "func twice(_ value: Int) -> Int { return value * 2 }", "func answer() -> Int { return twice(21) }");
+
+    // Keep both functions in one document so navigation needs neither a build nor a workspace index.
+    private async Task CheckPresetAsync(string serverId, string file, string declaration, string caller)
+    {
+        var directory = Directory.CreateTempSubdirectory("cn-lsp-live-");
+        try
+        {
+            // Both servers resolve macOS's /var symlink in definition locations.
+            string root = ProjectTrust.Canonical(directory.FullName);
+            string path = Path.Combine(root, file);
+            File.WriteAllText(path, $"{declaration}\n{caller}\n");
+            await using var manager = new LspManager(root, LspPresetExamples.Load());
+            Assert.Equal(serverId, manager.ServerFor(path)?.Id);
+            var tool = new LspTool(manager).Create();
+
+            string outline = await InvokeAsync(tool, "documentSymbol", path);
+            output.WriteLine(outline);
+            Assert.Contains($"{path}:1-1: function twice", outline);
+            Assert.Contains($"{path}:2-2: function answer", outline);
+
+            string hover = await InvokeAsync(tool, "hover", path, 2, "twice");
+            output.WriteLine(hover);
+            Assert.Contains("twice", hover);
+            Assert.Contains("value", hover);
+
+            string definition = await InvokeAsync(tool, "goToDefinition", path, 2, "twice");
+            output.WriteLine(definition);
+            int column = declaration.IndexOf("twice", StringComparison.Ordinal) + 1;
+            Assert.Equal($"{path}:1:{column}: {declaration}", definition);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [LspServerFact("gopls")]
     public Task Gopls_NavigatesAcrossFiles() => CheckAsync(new()
         {

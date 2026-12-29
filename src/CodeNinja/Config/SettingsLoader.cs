@@ -102,6 +102,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         layers.Add(cliOverrides);
 
         var current = layers.Merged;
+        current.Lsp?.ValidateMappings([
+            (userConfigPath, userSettings?.Lsp),
+            (projectConfigPath, projectSettings?.Lsp),
+            (localConfigPath, localSettings?.Lsp),
+            ("CLI overrides", cliOverrides?.Lsp)
+        ]);
         CheckHarness(current, [(userConfigPath, userSettings), (projectConfigPath, projectSettings), (localConfigPath, localSettings), ("--harness", cliOverrides)]);
         CheckProfileProviders(current, [(userConfigPath, userSettings), (projectConfigPath, projectSettings), (localConfigPath, localSettings)]);
         var mcpPath = Path.Combine(projectRoot, ".mcp.json");
@@ -611,6 +617,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             }
 
             settings.Harness?.Validate(filePath);
+            settings.Lsp?.ValidateMappings([(filePath, settings.Lsp)]);
             return new SettingsFile(
                 WithUnsetKeysNormalized(settings, document.RootElement),
                 jsonText,
@@ -994,10 +1001,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 }
             }
         },
-        { "args", _stringArray }
+        { "args", _stringArray },
+        { "languageids", CheckLspLanguageIds },
+        { "rootmarkers", CheckLspRootMarkers }
     });
 
-    private static readonly Rule _lspServer = Object(_lspServerRules);
+    private static readonly Rule _lspServer = Object(_lspServerRules, safeNames: true);
 
     private static readonly FrozenDictionary<string, Rule> _lspRules = Rules(new()
     {
@@ -1372,33 +1381,75 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     {
         CheckValueKind(filePath, key, value, JsonValueKind.Object);
 
-        var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var server in Properties(filePath, key, value))
         {
             var name = DisplayText.Safe(server.Name);
             var serverKey = $"{key}.{name}";
-
-            if (!LspSettings.ServerIds.Contains(server.Name, StringComparer.OrdinalIgnoreCase))
+            if (server.Name.Length == 0 || server.Name.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
             {
-                throw new SettingsValidationException(
-                    filePath,
-                    serverKey,
-                    $"Unknown language server '{name}'; expected {QuotedChoices(LspSettings.ServerIds)}");
+                throw new SettingsValidationException(filePath, serverKey, "Expected a non-empty server id without whitespace or control characters");
             }
 
-            if (OtherSpelling(spellings, server.Name) is { } other)
+            if (!ids.Add(server.Name))
             {
-                throw new SettingsValidationException(
-                    filePath,
-                    serverKey,
-                    $"Server id '{name}' differs only in letter case from '{DisplayText.Safe(other)}'");
+                throw new SettingsValidationException(filePath, serverKey, $"Duplicate server id '{name}' (ids are unique ignoring case)");
             }
 
             _lspServer(filePath, serverKey, server.Value);
-
-            if (!server.Value.EnumerateObject().Any(p => string.Equals(p.Name, "command", StringComparison.OrdinalIgnoreCase)))
+            var fields = server.Value.EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (!fields.Contains("command"))
             {
                 throw new SettingsValidationException(filePath, $"{serverKey}.command", $"Missing required key '{serverKey}.command'");
+            }
+
+            if (!fields.Contains("languageIds") && !LspSettings.BuiltInServerIds.Contains(server.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                throw new SettingsValidationException(filePath, $"{serverKey}.languageIds", "Custom servers need a map of extensions to language IDs, e.g. {\".c\": \"c\"}");
+            }
+        }
+    }
+
+    private static void CheckLspLanguageIds(string filePath, string key, JsonElement value)
+    {
+        CheckValueKind(filePath, key, value, JsonValueKind.Object);
+        var extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mapping in Properties(filePath, key, value))
+        {
+            var extension = mapping.Name;
+            if (extension.Length < 2 || extension[0] != '.' || extension.AsSpan(1).ContainsAny("./\\*?:") ||
+                extension.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+            {
+                throw new SettingsValidationException(filePath, key, $"Expected a single file extension like '.cpp', got '{DisplayText.Safe(extension)}'");
+            }
+
+            if (!extensions.Add(extension))
+            {
+                throw new SettingsValidationException(filePath, key, $"Duplicate extension '{DisplayText.Safe(extension)}' (extensions are unique ignoring case)");
+            }
+
+            if (mapping.Value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(ReadString(filePath, key, mapping.Value)))
+            {
+                throw new SettingsValidationException(filePath, key, $"Expected a non-blank language ID for '{DisplayText.Safe(extension)}'");
+            }
+        }
+
+        if (extensions.Count == 0)
+        {
+            throw new SettingsValidationException(filePath, key, "Expected at least one extension mapped to a language ID");
+        }
+    }
+
+    private static void CheckLspRootMarkers(string filePath, string key, JsonElement value)
+    {
+        _nonEmptyStrings(filePath, key, value);
+        foreach (var item in value.EnumerateArray())
+        {
+            var marker = item.GetString()!;
+            var name = marker.StartsWith("*.", StringComparison.Ordinal) ? marker[2..] : marker;
+            if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.AsSpan().ContainsAny("/\\*?:") || name.Any(char.IsControl))
+            {
+                throw new SettingsValidationException(filePath, key, $"Expected a file or directory name or '*.suffix', got '{DisplayText.Safe(marker)}'");
             }
         }
     }

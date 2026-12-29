@@ -85,6 +85,7 @@ public sealed record LspDidChangeWatchedFilesCapabilities(bool DynamicRegistrati
 
 public sealed record LspWorkspaceCapabilities(
     bool Configuration,
+    bool WorkspaceFolders,
     LspDidChangeWatchedFilesCapabilities DidChangeWatchedFiles,
     LspEmptyObject Symbol,
     bool ApplyEdit);

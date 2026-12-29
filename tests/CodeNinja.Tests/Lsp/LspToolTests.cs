@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Lsp;
+using CodeNinja.Tests.Search;
 using CodeNinja.Tools;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
@@ -177,7 +178,7 @@ public sealed class LspToolTests : IDisposable
         var tool = Tool(manager);
 
         // The deadline must cancel an in-flight definition request, not the initial project scan or handshake.
-        var server = await manager.GetServerAsync(manager.ServerFor("main.go")!, CancellationToken.None);
+        var server = await manager.GetServerAsync(manager.ServerFor("main.go")!, _fake.PathOf("main.go"), CancellationToken.None);
         await server.WaitUntilReadyAsync(CancellationToken.None);
         Assert.Equal("error: the Go language server did not answer within 1 s", await InvokeAsync(tool, Args("goToDefinition", "main.go", 6, "Greet")));
         Assert.Equal("func Greet", await InvokeAsync(tool, Args("hover", "greet.go", 4, "Greet")));
@@ -570,10 +571,12 @@ public sealed class LspToolTests : IDisposable
         string wrapper = TestScripts.WriteExecutable(_fake.PathOf("bin/fake-ls"),
             $"#!/bin/sh\nexec python3 {ShellQuote.Join(_fake.ServerSettings.Args!)} \"$@\"\n");
 
+        _fake.Write("nested/go.mod", "module example.com/nested");
+        _fake.Write("nested/greet.go", Greet);
         await using (var manager = new LspManager(_fake.Root, Settings("./bin/" + Path.GetFileName(wrapper)), timings: Fast))
         {
-            Assert.Equal("via the wrapper", await InvokeAsync(Tool(manager), Args("hover", "greet.go", 4, "Greet")));
-            Assert.Equal(_fake.Root, Assert.Single(_fake.Events("start")).GetProperty("cwd").GetString());
+            Assert.Equal("via the wrapper", await InvokeAsync(Tool(manager), Args("hover", "nested/greet.go", 4, "Greet")));
+            Assert.Equal(_fake.PathOf("nested"), Assert.Single(_fake.Events("start")).GetProperty("cwd").GetString());
         }
 
         await using (var manager = new LspManager(_fake.Root, Settings("./bin/nope"), timings: Fast))
@@ -582,7 +585,7 @@ public sealed class LspToolTests : IDisposable
                 await InvokeAsync(Tool(manager), Args("hover", "greet.go", 4, "Greet")));
         }
 
-        static LspSettings Settings(string command) => new(new Dictionary<string, LspServerSettings> { ["go"] = new(command) });
+        static LspSettings Settings(string command) => new(new Dictionary<string, LspServerSettings> { ["go"] = new(command, RootMarkers: ["go.mod"]) });
     }
 
     private ToolInvoker Invoker() =>
@@ -634,6 +637,164 @@ public sealed class LspToolTests : IDisposable
 
         Assert.StartsWith("error: invalid arguments for LSP:", result);
         Assert.Empty(_fake.Messages);
+    }
+
+    [Fact]
+    public async Task CustomServer_UsesTheNearestWorkspaceAndSendsEachExtensionsLanguageId()
+    {
+        Results(new() { ["textDocument/hover"] = new { contents = "custom hover" } }, new()
+        {
+            ["serverRequests"] = new[] { new { method = "workspace/workspaceFolders" } }
+        });
+        var entry = _fake.ServerSettings with
+        {
+            LanguageIds = new() { [".c"] = "c", [".hpp"] = "cpp" },
+            RootMarkers = ["Makefile", "*.proj"]
+        };
+        var path = _fake.Write(".codeninja/settings.json", TestJson.Serialize(new { lsp = new { servers = new { clangd = entry } } }));
+        var settings = SettingsLoader.LoadAndValidateSettingsFile(path);
+        _fake.Write("lib/Makefile", "");
+        _fake.Write("lib/sub/app.proj", "");
+        _fake.Write("lib/sub/src/a.c", "int a;");
+        _fake.Write("lib/sub/b.HPP", "int b;");
+        _fake.Write("lib/main.c", "int main();");
+        _fake.Write("loose/file.c", "int x;");
+
+        await using var manager = new LspManager(_fake.Root, settings.Lsp, timings: Fast);
+        var tool = Tool(manager);
+        Assert.Contains(".hpp", tool.Description);
+        Assert.Contains(".hpp", await InvokeAsync(tool, Args("documentSymbol", "notes.md")));
+        Assert.Empty(_fake.Messages);
+
+        async Task Hover(string file) => Assert.Equal("custom hover", await InvokeAsync(tool, Args("hover", file, 1, character: 1)));
+        await Hover("lib/sub/src/a.c");
+        _fake.Write("lib/sub/app.proj", "modified");
+        _fake.Write("lib/other.c", "outside the active workspace");
+        await Hover("lib/sub/b.HPP");
+
+        var init = Assert.Single(_fake.Received("initialize")).GetProperty("params");
+        Assert.Equal(_fake.Uri("lib/sub"), init.GetProperty("rootUri").GetString());
+        Assert.True(init.GetProperty("capabilities").GetProperty("workspace").GetProperty("workspaceFolders").GetBoolean());
+        var folders = init.GetProperty("workspaceFolders");
+        Assert.Equal(_fake.Uri("lib/sub"), Assert.Single(folders.EnumerateArray()).GetProperty("uri").GetString());
+        var answer = Assert.Single(_fake.Messages, m => m.TryGetProperty("id", out var id) && id.GetInt32() == 1001);
+        Assert.True(JsonElement.DeepEquals(folders, answer.GetProperty("result")), answer.GetRawText());
+        var opened = _fake.Received("textDocument/didOpen").Select(m => m.GetProperty("params").GetProperty("textDocument"));
+        Assert.Equal(["c", "cpp"], opened.Select(d => d.GetProperty("languageId").GetString()));
+        var changes = Assert.Single(_fake.Received("workspace/didChangeWatchedFiles")).GetProperty("params").GetProperty("changes");
+        Assert.Equal(_fake.Uri("lib/sub/app.proj"), Assert.Single(changes.EnumerateArray()).GetProperty("uri").GetString());
+
+        await Hover("lib/main.c");
+        await Hover("loose/file.c");
+        await Hover("lib/sub/src/a.c");
+        Assert.Equal([_fake.PathOf(Path.Combine("lib", "sub")), _fake.PathOf("lib"), _fake.Root],
+            _fake.Events("start").Select(m => m.GetProperty("cwd").GetString()));
+    }
+
+    [Fact]
+    public async Task DirectoryMarkers_SelectSeparateWorkspaces_AndDisposeStopsBothProcesses()
+    {
+        Results(new() { ["textDocument/hover"] = new { contents = "ok" } });
+        var entry = _fake.ServerSettings with
+        {
+            LanguageIds = new() { [".swift"] = "swift" },
+            RootMarkers = [".git", "*.xcodeproj", "buildServer.json"]
+        };
+        Directory.CreateDirectory(_fake.PathOf("repo/.git"));
+        Directory.CreateDirectory(_fake.PathOf("repo/app/App.xcodeproj"));
+        _fake.Write("repo/lib/lib.swift", "let x = 1");
+        _fake.Write("repo/app/src/main.swift", "let y = 2");
+
+        int[] pids;
+        await using (var manager = new LspManager(_fake.Root, new LspSettings(new() { ["swift"] = entry }), timings: Fast))
+        {
+            var tool = Tool(manager);
+            async Task Hover(string file) => Assert.Equal("ok", await InvokeAsync(tool, Args("hover", file, 1, character: 1)));
+            await Hover("repo/lib/lib.swift");
+            await Hover("repo/app/src/main.swift");
+            Assert.Equal([_fake.Uri("repo"), _fake.Uri("repo/app")], _fake.Received("initialize").Select(m => m.GetProperty("params").GetProperty("rootUri").GetString()));
+
+            // A new marker directory and its unrelated contents aren't watched files.
+            _fake.Write("repo/app/Other.xcodeproj/project.pbxproj", "{}");
+            _fake.Write("repo/app/buildServer.json", "{}");
+            _fake.Write("repo/app/src/new.swift", "let z = 3");
+            _fake.Write("repo/outside.swift", "let w = 4");
+            await Hover("repo/app/src/main.swift");
+            var changes = Assert.Single(_fake.Received("workspace/didChangeWatchedFiles")).GetProperty("params").GetProperty("changes");
+            Assert.Equal([_fake.Uri("repo/app/buildServer.json"), _fake.Uri("repo/app/src/new.swift")], changes.EnumerateArray().Select(c => c.GetProperty("uri").GetString()));
+
+            var starts = _fake.Events("start");
+            Assert.Equal([_fake.PathOf("repo"), _fake.PathOf(Path.Combine("repo", "app"))], starts.Select(m => m.GetProperty("cwd").GetString()));
+            pids = starts.Select(m => m.GetProperty("pid").GetInt32()).ToArray();
+            Assert.NotEqual(pids[0], pids[1]);
+            Assert.All(pids, pid => Assert.True(ProcessRunning(pid)));
+        }
+
+        var messages = _fake.Messages;
+        Assert.All(pids, pid =>
+        {
+            Assert.False(ProcessRunning(pid));
+            var last = messages.Where(m => m.GetProperty("pid").GetInt32() == pid).TakeLast(2);
+            Assert.Equal(["shutdown", "exit"], last.Select(m => m.GetProperty("method").GetString()));
+        });
+    }
+
+    [Fact]
+    public async Task ExplicitMapping_OnlyTheNewOwnerOpensAndWatchesJavaScript()
+    {
+        Results(new() { ["textDocument/hover"] = new { contents = "built-in" } });
+        using var custom = new FakeLspServer(new() { ["results"] = new Dictionary<string, object?> { ["textDocument/hover"] = new { contents = "custom" } } });
+        var servers = new
+        {
+            typescript = new { command = _fake.ServerSettings.Command, args = _fake.ServerSettings.Args },
+            javascript = new { command = custom.ServerSettings.Command, args = custom.ServerSettings.Args, languageIds = new Dictionary<string, string> { [".JS"] = "customJS" } }
+        };
+        var path = _fake.Write(".codeninja/settings.json", TestJson.Serialize(new { lsp = new { servers } }));
+        var settings = SettingsLoader.LoadAndValidateSettingsFile(path);
+        _fake.Write("main.ts", "let x = 1;");
+        _fake.Write("main.js", "let y = 2;");
+        await using var manager = new LspManager(_fake.Root, settings.Lsp, timings: Fast);
+        var tool = Tool(manager);
+
+        await HoverBothAsync();
+        _fake.Write("other.ts", "let z = 3;");
+        _fake.Write("other.js", "let w = 4;");
+        await HoverBothAsync();
+
+        AssertOwnership(_fake, "ts", "typescript");
+        AssertOwnership(custom, "js", "customJS");
+
+        async Task HoverBothAsync()
+        {
+            Assert.Equal("built-in", await InvokeAsync(tool, Args("hover", "main.ts", 1, character: 1)));
+            Assert.Equal("custom", await InvokeAsync(tool, Args("hover", "main.js", 1, character: 1)));
+        }
+
+        void AssertOwnership(FakeLspServer server, string extension, string languageId)
+        {
+            var opened = Assert.Single(server.Received("textDocument/didOpen")).GetProperty("params").GetProperty("textDocument");
+            Assert.Equal(_fake.Uri($"main.{extension}"), opened.GetProperty("uri").GetString());
+            Assert.Equal(languageId, opened.GetProperty("languageId").GetString());
+            var changes = Assert.Single(server.Received("workspace/didChangeWatchedFiles")).GetProperty("params").GetProperty("changes");
+            Assert.Equal(_fake.Uri($"other.{extension}"), Assert.Single(changes.EnumerateArray()).GetProperty("uri").GetString());
+        }
+    }
+
+    [SymlinkFact]
+    public async Task RootMarkers_DoNotSelectWorkspacesOutsideTheProjectOrThroughDirectoryLinks()
+    {
+        using var other = new FakeLspServer();
+        other.Write("go.mod", "module example.com/other");
+        var file = other.Write("main.go", Main);
+        Directory.CreateSymbolicLink(_fake.PathOf("linked"), other.Root);
+        Results(new() { ["textDocument/hover"] = new { contents = "ok" } });
+        var entry = _fake.ServerSettings with { RootMarkers = ["go.mod"] };
+        await using var manager = new LspManager(_fake.Root, new LspSettings(new() { ["go"] = entry }), timings: Fast);
+        var tool = Tool(manager);
+
+        Assert.Equal("ok", await InvokeAsync(tool, Args("hover", file, 6, "Greet")));
+        Assert.Equal("ok", await InvokeAsync(tool, Args("hover", "linked/main.go", 6, "Greet")));
+        Assert.Equal(_fake.Root, Assert.Single(_fake.Events("start")).GetProperty("cwd").GetString());
     }
 
     [Fact]

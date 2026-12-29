@@ -24,7 +24,7 @@ public sealed class LspServersTests
     [Fact]
     public void TheTableUsesTheSettingsIds_InOrder()
     {
-        Assert.Equal(LspSettings.ServerIds, LspServers.BuiltIn.Select(s => s.Id));
+        Assert.Equal(LspSettings.BuiltInServerIds, LspServers.BuiltIn.Select(s => s.Id));
     }
 
     [Theory]
@@ -80,6 +80,34 @@ public sealed class LspServersTests
         Assert.Equal("TypeScript", typescript.Language);
         Assert.Empty(LspServers.FindByPath("/r/a.go", settings)!.Args);
         Assert.Equal("rust-analyzer", LspServers.FindByPath("/r/a.rs", settings)!.Command);
+    }
+
+    [Fact]
+    public void ExplicitMappings_OverrideDefaultsAndExtendBuiltInsWithoutChangingOtherSessions()
+    {
+        var settings = new LspSettings(new Dictionary<string, LspServerSettings>
+        {
+            ["js-ls"] = new("custom", LanguageIds: new() { [".JS"] = "customJS" }),
+            ["TypeScript"] = new("ts-ls", LanguageIds: new() { [".extra"] = "typescript", [".tsx"] = "special" }, RootMarkers: ["tsconfig.json"])
+        });
+
+        var custom = LspServers.FindByPath("a.js", settings)!;
+        Assert.Equal("js-ls", custom.Id);
+        Assert.Equal("customJS", custom.LanguageIdOf("a.Js"));
+        Assert.Empty(custom.Args);
+
+        var ts = LspServers.FindByPath("a.EXTRA", settings)!;
+        Assert.Equal("typescript", ts.Id);
+        Assert.Equal("ts-ls", ts.Command);
+        Assert.Empty(ts.Args);
+        Assert.Equal("special", ts.LanguageIdOf("a.tsx"));
+        Assert.Equal("typescript", ts.LanguageIdOf("a.ts"));
+        Assert.False(ts.Serves("a.js"));
+        Assert.True(ts.IsProjectFile("package.json"));
+        Assert.True(ts.IsRootMarker("tsconfig.json"));
+        Assert.False(ts.IsRootMarker("package.json"));
+        Assert.Equal("typescript", LspServers.FindByPath("a.js")!.Id);
+        Assert.Null(LspServers.FindByPath("a.extra"));
     }
 
     [Theory]

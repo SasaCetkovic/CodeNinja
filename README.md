@@ -297,7 +297,9 @@ The portable .NET tool and Native AOT builds bundle the same managed grammars: B
 
 ### LSP
 
-Install a [language server](docs/lsp.md) for definitions, references, and call hierarchies in C#, Go, Python, Rust, or JS/TS. Servers start on first use; raise `lsp.timeout` (default `60` s) if a large project times out loading. For C# startup problems check `csharp-ls --diagnose` first. CodeNinja handles unescaped file names in C# call hierarchy results, but `csharp-ls` 0.22.0 doesn't report outgoing calls.
+Install a [language server](docs/lsp.md) for definitions, references, and call hierarchies. CodeNinja has defaults for C#, Go, Python, Rust, and JS/TS. [Register other servers](docs/lsp.md#custom-servers) under `lsp.servers` by mapping file extensions to language IDs and specifying a command, arguments, and optional workspace root markers. [settings.default.jsonc](settings.default.jsonc) has 15 commented examples, including `clangd` and `sourcekit-lsp`.
+
+Servers start on first use. A session shares up to eight processes across workspaces, retiring the least recently used idle server when it needs another slot. Raise `lsp.timeout` (default `60` s) if a large project times out loading. For C# startup problems check `csharp-ls --diagnose` first. CodeNinja handles unescaped file names in C# call hierarchy results, but `csharp-ls` 0.22.0 doesn't report outgoing calls.
 
 ### Adding and removing MCP servers
 

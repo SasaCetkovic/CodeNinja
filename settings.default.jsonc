@@ -204,12 +204,133 @@
   "lsp": {
     // Seconds. Servers start on first use; install the executables separately.
     "timeout": 60,
-    // Overriding a command replaces its arguments too. These are the five supported IDs.
     "servers": {
+      // Optional servers: remove the block comment around each entry you want.
+      // When copying entries into your own servers object, omit the comma after the last one.
+      // Extensions match case-insensitively. The nearest directory containing any root marker
+      // becomes the workspace; otherwise CodeNinja uses the project root. See docs/lsp.md.
+      /*
+      "bash": {
+        "command": "bash-language-server", "args": ["start"],
+        "languageIds": { ".sh": "shellscript", ".bash": "shellscript" },
+        "rootMarkers": [".shellcheckrc", ".git"]
+      },
+      */
+      // Change .h to cpp for projects that use C++ headers with this extension.
+      /*
+      "clangd": {
+        "command": "clangd", "args": ["--background-index"],
+        "languageIds": {
+          ".c": "c", ".h": "c",
+          ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".hh": "cpp", ".hpp": "cpp", ".hxx": "cpp"
+        },
+        "rootMarkers": ["compile_commands.json", "compile_flags.txt", ".clangd", ".git"]
+      },
+      */
+      // The CSS, HTML and JSON commands come from vscode-langservers-extracted.
+      /*
+      "css": {
+        "command": "vscode-css-language-server", "args": ["--stdio"],
+        "languageIds": { ".css": "css", ".scss": "scss", ".less": "less" },
+        "rootMarkers": ["package.json", ".git"]
+      },
+      */
+      /*
+      "dart": {
+        "command": "dart", "args": ["language-server", "--protocol=lsp"],
+        "languageIds": { ".dart": "dart" },
+        "rootMarkers": ["pubspec.yaml"]
+      },
+      */
+      /*
+      "html": {
+        "command": "vscode-html-language-server", "args": ["--stdio"],
+        "languageIds": { ".html": "html", ".htm": "html" },
+        "rootMarkers": ["package.json", ".git"]
+      },
+      */
+      // For Java and Kotlin, avoid per-module markers such as pom.xml and build.gradle.
+      // Give each JDTLS process its own data directory to avoid Eclipse workspace lock conflicts.
+      /*
+      "java": {
+        "command": "jdtls", "args": ["-data", "${serverTempDir}"],
+        "languageIds": { ".java": "java" },
+        "rootMarkers": ["settings.gradle", "settings.gradle.kts", "gradlew", ".mvn", "mvnw", ".git"]
+      },
+      */
+      /*
+      "json": {
+        "command": "vscode-json-language-server", "args": ["--stdio"],
+        "languageIds": { ".json": "json", ".jsonc": "jsonc" },
+        "rootMarkers": ["package.json", ".git"]
+      },
+      */
+      // JetBrains Kotlin LSP: use the path to bin/intellij-server if kotlin-lsp isn't on PATH.
+      /*
+      "kotlin": {
+        "command": "kotlin-lsp", "args": ["--stdio"],
+        "languageIds": { ".kt": "kotlin", ".kts": "kotlin" },
+        "rootMarkers": ["settings.gradle", "settings.gradle.kts", "gradlew", ".mvn", "mvnw", ".git"]
+      },
+      */
+      /*
+      "lua": {
+        "command": "lua-language-server", "args": [],
+        "languageIds": { ".lua": "lua" },
+        "rootMarkers": [".luarc.json", ".luarc.jsonc", ".git"]
+      },
+      */
+      /*
+      "php": {
+        "command": "intelephense", "args": ["--stdio"],
+        "languageIds": { ".php": "php", ".phtml": "php" },
+        "rootMarkers": ["composer.json", ".git"]
+      },
+      */
+      // Install the languageserver R package. On Windows, set the path to R.exe if needed.
+      /*
+      "r": {
+        "command": "R", "args": ["--no-echo", "--no-restore", "-e", "languageserver::run()"],
+        "languageIds": { ".r": "r" },
+        "rootMarkers": ["*.Rproj", "DESCRIPTION", "renv.lock", ".git"]
+      },
+      */
+      /*
+      "ruby": {
+        "command": "ruby-lsp", "args": [],
+        "languageIds": { ".rb": "ruby", ".rake": "ruby", ".gemspec": "ruby" },
+        "rootMarkers": ["Gemfile", "*.gemspec", ".ruby-version"]
+      },
+      */
+      // sqls finds aliases in the current file. For schema hover, configure a connection in your sqls user config.
+      /*
+      "sql": {
+        "command": "sqls", "args": [],
+        "languageIds": { ".sql": "sql" },
+        "rootMarkers": [".git"]
+      },
+      */
+      /*
+      "swift": {
+        "command": "sourcekit-lsp", "args": [],
+        "languageIds": { ".swift": "swift" },
+        "rootMarkers": ["Package.swift", "buildServer.json", "*.xcworkspace", "*.xcodeproj"]
+      },
+      */
+      /*
+      "yaml": {
+        "command": "yaml-language-server", "args": ["--stdio"],
+        "languageIds": { ".yaml": "yaml", ".yml": "yaml" },
+        "rootMarkers": [".yamllint", ".yamllint.yml", ".yamllint.yaml", ".git"]
+      },
+      */
+
+      // Built-ins already know their extensions. Overriding a command replaces its arguments too.
       "csharp": { "command": "csharp-ls", "args": [] },
       "go": { "command": "gopls", "args": [] },
       "python": { "command": "pyright-langserver", "args": ["--stdio"] },
       "rust": { "command": "rust-analyzer", "args": [] },
+      // TypeScript 7+ also handles JavaScript, JSX and TSX.
       "typescript": { "command": "tsc", "args": ["--lsp", "--stdio"] }
     }
   },

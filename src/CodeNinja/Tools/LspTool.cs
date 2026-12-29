@@ -12,16 +12,15 @@ public sealed class LspTool
     private const int _MaxLines = 200;
     private const int _MaxSourceChars = 200;
 
-    private const string _Description =
-        "Type-aware code navigation through the language server for the file's language (C#, Go, Python, Rust, " +
-        "TypeScript/TSX and JavaScript/JSX; the servers are installed by the user). Operations: goToDefinition, " +
+    private string Description =>
+        $"Type-aware code navigation through user-installed language servers. Supports {_manager.SupportedFiles}. Operations: goToDefinition, " +
         "goToImplementation, findReferences (the declaration included), hover, documentSymbol (the outline of file_path), " +
         "workspaceSymbol (search the project for query), prepareCallHierarchy, incomingCalls and outgoingCalls. " +
         "file_path is an absolute path, required for every operation; it picks the server. Every operation except " +
         "documentSymbol and workspaceSymbol needs line (1-based) and exactly one of character (1-based column) or symbol " +
         "(an identifier on that line; its first whole-word occurrence is used). Locations come back as " +
-        "path:line:col: source line. The first call for a language starts its server and may wait while it loads the " +
-        "project. Reads current disk content on each call.";
+        "path:line:col: source line. Servers start on first use and may take time to load the workspace. " +
+        "Reads current disk content on each call.";
 
     private const string _Schema = """
                                    {
@@ -73,7 +72,7 @@ public sealed class LspTool
 
     public ToolFunction Create()
     {
-        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, ExecuteAsync, managesOwnTimeout: true);
+        return new ToolFunction(Name, Description, _Schema, ToolAccess.Read, ExecuteAsync, managesOwnTimeout: true);
     }
 
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
@@ -144,7 +143,7 @@ public sealed class LspTool
         var server = _manager.ServerFor(path);
         if (server is null)
         {
-            error = $"error: LSP supports {LspServers.SupportedLanguages} files: {path}";
+            error = $"error: LSP supports {_manager.SupportedFiles}: {path}";
 
             return false;
         }

@@ -34,17 +34,17 @@ internal sealed class FakeLspServer : IDisposable
     }
 
     public string Root { get; }
-    public string Log => Path.Combine(_dir, "wire.jsonl");
     private string OptionsFile => Path.Combine(_dir, "options.json");
     private string Script => Path.Combine(_dir, "server.py");
 
     /// <summary>The <c>lsp.servers.go</c> entry that starts this fake.</summary>
-    public LspServerSettings ServerSettings => new("python3", [Script, Log, OptionsFile]);
+    public LspServerSettings ServerSettings => new("python3", [Script, _dir, OptionsFile]);
 
     /// <summary>Every message the fake received, in order, and its own events (<c>event</c>).</summary>
-    // Python may still be appending the last row; only a newline commits it.
-    public JsonElement[] Messages => !File.Exists(Log) ? [] : LockedFile.Read(Log).Split('\n').SkipLast(1)
-        .Select(l => JsonDocument.Parse(l).RootElement.Clone()).ToArray();
+    // Workspace processes shut down concurrently, so each owns a log. Only a newline commits a row.
+    public JsonElement[] Messages => Directory.EnumerateFiles(_dir, "wire-*.jsonl")
+        .SelectMany(path => LockedFile.Read(path).Split('\n').SkipLast(1))
+        .Select(line => JsonElement.Parse(line)).OrderBy(m => m.GetProperty("t").GetDouble()).ToArray();
 
     public JsonElement[] Received(string method) =>
         Messages.Where(m => m.TryGetProperty("method", out var name) && name.GetString() == method).ToArray();
@@ -117,14 +117,16 @@ internal sealed class FakeLspServer : IDisposable
 
     private const string ScriptText = """
 import sys, json, os, time, threading
-log, optionsfile = sys.argv[1:3]
+logdir, optionsfile = sys.argv[1:3]
+log = os.path.join(logdir, 'wire-%d.jsonl' % os.getpid())
 def options():
     with open(optionsfile) as f: return json.load(f)
 lock = threading.Lock()
 out, inp = sys.stdout.buffer, sys.stdin.buffer
 def record(data):
-    data['t'] = time.time()
     with lock:
+        data['t'] = time.time()
+        data['pid'] = os.getpid()
         with open(log, 'a') as f: f.write(json.dumps(data) + '\n')
 def send(data):
     body = json.dumps(dict(jsonrpc='2.0', **data)).encode()
@@ -142,7 +144,7 @@ def read():
         k, _, v = line.decode().partition(':')
         if k.strip().lower() == 'content-length': length = int(v)
     return json.loads(inp.read(length))
-record(dict(event='start', cwd=os.getcwd(), pid=os.getpid()))
+record(dict(event='start', cwd=os.getcwd(), args=sys.argv[3:]))
 print('fake server starting', file=sys.stderr, flush=True)
 if options().get('exitAtStart'):
     print(options()['exitAtStart'], file=sys.stderr, flush=True); sys.exit(3)
@@ -171,12 +173,21 @@ while True:
                 threading.Thread(target=progress, args=(title, seconds, 'p%d' % i), daemon=True).start()
             for req in o.get('serverRequests') or []:
                 server_request(req['method'], req.get('params'))
+        if method == 'textDocument/didOpen' and o.get('javaImport'):
+            # Keep reading requests while project import finishes.
+            def ready():
+                record(dict(event='java-ready'))
+                send(dict(method='language/status', params=dict(type='Started', message='Ready')))
+            threading.Timer(0.5, ready).start()
         if method == 'exit': sys.exit(0)
         continue
     rid = msg['id']
     if method == 'initialize':
         if o.get('initError'): send(dict(id=rid, error=dict(code=-32603, message=o['initError']))); continue
         time.sleep(o.get('initDelay', 0))
+        # Deliver Starting before the response so even a client with no initial delay sees the import.
+        if o.get('javaImport'):
+            send(dict(method='language/status', params=dict(type='Starting', message='Init...')))
         send(dict(id=rid, result=dict(capabilities=o['capabilities'], serverInfo=dict(name='fake'))))
     elif method == o.get('hangOn'):
         continue

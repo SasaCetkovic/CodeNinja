@@ -6,7 +6,8 @@ public sealed record LspServerDefinition(
     IReadOnlyDictionary<string, string> LanguageIds,
     string Command,
     IReadOnlyList<string> Args,
-    IReadOnlyList<string> ProjectFiles)
+    IReadOnlyList<string> ProjectFiles,
+    IReadOnlyList<string>? RootMarkers = null)
 {
     public bool Serves(string path)
     {
@@ -15,9 +16,19 @@ public sealed record LspServerDefinition(
 
     public bool IsProjectFile(string path)
     {
+        return Matches(ProjectFiles, path) || IsRootMarker(path);
+    }
+
+    internal bool IsRootMarker(string path)
+    {
+        return RootMarkers is not null && Matches(RootMarkers, path);
+    }
+
+    private static bool Matches(IReadOnlyList<string> patterns, string path)
+    {
         var name = Path.GetFileName(path);
 
-        return ProjectFiles.Any(pattern => pattern.StartsWith("*.", StringComparison.Ordinal)
+        return patterns.Any(pattern => pattern.StartsWith("*.", StringComparison.Ordinal)
             ? name.EndsWith(pattern[1..], StringComparison.OrdinalIgnoreCase)
             : string.Equals(name, pattern, ProjectPaths.Comparison));
     }
@@ -32,7 +43,7 @@ public static class LspServers
 {
     public const string SupportedLanguages = "C#, Go, Python, Rust, TypeScript/TSX and JavaScript/JSX";
 
-    // Keep this order in sync with LspSettings.ServerIds.
+    // Keep this order in sync with LspSettings.BuiltInServerIds.
     public static IReadOnlyList<LspServerDefinition> BuiltIn { get; } =
     [
         new(
@@ -70,22 +81,53 @@ public static class LspServers
             ["package.json", "tsconfig.json", "jsconfig.json"])
     ];
 
+    private static readonly IReadOnlyDictionary<string, LspServerDefinition> _defaults = BuiltIn
+        .SelectMany(server => server.LanguageIds.Keys.Select(extension => (extension, server)))
+        .ToDictionary(pair => pair.extension, pair => pair.server, StringComparer.OrdinalIgnoreCase);
+
     public static LspServerDefinition? FindByPath(string path, LspSettings? settings = null)
     {
         ArgumentNullException.ThrowIfNull(path);
-        var server = BuiltIn.FirstOrDefault(s => s.Serves(path));
-
-        return server is null ? null : WithOverride(server, settings);
+        return Resolve(settings).GetValueOrDefault(Path.GetExtension(path));
     }
 
-    public static LspServerDefinition WithOverride(LspServerDefinition server, LspSettings? settings)
+    internal static IReadOnlyDictionary<string, LspServerDefinition> Resolve(LspSettings? settings)
     {
-        ArgumentNullException.ThrowIfNull(server);
-        var entry = settings?.Servers?.FirstOrDefault(e => string.Equals(e.Key, server.Id, StringComparison.OrdinalIgnoreCase)).Value;
+        if (settings?.Servers is not { Count: > 0 } configured) return _defaults;
 
-        return string.IsNullOrWhiteSpace(entry?.Command)
-            ? server
-            : server with { Command = entry.Command, Args = (entry.Args ?? []).ToArray() };
+        var entries = new Dictionary<string, LspServerSettings>(configured, StringComparer.OrdinalIgnoreCase);
+        var byExtension = new Dictionary<string, LspServerDefinition>(StringComparer.OrdinalIgnoreCase);
+
+        // Remove explicit mappings from the defaults before assigning them. This also keeps a displaced
+        // built-in from sending watched-file events for extensions now owned by another server.
+        var claimed = entries.Values.SelectMany(e => e.LanguageIds?.Keys ?? Enumerable.Empty<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var server in BuiltIn)
+        {
+            entries.Remove(server.Id, out var entry);
+            var ids = Ids(entry?.LanguageIds ?? []);
+            foreach (var (extension, languageId) in server.LanguageIds)
+            {
+                if (!claimed.Contains(extension)) ids.Add(extension, languageId);
+            }
+
+            var definition = server with
+            {
+                LanguageIds = ids,
+                Command = entry?.Command ?? server.Command,
+                Args = entry is null ? server.Args : entry.Args?.ToArray() ?? [],
+                RootMarkers = entry?.RootMarkers?.ToArray()
+            };
+            foreach (var extension in ids.Keys) byExtension.Add(extension, definition);
+        }
+
+        // Settings validation requires both the command and extension map on a new server.
+        foreach (var (id, entry) in entries)
+        {
+            var definition = new LspServerDefinition(id, id, Ids(entry.LanguageIds!), entry.Command!, entry.Args?.ToArray() ?? [], [], entry.RootMarkers?.ToArray());
+            foreach (var extension in definition.LanguageIds.Keys) byExtension.Add(extension, definition);
+        }
+
+        return byExtension;
     }
 
     private static Dictionary<string, string> Ids(Dictionary<string, string> ids)

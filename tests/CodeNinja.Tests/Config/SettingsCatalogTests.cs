@@ -1,5 +1,7 @@
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Lsp;
+using CodeNinja.Tests.Lsp;
 
 namespace CodeNinja.Tests.Config;
 
@@ -9,13 +11,22 @@ public sealed class SettingsCatalogTests
     [Fact]
     public void AnnotatedReference_LoadsAndMatchesTheShippedDefinitionsAndCatalogDefaults()
     {
-        var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "CodeNinja.slnx"))) root = root.Parent;
-        Assert.NotNull(root);
-        var reference = SettingsLoader.LoadSettingsFile(Path.Combine(root.FullName, "settings.default.jsonc"));
+        var referencePath = LspPresetExamples.ReferencePath;
+        var reference = SettingsLoader.LoadSettingsFile(referencePath);
+        var servers = reference.Settings.Lsp!.Servers!;
+        Assert.Equal(LspSettings.BuiltInServerIds, servers.Keys);
+        foreach (var server in LspServers.BuiltIn)
+        {
+            var entry = servers[server.Id];
+            Assert.Equal(server.Command, entry.Command);
+            Assert.Equal(server.Args, entry.Args);
+            Assert.Null(entry.LanguageIds);
+            Assert.Null(entry.RootMarkers);
+        }
+
         foreach (var section in new[] { "Profiles", "Providers" })
         {
-            var path = Path.Combine(root.FullName, "src", "CodeNinja", "Config", $"Default{section}.json");
+            var path = Path.Combine(Path.GetDirectoryName(referencePath)!, "src", "CodeNinja", "Config", $"Default{section}.json");
             var key = section.ToLowerInvariant();
             Assert.True(JsonElement.DeepEquals(SettingsLoader.LoadSettingsFile(path).Raw.GetProperty(key), reference.Raw.GetProperty(key)), key);
         }
@@ -28,6 +39,52 @@ public sealed class SettingsCatalogTests
             foreach (var segment in key.Name.Split('.')) value = value.GetProperty(segment);
             var expected = key.Name == "tools.maxIterations" ? "0" : key.Default;
             Assert.True(JsonElement.DeepEquals(JsonElement.Parse(expected), value), key.Name);
+        }
+    }
+
+    [Fact]
+    public void AnnotatedReference_OptionalServersCanBeEnabledTogether()
+    {
+        var settings = LspPresetExamples.Load();
+        Assert.Equal(20, settings.Servers!.Count);
+        var servers = LspServers.Resolve(settings);
+        (string Extension, string Id, string LanguageId, string Command, string[] Args)[] examples =
+        [
+            (".sh", "bash", "shellscript", "bash-language-server", ["start"]),
+            (".cpp", "clangd", "cpp", "clangd", ["--background-index"]),
+            (".scss", "css", "scss", "vscode-css-language-server", ["--stdio"]),
+            (".dart", "dart", "dart", "dart", ["language-server", "--protocol=lsp"]),
+            (".htm", "html", "html", "vscode-html-language-server", ["--stdio"]),
+            (".java", "java", "java", "jdtls", ["-data", "${serverTempDir}"]),
+            (".jsonc", "json", "jsonc", "vscode-json-language-server", ["--stdio"]),
+            (".kts", "kotlin", "kotlin", "kotlin-lsp", ["--stdio"]),
+            (".lua", "lua", "lua", "lua-language-server", []),
+            (".php", "php", "php", "intelephense", ["--stdio"]),
+            (".R", "r", "r", "R", ["--no-echo", "--no-restore", "-e", "languageserver::run()"]),
+            (".rb", "ruby", "ruby", "ruby-lsp", []),
+            (".sql", "sql", "sql", "sqls", []),
+            (".swift", "swift", "swift", "sourcekit-lsp", []),
+            (".yml", "yaml", "yaml", "yaml-language-server", ["--stdio"])
+        ];
+        foreach (var (extension, id, languageId, command, args) in examples)
+        {
+            var server = servers[extension];
+            Assert.Equal(id, server.Id);
+            Assert.Equal(languageId, server.LanguageIdOf("file" + extension));
+            Assert.Equal(command, server.Command);
+            Assert.Equal(args, server.Args);
+        }
+
+        foreach (var name in new[] { ".yamllint", ".yamllint.yml", ".yamllint.yaml" }) Assert.True(servers[".yaml"].IsRootMarker(name));
+
+        // The nearest marker wins, so a module build file would split the workspace.
+        Assert.False(servers[".cpp"].IsRootMarker("CMakeLists.txt"));
+        Assert.True(servers[".cpp"].IsRootMarker("compile_commands.json"));
+        foreach (var extension in new[] { ".java", ".kt" })
+        {
+            Assert.False(servers[extension].IsRootMarker("pom.xml"));
+            Assert.False(servers[extension].IsRootMarker("build.gradle"));
+            Assert.True(servers[extension].IsRootMarker("settings.gradle.kts"));
         }
     }
 

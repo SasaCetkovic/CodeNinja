@@ -11,21 +11,51 @@ public sealed class LspManager : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Lock _lock = new();
     private readonly string _projectRoot;
-    private readonly Dictionary<string, Task<LspServer>> _servers = new(StringComparer.OrdinalIgnoreCase);
-    private readonly LspSettings? _settings;
+    private readonly IReadOnlyDictionary<string, LspServerDefinition> _byExtension;
+    private readonly Dictionary<(string Id, string Root), ServerEntry> _servers = [];
+    private readonly HashSet<(string Id, string Root)> _stopping = [];
     private readonly LspTimings _timings;
     private bool _disposed;
+    private long _useOrder;
+
+    private sealed class ServerEntry((string Id, string Root) key, Task<LspServer> start)
+    {
+        public (string Id, string Root) Key { get; } = key;
+        public Task<LspServer> Start { get; } = start;
+        public int Users { get; set; }
+        public long LastUsed { get; set; }
+    }
+
+    private readonly struct Lease(LspManager manager, ServerEntry entry) : IDisposable
+    {
+        public Task<LspServer> Start => entry.Start;
+
+        public void Dispose()
+        {
+            lock (manager._lock)
+            {
+                entry.Users--;
+                entry.LastUsed = ++manager._useOrder;
+            }
+        }
+    }
 
     public LspManager(string projectRoot, LspSettings? settings, Func<string, string?>? findExecutable = null, LspTimings? timings = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _projectRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
-        _settings = settings;
+        _byExtension = LspServers.Resolve(settings);
+        SupportedFiles = settings?.Servers?.Values.Any(s => s.LanguageIds is not null) == true
+            ? $"files with extensions {string.Join(", ", _byExtension.Keys.Order(StringComparer.OrdinalIgnoreCase))}"
+            : $"{LspServers.SupportedLanguages} files";
+        TimeoutSeconds = settings?.Timeout ?? LspSettings.DefaultTimeout;
         _findExecutable = findExecutable ?? (name => ExecutableSearch.FindOnPath(name, tryPathExtensions: true));
         _timings = timings ?? LspTimings.Default;
     }
 
-    public int TimeoutSeconds => _settings?.Timeout ?? LspSettings.DefaultTimeout;
+    public string SupportedFiles { get; }
+    public int TimeoutSeconds { get; }
+    internal int ServerLimit { get; init; } = 8;
 
     // CancellationTokenSource timers accept at most UInt32.MaxValue - 1 milliseconds.
     private TimeSpan Timeout => TimeSpan.FromMilliseconds(Math.Min(TimeoutSeconds * 1000L, uint.MaxValue - 1L));
@@ -41,7 +71,7 @@ public sealed class LspManager : IAsyncDisposable
             }
 
             _disposed = true;
-            starts = _servers.Values.ToArray();
+            starts = _servers.Values.Select(entry => entry.Start).ToArray();
             _servers.Clear();
         }
 
@@ -60,7 +90,8 @@ public sealed class LspManager : IAsyncDisposable
 
     public LspServerDefinition? ServerFor(string path)
     {
-        return LspServers.FindByPath(path, _settings);
+        ArgumentNullException.ThrowIfNull(path);
+        return _byExtension.GetValueOrDefault(Path.GetExtension(path));
     }
 
     public async Task<string> RunAsync(
@@ -80,7 +111,8 @@ public sealed class LspManager : IAsyncDisposable
         var loading = false;
         try
         {
-            started = await GetServerAsync(server, bound.Token);
+            using var lease = Acquire(server, filePath, bound.Token);
+            started = await lease.Start.WaitAsync(bound.Token);
 
             if (!started.Supports(capability))
             {
@@ -115,11 +147,52 @@ public sealed class LspManager : IAsyncDisposable
         }
     }
 
-    // Callers share startup, so canceling one wait must not stop the server for everyone else.
-    internal async Task<LspServer> GetServerAsync(LspServerDefinition definition, CancellationToken cancellationToken)
+    private string WorkspaceRoot(LspServerDefinition definition, string filePath, CancellationToken cancellationToken)
     {
-        Task<LspServer> start;
-        LspServer? exited = null;
+        if (definition.RootMarkers is not { Count: > 0 }) return _projectRoot;
+
+        var directory = Path.GetDirectoryName(Path.GetFullPath(filePath, _projectRoot));
+        // GetRelativePath folds case on macOS, even on case-sensitive volumes. Don't accept a differently cased sibling.
+        if (directory is null || !directory.StartsWith(_projectRoot, ProjectPaths.Comparison) ||
+            ProjectPaths.TryRelative(_projectRoot, directory) is null || RepositoryFiles.HasLinkAncestor(directory, _projectRoot, includeRoot: false))
+        {
+            return _projectRoot;
+        }
+
+        while (directory is not null && ProjectPaths.TryRelative(_projectRoot, directory) is { Length: > 0 })
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (definition.IsRootMarker(entry)) return directory;
+                }
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                // A vanished or unreadable directory doesn't rule out a marker farther up.
+            }
+
+            directory = Path.GetDirectoryName(directory);
+        }
+
+        return _projectRoot;
+    }
+
+    // Test warmup only. RunAsync holds its lease through the entire request, not just startup.
+    internal async Task<LspServer> GetServerAsync(LspServerDefinition definition, string filePath, CancellationToken cancellationToken)
+    {
+        using var lease = Acquire(definition, filePath, cancellationToken);
+        return await lease.Start.WaitAsync(cancellationToken);
+    }
+
+    private Lease Acquire(LspServerDefinition definition, string filePath, CancellationToken cancellationToken)
+    {
+        var root = WorkspaceRoot(definition, filePath, cancellationToken);
+        var key = (definition.Id, ProjectPaths.IgnoreCase ? root.ToUpperInvariant() : root);
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_lock)
         {
             if (_disposed)
@@ -127,32 +200,42 @@ public sealed class LspManager : IAsyncDisposable
                 throw new LspException("the session is ending");
             }
 
-            if (_servers.TryGetValue(definition.Id, out var existing) && !IsDead(existing))
+            if (!_servers.TryGetValue(key, out var entry) || IsDead(entry.Start))
             {
-                start = existing;
+                entry = ReserveSlot(key, definition, root, entry);
             }
-            else
-            {
-                if (existing is { IsCompletedSuccessfully: true })
-                {
-                    exited = existing.Result;
-                }
 
-                var token = _lifetime.Token;
-                start = Task.Run(() => StartAsync(definition, token), token);
-
-                // Observed here too: a caller that stopped waiting never sees a later failure.
-                _ = ObserveAsync(start);
-                _servers[definition.Id] = start;
-            }
+            entry.Users++;
+            return new Lease(this, entry);
         }
+    }
 
-        if (exited is not null)
+    // Called under _lock. A slot includes startup and any shutdown that must precede it.
+    private ServerEntry ReserveSlot((string Id, string Root) key, LspServerDefinition definition, string root, ServerEntry? previous)
+    {
+        if (previous is { Users: > 0 } || _stopping.Contains(key))
         {
-            await exited.DisposeAsync();
+            throw new LspException($"the {definition.Language} language server is stopping; retry shortly");
         }
 
-        return await start.WaitAsync(cancellationToken);
+        if (previous is null && _servers.Count >= ServerLimit)
+        {
+            previous = _servers.Values.Where(e => e.Users == 0 && e.Start.IsCompleted)
+                .MinBy(e => IsDead(e.Start) ? long.MinValue : e.LastUsed)
+                ?? throw new LspException($"language server limit ({ServerLimit}) reached; all servers are busy or starting, retry later");
+        }
+
+        if (previous is not null)
+        {
+            _servers.Remove(previous.Key);
+            _stopping.Add(previous.Key);
+        }
+
+        // Cancel only the wait for each caller. Even session shutdown must let the task retire the old process.
+        var token = _lifetime.Token;
+        var start = Task.Run(() => StartAsync(definition, root, previous, token));
+        _ = ObserveAsync(start);
+        return _servers[key] = new ServerEntry(key, start);
     }
 
     private static async Task ObserveAsync(Task start)
@@ -172,13 +255,26 @@ public sealed class LspManager : IAsyncDisposable
         return start.IsFaulted || start.IsCanceled || (start.IsCompletedSuccessfully && start.Result.HasExited);
     }
 
-    private async Task<LspServer> StartAsync(LspServerDefinition definition, CancellationToken lifetime)
+    private async Task<LspServer> StartAsync(LspServerDefinition definition, string workspaceRoot, ServerEntry? previous, CancellationToken lifetime)
     {
+        if (previous is not null)
+        {
+            try
+            {
+                await ShutdownAsync(previous.Start);
+            }
+            finally
+            {
+                lock (_lock) _stopping.Remove(previous.Key);
+            }
+        }
+
+        lifetime.ThrowIfCancellationRequested();
         using var bound = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         bound.CancelAfter(Timeout);
         try
         {
-            return await LspServer.StartAsync(definition, _projectRoot, _findExecutable, _timings, bound.Token);
+            return await LspServer.StartAsync(definition, _projectRoot, workspaceRoot, _findExecutable, _timings, bound.Token);
         }
         catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
         {

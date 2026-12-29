@@ -29,6 +29,8 @@ public sealed class LspServer : IAsyncDisposable
     private readonly Dictionary<string, Progress> _progress = new(StringComparer.Ordinal);
     private readonly Lock _progressLock = new();
     private readonly string _projectRoot;
+    private readonly string _workspaceRoot;
+    private readonly string? _serverTempDir;
     private readonly Queue<string> _stderrTail = new();
     private readonly Task _stderrPump;
     private readonly CancellationTokenSource _stop = new();
@@ -46,12 +48,16 @@ public sealed class LspServer : IAsyncDisposable
     private LspServer(
         LspServerDefinition definition,
         string projectRoot,
+        string workspaceRoot,
+        string? serverTempDir,
         Process process,
         LspTimings timings,
         Dictionary<string, FileStamp> snapshot)
     {
         Definition = definition;
         _projectRoot = projectRoot;
+        _workspaceRoot = workspaceRoot;
+        _serverTempDir = serverTempDir;
         _process = process;
         _timings = timings;
         _snapshot = snapshot;
@@ -129,29 +135,34 @@ public sealed class LspServer : IAsyncDisposable
 
         await _stop.CancelAsync();
         _process.Dispose();
+        if (_serverTempDir is not null) PrivateRuntimeFolder.TryDelete(_serverTempDir);
         SignalProgress();
     }
 
     public static async Task<LspServer> StartAsync(
         LspServerDefinition definition,
         string projectRoot,
+        string workspaceRoot,
         Func<string, string?> findExecutable,
         LspTimings timings,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
         ArgumentNullException.ThrowIfNull(findExecutable);
         ArgumentNullException.ThrowIfNull(timings);
 
+        // A nested workspace must not change which executable a relative command selects.
         var (fileName, arguments) = ResolveLaunch(definition, projectRoot, findExecutable);
 
         // Taken before the process starts, so an edit made while it loads is reported by the first sync.
-        var snapshot = await SnapshotAsync(definition, projectRoot, cancellationToken);
+        var snapshot = await SnapshotAsync(definition, projectRoot, workspaceRoot, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var startInfo = new ProcessStartInfo(fileName)
         {
-            WorkingDirectory = projectRoot,
+            WorkingDirectory = workspaceRoot,
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -159,24 +170,31 @@ public sealed class LspServer : IAsyncDisposable
             StandardInputEncoding = ProcessRunner.Utf8NoBom,
             StandardErrorEncoding = ProcessRunner.Utf8NoBom
         };
-        foreach (var argument in arguments)
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
-
+        string? serverTempDir = null;
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         try
         {
+            // Some servers lock their workspace data (e.g. JDTLS). Only expand this exact argument, not environment variables.
+            foreach (var argument in arguments)
+            {
+                startInfo.ArgumentList.Add(argument == "${serverTempDir}"
+                    ? serverTempDir ??= Directory.CreateTempSubdirectory("cn-lsp-").FullName
+                    : argument);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
             process.Start();
         }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException or OperationCanceledException)
         {
             process.Dispose();
+            if (serverTempDir is not null) PrivateRuntimeFolder.TryDelete(serverTempDir);
+            if (ex is OperationCanceledException) throw;
 
             throw new LspException($"the {definition.Language} language server ({definition.Command}) could not start: {DisplayText.OneLine(ex.Message)}");
         }
 
-        var server = new LspServer(definition, projectRoot, process, timings, snapshot);
+        var server = new LspServer(definition, projectRoot, workspaceRoot, serverTempDir, process, timings, snapshot);
         try
         {
             await server.InitializeAsync(cancellationToken);
@@ -203,7 +221,7 @@ public sealed class LspServer : IAsyncDisposable
         await _syncLock.WaitAsync(cancellationToken);
         try
         {
-            var current = await SnapshotAsync(Definition, _projectRoot, cancellationToken);
+            var current = await SnapshotAsync(Definition, _projectRoot, _workspaceRoot, cancellationToken);
             var opened = _open.Keys.ToHashSet(ProjectPaths.Comparer);
             foreach (var path in opened.Order(StringComparer.Ordinal))
             {
@@ -375,22 +393,23 @@ public sealed class LspServer : IAsyncDisposable
         _initializedAt = Stopwatch.GetTimestamp();
     }
 
+    private LspWorkspaceFolder WorkspaceFolder() => new(LspUri.FromPath(_workspaceRoot), Path.GetFileName(Path.TrimEndingDirectorySeparator(_workspaceRoot)));
+
     private LspInitializeParams InitializeParams()
     {
-        var root = LspUri.FromPath(_projectRoot);
-        var folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(_projectRoot));
-
+        var folder = WorkspaceFolder();
         return new LspInitializeParams(
             Environment.ProcessId,
             new LspClientInfo("CodeNinja"),
-            root,
-            _projectRoot,
-            [new LspWorkspaceFolder(root, folderName)],
+            folder.Uri,
+            _workspaceRoot,
+            [folder],
             new LspClientCapabilities(
                 new LspGeneralCapabilities(["utf-16"]),
                 new LspWindowCapabilities(WorkDoneProgress: true),
                 new LspWorkspaceCapabilities(
                     Configuration: true,
+                    WorkspaceFolders: true,
                     new LspDidChangeWatchedFilesCapabilities(DynamicRegistration: true, RelativePatternSupport: true),
                     new LspEmptyObject(),
                     ApplyEdit: false),
@@ -404,12 +423,14 @@ public sealed class LspServer : IAsyncDisposable
                     new LspEmptyObject())));
     }
 
-    private static JsonRpcReply AnswerRequest(string method, JsonElement parameters)
+    private JsonRpcReply AnswerRequest(string method, JsonElement parameters)
     {
         switch (method)
         {
             case "window/workDoneProgress/create" or "client/registerCapability" or "client/unregisterCapability" or "window/showMessageRequest":
                 return new JsonRpcReply(null);
+            case "workspace/workspaceFolders":
+                return new JsonRpcReply(JsonSerializer.SerializeToElement([WorkspaceFolder()], LspJsonContext.Default.LspWorkspaceFolderArray));
             case "workspace/configuration":
                 var items = parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty("items", out var list) &&
                             list.ValueKind == JsonValueKind.Array
@@ -431,31 +452,54 @@ public sealed class LspServer : IAsyncDisposable
 
     private void OnNotification(string method, JsonElement parameters)
     {
-        if (method != "$/progress" || parameters.ValueKind != JsonValueKind.Object ||
-            !parameters.TryGetProperty("token", out var token) ||
+        if (parameters.ValueKind != JsonValueKind.Object) return;
+
+        // Eclipse JDTLS reports project import on language/status rather than standard work-done progress.
+        if (method == "language/status" && Definition.LanguageIds.Values.Contains("java") &&
+            parameters.TryGetProperty("type", out var status) && status.ValueKind == JsonValueKind.String)
+        {
+            switch (status.GetString())
+            {
+                case "Starting":
+                    SetProgress(method, "Importing Java projects");
+                    break;
+                case "Started" or "ServiceReady" or "Error":
+                    SetProgress(method, null);
+                    break;
+            }
+            return;
+        }
+
+        if (method != "$/progress" || !parameters.TryGetProperty("token", out var token) ||
             !parameters.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Object ||
             !value.TryGetProperty("kind", out var kind) || kind.ValueKind != JsonValueKind.String)
         {
             return;
         }
 
-        var key = token.GetRawText();
+        switch (kind.GetString())
+        {
+            case "begin":
+                SetProgress(token.GetRawText(), value.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "");
+                break;
+            case "end":
+                SetProgress(token.GetRawText(), null);
+                break;
+        }
+    }
+
+    private void SetProgress(string key, string? title)
+    {
         lock (_progressLock)
         {
-            switch (kind.GetString())
+            if (title is null)
             {
-                case "begin":
-                    var title = value.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "";
-                    _progress[key] = new Progress(title, ++_progressOrder);
-                    _lastTitle = title;
-
-                    break;
-                case "end":
-                    _progress.Remove(key);
-
-                    break;
-                default:
-                    return;
+                _progress.Remove(key);
+            }
+            else
+            {
+                _progress[key] = new Progress(title, ++_progressOrder);
+                _lastTitle = title;
             }
 
             _lastProgressAt = Stopwatch.GetTimestamp();
@@ -554,11 +598,14 @@ public sealed class LspServer : IAsyncDisposable
         }
     }
 
-    private static async Task<Dictionary<string, FileStamp>> SnapshotAsync(LspServerDefinition definition, string projectRoot, CancellationToken cancellationToken)
+    private static async Task<Dictionary<string, FileStamp>> SnapshotAsync(LspServerDefinition definition, string projectRoot, string workspaceRoot, CancellationToken cancellationToken)
     {
         var snapshot = new Dictionary<string, FileStamp>(ProjectPaths.Comparer);
-        foreach (var file in await RepositoryFiles.DiscoverAsync(projectRoot, null, cancellationToken))
+        // Starting discovery at a nested directory would bypass parent rules that ignore the directory itself.
+        var scope = ProjectPaths.Comparer.Equals(projectRoot, workspaceRoot) ? null : workspaceRoot;
+        foreach (var file in await RepositoryFiles.DiscoverAsync(projectRoot, scope, cancellationToken))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if ((definition.Serves(file) || definition.IsProjectFile(file)) && FileStamp.Of(file) is { } stamp)
             {
                 snapshot[file] = stamp;

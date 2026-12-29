@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using Xunit;
 
 namespace CodeNinja.Tests.Config;
@@ -79,6 +80,77 @@ public class SettingsPrecedenceAndMergeTests
             {
                 Directory.Delete(tempDir, true);
             }
+        }
+    }
+
+    [Fact]
+    public void DifferentServersClaimingTheSameExtensionInDifferentLayers_NameTheConflictingFile()
+    {
+        var root = Directory.CreateTempSubdirectory("cn-lsp-layers-");
+        try
+        {
+            var project = root.CreateSubdirectory("project").FullName;
+            var settings = Directory.CreateDirectory(Path.Combine(project, ".codeninja")).FullName;
+            var local = Path.Combine(settings, "settings.local.json");
+            File.WriteAllText(Path.Combine(settings, "settings.json"), """{"lsp":{"servers":{"a":{"command":"first","languageIds":{".x":"one"}}}}}""");
+            File.WriteAllText(local, """{"lsp":{"servers":{"b":{"command":"second","languageIds":{".X":"two"}}}}}""");
+
+            var ex = Assert.Throws<SettingsValidationException>(() =>
+                SinkLoggers.UnloggedSettings.Load(project, null, root.FullName, root.FullName, TextWriter.Null));
+            Assert.Equal(local, ex.FilePath);
+            Assert.Equal("lsp.servers.b.languageIds", ex.Key);
+            Assert.Contains("'a'", ex.Reason);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void LspConflicts_NameTheWinningOverride_NotTheLastSlotInTheMergedMap()
+    {
+        var root = Directory.CreateTempSubdirectory("cn-lsp-overrides-");
+        try
+        {
+            var user = Path.Combine(root.CreateSubdirectory("codeninja").FullName, "settings.json");
+            var project = root.CreateSubdirectory("project").FullName;
+            var settings = Directory.CreateDirectory(Path.Combine(project, ".codeninja")).FullName;
+            var shared = Path.Combine(settings, "settings.json");
+            var local = Path.Combine(settings, "settings.local.jsonc");
+
+            Settings Load(Settings? cli = null) => SinkLoggers.UnloggedSettings.Load(project, cli, root.FullName, root.FullName, TextWriter.Null);
+
+            void AssertConflict(string path, string id, string owner, Settings? cli = null)
+            {
+                var ex = Assert.Throws<SettingsValidationException>(() => Load(cli));
+                Assert.Equal(path, ex.FilePath);
+                Assert.Equal($"lsp.servers.{id}.languageIds", ex.Key);
+                Assert.Contains($"'{owner}'", ex.Reason);
+            }
+
+            File.WriteAllText(user, """
+                {"lsp":{"servers":{
+                  "A":{"command":"first","languageIds":{".x":"one"}},
+                  "B":{"command":"second","languageIds":{".y":"two"}}
+                }}}
+                """);
+            File.WriteAllText(shared, """{"lsp":{"servers":{"a":{"command":"project","languageIds":{".Y":"one"}}}}}""");
+            AssertConflict(shared, "a", "B");
+
+            File.WriteAllText(local, """{"lsp":{"servers":{"b":{"command":"local","languageIds":{".y":"two"}}}}}""");
+            AssertConflict(local, "b", "a");
+
+            var cli = new Settings(Lsp: new LspSettings(new() { ["a"] = new("cli", LanguageIds: new() { [".Y"] = "one" }) }));
+            AssertConflict("CLI overrides", "a", "b", cli);
+
+            // A later override can resolve the conflict by taking over the now unused .x mapping.
+            File.WriteAllText(local, """{"lsp":{"servers":{"b":{"command":"local","languageIds":{".x":"two"}}}}}""");
+            Assert.Equal(["A", "B"], Load().Lsp!.Servers!.Keys);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
         }
     }
 
@@ -241,6 +313,7 @@ public class SettingsPrecedenceAndMergeTests
         { """{"jev":{"input":{"reply":{"enabled":false}}}}""", """{"jev":{"input":{"reply":{"threshold":0.75}}}}""", "jev.input.reply", """{"threshold":0.75,"enabled":false}""" },
         { """{"mcp":{"servers":{"a":{"command":"user"},"b":{"command":"b"}}}}""", """{"mcp":{"servers":{"A":{"url":"http://project"}}}}""", "mcp.servers", """{"a":{"url":"http://project"},"b":{"command":"b"}}""" },
         { """{"lsp":{"timeout":30,"servers":{"go":{"command":"user","args":["-v"]},"rust":{"command":"ra"}}}}""", """{"lsp":{"servers":{"GO":{"command":"project"}}}}""", "lsp", """{"servers":{"go":{"command":"project"},"rust":{"command":"ra"}},"timeout":30}""" },
+        { """{"lsp":{"servers":{"clangd":{"command":"old","languageIds":{".c":"c"},"rootMarkers":["Makefile"]}}}}""", """{"lsp":{"servers":{"ClangD":{"command":"new","languageIds":{".h":"cpp"}}}}}""", "lsp.servers.clangd", """{"command":"new","languageIds":{".h":"cpp"}}""" },
         // providers: a definition replaces the lower one of the same name whole, names matched exactly, over the shipped ones.
         { """{"providers":{"acme":{"endpoint":"https://user","apiKey":"${U}"},"b":{"endpoint":"https://b"}}}""", """{"providers":{"acme":{"endpoint":"https://project"},"Acme":{"protocol":"anthropic"}}}""", "providers.acme", """{"endpoint":"https://project"}""" },
         { """{"providers":{"acme":{"endpoint":"https://user"}}}""", """{"providers":{"Acme":{"protocol":"anthropic"}}}""", "providers.acme", """{"endpoint":"https://user"}""" },
