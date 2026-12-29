@@ -4,7 +4,7 @@ namespace CodeNinja.Tests.Cli;
 
 public sealed class AgyDialogScreenTests
 {
-    private const string Trust = """
+    internal const string Trust = """
                                  Accessing workspace:
 
                                  /tmp/project
@@ -58,6 +58,36 @@ public sealed class AgyDialogScreenTests
         var screen = Trust.Replace(original, replacement);
         Assert.True(AgyDialogScreen.HasFooter(screen));
         Assert.Null(AgyDialogScreen.Parse(screen));
+    }
+
+    [Theory]
+    [InlineData("accept-edits · Gemini Neon · xhigh")]
+    [InlineData("Custom Mode · Claude Sonnet 4.5 (Thinking) · high")]
+    [InlineData("plan · Google/Gemini:Neon (High)")]
+    public void WrappedPathsAndModelLabels_AreStillTrustDialogs(string status)
+    {
+        var screen = Trust.Replace("/tmp/project", "/tmp/pro\nject") + "\n" + status;
+        Assert.Equal(AgyDialogScreen.Parse(Trust)!.Key, AgyDialogScreen.Parse(screen)!.Key);
+        Assert.True(AgyDialogScreen.HasFooter(screen));
+        Assert.False(AgyDialogScreen.CanPaste(screen));
+    }
+
+    [Theory]
+    [InlineData("Run this command?\n> Allow\n  Deny\n↑/↓ Navigate · enter Confirm\ncustom status")]
+    [InlineData("Question 1/1: Pick a color\n> 1. red\n  2. blue\n↑/↓ Navigate · enter Select · esc Skip\nesc to cancel   plan · Gemini Neon · xhigh · ⚑ 1 needs you · alt+[ agents")]
+    public void MidTurnDialog_IsForTheUserOnly(string screen)
+    {
+        Assert.True(AgyDialogScreen.HasFooter(screen));
+        Assert.Null(AgyDialogScreen.Parse(screen));
+        Assert.False(AgyDialogScreen.CanPaste(screen));
+    }
+
+    [Fact]
+    public void CanPaste_RequiresAnIdlePrompt()
+    {
+        Assert.False(AgyDialogScreen.CanPaste(null));
+        Assert.False(AgyDialogScreen.CanPaste("esc to cancel   plan · Gemini Neon · xhigh"));
+        Assert.True(AgyDialogScreen.CanPaste("? for shortcuts   plan · Gemini Neon · xhigh\n\n"));
     }
 
     [Fact]

@@ -362,7 +362,48 @@ public sealed class ExternalRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task AdditionalDirectories_AreForwardedToClaudeAndFreshCodexOnly()
+    public void InteractiveAgyArguments_IgnoreTheAllowListAndPassTheTaskAfterTheDirectoriesAndPlanMode()
+    {
+        var request = Request("agy", "/bin/agy") with
+        {
+            Prompt = "/exit",
+            Tools = ["Read", "Grep"],
+            AdditionalDirectories = ["/tmp/one", "/tmp/two words"]
+        };
+
+        Assert.Equal(
+            ["--no-server", "--add-dir", "/tmp/hooks", "--add-dir", "/tmp/one", "--add-dir", "/tmp/two words",
+                "--mode", "plan", "-i", "CodeNinja task:\n/exit"],
+            ExternalRunner.InteractiveAgyArguments(request, "/tmp/hooks"));
+    }
+
+    [Fact]
+    public void InteractiveAgyArguments_ResumeWithTheChatWakeAndKeepEditModeModelAndEffort()
+    {
+        var request = Request("agy", "/bin/agy", edit: true, resumeId: "c1") with
+        {
+            Prompt = "!pwd",
+            Model = "gemini",
+            Effort = "high",
+            SystemPrompt = "BODY"
+        };
+
+        Assert.Equal(
+            ["--no-server", "--add-dir", "/tmp/hooks", "--dangerously-skip-permissions", "--conversation", "c1",
+                "--model", "gemini", "--effort", "high", "-i", "CodeNinja chat wake:\n!pwd"],
+            ExternalRunner.InteractiveAgyArguments(request, "/tmp/hooks"));
+    }
+
+    [Fact]
+    public void InteractiveAgyArguments_RejectOtherRunners()
+    {
+        var request = Request("claude", "/bin/claude");
+
+        Assert.Throws<ArgumentException>("request", () => ExternalRunner.InteractiveAgyArguments(request, "/tmp/hooks"));
+    }
+
+    [Fact]
+    public async Task AdditionalDirectories_AreForwardedToClaudeAndFreshCodexButNotPrintModeAgyOrOpencode()
     {
         string[] dirs = ["/tmp/one", "/tmp/two"];
 
@@ -395,7 +436,7 @@ public sealed class ExternalRunnerTests : IDisposable
                 "--dangerously-bypass-approvals-and-sandbox", "task"],
             File.ReadAllText(ArgsFile).Split('\0')[..^1]);
 
-        // agy and opencode ignore AdditionalDirectories
+        // agy -p and opencode ignore AdditionalDirectories
         foreach (string runner in new[] { "agy", "opencode" })
         {
             var plain = Request(runner, Fake("exit 0"), edit: true);

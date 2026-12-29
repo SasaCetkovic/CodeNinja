@@ -14,7 +14,8 @@ internal static class AgyHooks
         JsonArray Tools(string matcher) => [new JsonObject { ["matcher"] = matcher, ["hooks"] = new JsonArray(Handler(InteractiveRelayCommand.TimeoutSeconds)) }];
         var hooks = new JsonObject
         {
-            ["codeninja"] = new JsonObject
+            // Agy merges hooks by name across workspaces. Keep this key independent of the private relay token.
+            [$"codeninja-{Guid.NewGuid():N}"] = new JsonObject
             {
                 ["PreInvocation"] = new JsonArray(Handler(InteractiveRelayCommand.TimeoutSeconds)),
                 ["PreToolUse"] = Tools("^run_command$"),
@@ -60,24 +61,59 @@ internal static class AgyHooks
     // never fall back to a previous turn or to tool output when the current turn has no answer.
     public static string? ReadAnswer(string? path, string conversation, int firstStep)
     {
-        if (path is null || !Path.IsPathFullyQualified(path) || Path.GetFileName(path) is not ("transcript.jsonl" or "transcript_full.jsonl") ||
-            !path.EndsWith(Path.DirectorySeparatorChar + Path.Combine(conversation, ".system_generated", "logs", Path.GetFileName(path)), StringComparison.Ordinal))
+        if (firstStep < 0 || TranscriptPath(path, conversation) is not { } transcript)
         {
             return null;
         }
 
         string? answer = null;
-        foreach (var line in File.ReadLines(path))
+        foreach (var line in File.ReadLines(transcript))
         {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
             using var document = JsonDocument.Parse(line);
             var step = document.RootElement;
-            if (StringProperty(step, "type") == "PLANNER_RESPONSE" && StringProperty(step, "source") == "MODEL" && StringProperty(step, "status") == "DONE" &&
-                step.TryGetProperty("step_index", out var index) && index.TryGetInt32(out var number) && number >= firstStep)
+            if (StringProperty(step, "type") == "PLANNER_RESPONSE" && StringProperty(step, "source") == "MODEL" &&
+                step.TryGetProperty("step_index", out var index) && index.ValueKind == JsonValueKind.Number && index.TryGetInt32(out var number) && number >= firstStep)
             {
-                answer = StringProperty(step, "content");
+                // A truncated final response supersedes any earlier progress message, too.
+                var truncated = step.TryGetProperty("truncated_fields", out var fields) && fields.ValueKind == JsonValueKind.Array &&
+                    fields.EnumerateArray().Any(field => field.ValueKind == JsonValueKind.String && field.ValueEquals("content"));
+                answer = !truncated && StringProperty(step, "status") == "DONE" ? StringProperty(step, "content") : null;
             }
         }
 
         return answer;
+    }
+
+    private static string? TranscriptPath(string? path, string conversation)
+    {
+        if (path is null || !Path.IsPathFullyQualified(path) || !Guid.TryParseExact(conversation, "D", out _))
+        {
+            return null;
+        }
+
+        var file = new FileInfo(path);
+        if (file.FullName != path || file.Name is not ("transcript.jsonl" or "transcript_full.jsonl") ||
+            file.Directory is not { Name: "logs" } logs || logs.Parent is not { Name: ".system_generated" } system || system.Parent is not { } root ||
+            root.Name != conversation || root.LinkTarget is not null || system.LinkTarget is not null || logs.LinkTarget is not null)
+        {
+            return null;
+        }
+
+        // The Stop hook can point at the compact log even when Agy wrote a complete copy beside it.
+        if (file.Name == "transcript.jsonl")
+        {
+            var full = new FileInfo(Path.Combine(logs.FullName, "transcript_full.jsonl"));
+            if (full.Exists)
+            {
+                file = full;
+            }
+        }
+
+        return file.LinkTarget is null ? file.FullName : null;
     }
 }

@@ -9,14 +9,46 @@ internal static partial class AgyDialogScreen
     private const string _Footer = "↑/↓ Navigate · enter Confirm";
     private const string _Message = "Do you trust the contents of this project? Antigravity CLI requires permission to read, edit, and execute files here.";
 
-    public static bool HasFooter(string? screen) => DialogLines(screen) is not null;
+    // Detection is deliberately broader than Parse. Never send keys to a question or tool approval.
+    public static bool HasFooter(string? screen)
+    {
+        var lines = Lines(screen);
+        if (lines.Length == 0 || lines[^1].StartsWith('>'))
+        {
+            return false;
+        }
+
+        return Controls(lines[^1]) || lines.Length > 1 && Controls(lines[^2]);
+    }
+
+    private static bool Controls(string line) =>
+        line.Contains("needs you", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("enter ", StringComparison.OrdinalIgnoreCase) && (line.Contains("↑/↓", StringComparison.Ordinal) || line.Contains(" · esc ", StringComparison.OrdinalIgnoreCase));
+
+    // A missing capture, busy indicator or unfamiliar overlay is not evidence that Enter is safe.
+    public static bool CanPaste(string? screen) => !HasFooter(screen) && Lines(screen) is [.., var status] && status.StartsWith("? for shortcuts", StringComparison.Ordinal);
 
     public static StartupDialog? Parse(string? screen)
     {
-        // Match the entire startup screen, not an excerpt from history or a tool prompt with the same controls.
-        // The explanation can wrap at word boundaries in a split pane.
-        if (screen is null || DialogLines(screen) is not ["Accessing workspace:", var path, .. var message, var yes, var no, _Footer]
-            || !path.StartsWith('/') || string.Join(' ', message) != _Message)
+        if (screen is null)
+        {
+            return null;
+        }
+
+        var lines = Lines(screen);
+        if (lines is [.., _Footer, var status] && StatusLine().IsMatch(status))
+        {
+            lines = lines[..^1];
+        }
+
+        // Only the exact workspace trust screen is eligible for Jev. Both the path and explanation may wrap.
+        if (lines is not ["Accessing workspace:", .. var body, var yes, var no, _Footer])
+        {
+            return null;
+        }
+
+        var question = Array.FindIndex(body, line => line.StartsWith("Do you trust", StringComparison.Ordinal));
+        if (question < 1 || string.Join(' ', body[question..]) != _Message || !(body[0].StartsWith('/') || body[0].StartsWith("~/", StringComparison.Ordinal)))
         {
             return null;
         }
@@ -28,26 +60,11 @@ internal static partial class AgyDialogScreen
             _ => -1
         };
 
-        return current < 0 ? null : new StartupDialog(screen.TrimEnd(), [_Trust, _Exit], current, "agy.trust\n" + path);
+        return current < 0 ? null : new StartupDialog(screen.TrimEnd(), [_Trust, _Exit], current, "agy.trust\n" + string.Concat(body[..question]));
     }
 
-    private static string[]? DialogLines(string? screen)
-    {
-        if (screen?.Contains(_Footer, StringComparison.Ordinal) != true)
-        {
-            return null;
-        }
+    private static string[] Lines(string? screen) => screen?.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
 
-        var lines = screen.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return lines switch
-        {
-            [.., _Footer] => lines,
-            [.., _Footer, var status] when StatusLine().IsMatch(status) => lines[..^1],
-            _ => null
-        };
-    }
-
-    // Only the CLI's mode · model · effort status may follow the navigation hint.
-    [GeneratedRegex(@"^[a-z]+ · [\w.+-]+(?: [\w.+-]+)* · [a-z]+$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^[a-zA-Z][\w -]* · [\w.+:/() -]+(?: · [\w-]+)?$", RegexOptions.CultureInvariant)]
     private static partial Regex StatusLine();
 }

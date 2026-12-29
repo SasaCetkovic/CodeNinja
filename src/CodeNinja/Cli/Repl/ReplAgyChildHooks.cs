@@ -9,7 +9,7 @@ public partial class Repl
     {
         private string? _agyFolder;
         private string? _agyConversation;
-        private TaskCompletionSource? _agySubmission;
+        private TaskCompletionSource<string?>? _agySubmission;
         private int? _agyFirstStep;
 
         private async Task<string?> AnswerAgyAsync(JsonElement hook, CancellationToken cancellationToken)
@@ -59,38 +59,53 @@ public partial class Repl
 
         private async Task<string> BeforeAgyInvocationAsync(JsonElement hook, CancellationToken cancellationToken)
         {
-            Task? submission;
+            Task<string?>? submission;
             lock (_lock)
             {
                 // SessionStart doesn't fire on --conversation. PreInvocation runs on both new and resumed turns.
                 submission = _agySubmission?.Task;
-                _started.TrySetResult();
+                if (submission is not null)
+                {
+                    _started.TrySetResult();
+                }
             }
 
-            if (submission is not null)
-            {
-                await submission.WaitAsync(cancellationToken);
-            }
-
+            var context = submission is null ? null : await submission.WaitAsync(cancellationToken);
             var first = hook.TryGetProperty("invocationNum", out var number) && number.ValueKind == JsonValueKind.Number && number.TryGetInt32(out var n) && n == 0;
             bool submitting;
             lock (_lock)
             {
                 submitting = first && (_pending is not null || _run is null && !_typedTurn);
-                if (first && hook.TryGetProperty("initialNumSteps", out var step) && step.ValueKind == JsonValueKind.Number && step.TryGetInt32(out var index))
+                if (_released || Pane is null || (!submitting && _run is null && !_typedTurn))
                 {
-                    _agyFirstStep = index;
+                    return "{}";
+                }
+
+                // Agy increments invocationNum across a Stop continuation but starts a fresh range of steps.
+                if (first || _agyFirstStep is null)
+                {
+                    _agyFirstStep = hook.TryGetProperty("initialNumSteps", out var step) && step.ValueKind == JsonValueKind.Number && step.TryGetInt32(out var index) && index >= 0 ? index : null;
                 }
             }
 
             var delivery = submitting ? SubmitPrompt(StringProperty(hook, "lastUserInput")) : Room.TakeDeliveryBlock(AgentId);
-            var context = submission is null ? delivery : delivery is null ? _request.SystemPrompt : _request.SystemPrompt + "\n\n" + delivery;
+            if (delivery is not null)
+            {
+                context = context is null ? delivery : context + "\n\n" + delivery;
+            }
 
             return string.IsNullOrEmpty(context) ? "{}" : AgyHooks.Context(context);
         }
 
         private async Task<string> AgyStoppedAsync(JsonElement hook, string conversation, CancellationToken cancellationToken)
         {
+            int? first;
+            lock (_lock)
+            {
+                first = _agyFirstStep;
+                _agyFirstStep = null;
+            }
+
             var reason = StringProperty(hook, "terminationReason");
             var error = StringProperty(hook, "error");
             if (!string.IsNullOrWhiteSpace(error) || reason is not ("NO_TOOL_CALL" or "TERMINAL_STEP_TYPE" or "INJECTED_RESPONSE"))
@@ -98,13 +113,6 @@ public partial class Repl
                 FailTurn("agy: " + DisplayText.OneLine(string.IsNullOrWhiteSpace(error) ? reason ?? "unknown stop reason" : error));
 
                 return "{}";
-            }
-
-            int? first;
-            lock (_lock)
-            {
-                first = _agyFirstStep;
-                _agyFirstStep = null;
             }
 
             try

@@ -280,22 +280,15 @@ public partial class Repl
 
             await RunChildScopeAsync(scope, label, async () =>
             {
-                string? wake = null;
-                string WakeText()
+                if (await interactive.EnsureOpenAsync(cancellationToken) is { } openError)
                 {
-                    var block = interactive.Room.TakeWakeDeliveryBlock(interactive.AgentId, operatorMentionId);
-
-                    return wake = block is null ? WakePrompt : WakePrompt + "\n\n" + block;
-                }
-
-                if (await interactive.EnsureOpenAsync(WakeText, cancellationToken) is { } openError)
-                {
+                    cancellationToken.ThrowIfCancellationRequested();
                     LogChat("reopenFailed", interactive.AgentId, messageId, openError);
 
                     return openError;
                 }
 
-                var answer = await interactive.RunAsync(wake ?? WakeText(), InteractivePaste.Wake, cancellationToken);
+                var answer = await interactive.RunAsync(WakePrompt, InteractivePaste.Wake, cancellationToken, operatorMentionId);
                 if (operatorMentionId is { } replyTo && scope.Outcome == "completed" && !interactive.Room.Chat.HasPostedAfter(interactive.AgentId, replyTo))
                 {
                     PostFallbackChildReply(interactive.Room, interactive.AgentId, replyTo, answer);

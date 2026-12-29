@@ -111,7 +111,13 @@ internal sealed partial class TmuxPanes
         {
             null => null,
             { Succeeded: false } => TmuxPaneState.Gone,
-            _ => FirstLine(result.Output) == "1" ? TmuxPaneState.Dead : TmuxPaneState.Alive
+            // Some tmux versions exit successfully with an empty line for a missing pane.
+            _ => FirstLine(result.Output) switch
+            {
+                "0" => TmuxPaneState.Alive,
+                "1" => TmuxPaneState.Dead,
+                _ => TmuxPaneState.Gone
+            }
         };
     }
 

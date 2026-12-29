@@ -97,9 +97,9 @@ public static class ExternalRunner
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(hookFolder);
-        if (request.Runner != Agy || request.Tools is not null)
+        if (request.Runner != Agy)
         {
-            throw new ArgumentException("Expected an agy runner without a tools allow-list", nameof(request));
+            throw new ArgumentException($"Expected an agy runner, not '{request.Runner}'", nameof(request));
         }
 
         // The hooks belong to this pane, not to a shared server or to the user's workspace.
@@ -112,7 +112,8 @@ public static class ExternalRunner
         AddAgyArguments(request, args);
         AddModelAndEffort(request, args);
         // Never interpret agent input as a slash command or shell escape.
-        args.AddRange(["-i", "CodeNinja task:\n" + request.Prompt]);
+        var prefix = request.ResumeId is null ? "CodeNinja task:\n" : "CodeNinja chat wake:\n";
+        args.AddRange(["-i", prefix + request.Prompt]);
 
         return args;
     }

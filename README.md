@@ -393,9 +393,9 @@ Start CodeNinja inside tmux on macOS or Linux. Enable either runner independentl
 }
 ```
 
-This changes how selected runners launch, not which runner is selected. Each child joins session chat. You can type in its pane or mention it in chat. After `idleMinutes` of inactivity (default 30), the pane closes; a mention reopens the same conversation while the parent session is live. Both runners default to print mode, which is also used for one-shot runs, on Windows, or when tmux panes are unavailable.
+This changes how selected runners launch, not which runner is selected. Each child joins session chat. You can type in its pane or mention it in chat. After `idleMinutes` of inactivity (default 30), the pane closes; a mention reopens the same conversation while the parent session is live. Ctrl+C during startup or a chat wake cancels the run without reporting a tmux or reopen failure. Both runners default to print mode, which is also used for one-shot runs, on Windows, or when tmux panes are unavailable.
 
-Agy (tested with 1.6.4) loads hooks from a temporary, private `--add-dir` folder, not your project's or user's `hooks.json`. CodeNinja reads the final answer from Agy's turn transcript. If prompted, answer workspace trust in the pane or configure [Jev startup decisions](docs/jev.md#agydialog).
+For Agy (tested with 1.6.4), CodeNinja puts its relay hooks in a private, temporary `--add-dir` folder. It doesn't modify or disable your user or project hooks. CodeNinja reads the final answer from Agy's turn transcript, preferring the full log. Answer workspace trust in the pane or configure [Jev startup decisions](docs/jev.md#agydialog). Mid-run questions and approvals are yours to answer. Chat wakes wait for the pane to return to its input prompt.
 
 ## Session chat
 

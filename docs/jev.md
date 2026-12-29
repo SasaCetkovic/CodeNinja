@@ -4,7 +4,7 @@ Jev is an optional TypeSafe model that can handle [eight decisions](#decision-po
 
 > **Data sent to TypeSafe.** Jev is off by default. CodeNinja sends nothing to TypeSafe until you enable Jev in your [user settings](../README.md#settings) and supply an API key; exporting the key alone isn't enough.
 >
-> When enabled, CodeNinja sends context to `https://api.typesafe.ai`: prompts; search queries and matching snippets (with absolute paths for hits outside the project); skill names and descriptions; delegated tasks, agent types, and candidate profile metadata (never endpoints, keys, or sign-ins); tool names, inputs, and hook reasons; interactive `claude` startup screens; sub-agent questions and options; and lines typed in the question pane with recent follow-ups. [Sensitive files](../README.md#sensitive-files) are stripped from search hits, and tool inputs targeting a sensitive `file_path` have all other top-level values withheld.
+> When enabled, CodeNinja sends context to `https://api.typesafe.ai`: prompts; search queries and matching snippets (with absolute paths for hits outside the project); skill names and descriptions; delegated tasks, agent types, and candidate profile metadata (never endpoints, keys, or sign-ins); tool names, inputs, and hook reasons; interactive `claude` and `agy` startup dialog screens (including workspace paths); sub-agent questions and options; and lines typed in the question pane with recent follow-ups. [Sensitive files](../README.md#sensitive-files) are stripped from search hits, and tool inputs targeting a sensitive `file_path` have all other top-level values withheld.
 
 ## Turning Jev on and off
 

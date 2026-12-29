@@ -2,7 +2,10 @@ using System.Text.Json;
 using System.Threading.Channels;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Decisions;
+using CodeNinja.Hooks;
 using CodeNinja.Providers;
+using CodeNinja.Tests.Search;
 using CodeNinja.Tests.Session;
 using CodeNinja.Tools;
 using static CodeNinja.Tests.Cli.ScriptedProvider;
@@ -30,6 +33,7 @@ public sealed class ReplInteractiveAgyTests : IDisposable
     {
         Directory.CreateDirectory(Project);
         Directory.CreateDirectory(Path.GetDirectoryName(Transcript)!);
+        _tmux.Screen = _ => "? for shortcuts   plan · Gemini Neon · xhigh";
         _tmux.OnCommand = (args, _, opened) =>
         {
             if (opened is not null && args.Contains(AgyPath)) _opened.Writer.TryWrite((args, opened));
@@ -41,18 +45,26 @@ public sealed class ReplInteractiveAgyTests : IDisposable
     private static string Agent() => Call("Agent", new { description = "ask agy", prompt = TaskText, model = "agy" }, "spawn");
     private static string Mention() => Call("ChatPost", new { text = "check the tests", mentions = new[] { "agent-1" } }, "ping");
 
-    private Task<Repl> CreateAsync(ScriptedProvider parent, TimeProvider? time = null, string? printRunner = null, bool defaultRunner = false)
+    private Task<Repl> CreateAsync(
+        ScriptedProvider parent,
+        TimeProvider? time = null,
+        string? printRunner = null,
+        bool defaultRunner = false,
+        IHookProcessExecutor? stop = null,
+        IDecisionEngine? engine = null,
+        ConsoleTerminal? interactiveTerminal = null)
     {
         var settings = new Settings(
             DefaultProfile: "parent",
             Profiles: [new("parent", Model: "parent-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm"), TestProfiles.Shipped("agy")],
-            Jev: new JevSettings(ApiKey: ""),
+            Jev: new JevSettings(ApiKey: "", Enabled: engine is not null),
+            Hooks: stop is null ? null : new HookSettings(SubagentStop: [new("*", [new(Command: "stop")])], MaxStopContinuations: 1),
             Tmux: new TmuxSettings(true),
             Agents: new AgentsSettings(
                 Runners: defaultRunner ? new Dictionary<string, string> { ["*"] = "agy" } : null,
                 Agy: new AgyRunnerSettings(Interactive: true, IdleMinutes: 1)));
         ITerminal terminal = printRunner is null
-            ? new ConsoleTerminal(new StringReader("delegate it\n"), TextWriter.Null, TextWriter.Null, onExit: _ => { }, width: 200)
+            ? interactiveTerminal ?? new ConsoleTerminal(new StringReader("delegate it\n"), TextWriter.Null, TextWriter.Null, onExit: _ => { }, width: 200)
             : new OneShotTerminal(TextWriter.Null, TextWriter.Null);
         return TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("parent"), terminal, new ReplOptions
         {
@@ -60,6 +72,7 @@ public sealed class ReplInteractiveAgyTests : IDisposable
             SessionFolder = Sessions, ProfileName = "parent", UserHomeOverride = Directory.CreateDirectory(Path.Combine(_root, "home")).FullName,
             XdgConfigHomeOverride = Path.Combine(_root, "config"), InteractiveTime = time,
             ResolveExecutable = name => name switch { "tmux" => Path.Combine(_root, "tmux"), "agy" => printRunner ?? AgyPath, _ => null },
+            HookExecutor = stop, DecisionEngine = engine,
             TmuxRunner = _tmux,
             TmuxEnvironment = name => name switch { "TMUX" => "/tmp/tmux-1/default,1,0", "TMUX_PANE" => "%0", _ => null }
         });
@@ -163,11 +176,188 @@ public sealed class ReplInteractiveAgyTests : IDisposable
         Assert.Equal(_conversation, Argument(resumed.Split, "--conversation"));
         Assert.Equal(first.Folder, resumed.Folder);
         Assert.Contains(Repl.WakePrompt, resumed.Prompt);
-        Assert.Contains("check the tests", resumed.Prompt);
+        Assert.DoesNotContain("check the tests", resumed.Prompt);
+        Assert.Contains("# Session chat", first.Context);
+        Assert.DoesNotContain("# Session chat", resumed.Context);
+        Assert.Contains("check the tests", resumed.Context);
         Assert.Empty(_tmux.Named("paste-buffer"));
         Assert.Equal("resumed answer", SessionFiles.Transcript(ChildFile).Last().Text);
         Assert.False(_tmux.IsOpen(resumed.Pane));
         Assert.False(Directory.Exists(resumed.Folder));
+    }
+
+    [PlatformFact(Needs.Unix)]
+    public async Task Wake_WaitsForTheQuestionToCloseBeforePastingOrSendingEnter()
+    {
+        var parent = new ScriptedProvider(Agent(), Mention(), Text("done"));
+        var captured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pasted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var repl = await CreateAsync(parent);
+        var running = repl.RunAsync();
+        var agy = await StartAsync();
+        _tmux.Screen = _ =>
+        {
+            captured.TrySetResult();
+            return "Question 1/1: Pick a color\n> 1. red\n  2. blue\n↑/↓ Navigate · enter Select · esc Skip\nesc to cancel   plan · Gemini Neon · xhigh · ⚑ 1 needs you · alt+[ agents";
+        };
+        _tmux.OnCommand += (args, input, _) =>
+        {
+            if (args[0] == "load-buffer") pasted.TrySetResult(input!);
+        };
+        await StopAsync(agy, "first answer");
+        await captured.Task.WaitAsync(Wait);
+        Assert.Empty(_tmux.Named("load-buffer"));
+        Assert.DoesNotContain(_tmux.To(agy.Pane), args => args.Contains("Enter"));
+        _tmux.Screen = _ => "? for shortcuts   plan · Gemini Neon · xhigh";
+        var wake = await pasted.Task.WaitAsync(Wait);
+        await PreInvocationAsync(agy, wake, 3);
+        await StopAsync(agy, "wake answer", 3);
+        Assert.Equal(0, await running.WaitAsync(Wait));
+        Assert.Contains("check the tests", wake);
+    }
+
+    [PlatformFact(Needs.Unix)]
+    public async Task FailedReopen_PreservesUnreadChatForTheNextMention()
+    {
+        var retry = Call("ChatPost", new { text = "try again", mentions = new[] { "agent-1" } }, "retry");
+        var parent = new ScriptedProvider(Agent(), Mention(), retry, Text("done"));
+        await using var repl = await CreateAsync(parent);
+        var running = repl.RunAsync();
+        var agy = await StartAsync();
+        var attempts = 0;
+        _tmux.Answer = args =>
+        {
+            // tmux 3.8a reports a missing pane with an empty line and exit code 0.
+            if (args[0] == "display-message" && args.Contains(agy.Pane)) return TmuxResult.Success("\n");
+            if (args[0] == "split-window" && args.Contains("--conversation") && ++attempts == 1) return TmuxResult.Failure("pane unavailable");
+            return null;
+        };
+        await StopAsync(agy, "first answer");
+        var resumed = await StartAsync(3);
+        await StopAsync(resumed, "second answer", 3);
+        Assert.Equal(0, await running.WaitAsync(Wait));
+        Assert.Equal(2, attempts);
+        Assert.Contains("check the tests", resumed.Context);
+        Assert.Contains("try again", resumed.Context);
+    }
+
+    private sealed class ContinueOnce : IHookProcessExecutor
+    {
+        private int _calls;
+
+        public Task<HookProcessOutput> ExecuteAsync(
+            string command,
+            string cwd,
+            string stdinPayload,
+            int? timeoutSeconds,
+            CancellationToken cancellationToken = default)
+        {
+            var answer = ++_calls == 1 ? """{"decision":"block","reason":"finish"}""" : "{}";
+            return Task.FromResult(new HookProcessOutput(0, answer, "", false, TimeSpan.Zero));
+        }
+    }
+
+    [PlatformFact(Needs.Unix)]
+    public async Task ContinuedStop_UsesNewStepsEvenWhenInvocationNumbersKeepIncreasing()
+    {
+        var parent = new ScriptedProvider(Agent(), Text("done"));
+        await using (var repl = await CreateAsync(parent, stop: new ContinueOnce()))
+        {
+            var running = repl.RunAsync();
+            var agy = await StartAsync();
+            var reply = await StopAsync(agy, "draft");
+            Assert.Equal("continue", JsonElement.Parse(reply!).GetProperty("decision").GetString());
+            await PreInvocationAsync(agy, TaskText, 3, invocationNum: 2);
+            await StopAsync(agy, "final", 3);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        Assert.Equal("final", ToolResult(parent.Requests[1], "spawn"));
+        Assert.Equal([TaskText, "draft", "finish", "final"], SessionFiles.Transcript(ChildFile).Select(m => m.Text));
+    }
+
+    [PlatformFact(Needs.Unix)]
+    public async Task CtrlCDuringDialogKeys_DoesNotReportATmuxFailureOrPromptForInput()
+    {
+        using var errors = new StringWriter();
+        var terminal = new ConsoleTerminal(new StringReader("delegate it\n"), TextWriter.Null, errors, onExit: _ => { }, width: 200);
+        var answers = new Dictionary<string, DecisionAnswer> { ["option"] = new("choice", Choice: "No, exit", Confidence: 0.99) };
+        var engine = RecordingDecisionEngine.Answering(new DecisionResult("jev", answers, TestJson.ToElement(answers)));
+        _tmux.Screen = _ => AgyDialogScreenTests.Trust;
+        _tmux.Answer = args =>
+        {
+            if (args is not ["send-keys", .., "Enter"]) return null;
+            terminal.HandleCancelKey();
+            throw new OperationCanceledException();
+        };
+        await using (var repl = await CreateAsync(new ScriptedProvider(Agent()), engine: engine, interactiveTerminal: terminal))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        Assert.Contains("Agent 1: canceled", errors.ToString());
+        Assert.DoesNotContain("answer Antigravity CLI's dialog", errors.ToString());
+        Assert.DoesNotContain(SessionFiles.Lines(Path.ChangeExtension(ChildFile, "log.jsonl")), line => line.GetProperty("kind").GetString() == "tmux");
+    }
+
+    [PlatformFact(Needs.Unix)]
+    public Task CtrlCDuringWakePaneCheck_DoesNotLogReopenFailed() => CancelWakeAsync("display-message");
+
+    [PlatformFact(Needs.Unix)]
+    public Task CtrlCDuringWakeCapture_DoesNotPrintAWaitStatus() => CancelWakeAsync("capture-pane");
+
+    [PlatformFact(Needs.Unix)]
+    public Task CtrlCDuringWakeReopen_DoesNotLogReopenFailed() => CancelWakeAsync("split-window");
+
+    private async Task CancelWakeAsync(string command)
+    {
+        using var errors = new StringWriter();
+        var terminal = new ConsoleTerminal(new StringReader("delegate it\n"), TextWriter.Null, errors, onExit: _ => { }, width: 200);
+        var parent = new ScriptedProvider(Agent(), Mention(), Text("done"));
+        await using (var repl = await CreateAsync(parent, interactiveTerminal: terminal))
+        {
+            var running = repl.RunAsync();
+            var agy = await StartAsync();
+            _tmux.Answer = args =>
+            {
+                if (command == "split-window" && args[0] == "display-message" && args.Contains(agy.Pane)) return TmuxResult.Success("\n");
+                if (args[0] != command || !(args.Contains(agy.Pane) || args.Contains("--conversation"))) return null;
+                terminal.HandleCancelKey();
+                throw new OperationCanceledException();
+            };
+            await StopAsync(agy, "first answer");
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        Assert.Contains("Agent 1: canceled", errors.ToString());
+        Assert.DoesNotContain("waiting for Antigravity CLI", errors.ToString());
+        Assert.DoesNotContain(SessionFiles.Lines(Path.ChangeExtension(SessionFiles.Single(Sessions), "log.jsonl")),
+            line => line.TryGetProperty("event", out var name) && name.GetString() == "reopenFailed");
+    }
+
+    [PlatformFact(Needs.Unix)]
+    public async Task ManuallyAnsweredTrust_CancelsPendingDecisionAndLetsPreInvocationRun()
+    {
+        var asking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var engine = new RecordingDecisionEngine(async (_, _, token) =>
+        {
+            asking.TrySetResult();
+            using var registration = token.Register(() => canceled.TrySetResult());
+            await Task.Delay(Timeout.Infinite, token);
+            throw new InvalidOperationException();
+        });
+        _tmux.Screen = _ => AgyDialogScreenTests.Trust;
+        var parent = new ScriptedProvider(Agent(), Text("done"));
+        await using var repl = await CreateAsync(parent, engine: engine);
+        var running = repl.RunAsync();
+        await asking.Task.WaitAsync(Wait);
+        var agy = await StartAsync();
+        await canceled.Task.WaitAsync(Wait);
+        await StopAsync(agy, "answer");
+        Assert.Equal(0, await running.WaitAsync(Wait));
+        Assert.DoesNotContain(_tmux.To(agy.Pane), args => args.Contains("Enter"));
+        Assert.Equal("answer", ToolResult(parent.Requests[1], "spawn"));
     }
 
     [PlatformFact(Needs.Unix)]
@@ -222,6 +412,7 @@ public sealed class ReplInteractiveAgyTests : IDisposable
 
     private sealed record Agy(string[] Split, string Pane, string Socket, string Token)
     {
+        public string Context { get; init; } = "";
         public string Folder => Argument(Split, "--add-dir");
         public string Prompt => Argument(Split, "-i");
     }
@@ -240,14 +431,15 @@ public sealed class ReplInteractiveAgyTests : IDisposable
         string command = hooks.GetProperty("PreInvocation")[0].GetProperty("command").GetString()!;
         string[] words = [.. BashReadOnlyCheck.Tokenize(command)!];
         var agy = new Agy(split, pane, Argument(words, "--socket"), Argument(words, "--token"));
-        await PreInvocationAsync(agy, agy.Prompt, step);
-        return agy;
+        var response = await PreInvocationAsync(agy, agy.Prompt, step);
+        var context = JsonElement.Parse(response!).GetProperty("injectSteps")[0].GetProperty("systemMessage").GetProperty("systemMessage").GetString();
+        return agy with { Context = context! };
     }
 
-    private Task PreInvocationAsync(Agy agy, string prompt, int step) =>
-        HookAsync(agy, "PreInvocation", new { invocationNum = 0, initialNumSteps = step, lastUserInput = prompt });
+    private Task<string?> PreInvocationAsync(Agy agy, string prompt, int step, int invocationNum = 0) =>
+        HookAsync(agy, "PreInvocation", new { invocationNum, initialNumSteps = step, lastUserInput = prompt });
 
-    private Task StopAsync(Agy agy, string answer, int step = 1)
+    private Task<string?> StopAsync(Agy agy, string answer, int step = 1)
     {
         File.AppendAllText(Transcript, TestJson.Serialize(new { step_index = step, source = "MODEL", type = "PLANNER_RESPONSE", status = "DONE", content = answer }) + "\n");
         return HookAsync(agy, "Stop", new { terminationReason = "NO_TOOL_CALL" });
