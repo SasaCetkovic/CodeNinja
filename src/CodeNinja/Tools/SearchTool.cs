@@ -9,7 +9,7 @@ public sealed class SearchTool
     public const string Name = "Search";
 
     private const string _Description =
-        "Searches file contents and symbol definitions with a case-sensitive regular expression. " +
+        "Searches file contents and Symbols definitions (including structural names such as HTML IDs, CSS selectors and top-level JSON keys) with a case-sensitive regular expression. " +
         "Escape regex metacharacters for literal matching. Returns at most 255 deduplicated entries " +
         "with absolute paths and one-based line numbers, in path and line order by default. " +
         "Text includes gitignored files unless respectIgnore is true; symbol discovery always honors repository ignore rules. " +

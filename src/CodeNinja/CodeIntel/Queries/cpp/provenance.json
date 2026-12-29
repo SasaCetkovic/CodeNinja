@@ -1,0 +1,14 @@
+{
+  "bindingVersion": "1.3.0",
+  "bindingCommit": "8cae484bc033dac6e492ed15166877f3d784850f",
+  "sources": [
+    {
+      "url": "https://github.com/tree-sitter/tree-sitter-cpp/blob/12bd6f7e96080d2e70ec51d4068f2f66120dde35/queries/tags.scm",
+      "grammarCommit": "12bd6f7e96080d2e70ec51d4068f2f66120dde35",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "sha256": "029731ca946e32f919491d9f76c85a50e5deb5ad1934e37fd6849312c0d4a705",
+      "byteLength": 668
+    }
+  ]
+}

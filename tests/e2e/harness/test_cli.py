@@ -199,6 +199,36 @@ class CliBasicsTests(IsolatedCliTestCase):
 
 # ---------------------------------------------------------------------------------------------------------------
 class CodeParsingTests(IsolatedCliTestCase):
+    def test_bundled_grammar_outlines(self):
+        samples = {
+            "build.sh": ("build() { :; }\n", "function build"),
+            "data.json": ('{"items": [{"id": 1}]}', "key items"),
+            "index.html": ('<img id="photo">\n  <br>', "id photo"),
+            "lib.c": ("void run(void) {}", "function run"),
+            "lib.cpp": ("void a::b::Box::reset() {}", "method reset"),
+            "lib.h": ("#define LIMIT 12\n", "macro LIMIT"),
+            "page.razor": ("@code { void Load() {} }", "method Load"),
+            "style.css": (".card { color: red; }", "selector .card"),
+        }
+        if os.name == "nt":
+            samples["config.toml"] = ("[server]\n", "table server")
+        expected = []
+        for name, (source, symbol) in sorted(samples.items()):
+            path = os.path.join(self.project, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(source)
+            expected.extend([f"{path}:", f"  1-1: {symbol}"])
+        provider = FakeProvider(self.root, [
+            {"tool_calls": [{"id": "outline", "name": "Symbols", "arguments": {"file_path": self.project}}]},
+            {"content": "done"},
+        ])
+        self.addCleanup(provider.stop)
+        provider.settings(os.path.join(self.root, "config", "codeninja", "settings.json"))
+
+        proc = self.run_cli("--mode", "ask", "-p", "Outline this directory.")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(tool_results(provider)["outline"].splitlines(), expected)
+
     def test_syntax_check_after_write_and_repo_map_in_the_system_prompt(self):
         src_dir = os.path.join(self.project, "src")
         os.makedirs(src_dir)

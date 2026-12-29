@@ -13,12 +13,21 @@ import zipfile
 
 root = pathlib.Path(__file__).resolve().parents[1]
 fallback = "R5: build natives from the binding repository at 8cae484bc033dac6e492ed15166877f3d784850f or fork it"
-verified_probe_rids = ("linux-x64", "linux-arm64", "osx-x64", "osx-arm64")
 platform_rids = ("linux-x64", "linux-arm64", "osx-x64", "osx-arm64", "win-x64", "win-arm64")
 all_tool_rids = (*platform_rids, "any")
-grammars = ("tree-sitter", "tree-sitter-c-sharp", "tree-sitter-go", "tree-sitter-python", "tree-sitter-rust", "tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-javascript")
-families = ("c-sharp", "go", "python", "rust", "typescript", "javascript")
-supplement_families = ("c-sharp", "typescript")
+upstream_families = ("c-sharp", "go", "python", "rust", "typescript", "javascript", "c", "cpp")
+local_families = ("bash", "css", "html", "json", "razor", "swift", "toml")
+families = (*upstream_families, *local_families)
+supplement_families = ("c-sharp", "typescript", "c", "cpp")
+
+
+def native_libraries(rid):
+    yield "tree-sitter"
+    for grammar in (*families, "tsx"):
+        # The Windows Swift binary is shipped but ABI-incompatible; it must not be registered.
+        if grammar not in ("swift", "toml") or rid.startswith("win-"):
+            yield "tree-sitter-" + grammar
+
 
 probe_source = r'''
 using System.Text.Json;
@@ -52,7 +61,9 @@ foreach (var language in LanguageRegistry.Default.Definitions)
     Require(expectedComposed.TryGetValue(family, out var expectedText), $"Unexpected query family {family}");
     Require(language.LoadTagsQuery() == expectedText, $"Changed query {family}");
 }
-var samples = new (string Extension, string Source, string DefinitionKind, string DefinitionName, string ReferenceKind, string ReferenceName)[]
+Require(LanguageRegistry.Default.FindByPath("sample.swift") is null, "Packaged Swift grammar is not ABI-compatible");
+Require((LanguageRegistry.Default.FindByPath("sample.toml") != null) == OperatingSystem.IsWindows(), "TOML must be bundled only on Windows");
+var samples = new List<(string Extension, string Source, string DefinitionKind, string DefinitionName, string SecondKind, string SecondName)>
 {
     (".cs", "class Widget { void Run() { this.Run(); } }", "definition.class", "Widget", "reference.send", "Run"),
     (".go", "package main\nfunc helper() {}\nfunc main() { helper() }", "definition.function", "helper", "reference.call", "helper"),
@@ -61,21 +72,32 @@ var samples = new (string Extension, string Source, string DefinitionKind, strin
     (".ts", "interface Widget { run(): void; } function helper() {} helper();", "definition.interface", "Widget", "reference.call", "helper"),
     (".tsx", "interface Widget { run(): void; } function helper() { return <div/>; } helper();", "definition.interface", "Widget", "reference.call", "helper"),
     (".js", "function helper() {} helper();", "definition.function", "helper", "reference.call", "helper"),
-    (".jsx", "function helper() { return <div/>; } helper();", "definition.function", "helper", "reference.call", "helper")
+    (".jsx", "function helper() { return <div/>; } helper();", "definition.function", "helper", "reference.call", "helper"),
+    (".sh", "helper() { return 0; }\nhelper", "definition.function", "helper", "reference.call", "helper"),
+    (".c", "int helper(void) { return 1; } int main(void) { return helper(); }", "definition.function", "helper", "reference.call", "helper"),
+    (".cpp", "class Widget { public: void run() {} }; void use(Widget& w) { w.run(); }", "definition.method", "run", "reference.call", "run"),
+    (".css", ".card { color: red; } @keyframes pulse { from { opacity: 0; } }", "definition.selector", ".card", "definition.keyframes", "pulse"),
+    (".html", "<main id='app'><h1>Welcome</h1></main>", "definition.id", "app", "definition.heading", "Welcome"),
+    (".json", "{\"theme\": {\"color\": \"red\"}, \"items\": []}", "definition.key", "theme", "definition.key", "items"),
+    (".razor", "@code { void Run() { Run(); } }", "definition.method", "Run", "reference.call", "Run")
 };
+if (OperatingSystem.IsWindows()) samples.Add((".toml", "[server]\nport = 80\n", "definition.table", "server", "definition.key", "port"));
 foreach (var sample in samples)
 {
     var language = LanguageRegistry.Default.FindByPath("sample" + sample.Extension)!;
     var result = new CodeParser().Parse(language, sample.Source);
     Require(!result.HasSyntaxErrors, $"Syntax errors for {language.Name}");
     Require(result.Captures.Any(c => c.Name == sample.DefinitionName && c.CaptureName == sample.DefinitionKind), $"Missing definition for {language.Name}");
-    Require(result.Captures.Any(c => c.Name == sample.ReferenceName && c.CaptureName == sample.ReferenceKind), $"Missing reference for {language.Name}");
+    Require(result.Captures.Any(c => c.Name == sample.SecondName && c.CaptureName == sample.SecondKind), $"Missing {sample.SecondKind} for {language.Name}");
+    Require(new CodeParser().ParseSyntax(language, sample.Source + "\n<\n").Any(d => d.Kind == "ERROR"), $"Missing syntax feedback for {language.Name}");
 }
 var supplementSamples = new (string Extension, string Source, string DefinitionKind, string DefinitionName)[]
 {
     (".cs", "public record Item(int Id); public struct Box {} public enum Mode { A } public delegate void Cb();", "definition.record", "Item"),
     (".ts", "export type Id = string; export enum Kind { A }", "definition.type", "Id"),
-    (".tsx", "export type Props = { x: number }; export enum Theme { Dark }", "definition.enum", "Theme")
+    (".tsx", "export type Props = { x: number }; export enum Theme { Dark }", "definition.enum", "Theme"),
+    (".h", "#define LIMIT 32\n", "definition.macro", "LIMIT"),
+    (".hpp", "namespace ui { using Id = int; }", "definition.namespace", "ui")
 };
 foreach (var sample in supplementSamples)
 {
@@ -200,14 +222,18 @@ def check_notice(package, prefix, relative):
 def check_notices_and_queries(package, prefix):
     expected_resources = {}
     expected_composed = {}
+    local_license = prefix + "CodeIntel/Queries/LICENSE"
+    require(local_license in package.namelist() and package.read(local_license) == (root / "LICENSE").read_bytes(), "Missing or changed CodeNinja query license")
     for family in families:
         directory = root / "src/CodeNinja/CodeIntel/Queries" / family
         require((directory / "tags.scm").is_file(), f"Missing source query family {family}")
-        for filename in ("LICENSE", "provenance.json"):
-            check_notice(package, prefix, f"CodeIntel/Queries/{family}/{filename}")
+        check_notice(package, prefix, f"CodeIntel/Queries/{family}/provenance.json")
+        if family in upstream_families:
+            check_notice(package, prefix, f"CodeIntel/Queries/{family}/LICENSE")
         query = (directory / "tags.scm").read_bytes()
         sources = json.loads((directory / "provenance.json").read_bytes())["sources"]
         require(len(sources) == (2 if family == "typescript" else 1), f"Wrong query component count {family}")
+        require((sources[0].get("origin") == "CodeNinja") == (family in local_families), f"Wrong query origin {family}")
         offset = 0
         for index, source in enumerate(sources):
             length = source["byteLength"]
@@ -223,7 +249,7 @@ def check_notices_and_queries(package, prefix):
         if family in supplement_families:
             supplement_path = directory / "supplement.scm"
             require(supplement_path.is_file(), f"Missing supplement query for {family}")
-            supplement_text = supplement_path.read_text(encoding="utf-8")
+            supplement_text = supplement_path.read_bytes().decode("utf-8")
             expected_resources[f"CodeNinja.CodeIntel.Queries.{family}.supplement.scm"] = supplement_text
             expected_composed[family] = query_text + "\n" + supplement_text
         else:
@@ -301,7 +327,7 @@ def inspect_rid_package(package, rid, advertised_platform_rids):
     deps = json.loads(package.read(prefix + "CodeNinja.deps.json"))
     target = deps["targets"][deps["runtimeTarget"]["name"]]
     native_entries = target.get("TreeSitter.DotNet/1.3.0", {}).get("native", {})
-    for grammar in grammars:
+    for grammar in native_libraries(rid):
         flat = native_library_name(rid, grammar)
         require(prefix + flat in names and package.getinfo(prefix + flat).file_size > 0, f"Missing native asset {rid}/{flat}")
         dep_key = f"runtimes/{rid}/native/{flat}"
@@ -332,7 +358,7 @@ def inspect_any_package(package, advertised_platform_rids=platform_rids):
     target = deps["targets"][deps["runtimeTarget"]["name"]]
     runtime_targets = target.get("TreeSitter.DotNet/1.3.0", {}).get("runtimeTargets", {})
     for rid in advertised_platform_rids:
-        for grammar in grammars:
+        for grammar in native_libraries(rid):
             relative = f"runtimes/{rid}/native/{native_library_name(rid, grammar)}"
             require(prefix + relative in names and package.getinfo(prefix + relative).file_size > 0, f"Missing native asset {rid}/{grammar}")
             metadata = runtime_targets.get(relative, {})
@@ -489,7 +515,7 @@ def verify_packages(pointer_path, test_missing_runtime_targets=False, run_probes
 
     current_rid = host_rid()
     if run_probes:
-        if current_rid in verified_probe_rids and current_rid in listed:
+        if current_rid in platform_rids and current_rid in listed:
             host_path = rid_paths[current_rid]
             with zipfile.ZipFile(host_path) as host_pkg:
                 run_probe(host_pkg, f"tools/net11.0/{current_rid}/", expected_queries)
@@ -503,7 +529,7 @@ def verify_packages(pointer_path, test_missing_runtime_targets=False, run_probes
         reject_missing_non_host_supplement(non_host_rid, rid_paths[non_host_rid], expected_queries)
     probe_note = " and packaged execution" if run_probes else ""
     print(f"R5 packages verified ({pointer_id} {version}): pointer + {len(advertised_platform_rids)} RID packages "
-          f"({', '.join(advertised_platform_rids)}) + any fallback, eight native libraries each, exact embedded queries "
+          f"({', '.join(advertised_platform_rids)}) + any fallback, RID-specific native libraries, exact embedded queries "
           f"statically verified in all {len(assembly_specs)} assemblies, pinned license notices{probe_note}.")
 
 

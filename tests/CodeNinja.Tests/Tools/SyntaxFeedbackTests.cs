@@ -19,20 +19,14 @@ public sealed class SyntaxFeedbackTests : IDisposable
 {
     private readonly string _folder = Directory.CreateTempSubdirectory("cn-syntax-feedback-").FullName;
 
-    // Per tool, one source with an ERROR node and one with a MISSING node, from the checker's own per-language samples.
     public static IEnumerable<object[]> MalformedCalls()
     {
-        foreach (var (tool, errorIn, missingIn) in new[] { ("Write", ".cs", ".py"), ("Edit", ".ts", ".go") })
+        foreach (var (extension, clean, missing) in SyntaxCheckerTests.Samples)
         {
-            var clean = Sample(SyntaxCheckerTests.CleanSources, errorIn);
-            yield return [tool, errorIn, clean, clean + "\n@@@\n", "ERROR"];
-            yield return [tool, missingIn, Sample(SyntaxCheckerTests.CleanSources, missingIn),
-                Sample(SyntaxCheckerTests.MissingSources, missingIn), "MISSING"];
+            yield return ["Write", extension, clean, clean + "\n<\n", "ERROR"];
+            yield return ["Edit", extension, clean, missing, "MISSING"];
         }
     }
-
-    private static string Sample(TheoryData<string, string> sources, string extension) =>
-        (string)sources.Single(source => (string)source[0] == extension)[1];
 
     public static IEnumerable<object[]> CleanCalls() =>
         from tool in new[] { "Write", "Edit" }
@@ -103,7 +97,7 @@ public sealed class SyntaxFeedbackTests : IDisposable
     public async Task ValidOrRepairedFilesHaveNoSyntaxBanner(string toolName, string extension, string clean)
     {
         var path = Path.Combine(_folder, "source" + extension);
-        var broken = clean + "\n@@@\n";
+        var broken = clean + "\n<\n";
         await File.WriteAllTextAsync(path, broken);
         var result = Assert.IsType<string>(await Invoker().InvokeAsync(
             Context(Tool(toolName), Args(toolName, path, broken, clean)), CancellationToken.None));

@@ -183,6 +183,13 @@ public sealed class SearchToolTests : IDisposable
     }
 
     [Fact]
+    public async Task Search_MultilineCppNamespaceDoesNotShiftSubsequentSymbolMatches()
+    {
+        Write("api.cpp", "namespace net::\nio {\nvoid Target() {}\n}\n");
+        Assert.Equal(P("api.cpp") + ":3:function Target", await SearchAsync("^Target$"));
+    }
+
+    [Fact]
     public async Task Search_CombinesTextAndSymbols_DeduplicatesAndKeepsTextContent()
     {
         Write("union.cs", "class Target {}\n// Target text\nclass LaterTarget {}\n");

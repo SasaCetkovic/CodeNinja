@@ -289,6 +289,12 @@ Add patterns via `{"search": {"sensitiveFiles": ["*.secret", "config/credentials
 
 Results over `tools.maxResultChars` (default `10,000`) return an excerpt and a path in the [session folder](#logging); shell and `Grep` cap at one million characters on disk. `Grep` counts context separators across batches but doesn't insert one before a binary-file notice. `Read` with `full: true` skips truncation up to `tools.read.maxFullChars` (default `100,000`), so use `offset` and `limit` for bigger files.
 
+### Symbols and syntax feedback
+
+`Symbols` outlines files and directories or finds definitions by exact name. `Search` matches the same names as well as file text. After a successful `Edit` or `Write`, CodeNinja reports syntax errors it finds on disk, without reverting the change. These checks use [Tree-sitter](docs/tree-sitter-grammars.md), not a compiler or language server.
+
+Bundled support covers Bash, C (`.h` included), C++, C#, CSS, Go, HTML, JavaScript/JSX, JSON, Python, Razor, Rust and TypeScript/TSX. Structural outlines include HTML IDs and plain headings, CSS selectors and keyframes, and top-level JSON keys. TOML tables and keys are bundled on Windows only. Swift requires a rebuilt grammar on every platform; [optional grammar builds](docs/tree-sitter-grammars.md#optional-grammar-builds) also enable TOML on Linux and macOS. Optional grammars load only from their installation paths. If a grammar is missing or incompatible, `Search` still matches text.
+
 ### LSP
 
 Install a [language server](docs/lsp.md) for definitions, references, and call hierarchies in C#, Go, Python, Rust, or JS/TS. Servers start on first use; raise `lsp.timeout` (default `60` s) if a large project times out loading. For C# startup problems check `csharp-ls --diagnose` first. CodeNinja handles unescaped file names in C# call hierarchy results, but `csharp-ls` 0.22.0 doesn't report outgoing calls.

@@ -11,7 +11,7 @@ internal static class AgyHooks
     {
         var command = ShellQuote.Join([.. ownCommand, InteractiveRelayCommand.Name, InteractiveRelayCommand.HookName, "--socket", socketPath, "--token", token]);
         JsonObject Handler(int timeout) => new() { ["type"] = "command", ["command"] = command, ["timeout"] = timeout };
-        JsonArray Tools(string matcher) => [new JsonObject { ["matcher"] = matcher, ["hooks"] = new JsonArray(Handler(InteractiveRelayCommand.TimeoutSeconds)) }];
+        JsonArray Tools(string matcher) => new(new JsonObject { ["matcher"] = matcher, ["hooks"] = new JsonArray(Handler(InteractiveRelayCommand.TimeoutSeconds)) });
         var hooks = new JsonObject
         {
             // Agy merges hooks by name across workspaces. Keep this key independent of the private relay token.

@@ -13,7 +13,8 @@ public static class EditTool
         "Performs exact string replacements in files. The file_path parameter must be an absolute path. " +
         "old_string must match the file's text exactly, including whitespace and indentation. " +
         "The edit fails if old_string is not unique in the file; either include more surrounding context to make it unique " +
-        "or set replace_all to true to replace every occurrence. new_string must differ from old_string.";
+        "or set replace_all to true to replace every occurrence. new_string must differ from old_string. " +
+        "Syntax diagnostics for supported files are advisory and do not undo a successful edit.";
 
     private const string _Schema = """
                                   {

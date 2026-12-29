@@ -1,0 +1,2 @@
+# Query hashes and embedded query composition depend on exact bytes.
+*.scm text eol=lf

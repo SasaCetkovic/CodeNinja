@@ -1,0 +1,13 @@
+{
+  "bindingVersion": "1.3.0",
+  "bindingCommit": "8cae484bc033dac6e492ed15166877f3d784850f",
+  "sources": [
+    {
+      "origin": "CodeNinja",
+      "grammarCommit": "73a3947324f6efddf9e17c0ea58d454843590cc0",
+      "license": "MIT",
+      "sha256": "1a61c1ad43ce265cd66ca85a173cca08cb7efe15dcd1c0579242e0f1b3344fd3",
+      "byteLength": 1290
+    }
+  ]
+}

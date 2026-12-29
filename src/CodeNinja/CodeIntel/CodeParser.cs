@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using TreeSitter;
 
 namespace CodeNinja.CodeIntel;
@@ -82,9 +83,9 @@ public sealed class CodeParser
 
     private static NativeGrammar Rent(LanguageDefinition language)
     {
-        return _pools.GetValue(language, static _ => new NativePool()).TryTake(out var native)
-            ? native
-            : new NativeGrammar(language.GrammarName);
+        var pool = _pools.GetValue(language, static definition => new NativePool(definition));
+
+        return pool.TryTake(out var native) ? native : new NativeGrammar(pool.CreateLanguage());
     }
 
     // A failed parse may leave native state unsafe to reuse.
@@ -97,7 +98,7 @@ public sealed class CodeParser
 
         if (succeeded)
         {
-            _pools.GetValue(language, static _ => new NativePool()).Add(native);
+            _pools.GetValue(language, static definition => new NativePool(definition)).Add(native);
         }
         else
         {
@@ -208,14 +209,43 @@ public sealed class CodeParser
     }
 
     // Concurrent parses must never share a native parser or query.
-    private sealed class NativePool : ConcurrentBag<NativeGrammar>;
+    private sealed class NativePool(LanguageDefinition definition) : ConcurrentBag<NativeGrammar>
+    {
+        private readonly Lazy<Language>? _optional = definition.NativeLibraryPath is { } path
+            ? new Lazy<Language>(() => LoadExplicitLanguage(path, definition.GrammarName))
+            : null;
+
+        public Language CreateLanguage() => _optional?.Value.Copy() ?? new Language(definition.GrammarName);
+
+        private static unsafe Language LoadExplicitLanguage(string path, string grammar)
+        {
+            // The binding's string overload retries by bare name on failure. Never search for an optional grammar.
+            if (!Path.IsPathFullyQualified(path))
+            {
+                throw new ArgumentException("An optional grammar requires an absolute library path.", nameof(path));
+            }
+
+            var handle = NativeLibrary.Load(path);
+            try
+            {
+                var factory = (delegate* unmanaged[Cdecl]<nint>)NativeLibrary.GetExport(handle, "tree_sitter_" + grammar.Replace('-', '_'));
+                // Pooled copies point into static tables. Keep the module loaded for the life of the process.
+                return new Language(factory());
+            }
+            catch
+            {
+                NativeLibrary.Free(handle);
+                throw;
+            }
+        }
+    }
 
     // Lazy initialization keeps failures attributed to the same stage as a fresh parse.
-    private sealed class NativeGrammar(string grammarName) : IDisposable
+    private sealed class NativeGrammar(Language language) : IDisposable
     {
         private Parser? _parser;
 
-        public Language Language { get; } = new(grammarName);
+        public Language Language { get; } = language;
         public Query? Query { get; set; }
 
         public void Dispose()

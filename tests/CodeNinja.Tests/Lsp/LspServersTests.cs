@@ -4,15 +4,19 @@ using CodeNinja.Lsp;
 
 namespace CodeNinja.Tests.Lsp;
 
-/// <summary>The built-in server table: parity with the tree-sitter languages and the settings ids, and overrides.</summary>
+/// <summary>The built-in server table, settings ids and overrides.</summary>
 public sealed class LspServersTests
 {
     [Fact]
-    public void EveryTreeSitterExtension_MapsToAServer()
+    public void TreeSitterRegistrationDoesNotImplyServerSupport()
     {
-        foreach (string extension in LanguageRegistry.Default.Definitions.SelectMany(d => d.Extensions))
+        foreach (var language in LanguageRegistry.Default.Definitions)
         {
-            Assert.True(LspServers.FindByPath("/r/file" + extension) is not null, $"no language server serves {extension}");
+            var hasServer = language.GrammarName is "c-sharp" or "go" or "python" or "rust" or "typescript" or "tsx" or "javascript";
+            foreach (var extension in language.Extensions)
+            {
+                Assert.Equal(hasServer, LspServers.FindByPath("/r/file" + extension) is not null);
+            }
         }
         Assert.Null(LspServers.FindByPath("/r/notes.md"));
     }

@@ -8,15 +8,16 @@ public sealed class SymbolsTool
 {
     public const string Name = "Symbols";
 
-    private const string _Description =
+    private static readonly string _Description =
         "Lists definitions captured by registered tags queries in a file or directory, including nested definitions, " +
         "or finds every captured repository definition of an exact name. " +
         "Some declaration kinds are not indexed, and malformed source may produce incomplete results. " +
         "Provide exactly one of file_path (absolute path to a file or directory) or name (case-sensitive exact match). " +
         "File outlines show <path>:<start>-<end>: <kind> <name>; directory outlines group definitions under each file path " +
         "with inclusive one-based declaration line ranges; name lookup shows the symbol's name line. " +
-        "Supports C#, Go, Python, Rust, TypeScript/TSX and JavaScript/JSX. Directory outlines and repository lookup always respect ignore files; " +
-        "directory outlines omit sensitive files. Reads current disk content on each call.";
+        $"Supports {string.Join(", ", LanguageRegistry.Default.Definitions.Select(d => d.Name))}. " +
+        "Includes JSX, HTML IDs and headings, CSS selectors and keyframes, and top-level JSON keys. .h headers use C. " +
+        "Directory outlines and repository lookup respect ignore files and omit sensitive files. Reads current disk content on each call.";
 
     private const string _Schema = """
                                   {
@@ -154,7 +155,7 @@ public sealed class SymbolsTool
             return $"error: repository discovery failed: {ex.Message}";
         }
 
-        var definitions = await _index.BuildAsync(files, cancellationToken);
+        var definitions = await _index.BuildAsync(files.Where(file => !_sensitiveFiles.IsSensitive(file)), cancellationToken);
         var matches = definitions.Where(d => string.Equals(d.Name, name, StringComparison.Ordinal)).ToArray();
 
         return matches.Length == 0

@@ -14,7 +14,7 @@ namespace CodeNinja.Tests.CodeIntel;
 public class LanguageRegistryTests
 {
     [Fact]
-    public void SeventhLanguageNeedsOnlyEntryAndEmbeddedQuery()
+    public void CustomRegistrationNeedsOnlyEntryAndEmbeddedQuery()
     {
         var c = Fixture("C", "c", "c-tags.scm", ".c");
         var result = new CodeParser().Parse(c, "int helper() { return 1; } int main() { return helper(); }");
@@ -111,8 +111,40 @@ public class LanguageRegistryTests
         Assert.Equal("outer", source[outer.NameRange.Start.Offset..outer.NameRange.End.Offset]);
     }
 
+    [Theory]
+    [InlineData("Bash", "bash", ".sh .bash .bashrc .bash_profile .bash_login .bash_logout .bash_aliases")]
+    [InlineData("C", "c", ".c .h")]
+    [InlineData("C++", "cpp", ".cpp .cc .cxx .c++ .hpp .hh .hxx .h++ .ipp .tpp .inl .ixx .cppm")]
+    [InlineData("CSS", "css", ".css")]
+    [InlineData("HTML", "html", ".html .htm")]
+    [InlineData("JSON", "json", ".json")]
+    [InlineData("Razor", "razor", ".razor .cshtml")]
+    public void ExtensionsRouteCaseInsensitivelyToTheSameGrammar(string name, string grammar, string extensions)
+    {
+        var definition = Assert.Single(LanguageRegistry.Default.Definitions, d => d.GrammarName == grammar);
+        Assert.Equal(name, definition.Name);
+        Assert.Equal(extensions.Split(' '), definition.Extensions);
+        foreach (var extension in definition.Extensions)
+        {
+            Assert.Same(definition, LanguageRegistry.Default.FindByPath(extension));
+            Assert.Same(definition, LanguageRegistry.Default.FindByPath("src/test" + extension.ToUpperInvariant()));
+        }
+    }
+
+    [Theory]
+    [InlineData("script")]
+    [InlineData("source.inc")]
+    [InlineData("notes.md")]
+    [InlineData("test.jsonl")]
+    public async Task UnsupportedPathsNeedNoFileOrParser(string path)
+    {
+        Assert.Null(LanguageRegistry.Default.FindByPath(path));
+        Assert.Empty(await new SyntaxChecker().CheckAsync(path));
+        Assert.Empty(await new SymbolIndex().ReadFileAsync(path, CancellationToken.None));
+    }
+
     [Fact]
-    public void VendoredProvenanceAndTypeScriptCompositionMatchPinnedSources()
+    public void QueryProvenanceAndCompositionMatchPinnedSources()
     {
         var root = RepositoryRoot();
         var project = XDocument.Load(Path.Combine(root, "src/CodeNinja/CodeNinja.csproj"));
@@ -128,10 +160,23 @@ public class LanguageRegistryTests
             ["python"] = "26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64",
             ["rust"] = "261b20226c04ef601adbdf185a800512a5f66291",
             ["typescript"] = "75b3874edb2dc714fb1fd77a32013d0f8699989f",
-            ["javascript"] = "58404d8cf191d69f2674a8fd507bd5776f46cb11"
+            ["javascript"] = "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+            ["bash"] = "a06c2e4415e9bc0346c6b86d401879ffb44058f7",
+            ["c"] = "ae19b676b13bdcc13b7665397e6d9b14975473dd",
+            ["cpp"] = "12bd6f7e96080d2e70ec51d4068f2f66120dde35",
+            ["css"] = "dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f",
+            ["html"] = "73a3947324f6efddf9e17c0ea58d454843590cc0",
+            ["json"] = "001c28d7a29832b06b0e831ec77845553c89b56d",
+            ["razor"] = "fe46ce5ea7d844e53d59bc96f2175d33691c61c5",
+            ["swift"] = "db675450dcc1478ee128c96ecc61c13272431aab",
+            ["toml"] = "342d9be207c2dba869b9967124c679b5e6fd0ebe"
         };
+        using var ledger = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "src/CodeNinja/CodeIntel/NativeLicenses/provenance.json")));
+        Assert.Equal(expected.Keys.Order(), Directory.EnumerateDirectories(queries).Select(Path.GetFileName).Order());
         foreach (var (name, commit) in expected)
         {
+            var notice = Assert.Single(ledger.RootElement.EnumerateArray(), n => n.GetProperty("name").GetString() == "tree-sitter-" + name);
+            Assert.Equal(commit, notice.GetProperty("commit").GetString());
             using var provenance = JsonDocument.Parse(File.ReadAllText(Path.Combine(queries, name, "provenance.json")));
             Assert.Equal("1.3.0", provenance.RootElement.GetProperty("bindingVersion").GetString());
             Assert.Equal(bindingVersion, provenance.RootElement.GetProperty("bindingVersion").GetString());
@@ -144,8 +189,16 @@ public class LanguageRegistryTests
             foreach (var item in sources)
             {
                 Assert.Equal("MIT", item.GetProperty("license").GetString());
-                Assert.Contains(item.GetProperty("grammarCommit").GetString()!, item.GetProperty("url").GetString()!);
-                Assert.Contains("Permission is hereby granted", File.ReadAllText(Path.Combine(queries, name, item.GetProperty("licenseFile").GetString()!)));
+                if (name is "bash" or "css" or "html" or "json" or "razor" or "swift" or "toml")
+                {
+                    Assert.Equal("CodeNinja", item.GetProperty("origin").GetString());
+                    Assert.StartsWith("; CodeNinja-authored", Encoding.UTF8.GetString(bytes));
+                }
+                else
+                {
+                    Assert.Contains(item.GetProperty("grammarCommit").GetString()!, item.GetProperty("url").GetString()!);
+                    Assert.Contains("Permission is hereby granted", File.ReadAllText(Path.Combine(queries, name, item.GetProperty("licenseFile").GetString()!)));
+                }
                 var length = item.GetProperty("byteLength").GetInt32();
                 Assert.Equal(item.GetProperty("sha256").GetString(),
                     Convert.ToHexStringLower(SHA256.HashData(bytes.AsSpan(offset, length))));
@@ -160,20 +213,20 @@ public class LanguageRegistryTests
         }
         var js = File.ReadAllBytes(Path.Combine(queries, "javascript/tags.scm"));
         var ts = File.ReadAllBytes(Path.Combine(queries, "typescript/tags.scm"));
-        var tsSupplement = File.ReadAllBytes(Path.Combine(queries, "typescript/supplement.scm"));
-        var cs = File.ReadAllBytes(Path.Combine(queries, "c-sharp/tags.scm"));
-        var csSupplement = File.ReadAllBytes(Path.Combine(queries, "c-sharp/supplement.scm"));
+        foreach (var language in LanguageRegistry.Default.Definitions)
+        {
+            var family = language.GrammarName == "tsx" ? "typescript" : language.GrammarName;
+            var tags = File.ReadAllBytes(Path.Combine(queries, family, "tags.scm"));
+            if (family is "c-sharp" or "typescript" or "c" or "cpp")
+                tags = [.. tags, (byte)'\n', .. File.ReadAllBytes(Path.Combine(queries, family, "supplement.scm"))];
+            Assert.Equal(tags, Encoding.UTF8.GetBytes(language.LoadTagsQuery()));
+        }
         using var tsProvenance = JsonDocument.Parse(File.ReadAllText(Path.Combine(queries, "typescript/provenance.json")));
         var jsComponent = tsProvenance.RootElement.GetProperty("sources")[0];
         Assert.Equal(js.Length, jsComponent.GetProperty("byteLength").GetInt32());
         Assert.Equal(expected["javascript"], jsComponent.GetProperty("grammarCommit").GetString());
         Assert.Equal(js, ts[..js.Length]);
         Assert.Equal((byte)'\n', ts[js.Length]);
-        byte[] expectedTs = [.. ts, (byte)'\n', .. tsSupplement];
-        byte[] expectedCs = [.. cs, (byte)'\n', .. csSupplement];
-        Assert.Equal(expectedTs, Encoding.UTF8.GetBytes(LanguageRegistry.Default.FindByPath("sample.ts")!.LoadTagsQuery()));
-        Assert.Equal(expectedTs, Encoding.UTF8.GetBytes(LanguageRegistry.Default.FindByPath("sample.tsx")!.LoadTagsQuery()));
-        Assert.Equal(expectedCs, Encoding.UTF8.GetBytes(LanguageRegistry.Default.FindByPath("sample.cs")!.LoadTagsQuery()));
     }
 
     private static LanguageDefinition Fixture(string name, string grammar, string resource, string extension = ".fixture") =>

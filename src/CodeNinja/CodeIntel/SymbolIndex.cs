@@ -49,6 +49,8 @@ public sealed class SymbolIndex
 
         return Array.AsReadOnly(captures
             .Where(c => c.CaptureName.StartsWith("definition.", StringComparison.Ordinal))
+            // Outlines and Search's ripgrep input require one nonempty text line per symbol.
+            .Where(c => !string.IsNullOrWhiteSpace(c.Name) && !c.Name.AsSpan().ContainsAny('\r', '\n', '\0'))
             .GroupBy(c => (c.Name, c.NodeRange))
             .Select(group => group.OrderBy(c => c.CaptureName == "definition.method" ? 0 : 1)
                 .ThenBy(c => c.CaptureName, StringComparer.Ordinal).First())
