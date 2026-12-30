@@ -12,13 +12,22 @@ internal static class AcpProtocol
 
     internal static AcpResult Initialize(JsonElement parameters)
     {
-        Fields(parameters, "protocolVersion", "clientCapabilities", "clientInfo", "_meta");
-        if (!parameters.TryGetProperty("protocolVersion", out var version) || version.ValueKind != JsonValueKind.Number ||
-            !version.TryGetUInt16(out var requested) || requested < 1)
+        if (parameters.ValueKind != JsonValueKind.Object || !parameters.TryGetProperty("protocolVersion", out var version) ||
+            version.ValueKind != JsonValueKind.Number || !version.TryGetUInt16(out var requested) || requested < 1)
         {
             throw AcpFault.Parameters("Expected a protocolVersion between 1 and 65535.");
         }
 
+        // Newer clients send their own initialization fields (e.g. v2 info and capabilities).
+        // Ignore those offers and reply in v1 so the client can fall back before opening a session.
+        if (requested == Version) ValidateV1Initialize(parameters);
+        return new AcpResult(ProtocolVersion: Version, AgentCapabilities: new(true, new(false, false, false)),
+            AgentInfo: new("codeninja", BuildInfo.Version), AuthMethods: []);
+    }
+
+    private static void ValidateV1Initialize(JsonElement parameters)
+    {
+        Fields(parameters, "protocolVersion", "clientCapabilities", "clientInfo", "_meta");
         if (parameters.TryGetProperty("clientCapabilities", out var capabilities)) ValidateCapabilities(capabilities);
         if (Optional(parameters, "clientInfo", JsonValueKind.Object, out var info))
         {
@@ -27,10 +36,6 @@ internal static class AcpProtocol
             RequiredString(info, "version");
             Optional(info, "title", JsonValueKind.String, out _);
         }
-
-        // For a version mismatch ACP requires us to return our own supported version.
-        return new AcpResult(ProtocolVersion: Version, AgentCapabilities: new(true, new(false, false, false)),
-            AgentInfo: new("codeninja", BuildInfo.Version), AuthMethods: []);
     }
 
     // Offers do not request session settings or grant us client access. In particular,

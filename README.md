@@ -97,7 +97,7 @@ Stdout holds only the answer; progress and errors go to stderr. Use `--output-fo
 
 ### Editors (ACP)
 
-Run `codeninja acp --restricted` from your exact workspace with a configured user profile to connect an [ACP v1 editor](docs/acp.md) over stdio. Sessions default to ask mode and share CLI history, so close the adapter before resuming the same session in a terminal. Editors can't grant trust, raise permissions, start MCP servers, or use Docker isolation through the adapter.
+Run `codeninja acp --restricted` from your exact workspace with a configured user profile to connect an [ACP editor](docs/acp.md) over stdio. CodeNinja selects v1 even when an editor requests v2, so the editor must support v1. Sessions default to ask mode and share CLI history, so close the adapter before resuming the same session in a terminal. Editors can't grant trust, raise permissions, start MCP servers, or use Docker isolation through the adapter.
 
 ## Sessions
 

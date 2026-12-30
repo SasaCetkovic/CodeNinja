@@ -163,22 +163,23 @@ public sealed class AcpTests : IDisposable
         }
     }
 
-    [Fact]
-    public async Task NegotiateOnlyImplementedCapabilities_BeforeAnySettingsOrIntegrations()
+    [Theory]
+    [InlineData("""{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true},"clientInfo":{"name":"test","version":"0.1"}}""")]
+    [InlineData("""{"protocolVersion":2,"capabilities":{"auth":{"terminal":{}}},"info":{"name":"my-client","version":"1.0.0"}}""")]
+    [InlineData("""{"protocolVersion":65535,"futureField":true,"clientCapabilities":"unknown"}""")]
+    public async Task NegotiateOnlyImplementedCapabilities_BeforeAnySettingsOrIntegrations(string parameters)
     {
         File.WriteAllText(ConfigFile, "malformed");
         await Run(async wire =>
         {
             await wire.Send(1, "session/new", new { });
             await wire.ErrorReply(1, -32003);
-            await wire.Send("hello", "initialize", new
-            {
-                protocolVersion = 9,
-                clientCapabilities = new { fs = new { readTextFile = true, writeTextFile = true }, terminal = true },
-                clientInfo = new { name = "test", version = "0.1" }
-            });
+            await wire.Send("hello", "initialize", JsonElement.Parse(parameters));
             var result = await wire.Result("hello");
             Assert.Equal(1, result.GetProperty("protocolVersion").GetInt32());
+            Assert.Equal("codeninja", result.GetProperty("agentInfo").GetProperty("name").GetString());
+            Assert.False(result.TryGetProperty("info", out _));
+            Assert.False(result.TryGetProperty("capabilities", out _));
             Assert.Empty(result.GetProperty("authMethods").EnumerateArray());
             var capabilities = result.GetProperty("agentCapabilities");
             Assert.Equal(["loadSession", "promptCapabilities"], capabilities.EnumerateObject().Select(p => p.Name).Order());
@@ -214,7 +215,10 @@ public sealed class AcpTests : IDisposable
     [InlineData("""{"protocolVersion":1,"clientCapabilities":{"plan":{"_meta":[]}}}""")]
     [InlineData("""{"protocolVersion":1,"clientCapabilities":{"session":{"configOptions":{"_meta":false}}}}""")]
     [InlineData("""{"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{"_meta":1}}}}""")]
+    [InlineData("[]")]
     [InlineData("{}")]
+    [InlineData("""{"protocolVersion":1,"info":{"name":"editor","version":"1"},"capabilities":{}}""")]
+    [InlineData("""{"protocolVersion":"2","info":{},"capabilities":{}}""")]
     [InlineData("{\"protocolVersion\":0}")]
     [InlineData("{\"protocolVersion\":-1}")]
     [InlineData("{\"protocolVersion\":1.5}")]

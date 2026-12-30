@@ -189,6 +189,28 @@ class AcpTests(TempDirTestCase):
         self.assertIn("editor followup", json.dumps(provider.bodies()[-1]))
         self.assertIn("private-thought", self.session(session).read_text(encoding="utf-8"))
 
+    def test_v2_offer_selects_v1_for_same_connection_or_reconnect(self):
+        self.provider({"content": "ok"})
+        editor = Editor(self, "--restricted")
+        editor.send(0, "initialize", protocolVersion=2, info=dict(name="zed", version="test"),
+                    capabilities=dict(auth=dict(terminal={})))
+        reply = editor.reply(0)
+        self.assertEqual(reply["protocolVersion"], 1)
+        self.assertTrue(reply["agentCapabilities"]["loadSession"])
+        editor.send(1, "session/new", cwd=str(self.project), mcpServers=[], isolation="docker")
+        editor.reply(1, -32602)
+        session = editor.new()
+        editor.prompt(session, "hello")
+        editor.text(session, "ok")
+        self.assertEqual(editor.reply(3), {"stopReason": "end_turn"})
+        editor.close()
+
+        other = Editor(self, "--restricted").initialize()
+        other.load(session)
+        other.text(session, "hello", "user_message_chunk")
+        other.text(session, "ok")
+        self.assertEqual(other.reply(2), {})
+
     def test_v1_editor_offers_and_resource_reference(self):
         provider = self.provider({"content": "ok"})
         editor = Editor(self, "--restricted")
