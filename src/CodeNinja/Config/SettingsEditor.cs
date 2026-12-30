@@ -667,6 +667,8 @@ public sealed partial class SettingsEditor
             new("tools.shell", Live: false, Json(Shells.PlatformDefault())),
             new("tools.bash.timeout", Live: false, Json(BashToolSettings.DefaultTimeoutSeconds)),
             new("tools.bash.readOnlyPrefixes", Live: false, Json(BashToolSettings.DefaultReadOnlyPrefixes)),
+            new("tools.zsh.timeout", Live: false, Json(ZshToolSettings.DefaultTimeoutSeconds)),
+            new("tools.zsh.readOnlyPrefixes", Live: false, Json(ZshToolSettings.DefaultReadOnlyPrefixes)),
             new("tools.powershell.timeout", Live: false, Json(PowerShellToolSettings.DefaultTimeoutSeconds)),
             new("tools.powershell.readOnlyPrefixes", Live: false, Json(PowerShellToolSettings.DefaultReadOnlyPrefixes)),
             new("tools.read.maxFullChars", Live: false, Json(ReadToolSettings.DefaultMaxFullChars)),

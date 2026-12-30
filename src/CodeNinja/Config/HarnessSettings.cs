@@ -12,7 +12,7 @@ public sealed record HarnessSettings(
     // Deliberately closed: no repair handlers, wildcard aliases or MCP dispatchers.
     internal static IReadOnlySet<string> KnownTools { get; } = new[]
     {
-        "Bash", "PowerShell", "Read", "Grep", "Glob", "Search", "Symbols", "LSP", "Write", "Edit", "Delete",
+        "Bash", "Zsh", "PowerShell", "Read", "Grep", "Glob", "Search", "Symbols", "LSP", "Write", "Edit", "Delete",
         "Agent", "Skill", "ChatPost", "ChatRead", "RequestInput"
     }.ToFrozenSet(StringComparer.Ordinal);
 
@@ -31,7 +31,7 @@ public sealed record HarnessSettings(
     {
         Validate(path, merged: true);
         var shell = Shells.ToolName(settings);
-        if (Tools?.Any(name => name is "Bash" or "PowerShell" && name != shell) == true)
+        if (Tools?.Any(name => Shells.IsTool(name) && name != shell) == true)
         {
             throw new SettingsValidationException(path, "harness.tools", $"Use only the selected shell ({shell}); change tools.shell or omit the other shell");
         }
@@ -77,7 +77,7 @@ public sealed record HarnessSettings(
             throw new SettingsValidationException(path, "harness.tools", "Only a child may call RequestInput; include Agent or remove RequestInput");
         }
 
-        if (Tools.Count == 1 && Tools[0] is "Bash" or "PowerShell")
+        if (Tools.Count == 1 && Shells.IsTool(Tools[0]))
         {
             throw new SettingsValidationException(path, "harness.tools", "For shell-only exposure use minimal in an isolated trusted session");
         }

@@ -142,7 +142,7 @@ public sealed class ToolActivityRenderer
     // Strip untrusted escapes before adding color so tool names can't inject ANSI or distort the measured width.
     private string FormatCall(string name, AIFunctionArguments arguments, int width)
     {
-        if (name is BashTool.Name or PowerShellTool.Name)
+        if (Shells.IsTool(name))
         {
             return FormatShellCall(name, ToolArgs.GetString(arguments, "command") ?? string.Empty);
         }
@@ -163,7 +163,7 @@ public sealed class ToolActivityRenderer
     }
 
     // Leave wrapping to the terminal so long lines also stay intact in redirected output.
-    // Only the two built-in shell names reach here. Sanitize each command line before indenting continuations.
+    // Only built-in shell names reach here. Sanitize each command line before indenting continuations.
     private string FormatShellCall(string name, string command)
     {
         var text = new StringBuilder(_terminal.UseColor ? TerminalStyle.ToolName(name) : name);
@@ -191,7 +191,7 @@ public sealed class ToolActivityRenderer
     private string FormatOutcomeLine(ToolCallOutcome outcome, string text, int width)
     {
         var fitted = Fit(_Indent + text, width);
-        if (!_terminal.UseColor)
+        if (!_terminal.UseColor || outcome == ToolCallOutcome.Succeeded)
         {
             return fitted;
         }
@@ -238,25 +238,32 @@ public sealed class ToolActivityRenderer
             : filter + "after_id " + (ToolArgs.GetInt(arguments, "after_id") ?? 0).ToString(CultureInfo.InvariantCulture);
     }
 
-    private static string? ChatPostArgument(AIFunctionArguments arguments)
+    private static string ChatPostArgument(AIFunctionArguments arguments)
     {
-        if (ToolArgs.GetString(arguments, "file_action") is { } action)
+        if (ChatTools.IsFileAction(arguments))
         {
+            var action = ToolArgs.GetString(arguments, "file_action") ?? "[missing file_action]";
             var path = ToolArgs.GetString(arguments, "path");
             var file = string.IsNullOrEmpty(path) ? action : $"{action} {path}";
-            return ToolArgs.GetString(arguments, "to") is { Length: > 0 } to ? $"{file} to {to}" : file;
+            var target = ToolArgs.GetString(arguments, "to") is { Length: > 0 } to ? $" to {to}" : "";
+            return $"[no message] {file}{target}";
         }
 
-        var mentions = new List<string>();
+        var parts = new List<string>();
+        if (ToolArgs.GetString(arguments, "integration") is { } result)
+        {
+            parts.Add("integration=" + result);
+        }
+
         if (arguments.TryGetValue("mentions", out var value) && ToolArgs.TryGetStringArray(value, out var items))
         {
-            mentions.AddRange(items.Select(item => "@" + item.TrimStart('@')));
+            parts.AddRange(items.Select(item => "@" + item.TrimStart('@')));
         }
 
         var text = FirstLine(ToolArgs.GetString(arguments, "text")?.TrimStart());
-        mentions.Add(text ?? string.Empty);
+        parts.Add(string.IsNullOrEmpty(text) ? "[empty text]" : text);
 
-        return string.Join(' ', mentions).Trim();
+        return string.Join(' ', parts).Trim();
     }
 
     private string LspArgument(AIFunctionArguments arguments)
@@ -323,6 +330,8 @@ public sealed class ToolActivityRenderer
     {
         return call.Outcome switch
         {
+            // Show the stored message ID, never the hook context or chat delivery appended to the receipt.
+            ToolCallOutcome.Succeeded when call.Function.Name == ChatTools.PostName && !ChatTools.IsFileAction(call.Arguments) => FirstLine(call.Result),
             ToolCallOutcome.Failed => FirstLine(call.Result),
             ToolCallOutcome.BlockedByGate => "blocked by mode gate: " + FirstLine((call.Reason ?? call.Result).TrimStart()),
             ToolCallOutcome.BlockedByHook => "blocked by hook: " + FirstLine((call.Reason ?? call.Result).TrimStart()),

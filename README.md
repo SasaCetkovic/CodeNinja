@@ -10,6 +10,7 @@ Works on Linux, macOS, Windows, and WSL. You'll need:
 
 - The .NET 11 SDK to build and install (the packaged tool needs the .NET 11 runtime)
 - Git, Bash, and ripgrep (`rg`) 15+ on `PATH`, using absolute `PATH` entries
+- Zsh (`zsh`) if you use the Zsh tool (default on macOS)
 - PowerShell 7.6+ (`pwsh`) if you use the PowerShell tool (default on Windows)
 
 On native Windows, install Git for Windows. Hooks need Bash even when the agent runs PowerShell, and CodeNinja won't use WSL's `bash.exe`. Editor actions that rely on `/bin/sh` (`Ctrl+G`, prompt editing, and handoff review) don't work on native Windows, and ChatGPT sign-in falls back to a device code.
@@ -101,6 +102,8 @@ Run `codeninja acp --restricted` from your exact workspace with a configured use
 ## Sessions
 
 Reopen a session with `codeninja --resume <id>` or `/resume <id>` (type `/resume ` to list recent sessions here). Interactive resume keeps your previous mode unless you pass `--mode`; `--profile` switches models. Trusted and restricted histories are separate and keyed by physical directory, so resume at the same trust level with valid grants for any added directories.
+
+**Moved or renamed the project?** From the new root, run `codeninja --resume <old-id> --moved-from /absolute/old/project` once at the original trust level. This [copies the conversation](docs/session-recovery.md#resume-after-moving-a-project) into a new session in ask mode. It leaves the original intact and doesn't transfer trust, goals, chat or undo history. Use `--resume <new-id>` next time.
 
 Run `/clear` to start fresh with the same profile and mode. It drops the goal, added directories, chat, and sub-agents without touching your files or the previous session.
 
@@ -275,9 +278,11 @@ Pass `--harness lean` or set `"harness": {"preset":"lean","repoMapTokens":256}` 
 
 ### Shell tool
 
-Tool activity shows [full Bash and PowerShell commands](docs/shell-timeouts.md#command-display), including multiline scripts. Long lines wrap instead of being clipped. Avoid putting secrets in commands: they can appear in scrollback or captured stderr.
+CodeNinja picks one shell at startup: `zsh` on macOS, `powershell` on Windows, `bash` elsewhere. Set `tools.shell` to override it. Each command runs in a fresh shell at the project root with stdin closed. Tool activity shows [full commands](docs/shell-timeouts.md#command-display), including multiline scripts. Avoid putting secrets in commands: they can appear in scrollback or captured stderr.
 
-`tools.shell` picks `bash` or `powershell` at startup. Commands run in a fresh shell at the project root with stdin closed, and ask or plan mode checks `tools.bash.readOnlyPrefixes` or `tools.powershell.readOnlyPrefixes`. Per-call timeouts are positive numbers in milliseconds, rounded up to whole milliseconds (default `120000`) and capped by `tools.bash.timeout` or `tools.powershell.timeout` in seconds (default `600`), and `Ctrl+C` cancels a running command ([shell timeouts](docs/shell-timeouts.md)). Other tools like MCP use `tools.timeoutSeconds` (default `120` s), and `tools.maxIterations` caps tool rounds per turn.
+[Zsh](docs/shell-timeouts.md#zsh-command-behavior) inherits CodeNinja's `PATH` and exported variables but skips user startup files. A pipeline reports its rightmost failure, even when the last command succeeds. Quote globs meant for tools like `git` and `rg`. On macOS, update any `Bash` hook matchers and tool lists to use `Zsh`, or keep Bash with `{"tools":{"shell":"bash"}}`.
+
+Ask and plan mode check `tools.<shell>.readOnlyPrefixes` (for example, `tools.zsh.readOnlyPrefixes`). Per-call timeouts are positive numbers in milliseconds, rounded up to whole milliseconds (default `120000`) and capped by `tools.<shell>.timeout` in seconds (default `600`). `Ctrl+C` cancels a running command ([shell timeouts](docs/shell-timeouts.md)). Other tools like MCP use `tools.timeoutSeconds` (default `120` s), and `tools.maxIterations` caps tool rounds per turn.
 
 ### Sensitive files
 
@@ -414,6 +419,8 @@ For Agy (tested with 1.6.4), CodeNinja puts its relay hooks in a private, tempor
 ## Session chat
 
 Main and CodeNinja children share `ChatPost` and `ChatRead`. Set `mentions` to notify idle agents. Running agents receive messages with their next tool result or prompt. In interactive sessions, mentioning `main` while it waits on a child can trigger a tool-free side reply. These attempts and wake runs share `chat.maxWakeRuns` (default `10`) per prompt or operator post. When the budget runs out, ordinary delivery continues. One-shot runs never wake main or start these side replies.
+
+A `ChatPost` activity line shows the attempted call. Look for `posted message #…` to confirm that the chat stored it. `[no message]` marks a file action, not a post. Rejected calls show an error.
 
 `chat.maxMessages` defaults to `0` (no limit on the number of messages). A positive value caps the session history, including `RequestInput` questions. If an older settings file specifies `500`, remove that entry or set it to `0` to lift the cap. `chat.maxMessageChars` (default `4000`) and `chat.maxDeliveryMessages` (default `20`) still limit individual posts and automatic deliveries.
 

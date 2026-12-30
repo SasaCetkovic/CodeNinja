@@ -759,14 +759,15 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         },
         { "timeoutseconds", _numberValue },
         { "bash", Object(_shellToolRules) },
+        { "zsh", Object(_shellToolRules) },
         { "powershell", Object(_shellToolRules) },
         { "read", Object(_readToolRules) },
         {
             "shell", (f, k, v) =>
             {
-                if (v.ValueKind != JsonValueKind.String || ReadString(f, k, v) is not (Shells.Bash or Shells.PowerShell))
+                if (v.ValueKind != JsonValueKind.String || ReadString(f, k, v) is not (Shells.Bash or Shells.Zsh or Shells.PowerShell))
                 {
-                    throw new SettingsValidationException(f, k, $"Expected '{Shells.Bash}' or '{Shells.PowerShell}' for key '{k}'");
+                    throw new SettingsValidationException(f, k, $"Expected '{Shells.Bash}', '{Shells.Zsh}' or '{Shells.PowerShell}' for key '{k}'");
                 }
             }
         }
@@ -1759,7 +1760,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 h.Shell ?? l.Shell,
                 MergeShellTool(l.PowerShell, h.PowerShell, (timeout, prefixes) => new PowerShellToolSettings(timeout, prefixes)),
                 h.MaxRepairs ?? l.MaxRepairs,
-                MergeObjects(l.Read, h.Read, (lr, hr) => new ReadToolSettings(hr.MaxFullChars ?? lr.MaxFullChars)))),
+                MergeObjects(l.Read, h.Read, (lr, hr) => new ReadToolSettings(hr.MaxFullChars ?? lr.MaxFullChars)),
+                MergeShellTool(l.Zsh, h.Zsh, (timeout, prefixes) => new ZshToolSettings(timeout, prefixes)))),
 
             MergeHooksInternal(lower.Hooks, higher.Hooks),
             MergeJev(lower.Jev, higher.Jev),

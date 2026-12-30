@@ -10,7 +10,7 @@ The success signal checks that CodeNinja works end to end on a model. A scripted
 
 The diagnostics logs must also have zero protocol errors, and resuming the session must succeed.
 
-Run sessions with `tests/e2e/harness/scenario.py run` (see [tests/e2e/README.md](../tests/e2e/README.md)) and check them with `tests/e2e/harness/success_signal.py`.
+Run sessions with `tests/e2e/harness/scenario.py run` (see [tests/e2e/README.md](../tests/e2e/README.md)) and check them with `tests/e2e/harness/success_signal.py`. The fixture selects `bash` explicitly so its `Bash` hook runs even on hosts with a different default shell.
 
 ## How a run is checked
 

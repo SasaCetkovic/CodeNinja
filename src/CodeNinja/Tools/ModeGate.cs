@@ -26,11 +26,13 @@ public sealed class ModeGate
         IEnumerable<IEnumerable<string>>? inheritedScopes = null,
         IEnumerable<string>? allowedTools = null,
         IEnumerable<string>? powerShellReadOnlyPrefixes = null,
-        IEnumerable<string>? additionalDirectories = null)
+        IEnumerable<string>? additionalDirectories = null,
+        IEnumerable<string>? zshReadOnlyPrefixes = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ProjectRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
         ReadOnlyPrefixes = (readOnlyPrefixes ?? BashToolSettings.DefaultReadOnlyPrefixes).ToList();
+        ZshReadOnlyPrefixes = (zshReadOnlyPrefixes ?? ZshToolSettings.DefaultReadOnlyPrefixes).ToList();
         PowerShellReadOnlyPrefixes = (powerShellReadOnlyPrefixes ?? PowerShellToolSettings.DefaultReadOnlyPrefixes).ToList();
         _planScope = PlanScope.Select(GlobToRegex).ToList();
         var ownScope = (editScope ?? _defaultEditScope).ToArray();
@@ -65,6 +67,8 @@ public sealed class ModeGate
     }
 
     public IReadOnlyList<string> ReadOnlyPrefixes { get; }
+
+    public IReadOnlyList<string> ZshReadOnlyPrefixes { get; }
 
     public IReadOnlyList<string> PowerShellReadOnlyPrefixes { get; }
 
@@ -208,6 +212,14 @@ public sealed class ModeGate
                 ? null
                 : $"tool call blocked: not available in {mode.ToWire()} mode: Bash runs only read-only commands starting with one of: " +
                   $"{string.Join(", ", ReadOnlyPrefixes)} (without $(, backticks, or unquoted ; | & > < or newlines)";
+        }
+
+        if (function.Name == ZshTool.Name)
+        {
+            return BashReadOnlyCheck.IsReadOnly(ToolArgs.GetString(arguments, "command"), ZshReadOnlyPrefixes, zsh: true)
+                ? null
+                : $"tool call blocked: not available in {mode.ToWire()} mode: Zsh runs only read-only commands starting with one of: " +
+                  $"{string.Join(", ", ZshReadOnlyPrefixes)} (without unescaped $ outside single quotes, $(, backticks, or unquoted ; | & > < ( ) {{ }} or newlines)";
         }
 
         if (string.Equals(function.Name, PowerShellTool.Name, StringComparison.Ordinal))

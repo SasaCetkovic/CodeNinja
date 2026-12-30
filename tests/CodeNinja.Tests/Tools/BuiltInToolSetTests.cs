@@ -20,6 +20,7 @@ public sealed class BuiltInToolSetTests
     /// </summary>
     [Theory]
     [InlineData("Bash", ToolAccess.Exec, null)]
+    [InlineData("Zsh", ToolAccess.Exec, null)]
     [InlineData("PowerShell", ToolAccess.Exec, null)]
     [InlineData("Read", ToolAccess.Read, null)]
     [InlineData("Grep", ToolAccess.Read, null)]
@@ -32,7 +33,7 @@ public sealed class BuiltInToolSetTests
     [InlineData("Delete", ToolAccess.Write, "file_path")]
     public void EveryTool_CarriesItsAccessAndPathArgs(string name, ToolAccess access, string? pathArg)
     {
-        var tools = Build(shell: name == "PowerShell" ? "powershell" : "bash");
+        var tools = Build(shell: access == ToolAccess.Exec ? name.ToLowerInvariant() : "bash");
         var tool = Assert.IsType<ToolFunction>(tools.Single(t => t.Name == name));
 
         Assert.Equal(access, ToolFunction.GetAccess(tool));
@@ -45,6 +46,16 @@ public sealed class BuiltInToolSetTests
             Assert.Equal([pathArg], Assert.IsAssignableFrom<IEnumerable<string>>(tool.AdditionalProperties[ToolFunction.PathArgsKey]));
         }
         Assert.Equal(access == ToolAccess.Exec || name == "LSP", tool.ManagesOwnTimeout);
+    }
+
+    [Fact]
+    public void UnsetShell_ExposesOnlyThePlatformDefault()
+    {
+        var expected = OperatingSystem.IsMacOS() ? "Zsh" : OperatingSystem.IsWindows() ? "PowerShell" : "Bash";
+        Assert.Equal(expected.ToLowerInvariant(), Shells.PlatformDefault());
+        Assert.Equal(expected, BuiltInTools.ShellToolName(null));
+        var tools = BuiltInTools.Create(Path.GetTempPath(), DefaultSettings.Get());
+        Assert.Equal(expected, Assert.Single(tools, t => t.Name is "Bash" or "Zsh" or "PowerShell").Name);
     }
 
     [Fact]

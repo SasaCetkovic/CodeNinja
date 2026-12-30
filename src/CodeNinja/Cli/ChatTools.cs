@@ -115,9 +115,12 @@ internal static class ChatTools
             });
     }
 
+    internal static bool IsFileAction(AIFunctionArguments arguments) =>
+        arguments.ContainsKey("file_action") || arguments.ContainsKey("path") || arguments.ContainsKey("to");
+
     private static string Post(ChatRoom room, string agent, AIFunctionArguments arguments)
     {
-        if (arguments.ContainsKey("file_action") || arguments.ContainsKey("path") || arguments.ContainsKey("to"))
+        if (IsFileAction(arguments))
         {
             if (arguments.Keys.Any(key => key is not ("file_action" or "path" or "to")))
             {

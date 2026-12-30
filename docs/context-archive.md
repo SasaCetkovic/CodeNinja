@@ -29,7 +29,7 @@ Pages shrink to stay within `tools.maxResultChars` after JSON escaping. Even a s
 | `{"operation":"archive","id":"…"}` | Requests replacing that result with a short reference in later requests. `list` shows what is accepted. |
 | `{"operation":"recall","id":"…","offset":0,"limit":4096}` | Returns `id`, `text`, `truncated`, and `nextOffset` (up to 4,096 chars per page). Adds a normal tool result instead of expanding the original output in every later request. |
 
-Only successful, plain-text results of at least 512 characters from earlier completed batches qualify (including earlier batches in the same turn, not parallel tools in the current batch). Eligible tools: `Read`, `Glob`, `Grep`, `Search`, `Symbols`, `LSP`, `Bash`, and `PowerShell`.
+Only successful, plain-text results of at least 512 characters from earlier completed batches qualify (including earlier batches in the same turn, not parallel tools in the current batch). Eligible tools: `Read`, `Glob`, `Grep`, `Search`, `Symbols`, `LSP`, `Bash`, `Zsh`, and `PowerShell`.
 
 Everything else stays visible: history from when the feature was off, interrupted or ambiguous batches, mixed content, instruction-bearing outputs, user and system messages, modes, goals, permission decisions, skills, steering, chat, and hook context. Instructions attached separately to a tool result stay visible outside the archived body.
 

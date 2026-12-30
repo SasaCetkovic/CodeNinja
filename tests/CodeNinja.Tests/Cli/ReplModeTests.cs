@@ -12,7 +12,7 @@ namespace CodeNinja.Tests.Cli;
 /// <summary>
 /// The agent modes through the REPL, observed in the requests and the session file: <c>/plan</c> and <c>/edit</c>
 /// announce a mode in the next user message only when it changes and record a <c>mode</c> event; the read-only modes
-/// gate writes and shell commands (Bash and PowerShell); a resume restores the recorded mode unless one is given.
+/// gate writes and shell commands (Bash, Zsh and PowerShell); a resume restores the recorded mode unless one is given.
 /// </summary>
 public sealed class ReplModeTests : IDisposable
 {
@@ -186,16 +186,37 @@ public sealed class ReplModeTests : IDisposable
         Assert.StartsWith("tool call blocked", ToolResult(path, "call_ls"));
     }
 
-    [Fact]
-    public async Task ShellPowerShell_FirstRequest_NamesPowerShell_AndAskModeBlocksRemoveItem()
+    [CodeNinja.Tests.Tools.ZshFact]
+    public async Task Zsh_AskMode_UsesOnlyConfiguredZshPrefixes()
+    {
+        var handler = new ScriptedHandler(
+            [ToolCall("print", "Zsh", new { command = "print -r -- hi" })],
+            [ToolCall("ls", "Zsh", new { command = "ls" })],
+            [Content("done")]);
+        var settings = CreateSettings(["ls"]);
+        settings = settings with { Tools = settings.Tools! with { Shell = "zsh", Zsh = new(ReadOnlyPrefixes: ["print"]) } };
+        await using (var repl = await CreateReplAsync(handler, "", settings: settings))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("test"));
+        }
+
+        var path = SessionFiles.Single(_sessionFolder);
+        Assert.Equal("hi\nexit code: 0", ToolResult(path, "print"));
+        Assert.StartsWith("tool call blocked", ToolResult(path, "ls"));
+    }
+
+    [Theory]
+    [InlineData("powershell", "PowerShell", "Remove-Item x")]
+    [InlineData("zsh", "Zsh", "rm x")]
+    public async Task ExplicitShell_FirstRequest_NamesSelectedShell_AndAskModeBlocksRemoval(string shell, string tool, string command)
     {
         string file = Path.Combine(_projectRoot, "x");
         File.WriteAllText(file, "keep");
         var handler = new ScriptedHandler(
-            [ToolCall("call_rm", "PowerShell", new { command = "Remove-Item x" })],
+            [ToolCall("call_rm", tool, new { command })],
             [Content("done")]);
         var settings = CreateSettings();
-        settings = settings with { Tools = settings.Tools! with { Shell = "powershell" } };
+        settings = settings with { Tools = settings.Tools! with { Shell = shell } };
         await using (var repl = await CreateReplAsync(handler, "", settings: settings))
         {
             Assert.Equal(0, await repl.RunOneShotAsync("remove x"));
@@ -204,14 +225,13 @@ public sealed class ReplModeTests : IDisposable
         using var body = JsonDocument.Parse(handler.Bodies[0]);
         var tools = body.RootElement.GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("function").GetProperty("name").GetString()).ToList();
-        Assert.Contains("PowerShell", tools);
-        Assert.DoesNotContain("Bash", tools);
+        Assert.Equal(tool, Assert.Single(tools, name => name is "Bash" or "Zsh" or "PowerShell"));
 
         // The ask block names the session's shell tool.
         string user = LastUserText(handler.Bodies[0]);
         string block = user[..(user.IndexOf("</cn-context>", StringComparison.Ordinal) + "</cn-context>".Length)];
         Assert.StartsWith(ModeBlock + "ask:", block);
-        Assert.Contains("PowerShell", block);
+        Assert.Contains(tool, block);
         Assert.DoesNotContain("Bash", block);
 
         Assert.StartsWith("tool call blocked", ToolResult(SessionFiles.Single(_sessionFolder), "call_rm"));

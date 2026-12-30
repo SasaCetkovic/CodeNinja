@@ -93,7 +93,7 @@ public sealed class ReplAnthropicTests : IDisposable
                 t.GetProperty("name").GetString() == "Read" && t.GetProperty("input_schema").GetProperty("type").GetString() == "object");
             // The Claude prompt travels as system, never as a message.
             string prompt = PromptLibrary.BuiltIn.Resolve("claude").Text.Trim()
-                .Replace("`Bash`", OperatingSystem.IsWindows() ? "`PowerShell`" : "`Bash`", StringComparison.Ordinal);
+                .Replace("`Bash`", $"`{Shells.ToolName(null)}`", StringComparison.Ordinal);
             Assert.StartsWith(prompt + "\n\n", body.GetProperty("system").GetString());
             Assert.All(request.Messages(), m => Assert.Contains(m.GetProperty("role").GetString(), new[] { "user", "assistant" }));
         });

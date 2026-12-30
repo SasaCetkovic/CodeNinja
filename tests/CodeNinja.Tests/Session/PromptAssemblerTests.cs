@@ -254,6 +254,8 @@ public class PromptAssemblerTests
         var profile = new Profile(Model: "m", PromptVariant: variant);
         string text = PromptAssembler.ResolveVariant(profile);
         Assert.Equal(PromptLibrary.BuiltIn.Resolve(variant).Text.Trim(), text);
+        Assert.Equal(text.Replace("`Bash`", "`Zsh`", StringComparison.Ordinal),
+            PromptAssembler.ResolveVariant(profile, shellTool: "Zsh"));
         Assert.Equal(text.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal),
             PromptAssembler.ResolveVariant(profile, shellTool: "PowerShell"));
 

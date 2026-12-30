@@ -32,6 +32,8 @@ public sealed class ShellTimeoutTests : IDisposable
         Assert.Equal(expected, ShellProcess.EffectiveTimeoutMs(args,
             capSeconds ?? BashToolSettings.DefaultTimeoutSeconds, BashToolSettings.DefaultCallTimeoutMs));
         Assert.Equal(expected, ShellProcess.EffectiveTimeoutMs(args,
+            capSeconds ?? ZshToolSettings.DefaultTimeoutSeconds, ZshToolSettings.DefaultCallTimeoutMs));
+        Assert.Equal(expected, ShellProcess.EffectiveTimeoutMs(args,
             capSeconds ?? PowerShellToolSettings.DefaultTimeoutSeconds, PowerShellToolSettings.DefaultCallTimeoutMs));
     }
 
@@ -79,13 +81,14 @@ public sealed class ShellTimeoutTests : IDisposable
     [InlineData("true")]
     [InlineData("\"1000\"")]
     [InlineData("\"slow\"")]
-    public async Task InvalidOverride_DoesNotStartEitherShell(string json)
+    public async Task InvalidOverride_DoesNotStartAnyShell(string json)
     {
         var args = new AIFunctionArguments { ["command"] = "echo ran > marker", ["timeout"] = JsonElement.Parse(json) };
-        foreach (var shell in new[] { Shell(BashTool.Name), Shell(PowerShellTool.Name) })
+        foreach (var shell in new[] { Shell(BashTool.Name), new ZshTool(_root, null).Create(), Shell(PowerShellTool.Name) })
         {
             Assert.StartsWith($"error: invalid arguments for {shell.Name}: /timeout:", await InvokeAsync(shell, args));
-            // Direct calls bypass the invoker's schema check.
+            // Direct calls bypass the invoker's schema check and first resolve the executable.
+            if (shell.Name == ZshTool.Name && ExecutablePaths.Find(ExecutablePaths.Zsh) is null) continue;
             var direct = await shell.InvokeAsync(args, CancellationToken.None);
             Assert.False(File.Exists(Path.Combine(_root, "marker")), shell.Name);
             Assert.StartsWith("error: timeout", Assert.IsType<string>(direct));
@@ -138,6 +141,14 @@ public sealed class ShellTimeoutTests : IDisposable
     [Fact]
     public Task PowerShell_CancellationIsNotATimeout() =>
         AssertCanceledAsync(PowerShellWithChild(), PowerShellToolTests.WaitChild);
+
+    [ZshFact(unixOnly: true)]
+    public Task Zsh_UsesShellCapKillsTreeAndReturnsPartialOutput() =>
+        AssertTimeoutAsync(new ZshTool(_root, 2).Create(), Child);
+
+    [ZshFact(unixOnly: true)]
+    public Task Zsh_CancellationKillsTree() =>
+        AssertCanceledAsync(new ZshTool(_root, null).Create(), Child);
 
     [PwshFact]
     public Task Pwsh_TimeoutKillsTreeAndReturnsPartialOutput() =>

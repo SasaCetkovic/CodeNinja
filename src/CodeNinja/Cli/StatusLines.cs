@@ -34,7 +34,7 @@ internal static class StatusLines
         {
             var changes = "Changes " + git.Changes.ToString(CultureInfo.InvariantCulture);
             return string.Join(" · ", clock, mode, state, turns, agents, profile) + "\n" +
-                   string.Join(" · ", context, changes, "Git " + DisplayText.Safe(git.Branch)) + "\n";
+                   string.Join(" · ", context, changes, " " + DisplayText.Safe(git.Branch)) + "\n";
         }
 
         return string.Join(_Separator, "Session " + clock, "Profile " + profile, "Mode " + mode, state) + "\n" +

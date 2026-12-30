@@ -46,6 +46,9 @@ public static class UserSettingsFile
                 Bash = new BashToolSettings(
                     BashToolSettings.DefaultTimeoutSeconds,
                     BashToolSettings.DefaultReadOnlyPrefixes),
+                Zsh = new ZshToolSettings(
+                    ZshToolSettings.DefaultTimeoutSeconds,
+                    ZshToolSettings.DefaultReadOnlyPrefixes),
 
                 // tools.shell stays unwritten: its default depends on the OS.
                 PowerShell = new PowerShellToolSettings(

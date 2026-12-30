@@ -180,13 +180,8 @@ public sealed partial class SessionStore : IDisposable
         var stream = OpenExclusive(path, FileAccess.ReadWrite);
         try
         {
-            var bytes = ReadSnapshot(stream);
-            var reader = new SessionFileReader(path, bytes, validateCopy: true);
-            reader.ReadLines(cancellationToken);
-            var loaded = reader.ToLoadedSession();
-            if (reader.GoodEnd != bytes.Length || !loaded.Header.IsRoot || loaded.Header.SessionId != id ||
-                !Path.IsPathFullyQualified(loaded.Header.Cwd) || ProjectTrust.Canonical(loaded.Header.Cwd) != project ||
-                string.IsNullOrWhiteSpace(loaded.Header.Profile))
+            var loaded = ReadIntactRoot(stream, id, null, cancellationToken);
+            if (ProjectTrust.Canonical(loaded.Header.Cwd) != project)
             {
                 throw new InvalidDataException("Incomplete session or workspace mismatch.");
             }
@@ -198,6 +193,22 @@ public sealed partial class SessionStore : IDisposable
             stream.Dispose();
             throw;
         }
+    }
+
+    // The caller verifies the root against the current or historical workspace before replay.
+    internal static LoadedSession ReadIntactRoot(FileStream stream, string id, ConversationEvents? events, CancellationToken cancellationToken)
+    {
+        var bytes = ReadSnapshot(stream);
+        var reader = new SessionFileReader(stream.Name, bytes, validateCopy: true) { Events = events };
+        reader.ReadLines(cancellationToken);
+        var loaded = reader.ToLoadedSession();
+        if (reader.GoodEnd != bytes.Length || !loaded.Header.IsRoot || loaded.Header.SessionId != id ||
+            !Path.IsPathFullyQualified(loaded.Header.Cwd) || string.IsNullOrWhiteSpace(loaded.Header.Profile))
+        {
+            throw new InvalidDataException("Incomplete session or workspace mismatch.");
+        }
+
+        return loaded;
     }
 
     internal static FileStream OpenExclusive(string path, FileAccess access)

@@ -99,7 +99,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
 
     /// <summary>The shipped <c>openai</c> prompt, which starts the system message of a session on the profile.</summary>
     private static string OpenAiPrompt => PromptLibrary.BuiltIn.Resolve("openai").Text.Trim()
-        .Replace("`Bash`", OperatingSystem.IsWindows() ? "`PowerShell`" : "`Bash`", StringComparison.Ordinal) + "\n\n";
+        .Replace("`Bash`", $"`{Shells.ToolName(null)}`", StringComparison.Ordinal) + "\n\n";
 
     private void AssertNoSecretIn(params string[] texts)
     {

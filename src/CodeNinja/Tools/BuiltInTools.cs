@@ -48,9 +48,12 @@ public static class BuiltInTools
 
     private static ToolFunction ShellTool(string projectRoot, ToolSettings? tools, bool fileHints)
     {
-        return ShellToolName(tools) == PowerShellTool.Name
-            ? new PowerShellTool(projectRoot, tools?.PowerShell?.Timeout).Create(fileHints)
-            : new BashTool(projectRoot, tools?.Bash?.Timeout).Create(fileHints);
+        return ShellToolName(tools) switch
+        {
+            PowerShellTool.Name => new PowerShellTool(projectRoot, tools?.PowerShell?.Timeout).Create(fileHints),
+            ZshTool.Name => new ZshTool(projectRoot, tools?.Zsh?.Timeout).Create(fileHints),
+            _ => new BashTool(projectRoot, tools?.Bash?.Timeout).Create(fileHints)
+        };
     }
 
     // Child sessions use this factory to keep their Search configuration in sync with the parent's.

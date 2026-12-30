@@ -24,6 +24,19 @@ public class SettingsValidationTests
         }
     }
 
+    [Fact]
+    public void ZshSettings_MergePerKey_IndependentlyOfBash()
+    {
+        var user = LoadFile("""{"tools":{"shell":"zsh","bash":{"timeout":8},"zsh":{"timeout":17,"readOnlyPrefixes":["ls"]}}}""");
+        var project = LoadFile("""{"tools":{"zsh":{"readOnlyPrefixes":["git status"]}}}""");
+        var tools = SettingsLoader.MergeSettings(user, project).Tools!;
+        Assert.Equal(Shells.Zsh, tools.Shell);
+        Assert.Equal(17, tools.Zsh!.Timeout);
+        Assert.Equal(["git status"], tools.Zsh.ReadOnlyPrefixes);
+        Assert.Equal(8, tools.Bash!.Timeout);
+        Assert.Null(tools.Bash.ReadOnlyPrefixes);
+    }
+
     [Theory]
     // Syntax error.
     [InlineData("""{ "tools": { """, "syntax")]
@@ -37,6 +50,9 @@ public class SettingsValidationTests
     [InlineData("""{ "context": { "warnPercent": 101 } }""", "context.warnPercent")]
     [InlineData("""{ "context": { "archive": "true" } }""", "context.archive")]
     [InlineData("""{ "tools": { "maxResultChars": 0 } }""", "tools.maxResultChars")]
+    [InlineData("""{ "tools": { "shell": "Zsh" } }""", "tools.shell")]
+    [InlineData("""{ "tools": { "zsh": { "timeout": 0 } } }""", "tools.zsh.timeout")]
+    [InlineData("""{ "tools": { "zsh": { "readOnlyPrefixes": [""] } } }""", "tools.zsh.readOnlyPrefixes")]
     [InlineData("""{ "tools": { "maxRepairs": -1 } }""", "tools.maxRepairs")]
     [InlineData("""{ "tools": { "read": { "maxFullChars": 0 } } }""", "tools.read.maxFullChars")]
     [InlineData("""{ "tools": { "read": { "maxFullChars": "x" } } }""", "tools.read.maxFullChars")]

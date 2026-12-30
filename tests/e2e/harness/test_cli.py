@@ -1,5 +1,5 @@
 """Offline tests that run codeninja directly, in an isolated HOME, XDG folders and CODENINJA_PROJECT_ROOT: the CLI
-basics, code parsing (the syntax check after a Write and the repo map in the system prompt), that git, bash, rg and
+basics, code parsing (the syntax check after a Write and the repo map in the system prompt), that git, bash, zsh, rg and
 pwsh planted in the project root never run, runs with a PATH lacking them, and the operator log (logging.file) against
 fake_provider.py. tests/run-all.sh runs them against the installed tool and, with --aot, against the Native AOT binary
 (docs/native-aot.md), with E2E_REFERENCE_CMD set to the tool.
@@ -39,16 +39,6 @@ def git(cwd, *args):
     subprocess.run(["git", "-c", "user.name=CodeNinja E2E", "-c", "user.email=e2e@codeninja.invalid",
                     "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"] + list(args),
                    cwd=cwd, env=env, check=True, stdout=subprocess.DEVNULL)
-
-
-def powershell_settings(provider, root):
-    """The fake provider's user settings with PowerShell as the session's shell tool."""
-    path = provider.settings(os.path.join(root, "config", "codeninja", "settings.json"))
-    with open(path, encoding="utf-8") as f:
-        content = json.load(f)
-    content["tools"] = {"shell": "powershell"}
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(content, f)
 
 
 def tool_results(provider):
@@ -103,6 +93,7 @@ class IsolatedCliTestCase(TempDirTestCase):
         root = root or self.root
         project = os.path.join(root, "project")
         env = hermetic_env()
+        env.pop("ZDOTDIR", None)
         env.update(HOME=os.path.join(root, "home"), XDG_CONFIG_HOME=os.path.join(root, "config"),
                    XDG_STATE_HOME=os.path.join(root, "state"), XDG_DATA_HOME=os.path.join(root, "data"),
                    XDG_CACHE_HOME=os.path.join(root, "cache"), CODENINJA_PROJECT_ROOT=project)
@@ -283,11 +274,11 @@ class CodeParsingTests(IsolatedCliTestCase):
 # ---------------------------------------------------------------------------------------------------------------
 @unittest.skipIf(os.name == "nt", "the planted programs are shell scripts")
 class PlantedExecutablesTests(IsolatedCliTestCase):
-    """DW-249: git, bash, rg and pwsh come only from the folders of PATH, never from the current directory (the project
-    root), so an untrusted repository's own executable git, bash, rg or pwsh never runs: not for the startup check, the
+    """DW-249: git, bash, zsh, rg and pwsh come only from the folders of PATH, never from the current directory (the project
+    root), so an untrusted repository's own executable git, bash, zsh, rg or pwsh never runs: not for the startup check, the
     shell tools, Grep or a hook's bash -c."""
 
-    PLANTED = ("git", "bash", "rg", "pwsh")
+    PLANTED = ("git", "bash", "zsh", "rg", "pwsh")
 
     def setUp(self):
         super().setUp()
@@ -321,7 +312,7 @@ class PlantedExecutablesTests(IsolatedCliTestCase):
             {"content": "done"},
         ])
         self.addCleanup(provider.stop)
-        provider.settings(os.path.join(self.root, "config", "codeninja", "settings.json"))
+        provider.settings(os.path.join(self.root, "config", "codeninja", "settings.json"), shell="bash")
 
         proc = self.run_cli("--mode", "edit", "-p", "Run the shell and search.")
 
@@ -334,6 +325,25 @@ class PlantedExecutablesTests(IsolatedCliTestCase):
         self.assertTrue(os.path.exists(hook_ran), "the PreToolUse hook did not run")
         self.assert_none_ran()
 
+    def test_zsh_ignores_project_executables_and_user_startup_files(self):
+        with open(os.path.join(self.root, "home", ".zshenv"), "w", encoding="utf-8") as f:
+            f.write("exit 23\n")
+        provider = FakeProvider(self.root, [
+            {"tool_calls": [{"id": "call_zsh", "name": "Zsh", "arguments": {"command": "print -r zsh-ran; (exit 5) | true"}}]},
+            {"content": "done"},
+        ])
+        self.addCleanup(provider.stop)
+        provider.settings(os.path.join(self.root, "config", "codeninja", "settings.json"),
+                          shell=None if sys.platform == "darwin" else "zsh")
+        proc = self.run_cli("--mode", "edit", "-p", "Run Zsh.")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        result = tool_results(provider)["call_zsh"]
+        if shutil.which("zsh"):
+            self.assertEqual(result, "zsh-ran\nexit code: 5")
+        else:
+            self.assertIn("error: cannot run zsh", result)
+        self.assert_none_ran()
+
     @unittest.skipUnless(shutil.which("pwsh"), "needs a real pwsh on PATH")
     def test_a_powershell_call_runs_the_pwsh_on_path_never_the_planted_one(self):
         provider = FakeProvider(self.root, [
@@ -343,7 +353,7 @@ class PlantedExecutablesTests(IsolatedCliTestCase):
             {"content": "done"},
         ])
         self.addCleanup(provider.stop)
-        powershell_settings(provider, self.root)
+        provider.settings(os.path.join(self.root, "config", "codeninja", "settings.json"), shell="powershell")
 
         proc = self.run_cli("--mode", "edit", "-p", "Run PowerShell.")
 
@@ -357,8 +367,8 @@ class PlantedExecutablesTests(IsolatedCliTestCase):
 # ---------------------------------------------------------------------------------------------------------------
 @unittest.skipIf(os.name == "nt", "the PATH programs are shell wrappers")
 class PathWithoutProgramsTests(IsolatedCliTestCase):
-    """DW-249: runs whose PATH lacks some of git, bash, rg and pwsh. Commands that start no session need none of them, a
-    session needs git, bash and rg, and a missing pwsh is one PowerShell error line."""
+    """DW-249: runs whose PATH lacks some of git, bash, zsh, rg and pwsh. Commands that start no session need none of them, a
+    session needs git, bash and rg, and an unavailable zsh or pwsh is an error only when its tool runs."""
 
     def bin_with(self, *names):
         """A PATH folder holding, for each of names, a wrapper that runs the harness's own copy."""
@@ -389,6 +399,18 @@ class PathWithoutProgramsTests(IsolatedCliTestCase):
         self.assertIn("Missing prerequisite: git.", proc.stderr)
         self.assertEqual(provider.bodies(), [])
 
+    def test_without_zsh_the_tool_reports_the_missing_program_instead_of_falling_back_to_bash(self):
+        provider = FakeProvider(self.root, [
+            {"tool_calls": [{"id": "call_zsh", "name": "Zsh", "arguments": {"command": "echo hi"}}]},
+            {"content": "done"},
+        ])
+        self.addCleanup(provider.stop)
+        provider.settings(os.path.join(self.root, "config", "codeninja", "settings.json"), shell="zsh")
+        proc = self.run_cli("--mode", "edit", "-p", "Run Zsh.", path=self.bin_with("git", "bash", "rg"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(tool_results(provider)["call_zsh"],
+                         "error: cannot run zsh: zsh was not found in a folder of PATH. Install zsh on PATH or change tools.shell")
+
     def test_without_pwsh_a_powershell_call_is_one_error_line(self):
         self.commit_app()
         provider = FakeProvider(self.root, [
@@ -396,7 +418,7 @@ class PathWithoutProgramsTests(IsolatedCliTestCase):
             {"content": "done"},
         ])
         self.addCleanup(provider.stop)
-        powershell_settings(provider, self.root)
+        provider.settings(os.path.join(self.root, "config", "codeninja", "settings.json"), shell="powershell")
 
         proc = self.run_cli("--mode", "edit", "-p", "Run PowerShell.", path=self.bin_with("git", "bash", "rg"))
 

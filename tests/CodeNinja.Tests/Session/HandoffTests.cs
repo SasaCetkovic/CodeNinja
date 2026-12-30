@@ -61,7 +61,7 @@ public sealed class HandoffTests : IDisposable
         var facts = Facts([
             User(task),
             .. Bash("dotnet build", "Build succeeded.\nexit code: 0"),
-            .. Bash("dotnet test", "old\nexit code: 1"),
+            .. Call(ZshTool.Name, new { command = "dotnet test" }, "old\nexit code: 1"),
             .. Bash("sleep 999", "error: timed out after 120s\npartial output"),
             .. Bash("echo a\necho b", "a\nb\nexit code: 3"),
             .. Bash("npm testing", "not a test\nexit code: 0"),

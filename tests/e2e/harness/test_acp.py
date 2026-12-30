@@ -332,14 +332,17 @@ class AcpTests(TempDirTestCase):
 
     def test_trusted_shell_cancel_then_disconnect_stops_processes_and_releases_writer(self):
         def shell(call_id):
-            return {"tool_calls": [{"id": call_id, "name": "Bash", "arguments": {
+            name = "Zsh" if sys.platform == "darwin" else "Bash"
+            return {"tool_calls": [{"id": call_id, "name": name, "arguments": {
                 "command": f"echo $$ > {call_id}.pid; exec sleep 60"}}]}
         self.provider(shell("waiting"), {"content": "yes"}, shell("closing"))
         editor = Editor(self, "--trust-project", "--mode", "edit").initialize()
         session = editor.new()
         for run in ("waiting", "closing"):
             editor.prompt(session, run, run)
-            self.assertEqual(editor.update(session, "tool_call")["toolCallId"], run)
+            started = editor.update(session, "tool_call")
+            self.assertEqual(started["toolCallId"], run)
+            self.assertEqual(started["kind"], "execute")
             pidfile = self.project / (run + ".pid")
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline and not (pidfile.exists() and pidfile.stat().st_size):

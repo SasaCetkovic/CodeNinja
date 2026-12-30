@@ -143,7 +143,7 @@ public sealed class PromptCommandTests : IDisposable
         Assert.Equal(Shipped, manifest.Keys.Order(StringComparer.Ordinal));
         // Only the active shell tool's name changes in the request, never in the seeded file.
         string expected = Encoding.UTF8.GetString(ShippedBytes("default")).Trim();
-        if (OperatingSystem.IsWindows()) expected = expected.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal);
+        expected = expected.Replace("`Bash`", $"`{Shells.ToolName(null)}`", StringComparison.Ordinal);
         Assert.StartsWith(expected + "\n\n", Assert.Single(systemMessages));
         Assert.DoesNotContain("warning:", result.Stderr);
     }

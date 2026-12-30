@@ -82,10 +82,11 @@ class FakeProvider:
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.port = int(self.proc.stdout.readline().strip())
 
-    def settings(self, path):
+    def settings(self, path, *, shell=None):
         with open(path, "w", encoding="utf-8") as f:
             json.dump({
                 "defaultProfile": "fake",
+                **({"tools": {"shell": shell}} if shell else {}),
                 "providers": {"fake": {"endpoint": f"http://127.0.0.1:{self.port}/v1", "apiKey": "fake-key"}},
                 "profiles": [{
                     "name": "fake",

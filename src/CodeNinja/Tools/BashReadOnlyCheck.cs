@@ -5,7 +5,7 @@ namespace CodeNinja.Tools;
 /// <summary>Prefix checks in ask and plan modes are a convenience, not a security boundary.</summary>
 public static class BashReadOnlyCheck
 {
-    public static bool IsReadOnly(string? command, IEnumerable<string> prefixes)
+    public static bool IsReadOnly(string? command, IEnumerable<string> prefixes, bool zsh = false)
     {
         ArgumentNullException.ThrowIfNull(prefixes);
 
@@ -14,7 +14,7 @@ public static class BashReadOnlyCheck
             return false;
         }
 
-        var tokens = Tokenize(command);
+        var tokens = Tokenize(command, zsh);
 
         if (tokens == null || tokens.Count == 0)
         {
@@ -51,14 +51,14 @@ public static class BashReadOnlyCheck
     }
 
     /// <summary>Callers checking shell commands must reject <c>$(</c> and backticks before tokenizing.</summary>
-    internal static List<string>? Tokenize(string command)
+    internal static List<string>? Tokenize(string command, bool zsh = false)
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        return new Tokenizer(command).Run();
+        return new Tokenizer(command, zsh).Run();
     }
 
-    private sealed class Tokenizer(string command)
+    private sealed class Tokenizer(string command, bool zsh)
     {
         private readonly StringBuilder _current = new();
         private readonly List<string> _tokens = [];
@@ -94,6 +94,8 @@ public static class BashReadOnlyCheck
 
                     return true;
 
+                // Zsh can execute code in glob qualifiers, =(...) substitutions and parameter expansions.
+                case '(' or ')' or '{' or '}' or '$' when zsh:
                 case ';':
                 case '|':
                 case '&':
@@ -173,6 +175,11 @@ public static class BashReadOnlyCheck
             while (_position < command.Length)
             {
                 var d = command[_position];
+                if (zsh && d == '$')
+                {
+                    return false;
+                }
+
                 if (d == '"')
                 {
                     _position++;

@@ -185,7 +185,7 @@ internal sealed partial class SessionCommand(
         {
             using (terminal.RegisterTurnCancellation(startupCts))
             {
-                if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, mode, request.AdditionalDirectories, startupCts.Token, interactive: false))
+                if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, mode, request.AdditionalDirectories, startupCts.Token, interactive: false, movedFrom: request.MovedFrom))
                 {
                     return 2;
                 }
@@ -303,7 +303,7 @@ internal sealed partial class SessionCommand(
         {
             using (resumeTerminal.RegisterTurnCancellation(resumeCts))
             {
-                if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, request.AdditionalDirectories, resumeCts.Token, interactive))
+                if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, request.AdditionalDirectories, resumeCts.Token, interactive, request.MovedFrom))
                 {
                     return 2;
                 }

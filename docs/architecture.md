@@ -89,6 +89,7 @@ The root session and its children share a [`UsageLedger`](../src/CodeNinja/Sessi
 | Operation | Conversation history | Goal, additional directories and chat |
 | --- | --- | --- |
 | Resume | Reopen the saved session and rebuild the system message. | Restore from the saved session and its chat file. |
+| [Resume after a move](session-recovery.md#resume-after-moving-a-project) | Under a read-only source lock, validate and publish a fresh ask-mode conversation in the new project's store. | Drop them, retaining the trust requirements of past directory instructions. |
 | Clear | Start an empty session. The old file stays available. | Drop them. |
 | Handoff | Start a new session with the handoff file in the next prompt instead of copying the transcript. | Carry them over. |
 
@@ -105,6 +106,8 @@ The main agent and in-process children share a chat at `.codeninja/chats/<sessio
 ### Session chat records
 
 [`SessionChat`](../src/CodeNinja/Session/SessionChat.cs) writes `codeninja.chat` JSONL, separate from the CLI event stream. New files have version 3. Appending to older files leaves their headers unchanged. Only `msg` and `question` allocate message IDs. The main `cursor` records delivery progress, not completion of work.
+
+The terminal shows a `ChatPost` call before the chat accepts it. A successful message gets a `posted message #…` receipt matching the ID in the tmux chat pane. A main `integration` report needs nonblank `text` and appears there once, like any other message. File actions marked `[no message]` only change advisory claims. Rejected calls show an error in the terminal and add nothing to the chat.
 
 `chat.maxMessages` is `0` (unlimited) by default. A positive cap rejects new posts and questions when full; it never evicts older entries. History is still held in memory and saved on disk. A read snapshots the page and open-request IDs under the same lock as any cursor change, then formats the result outside the lock. The open-request index is rebuilt from the messages on resume and handoff.
 

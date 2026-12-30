@@ -174,7 +174,7 @@ public sealed class ContextArchiveTests : IDisposable
         var log = Path.Combine(Project, "count.txt");
         var action = OperatingSystem.IsWindows()
             ? ("Write", (object)new { file_path = log, content = "x" }, "side-effect")
-            : ("Bash", (object)new { command = "printf x >> count.txt" }, "side-effect");
+            : (Shells.ToolName(null), (object)new { command = "printf x >> count.txt" }, "side-effect");
         using var handler = ResponsesHandler.Streams(Read(), Context(new { operation = "list" }, List));
         handler.Enqueue(() => ResponsesHandler.Sse(Sse(FakeChatSse.ToolCalls(
             ("Context", new { operation = "archive", id = ListedId(handler.Requests[^1]) }, "archive-1"),

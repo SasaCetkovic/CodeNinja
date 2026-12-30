@@ -7,6 +7,7 @@ namespace CodeNinja.Config;
 public static class ExecutablePaths
 {
     public const string Bash = "bash";
+    public const string Zsh = "zsh";
     public const string Git = "git";
     public const string Ripgrep = "rg";
     public const string Pwsh = "pwsh";
@@ -16,6 +17,7 @@ public static class ExecutablePaths
 
     private static readonly Lazy<string?> _git = new(() => Resolve(Git, ProcessLookup()));
     private static readonly Lazy<string?> _bash = new(() => Resolve(Bash, ProcessLookup(), () => _git.Value));
+    private static readonly Lazy<string?> _zsh = new(() => Resolve(Zsh, ProcessLookup()));
     private static readonly Lazy<string?> _ripgrep = new(() => Resolve(Ripgrep, ProcessLookup()));
     private static readonly Lazy<string?> _pwsh = new(() => Resolve(Pwsh, ProcessLookup()));
 
@@ -29,6 +31,7 @@ public static class ExecutablePaths
         return name switch
         {
             Bash => _bash.Value,
+            Zsh => _zsh.Value,
             Git => _git.Value,
             Ripgrep => _ripgrep.Value,
             Pwsh => _pwsh.Value,

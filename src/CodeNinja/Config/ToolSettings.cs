@@ -19,7 +19,9 @@ public record ToolSettings(
     [property: JsonPropertyName("maxRepairs")]
     int? MaxRepairs = null,
     [property: JsonPropertyName("read")]
-    ReadToolSettings? Read = null)
+    ReadToolSettings? Read = null,
+    [property: JsonPropertyName("zsh")]
+    ZshToolSettings? Zsh = null)
 {
     public const int DefaultMaxResultChars = 10000;
 
@@ -68,6 +70,13 @@ public record BashToolSettings([property: JsonPropertyName("timeout")] int? Time
         "git log", "git diff", "git show", "git status", "git blame",
         "ls", "cat", "head", "tail", "wc", "pwd", "grep", "rg"
     ];
+}
+
+public record ZshToolSettings([property: JsonPropertyName("timeout")] int? Timeout = null, [property: JsonPropertyName("readOnlyPrefixes")] IReadOnlyList<string>? ReadOnlyPrefixes = null) : IShellToolSettings
+{
+    public const int DefaultTimeoutSeconds = BashToolSettings.DefaultTimeoutSeconds;
+    public const int DefaultCallTimeoutMs = BashToolSettings.DefaultCallTimeoutMs;
+    public static readonly IReadOnlyList<string> DefaultReadOnlyPrefixes = BashToolSettings.DefaultReadOnlyPrefixes;
 }
 
 public record PowerShellToolSettings([property: JsonPropertyName("timeout")] int? Timeout = null, [property: JsonPropertyName("readOnlyPrefixes")] IReadOnlyList<string>? ReadOnlyPrefixes = null) : IShellToolSettings

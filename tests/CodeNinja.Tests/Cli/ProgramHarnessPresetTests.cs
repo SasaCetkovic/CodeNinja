@@ -81,6 +81,8 @@ public sealed class ProgramHarnessPresetTests : IDisposable
     [InlineData("{\"preset\":\"custom\",\"tools\":[\"mcp__test__find\"]}")]
     [InlineData("{\"preset\":\"custom\",\"tools\":[\"PowerShell\",\"Read\"]}")]
     [InlineData("{\"preset\":\"custom\",\"tools\":[\"Bash\"]}")]
+    [InlineData("{\"preset\":\"custom\",\"tools\":[\"Zsh\"]}")]
+    [InlineData("{\"preset\":\"custom\",\"tools\":[\"Read\",\"Zsh\"]}")]
     [InlineData("{\"preset\":\"minimal\",\"repoMapTokens\":1}")]
     public async Task InvalidHarnessFailsBeforeProviderAccess(string config)
     {
@@ -90,6 +92,24 @@ public sealed class ProgramHarnessPresetTests : IDisposable
         Assert.Contains("harness", result.Stderr);
         Assert.Empty(_wire.Requests);
         Assert.Empty(_budgets);
+    }
+
+    [Fact]
+    public async Task CustomExposesSelectedZshInPromptAndSchemasWithItsOwnTimeout()
+    {
+        File.WriteAllText(SettingsPath, """
+            {"tools":{"shell":"zsh","bash":{"timeout":99},"zsh":{"timeout":23}},"harness":{"preset":"custom","tools":["Read","Zsh"]}}
+            """);
+        Script(Answer);
+        var result = await RunAsync(["-p", "task"]);
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        var request = Assert.Single(_wire.Requests).Json();
+        Assert.Equal(["Read", "Zsh"], Names(request));
+        Assert.Contains("`Zsh`", Prefix(request));
+        Assert.DoesNotContain("`Bash`", Prefix(request));
+        var description = request.GetProperty("tools")[1].GetProperty("function").GetProperty("description").GetString();
+        Assert.Contains("up to 23000 ms", description);
+        Assert.DoesNotContain("Prefer the Read, Grep, Glob", description);
     }
 
     [Fact]

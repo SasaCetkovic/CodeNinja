@@ -58,7 +58,7 @@ internal sealed class ContextArchive
     }
 
     private static bool Eligible(string name) => name is ReadTool.Name or GrepTool.Name or GlobTool.Name or
-        SearchTool.Name or SymbolsTool.Name or LspTool.Name or BashTool.Name or PowerShellTool.Name;
+        SearchTool.Name or SymbolsTool.Name or LspTool.Name || Shells.IsTool(name);
 
     // Invocations can finish concurrently. A cancellation or a failed session append must not leave
     // an archive command to apply on a later turn. Replayed tool messages never issue commands.

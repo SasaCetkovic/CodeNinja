@@ -277,6 +277,43 @@ public sealed class ReplChatTests : IDisposable
     }
 
     [Fact]
+    public async Task MainChatPost_DistinguishesStoredMessagesFromFileClaimsAndRejectedPosts()
+    {
+        var parent = new Handler(
+            Call("ChatPost", new { text = "starting" }, "start"),
+            Call("ChatPost", new { file_action = "claim", path = "README.md" }, "claim"),
+            Call("ChatPost", new { integration = "passed" }, "empty"),
+            Call("ChatPost", new { text = "not sent", mentions = new[] { "agent-9" } }, "unknown"),
+            Call("ChatPost", new { text = "build passed\n12 tests passed", integration = "passed" }, "report"),
+            Text("done"));
+        var tmux = new FakeTmux();
+        using var input = new GatedInput("go");
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 120);
+        string feed;
+        await using (var repl = await CreateAsync([parent], terminal, settings: Settings(tmux: true), tmux: tmux))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            var split = await tmux.ChatSplit().WaitAsync(Wait);
+            await input.Reading(2).WaitAsync(Wait);
+            feed = ReadShared(split[Array.IndexOf(split, "tmux-chat") + 1]);
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        Assert.Matches(@"^#1 \d\d:\d\d:\d\d main: starting\n#2 \d\d:\d\d:\d\d main: build passed\n  12 tests passed\n$", feed.ReplaceLineEndings("\n"));
+        var lines = SessionFiles.Lines(SessionChat.PathFor(Chats, ParentId));
+        Assert.Equal(["header", "msg", "msg", "integration"], lines.Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal(2, lines[^1].GetProperty("id").GetInt64());
+
+        var activity = _stdout.ToString();
+        Assert.Contains("ChatPost starting\n  posted message #1 as main", activity);
+        Assert.Contains("ChatPost [no message] claim README.md", activity);
+        Assert.Contains("ChatPost integration=passed [empty text]\n  error: the message text is empty", activity);
+        Assert.Contains("ChatPost @agent-9 not sent\n  error: unknown mention", activity);
+        Assert.Contains("ChatPost integration=passed build passed\n  posted message #2 as main", activity);
+    }
+
+    [Fact]
     public async Task ChatTools_CoordinateAFileAndTrackAnExplicitDependencyUntilMainReportsTheOutcome()
     {
         var parent = new Handler(Agent(),

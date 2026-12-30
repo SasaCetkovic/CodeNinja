@@ -1,17 +1,18 @@
 """Fixed offline comparisons. No user-supplied settings, endpoints or fixture paths."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import stat
+import sys
 
 import checks
 
 NAMES = ("harness", "glm-standard", "glm-lean", "kimi-standard", "kimi-lean", "meter", "archive")
 MARKERS = {"glm": "never drift into Chinese on your own.", "kimi": "never inside reasoning or text.",
            "descriptive": "A reply without tool calls ends the turn."}
-LEAN = {"PowerShell" if os.name == "nt" else "Bash", "Read", "Grep", "Edit", "Write"}
+DEFAULT_SHELL = {"darwin": "Zsh", "win32": "PowerShell"}.get(sys.platform, "Bash")
+LEAN = {DEFAULT_SHELL, "Read", "Grep", "Edit", "Write"}
 # Names and contents of the reviewed inventory-v1 copy. Do not refresh without reviewing the new fixture.
 FIXTURE_HASH = "c00d0ec7ca54bfd0699d6ff9b7f2d90545bbc310ae39efb173c19baea5ee563b"
 

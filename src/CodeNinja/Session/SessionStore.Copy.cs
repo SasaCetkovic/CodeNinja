@@ -2,6 +2,32 @@ namespace CodeNinja.Session;
 
 internal sealed record RecoveryPreview(LoadedSession Prefix, ConversationEvents Events, int? CorruptLine, int FirstOmittedLine, int LastLine, int OmittedBytes);
 
+// Until publication the file has a temporary name and is invisible to session discovery.
+// Successful publication hands the still-locked store to the caller; all other paths discard it.
+internal sealed class StagedCopy(string temp, OpenedSession opened) : IDisposable
+{
+    private bool _published;
+    internal OpenedSession Opened => opened;
+
+    internal OpenedSession Publish(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!AtomicFile.PublishNew(temp, opened.Store.FilePath))
+        {
+            throw new IOException("A session already exists at the destination.");
+        }
+
+        _published = true;
+        return opened;
+    }
+
+    public void Dispose()
+    {
+        AtomicFile.TryDelete(temp);
+        if (!_published) opened.Store.Dispose();
+    }
+}
+
 public sealed partial class SessionStore
 {
     /// <summary>Inspect the locked source without applying Open's in-place tail repair.</summary>
@@ -51,14 +77,24 @@ public sealed partial class SessionStore
 
     internal static string PublishRecovery(string folder, string project, RecoveryPreview preview, CancellationToken cancellationToken)
     {
-        var prefix = preview.Prefix;
-        var header = new SessionHeader(Guid.CreateVersion7().ToString(), project, prefix.ProfileName, prefix.Prefix);
-        var dirs = preview.Events.Directories.ToLookup(d => d.Value, d => d.Key);
-        var copy = PublishCopy(folder, header, null, prefix.Units,
-            store => store.AppendModeEvent("ask"), cancellationToken,
-            (store, index) => CopyBoundary(store, index, dirs, preview.Events.Interrupted));
+        using var staged = StageConversationCopy(folder, project, preview.Prefix, preview.Events, cancellationToken);
+        var copy = staged.Publish(cancellationToken);
         copy.Store.Dispose();
-        return header.SessionId;
+        return copy.Session.Header.SessionId;
+    }
+
+    internal static StagedCopy StageConversationCopy(
+        string folder,
+        string project,
+        LoadedSession source,
+        ConversationEvents events,
+        CancellationToken cancellationToken)
+    {
+        var header = new SessionHeader(Guid.CreateVersion7().ToString(), project, source.ProfileName, source.Prefix);
+        var dirs = events.Directories.ToLookup(d => d.Value, d => d.Key);
+        return StageCopy(folder, header, null, source.Units,
+            store => store.AppendModeEvent("ask"), cancellationToken,
+            (store, index) => CopyBoundary(store, index, dirs, events.Interrupted));
     }
 
     private static void CopyBoundary(SessionStore store, int index, ILookup<int, string> dirs, IReadOnlySet<int> interrupted)
@@ -90,6 +126,21 @@ public sealed partial class SessionStore
         CancellationToken cancellationToken,
         Action<SessionStore, int>? atBoundary = null,
         Action<OpenedSession>? prepare = null)
+    {
+        using var staged = StageCopy(folder, header, baselineTree, units, appendEvents, cancellationToken, atBoundary);
+        cancellationToken.ThrowIfCancellationRequested();
+        prepare?.Invoke(staged.Opened);
+        return staged.Publish(cancellationToken);
+    }
+
+    private static StagedCopy StageCopy(
+        string folder,
+        SessionHeader header,
+        string? baselineTree,
+        IReadOnlyList<ExchangeUnit> units,
+        Action<SessionStore>? appendEvents,
+        CancellationToken cancellationToken,
+        Action<SessionStore, int>? atBoundary)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!header.IsRoot || string.IsNullOrWhiteSpace(header.Profile))
@@ -128,21 +179,13 @@ public sealed partial class SessionStore
             }
 
             var opened = BindLoaded(stream, loaded, resumed: false);
-            // Prepare replay and bind the provider while the new ID is still invisible to --resume.
-            cancellationToken.ThrowIfCancellationRequested();
-            prepare?.Invoke(opened);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!AtomicFile.PublishNew(temp, target))
-            {
-                throw new IOException("A session already exists at the destination.");
-            }
-
             staging._stream = null; // opened.Store now owns the lock.
-            return opened;
+            return new StagedCopy(temp, opened);
         }
-        finally
+        catch
         {
             AtomicFile.TryDelete(temp);
+            throw;
         }
     }
 }

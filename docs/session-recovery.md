@@ -29,3 +29,21 @@ Recovery runs without project config, models, hooks, MCP servers, Git commands, 
 | `0` | New session created. |
 | `1` | Canceled or no interactive confirmation. |
 | `2` | Invalid arguments, intact or unusable source, session in use, missing trust, or storage failure. |
+
+## Resume after moving a project
+
+If you renamed or moved the folder, run this **once from the new project or worktree**:
+
+```text
+codeninja --resume <old-id> --moved-from /absolute/old/project
+```
+
+Use the full root session ID and the original physical project root, including its old spelling and case. The directory need not exist. Use the same user state directory (`$XDG_STATE_HOME`, normally `~/.local/state`) as before. Don't pass `--worktree`; start inside the moved checkout. Ordinary `--resume`, `/resume`, and editor discovery never search other projects.
+
+This opens a **copy under a fresh ID**. Use `codeninja --resume <new-id>` here next time; repeating `--moved-from` makes another independent copy of the old history. For one-shot runs the new ID is on stderr. The original transcript and sidecars stay where they were. Close any process using the old session first. A busy, linked, damaged, incomplete or mismatched source is refused, not repaired. The copy appears in session listings only after validation, including the new workspace's mode and profile checks and provider setup.
+
+- Choose the **same trust level** as before. The new project's own [trust decision](security.md#opening-a-project) selects both stores. Use `--restricted` for restricted history, or `--trust-project` for a one-time trusted run after reviewing the new location. Repeat any needed flag on later resumes. No trust grant is copied or revoked.
+- The copy keeps validated messages, completed tool results, interruptions and the last profile, including sessions saved before this option existed. Use `--profile` if necessary. It starts in ask mode unless you pass `--mode`. Saved additional directories still require separate trust, even if later removed. None becomes active unless you add it again.
+- Goals, usage, child sessions, chat state, archives, undo data and the old Git baseline don't follow the conversation. No files are moved or restored. Paths inside historical messages and tool output remain as recorded. Check them before asking the model to continue.
+
+Only use this option if the conversation belongs in the new location: CodeNinja checks the source ID and saved root, not whether the new checkout contains the same files. The new project's normal resume behavior applies, including its provider, tools and hooks.

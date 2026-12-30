@@ -182,6 +182,7 @@ public partial class Repl : IAsyncDisposable
                 _projectRoot,
                 _toolSettings.Bash?.ReadOnlyPrefixes,
                 powerShellReadOnlyPrefixes: _toolSettings.PowerShell?.ReadOnlyPrefixes,
+                zshReadOnlyPrefixes: _toolSettings.Zsh?.ReadOnlyPrefixes,
                 additionalDirectories: initialDirs) { Mode = options.InitialMode, Restricted = _settings.Restricted, HarnessTools = _harness.ToolNames };
 
             Mode = options.InitialMode;

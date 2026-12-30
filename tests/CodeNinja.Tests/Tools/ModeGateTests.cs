@@ -192,10 +192,44 @@ public sealed class ModeGateTests : IDisposable
         else Assert.Contains("PowerShell", error); // PowerShell's read-only rules, not Bash's
     }
 
-    [Fact]
-    public void ConfiguredPowerShellPrefixes_UsedForPowerShellOnly()
+    [Theory]
+    [InlineData("git status", true)]
+    [InlineData("git diff -- '*.cs'", true)]
+    [InlineData("rg '(x|y){2}$'", true)]
+    [InlineData("rg \\$name", true)]
+    [InlineData("rg \"\\$name\"", true)]
+    [InlineData("rg \"$name\"", false)]
+    [InlineData("ls; rm x", false)]
+    [InlineData("ls | sh", false)]
+    [InlineData("ls > x", false)]
+    [InlineData("ls `pwd`", false)]
+    [InlineData("cat =(touch x)", false)]
+    [InlineData("ls *(e:touch x:)", false)]
+    [InlineData("cat ${~pattern}", false)]
+    [InlineData("cat \"${(e)name}\"", false)]
+    [InlineData("ls $[1+2]", false)]
+    [InlineData("git push", false)]
+    public void Zsh_AskAndPlanBlockShellExpansionsButEditAllowsThem(string command, bool readOnly)
     {
-        var gate = new ModeGate(_root, ["dotnet --info"], powerShellReadOnlyPrefixes: ["Get-Date"]) { Mode = AgentMode.Ask };
+        var zsh = new ZshTool(_root, null).Create();
+        foreach (var mode in new[] { AgentMode.Ask, AgentMode.Plan })
+        {
+            var error = Gate(mode).Check(zsh, BashArgs(command));
+            if (readOnly) Assert.Null(error);
+            else Assert.Contains("Zsh", error);
+        }
+        Assert.Null(Gate(AgentMode.Edit).Check(zsh, BashArgs(command)));
+    }
+
+    [Fact]
+    public void ConfiguredShellPrefixes_UsedForThatShellOnly()
+    {
+        var gate = new ModeGate(_root, ["dotnet --info"], powerShellReadOnlyPrefixes: ["Get-Date"], zshReadOnlyPrefixes: ["print"]) { Mode = AgentMode.Ask };
+        var zsh = new ZshTool(_root, null).Create();
+        Assert.Null(gate.Check(zsh, BashArgs("print -r hello")));
+        Assert.NotNull(gate.Check(zsh, BashArgs("ls")));
+        Assert.NotNull(gate.Check(zsh, BashArgs("dotnet --info")));
+        Assert.NotNull(gate.Check(zsh, BashArgs("Get-Date")));
         var powerShell = new PowerShellTool(_root, null).Create();
         var bash = new BashTool(_root, null).Create();
 

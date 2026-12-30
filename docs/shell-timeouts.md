@@ -1,8 +1,8 @@
-# Bash and PowerShell timeouts
+# Bash, Zsh and PowerShell timeouts
 
 The [shell tool](../README.md#shell-tool) takes an optional `timeout` **in milliseconds**, defaulting to 120,000 ms. Pass a positive JSON number. Fractions round up to a whole millisecond: `0.25` gives a 1 ms timer and `1000.5` gives 1,001 ms. Values that parse as zero, negative numbers, `null`, and non-numeric values like quoted strings fail validation before the command starts. There is no unlimited value.
 
-With default settings (Bash or PowerShell):
+With default settings (all shells):
 
 | Purpose | Tool arguments | Effective limit |
 | --- | --- | ---: |
@@ -13,26 +13,35 @@ With default settings (Bash or PowerShell):
 
 ## Settings and precedence
 
-Set separate Bash and PowerShell caps **in whole seconds** in [settings](../README.md#settings). Both default to `600`; restart after changing them.
+Set each shell's cap **in whole seconds** in [settings](../README.md#settings). All default to `600`; restart after changing them.
 
 ```json
 {
   "tools": {
     "shell": "bash",
     "bash": { "timeout": 30 },
+    "zsh": { "timeout": 90 },
     "powershell": { "timeout": 600 },
     "timeoutSeconds": 120
   }
 }
 ```
 
-A command gets the smaller of its `timeout` (or the 120,000 ms default) and the active shell's cap, up to a hard ceiling of 4,294,967,294 ms. Raising a cap does not increase the default. In this example, Bash is capped at 30 s even without an override, while PowerShell keeps its 600 s cap.
+A command gets the smaller of its `timeout` (or the 120,000 ms default) and the active shell's cap, up to a hard ceiling of 4,294,967,294 ms. Raising a cap does not increase the default. In this example Bash is active and capped at 30 s even without an override. Switching to Zsh gives a 90 s cap and PowerShell keeps its 600 s cap.
 
 `tools.timeoutSeconds` (default `120`) applies to other tool calls, including [MCP](mcp.md) requests. It does **not** shorten a running shell command, though it caps how long a queued command can wait for an earlier write or command in the same batch before starting. Hook, MCP connection, and [LSP](lsp.md) timeouts are separate.
 
+## Zsh command behavior
+
+`Zsh` uses `zsh -f -o PIPE_FAIL -c`. It inherits CodeNinja's `PATH` and exported environment variables. It skips user startup files (including `.zshenv`), not the system `zshenv`. Aliases and unexported variables from your terminal don't carry over.
+
+A pipeline such as `false | true` exits with status 1 instead of hiding the first command's failure. A later successful command can still change the final status.
+
+Unmatched globs are errors. Quote patterns meant for the program, as in `git diff -- '*.cs'`, and quote paths containing spaces or brackets. In ask and plan mode, Zsh rejects unquoted parentheses and braces and unescaped `$` outside single quotes, in addition to the Bash checks. This avoids evaluating glob qualifiers, process substitutions and parameter expansions. Prefix checks help prevent mistakes; they are not a sandbox.
+
 ## Command display
 
-Tool activity shows the full Bash or PowerShell command in the interactive terminal, on stderr in one-shot runs, and in CodeNinja sub-agent panes. Long lines wrap in the terminal. Additional command lines are indented, and terminal controls such as escape characters appear as `_`. Avoid putting secrets in commands: they can appear in scrollback or captured stderr.
+Tool activity shows the full shell command in the interactive terminal, on stderr in one-shot runs, and in CodeNinja sub-agent panes. Long lines wrap in the terminal. Additional command lines are indented, and terminal controls such as escape characters appear as `_`. Avoid putting secrets in commands: they can appear in scrollback or captured stderr.
 
 This formatting does not change the command sent to the shell, the [JSONL](jsonl-output.md) `toolCall.input`, or the limits on command output.
 

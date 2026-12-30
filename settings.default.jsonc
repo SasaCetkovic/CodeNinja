@@ -156,11 +156,18 @@
     "timeoutSeconds": 120,
     // Attempts to repair malformed tool calls. Set to 0 to disable repairs.
     "maxRepairs": 2,
-    // Omit for the OS default: powershell on Windows, bash elsewhere.
+    // Choose bash, zsh or powershell. Omit for zsh on macOS, powershell on Windows, bash elsewhere.
     // "shell": "bash",
     // Each shell timeout is a cap in SECONDS. The tool's per-call timeout is in milliseconds.
     // A readOnlyPrefixes list replaces the defaults. It affects ask and plan mode, not isolation.
     "bash": {
+      "timeout": 600,
+      "readOnlyPrefixes": [
+        "git log", "git diff", "git show", "git status", "git blame", "ls", "cat", "head", "tail", "wc", "pwd", "grep", "rg"
+      ]
+    },
+    // zsh -f skips user startup files; PIPE_FAIL reports failed stages of a pipeline.
+    "zsh": {
       "timeout": 600,
       "readOnlyPrefixes": [
         "git log", "git diff", "git show", "git status", "git blame", "ls", "cat", "head", "tail", "wc", "pwd", "grep", "rg"
@@ -417,7 +424,7 @@
     "userPromptSubmit": [],
     "preToolUse": [
       // {
-      //   "matcher": "Bash|PowerShell",
+      //   "matcher": "Bash|Zsh|PowerShell",
       //   "hooks": [{ "type": "command", "command": "bash .codeninja/hooks/check-shell.sh", "timeout": 10 }]
       // }
     ],

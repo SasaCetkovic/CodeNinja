@@ -131,17 +131,30 @@ public sealed class ToolActivityRendererTests
         Assert.Equal("ChatRead claims_offset 0", Line("ChatRead", new Dictionary<string, object?> { ["claims_offset"] = 0, ["after_id"] = 17 }));
         Assert.Equal("ChatRead claims_offset 50", Line("ChatRead", new Dictionary<string, object?> { ["claims_offset"] = 50 }));
 
-        var file = new Dictionary<string, object?> { ["file_action"] = "claim", ["path"] = "src/file name.cs" };
-        Assert.Equal("ChatPost claim src/file name.cs", Line("ChatPost", file));
+        var file = new Dictionary<string, object?> { ["path"] = "src/file name.cs" };
+        Assert.Equal("ChatPost [no message] [missing file_action] src/file name.cs", Line("ChatPost", file));
+        file["file_action"] = "claim";
+        Assert.Equal("ChatPost [no message] claim src/file name.cs", Line("ChatPost", file));
         file["file_action"] = "release";
-        Assert.Equal("ChatPost release src/file name.cs", Line("ChatPost", file));
+        Assert.Equal("ChatPost [no message] release src/file name.cs", Line("ChatPost", file));
         file["file_action"] = "transfer";
         file["to"] = "@agent-2";
-        Assert.Equal("ChatPost transfer src/file name.cs to @agent-2", Line("ChatPost", file));
+        Assert.Equal("ChatPost [no message] transfer src/file name.cs to @agent-2", Line("ChatPost", file));
+    }
+
+    [Fact]
+    public void ChatPostShowsTheReceiptButNotTheChatDeliveryOrHookContextAppendedToIt()
+    {
+        var renderer = Renderer();
+        var call = Call("ChatPost", new Dictionary<string, object?> { ["text"] = "ready" });
+        renderer.Started(Started(call));
+        renderer.Completed(Completed(call, "posted message #7 as main; it is stored, not yet read.\nprivate context"));
+        Assert.Equal(["ChatPost ready\n", "  posted message #7 as main; it is stored, not yet read.\n"], _terminal.Activity);
     }
 
     [Theory]
     [InlineData("Bash", 40, false)]
+    [InlineData("Zsh", 10, true)]
     [InlineData("PowerShell", 1, true)]
     public void ShellCallsKeepEveryLineAndLetTheTerminalWrapWithoutSplittingUnicode(string tool, int width, bool color)
     {

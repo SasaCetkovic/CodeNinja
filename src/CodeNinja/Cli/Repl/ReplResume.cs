@@ -23,16 +23,18 @@ public partial class Repl
         AgentMode? modeOverride = null,
         IReadOnlyList<string>? additionalDirectories = null,
         CancellationToken cancellationToken = default,
-        bool interactive = true)
+        bool interactive = true,
+        string? movedFrom = null)
     {
         using var logScope = _logger.BeginScope(_logContext);
-        var path = id == null ? FindLatestSessionPath() : FindSessionPath(id);
-        if (path == null || OpenSession(path) is not { } opened)
+        using var moved = movedFrom != null ? StageMovedSession(id, movedFrom, cancellationToken) : null;
+        var opened = movedFrom != null ? moved?.Copy.Opened : OpenLocalSession(id);
+        if (opened == null)
         {
             return false;
         }
 
-        var request = new ResumeRequest(path, opened, profileOverride, modeOverride, additionalDirectories);
+        var request = new ResumeRequest(opened.Store.FilePath, opened, profileOverride, modeOverride, additionalDirectories, moved?.Copy);
         return await ResumeOpenedAsync(request, interactive, cancellationToken);
     }
 
@@ -53,6 +55,18 @@ public partial class Repl
         var session = resumed.Session;
         await ReplaceChatPaneAsync(cancellationToken);
         var status = $"Resumed session {DisplayText.Safe(session.SessionId)} ({session.Transcript.Count} messages, profile '{DisplayText.Safe(resumed.ProfileName)}', mode '{Mode.ToWire()}').";
+        if (request.MovedCopy != null)
+        {
+            status += " Copied from the old workspace; the original is unchanged.";
+            if (!interactive)
+            {
+                var hint = _settings.Restricted
+                    ? $"--restricted --resume {session.SessionId}"
+                    : $"--resume {session.SessionId} (repeat --trust-project for one-time trust)";
+                _terminal.WriteError($"Copied conversation. Resume here with {hint}.");
+            }
+        }
+
         if (!interactive)
         {
             ShowResumedStatus(status);
@@ -344,8 +358,11 @@ public partial class Repl
         return null;
     }
 
-    private OpenedSession? OpenSession(string path)
+    private OpenedSession? OpenLocalSession(string? sessionId)
     {
+        var path = sessionId == null ? FindLatestSessionPath() : FindSessionPath(sessionId);
+        if (path == null) return null;
+
         try
         {
             return SessionStore.Open(path);
@@ -427,6 +444,7 @@ public partial class Repl
                 changed.Count > 0 ? deferred.Hashes : null);
 
             await StopChatWakeRunsAsync();
+            request.MovedCopy?.Publish(cancellationToken);
             SwitchSession(
                 store,
                 session,
@@ -555,7 +573,8 @@ public partial class Repl
         OpenedSession Opened,
         string? ProfileOverride,
         AgentMode? ModeOverride,
-        IReadOnlyList<string>? AdditionalDirectories);
+        IReadOnlyList<string>? AdditionalDirectories,
+        StagedCopy? MovedCopy = null);
 
     private sealed record ResumeTarget(string Name, Profile Profile);
 

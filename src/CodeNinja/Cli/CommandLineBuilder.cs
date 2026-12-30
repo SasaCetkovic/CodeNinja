@@ -23,7 +23,8 @@ public sealed record CliRequest(
     SessionLogContext? LogContext = null,
     OutputFormat OutputFormat = OutputFormat.Text,
     string? WorktreeName = null,
-    IReadOnlyList<string>? AdditionalDirectories = null);
+    IReadOnlyList<string>? AdditionalDirectories = null,
+    string? MovedFrom = null);
 
 internal sealed partial class CommandLineBuilder
 {
@@ -286,7 +287,8 @@ internal sealed partial class CommandLineBuilder
             logContext,
             arguments.OutputFormat,
             worktreeName,
-            additionalDirs.Count > 0 ? additionalDirs : null);
+            additionalDirs.Count > 0 ? additionalDirs : null,
+            arguments.MovedFrom);
 
         return await session.RunAsync(request, cancellationToken);
     }
@@ -612,7 +614,8 @@ internal sealed partial class CommandLineBuilder
         AgentMode? Mode,
         OutputFormat OutputFormat,
         string? WorktreeName,
-        IReadOnlyList<string> AdditionalDirectories);
+        IReadOnlyList<string> AdditionalDirectories,
+        string? MovedFrom);
 
     private sealed class RootOptions
     {
@@ -657,6 +660,12 @@ internal sealed partial class CommandLineBuilder
             Arity = ArgumentArity.ZeroOrOne
         };
 
+        public Option<string?> MovedFromOption { get; } = new("--moved-from")
+        {
+            Description = "With --resume <id>, copy the conversation from its former absolute project root to a new session here",
+            HelpName = "old-root"
+        };
+
         public Option<string?> PromptOption { get; } = new("--prompt", "-p")
         {
             Description = "Prompt to execute in one-shot mode"
@@ -691,6 +700,7 @@ internal sealed partial class CommandLineBuilder
             rootCommand.Add(HarnessOption);
             rootCommand.Add(ListProfilesOption);
             rootCommand.Add(ResumeOption);
+            rootCommand.Add(MovedFromOption);
             rootCommand.Add(PromptOption);
             rootCommand.Add(ModeOption);
             rootCommand.Add(OutputFormatOption);
@@ -713,6 +723,13 @@ internal sealed partial class CommandLineBuilder
                 || !TryReadWorktreeName(parseResult, out var worktreeName, out error)
                 || !TryReadAdditionalDirectories(parseResult, out var additionalDirs, out error))
             {
+                return false;
+            }
+
+            var movedFrom = parseResult.GetValue(MovedFromOption);
+            if (movedFrom != null && (!Guid.TryParse(resumeId, out _) || !Path.IsPathFullyQualified(movedFrom) || worktreeName != null))
+            {
+                error = "Run --resume <id> --moved-from <absolute-old-root> from the new project or worktree, without --worktree.";
                 return false;
             }
 
@@ -740,7 +757,8 @@ internal sealed partial class CommandLineBuilder
                 mode,
                 outputFormat,
                 worktreeName,
-                additionalDirs);
+                additionalDirs,
+                movedFrom);
 
             return true;
         }

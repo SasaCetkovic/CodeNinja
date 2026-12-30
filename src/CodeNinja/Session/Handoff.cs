@@ -595,7 +595,7 @@ public static partial class Handoff
             var arguments = new AIFunctionArguments(call.Arguments ?? new Dictionary<string, object?>());
             switch (call.Name)
             {
-                case BashTool.Name or PowerShellTool.Name:
+                case var name when Shells.IsTool(name):
                     AddShellCall(ToolArgs.GetString(arguments, "command"), result);
 
                     break;

@@ -133,6 +133,7 @@ public sealed class ContextArchiveUnitTests
     [Theory]
     [InlineData("Grep", "\n[output capped: further output discarded]")]
     [InlineData("Bash", "\n[output capped: further output discarded]\nexit code: 0")]
+    [InlineData("Zsh", "\n[output capped: further output discarded]\nexit code: 0")]
     [InlineData("LSP", "\n… 24 more")]
     public async Task RecallFlagsUpstreamOutputCapsEvenWithoutAnInvokerSpill(string tool, string ending)
     {

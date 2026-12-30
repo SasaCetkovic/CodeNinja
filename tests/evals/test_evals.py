@@ -327,7 +327,7 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(1, len(set(sessions)))
         self.assertEqual([".restricted"], [Path(folder).suffix for folder in folders])
         self.assertIn("Read", tools)
-        self.assertFalse(tools & {"Bash", "PowerShell", "Agent"})
+        self.assertFalse(tools & {"Bash", "Zsh", "PowerShell", "Agent"})
         self.assertEqual(list(range(1, 11)), history)
         self.assertEqual(12, row["usage"]["root"]["requests"])
         self.assertIsNone(row["usage"]["total"]["costUsd"])

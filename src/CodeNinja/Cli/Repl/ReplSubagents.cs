@@ -342,7 +342,8 @@ public partial class Repl
             Gate.WriteScopes,
             call.Type?.Tools,
             Gate.PowerShellReadOnlyPrefixes,
-            Gate.AdditionalDirectories) { Mode = mode, HarnessTools = _harness.ToolNames };
+            Gate.AdditionalDirectories,
+            Gate.ZshReadOnlyPrefixes) { Mode = mode, HarnessTools = _harness.ToolNames };
 
         // Context closes over the root session, never a child's (even on a context fork).
         var tools = McpTools.ForChild(ArchiveEnabled ? Tools.Where(t => t.Name != ContextTool.Name).ToArray() : Tools, call.Type?.Tools);
