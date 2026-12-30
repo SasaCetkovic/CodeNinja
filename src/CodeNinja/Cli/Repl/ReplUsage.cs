@@ -15,26 +15,48 @@ public partial class Repl
 
     private void RecordRootUsage(ProviderCallRecord record, string purpose)
     {
-        RecordUsage(Session.Usage, CurrentProfile, record, purpose, null, JsonLines);
+        var ledger = Session.Usage;
+        SaveUsage(ledger, CurrentProfile, record, purpose, null, JsonLines);
         // A failed stream may still be billable, but it never delivered a complete response to the context meter.
         if (record.Outcome == ProviderDiagnosticsChatClient.Ok && record.InputTokens is not < 0)
         {
             _promptTokens.Record(record);
             RecordStatusTokens();
         }
+
+        RefreshHerdrMetadata(ledger);
     }
 
-    private static void RecordUsage(UsageLedger ledger, Profile profile, ProviderCallRecord record, string purpose, string? agentId, JsonLinesOutput? jsonLines)
+    private void RecordUsage(
+        UsageLedger ledger,
+        Profile profile,
+        ProviderCallRecord record,
+        string purpose,
+        string? agentId,
+        JsonLinesOutput? jsonLines)
+    {
+        SaveUsage(ledger, profile, record, purpose, agentId, jsonLines);
+        RefreshHerdrMetadata(ledger);
+    }
+
+    private static void SaveUsage(
+        UsageLedger ledger,
+        Profile profile,
+        ProviderCallRecord record,
+        string purpose,
+        string? agentId,
+        JsonLinesOutput? jsonLines)
     {
         var usage = ledger.Record(profile, record, purpose, agentId);
         jsonLines?.Usage(record, agentId, usage);
     }
 
-    private static void RecordExternalUsage(Session.Session child, string profile, string runner)
+    private void RecordExternalUsage(Session.Session child, string profile, string runner)
     {
         // A runner can make any number of requests. Mark an uncovered run, not a fictional provider event.
         child.Usage.Record(new Profile(profile, Provider: runner), new ProviderCallRecord(null, "unknown", null, null, null, null, null),
             "external", child.SessionId);
+        RefreshHerdrMetadata(child.Usage);
     }
 
     private void UsageCommand(CommandInput input)

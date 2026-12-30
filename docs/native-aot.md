@@ -111,8 +111,8 @@ Not yet run in the native binary:
 - External runners (`claude`, `agy`, `codex`, `opencode`)
 - Interactive `claude` and `agy` tmux panes and the `interactive-relay` Unix socket
 - `tmux` panes (`tmux.enabled`, `tmux.statusPane`)
-- Shared session chat (`SessionChat`, `ChatPost`/`ChatRead`), sub-agent questions (`RequestInput`/question panes), and
-  `HerdrReporter`
+- [Herdr](herdr.md) lifecycle reporting, metadata and native viewer panes
+- Shared session chat (`SessionChat`, `ChatPost`/`ChatRead`) and sub-agent questions (`RequestInput`/question panes)
 - `--add-dir` / `/add-dir`
 
 Their xunit tests run with reflection JSON off, which checks serialization metadata but not AOT trimming or native

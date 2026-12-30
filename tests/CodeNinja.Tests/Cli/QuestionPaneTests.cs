@@ -140,10 +140,10 @@ public sealed class QuestionPaneTests
         Assert.Equal("the question pane did not open", QuestionPane.PaneFailedDetail);
         Assert.Equal("input.escalate kept the default", QuestionPane.EscalateDetail);
         Assert.Equal("the user cannot be asked: this is a one-shot run", QuestionPane.NoPaneDetail(interactive: false));
-        Assert.Equal("the user cannot be asked: tmux panes are off", QuestionPane.NoPaneDetail(interactive: true));
+        Assert.Equal("the user cannot be asked: no question pane is available", QuestionPane.NoPaneDetail(interactive: true));
         Assert.Equal("a sub-agent question needs the user, but this is a one-shot run, so the fork's recommended default stands, or the sub-agent decides itself",
             QuestionPane.NoPaneNote(interactive: false));
-        Assert.Equal("a sub-agent question needs the user, but tmux panes are off, so the fork's recommended default stands, or the sub-agent decides itself",
+        Assert.Equal("a sub-agent question needs the user, but no question pane is available, so the fork's recommended default stands, or the sub-agent decides itself",
             QuestionPane.NoPaneNote(interactive: true));
     }
 }

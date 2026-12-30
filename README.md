@@ -442,7 +442,17 @@ Enter an option number or type your own answer. After `agents.questions.timeoutM
 
 ### Herdr
 
-Inside [Herdr](https://herdr.dev), interactive sessions report working, idle, or blocked status (`herdr.enabled: false` opts out).
+Run `codeninja` in a [Herdr](https://herdr.dev) pane in a trusted project. CodeNinja reports working, idle and blocked states itself. No plugin is needed. Once the transcript exists, Herdr can restart the session if `codeninja` is on `PATH`.
+
+To show model and usage details and open native chat, sub-agent and question panes, add this to your CodeNinja settings and restart the CLI:
+
+```json
+{
+  "herdr": { "enabled": true, "metadata": true, "panes": true }
+}
+```
+
+`metadata` and `panes` default to `false` and work independently. Native panes use Herdr directly on macOS and Linux, without tmux. `enabled: false` turns off the whole integration. See [Herdr setup, sidebar tokens and troubleshooting](docs/herdr.md).
 
 ## Jev decisions
 

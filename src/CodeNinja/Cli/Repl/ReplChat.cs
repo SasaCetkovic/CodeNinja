@@ -335,7 +335,8 @@ public partial class Repl
     {
         _rootWakes = true;
         _chat.Room.Scheduler.RootWakes = true;
-        if (_tmuxPanes is not null)
+        StartHerdrPanes();
+        if (Viewers is not null)
         {
             _chatPaneOn = true;
             await OpenChatPaneAsync(_chat, cancellationToken);
@@ -507,7 +508,7 @@ public partial class Repl
 
     private async Task OpenChatPaneAsync(ChatState state, CancellationToken cancellationToken)
     {
-        if (_tmuxPanes is null)
+        if (Viewers is null)
         {
             return;
         }
@@ -522,14 +523,14 @@ public partial class Repl
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            LogTmuxFailures([new TmuxFailure("split-window", $"cannot create {_sessionFolder}: {DisplayText.OneLine(ex.Message)}")]);
+            LogViewerFailures([new TmuxFailure("split-window", $"cannot create {_sessionFolder}: {DisplayText.OneLine(ex.Message)}")]);
 
             return;
         }
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-        var opening = await _tmuxPanes.OpenChatAsync(request, linked.Token);
-        LogTmuxFailures(opening.Failures);
+        var opening = await Viewers.OpenChatAsync(request, linked.Token);
+        LogViewerFailures(opening.Failures);
         if (opening.Pane is not { } pane)
         {
             return;
@@ -546,13 +547,13 @@ public partial class Repl
 
     private async Task ReplaceChatPaneAsync(CancellationToken cancellationToken)
     {
-        if (!_chatPaneOn || _tmuxPanes is null)
+        if (!_chatPaneOn || Viewers is null)
         {
             return;
         }
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-        LogTmuxFailures(await _tmuxPanes.CloseChatAsync(linked.Token));
+        LogViewerFailures(await Viewers.CloseChatAsync(linked.Token));
         await OpenChatPaneAsync(_chat, cancellationToken);
     }
 

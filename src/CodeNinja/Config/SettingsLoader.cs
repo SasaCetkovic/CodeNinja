@@ -798,7 +798,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
     private static readonly FrozenDictionary<string, Rule> _tmuxRules = Rules(new() { { "enabled", _booleanValue }, { "statuspane", _booleanValue } });
 
-    private static readonly FrozenDictionary<string, Rule> _herdrRules = Rules(new() { { "enabled", _booleanValue } });
+    private static readonly FrozenDictionary<string, Rule> _herdrRules = Rules(new()
+    {
+        { "enabled", _booleanValue },
+        { "metadata", _booleanValue },
+        { "panes", _booleanValue }
+    });
 
     private static readonly FrozenDictionary<string, Rule> _chatRules = Rules(new()
     {
@@ -1803,7 +1808,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 h.MaxMessages ?? l.MaxMessages,
                 h.MaxDeliveryMessages ?? l.MaxDeliveryMessages,
                 h.MaxWakeRuns ?? l.MaxWakeRuns)),
-            MergeObjects(lower.Herdr, higher.Herdr, (l, h) => new HerdrSettings(h.Enabled ?? l.Enabled)),
+            MergeObjects(lower.Herdr, higher.Herdr, (l, h) => new HerdrSettings(h.Enabled ?? l.Enabled, h.Metadata ?? l.Metadata, h.Panes ?? l.Panes)),
             higher.Effort ?? lower.Effort,
             MergeObjects(lower.Harness, higher.Harness, HarnessSettings.Merge)
         );

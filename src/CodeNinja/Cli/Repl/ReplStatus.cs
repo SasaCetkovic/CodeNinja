@@ -102,6 +102,7 @@ public partial class Repl
 
     private void RefreshStatusView()
     {
+        RefreshHerdrMetadata();
         if (Volatile.Read(ref _statusPane) is null)
         {
             return;
@@ -155,12 +156,14 @@ public partial class Repl
     private void BeginStatusAgent()
     {
         Interlocked.Increment(ref _statusAgents);
+        RefreshHerdrMetadata();
         RenderStatus();
     }
 
     private void EndStatusAgent()
     {
         Interlocked.Decrement(ref _statusAgents);
+        RefreshHerdrMetadata();
         RenderStatus();
     }
 

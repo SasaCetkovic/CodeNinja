@@ -136,7 +136,7 @@ public sealed class TmuxPaneCommandTests : IDisposable
         var check = TmuxPanes.Check(Environment_(tmux), _ => "/usr/bin/tmux", "/usr/local/bin/codeninja", null);
 
         Assert.Null(check.Panes);
-        Assert.Equal("tmux.enabled is on, but CodeNinja is not running inside tmux (TMUX is not set), so sub-agents get no panes", check.Note);
+        Assert.Equal("tmux.enabled is on, but CodeNinja is not running inside tmux (TMUX is not set), so sub-agents get no tmux panes", check.Note);
     }
 
     [Fact]
@@ -147,7 +147,7 @@ public sealed class TmuxPaneCommandTests : IDisposable
 
         Assert.Equal("tmux", asked);
         Assert.Null(check.Panes);
-        Assert.Equal("tmux.enabled is on, but no tmux executable was found on PATH, so sub-agents get no panes", check.Note);
+        Assert.Equal("tmux.enabled is on, but no tmux executable was found on PATH, so sub-agents get no tmux panes", check.Note);
     }
 
     [Fact]
@@ -156,18 +156,18 @@ public sealed class TmuxPaneCommandTests : IDisposable
         var check = TmuxPanes.Check(Environment_("/tmp/tmux-1000/default,1,0"), _ => "/usr/bin/tmux", null, null);
 
         Assert.Null(check.Panes);
-        Assert.Equal("tmux.enabled is on, but the path of CodeNinja's own executable is unknown, so sub-agents get no panes", check.Note);
+        Assert.Equal("tmux.enabled is on, but the path of CodeNinja's own executable is unknown, so sub-agents get no tmux panes", check.Note);
     }
 
     // The note names the keys that are on and what they lose; tmux.enabled alone keeps its text.
     [Theory]
-    [InlineData(true, false, null, "tmux.enabled is on, but CodeNinja is not running inside tmux (TMUX is not set), so sub-agents get no panes")]
+    [InlineData(true, false, null, "tmux.enabled is on, but CodeNinja is not running inside tmux (TMUX is not set), so sub-agents get no tmux panes")]
     [InlineData(false, true, null, "tmux.statusPane is on, but CodeNinja is not running inside tmux (TMUX is not set), so no status pane opens")]
-    [InlineData(true, true, null, "tmux.enabled and tmux.statusPane are on, but CodeNinja is not running inside tmux (TMUX is not set), so sub-agents get no panes and no status pane opens")]
+    [InlineData(true, true, null, "tmux.enabled and tmux.statusPane are on, but CodeNinja is not running inside tmux (TMUX is not set), so sub-agents get no tmux panes and no status pane opens")]
     [InlineData(false, true, "no-tmux", "tmux.statusPane is on, but no tmux executable was found on PATH, so no status pane opens")]
-    [InlineData(true, true, "no-tmux", "tmux.enabled and tmux.statusPane are on, but no tmux executable was found on PATH, so sub-agents get no panes and no status pane opens")]
+    [InlineData(true, true, "no-tmux", "tmux.enabled and tmux.statusPane are on, but no tmux executable was found on PATH, so sub-agents get no tmux panes and no status pane opens")]
     [InlineData(false, true, "no-path", "tmux.statusPane is on, but the path of CodeNinja's own executable is unknown, so no status pane opens")]
-    [InlineData(true, true, "no-path", "tmux.enabled and tmux.statusPane are on, but the path of CodeNinja's own executable is unknown, so sub-agents get no panes and no status pane opens")]
+    [InlineData(true, true, "no-path", "tmux.enabled and tmux.statusPane are on, but the path of CodeNinja's own executable is unknown, so sub-agents get no tmux panes and no status pane opens")]
     public void Check_FailedCheck_TheNoteNamesTheKeysThatAreOn(bool agentPanes, bool statusPane, string? failing, string note)
     {
         var check = TmuxPanes.Check(

@@ -1,3 +1,4 @@
+using CodeNinja.Session;
 using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
@@ -7,6 +8,7 @@ public partial class Repl
     private Func<string, string?>? _herdrEnvironment;
     private IHerdrRunner? _herdrRunner;
     private int _herdrFailureLogged;
+    private int _herdrMetadataFailureLogged;
     private bool _herdrCanResume;
     private readonly Lock _herdrLock = new();
 
@@ -15,6 +17,8 @@ public partial class Repl
     private string? _herdrMessage;
     private readonly List<(object Key, string Message)> _herdrQuestions = [];
     private HerdrReporter? _herdr;
+    private Session.Session? _herdrSession;
+    private long? _herdrEstimatedContext;
     private string? _worktreeName;
 
     private void KeepHerdrOptions(ReplOptions options)
@@ -26,7 +30,7 @@ public partial class Repl
 
     private void StartHerdr()
     {
-        if (_settings.Herdr?.Enabled == false || _herdr is not null)
+        if (_settings.Restricted || _settings.Herdr?.Enabled == false || _herdr is not null)
         {
             return;
         }
@@ -44,16 +48,28 @@ public partial class Repl
 
         reporter.Failed += LogHerdrFailure;
         _herdrCanResume = _resolveExecutable("codeninja") is not null;
-        _herdr = reporter;
-        ReportHerdr(HerdrState.Working);
+        lock (_herdrLock)
+        {
+            _herdrSession = Session;
+            _herdr = reporter;
+            ReportHerdrState();
+        }
     }
 
     private void ReportHerdr(HerdrState state, string? message = null)
     {
+        var session = Session;
+        // Estimate only when the root returns to its prompt, never from a provider or background-load callback.
+        var estimate = state == HerdrState.Idle && HerdrMetadataEnabled && _promptTokens.Last is null ? EstimateHerdrContext() : null;
         lock (_herdrLock)
         {
             _herdrState = state;
             _herdrMessage = message;
+            if (state == HerdrState.Idle && ReferenceEquals(session, _herdrSession))
+            {
+                _herdrEstimatedContext = estimate;
+            }
+
             ReportHerdrState();
         }
     }
@@ -81,28 +97,89 @@ public partial class Repl
     private void RestartHerdrSession()
     {
         Interlocked.Exchange(ref _herdrFailureLogged, 0);
+        Interlocked.Exchange(ref _herdrMetadataFailureLogged, 0);
         lock (_herdrLock)
         {
+            _herdrQuestions.Clear();
+            _herdrSession = Session;
+            _herdrEstimatedContext = null;
             ReportHerdrState();
         }
     }
 
-    // Hold _herdrLock through the report so a concurrent pane change can't send stale state.
+    private bool HerdrMetadataEnabled => _herdr is not null && _settings.Herdr?.Metadata == true;
+
+    private void RefreshHerdrMetadata(UsageLedger? ledger = null)
+    {
+        if (!HerdrMetadataEnabled)
+        {
+            return;
+        }
+
+        lock (_herdrLock)
+        {
+            // An in-flight fork may still deliver usage to the old root ledger after a session change.
+            if (ledger is null || ReferenceEquals(ledger, _herdrSession?.Usage))
+            {
+                ReportHerdrState();
+            }
+        }
+    }
+
+    // Hold _herdrLock through the report so a concurrent question or provider update can't send stale state.
     private void ReportHerdrState()
     {
-        if (_herdr is not { } herdr)
+        // A session switch publishes a new Session before resetting its context and rebinding the integrations.
+        if (_herdr is not { } herdr || _herdrSession is not { } session || !ReferenceEquals(session, Session) || _lifetime.IsCancellationRequested)
         {
             return;
         }
 
         var (state, message) = _herdrQuestions.Count > 0 ? (HerdrState.Blocked, _herdrQuestions[^1].Message) : (_herdrState, _herdrMessage);
-        herdr.Report(new HerdrReport(state, message, HerdrResumeTarget()), _lifetime.Token);
+        var metadata = HerdrMetadataEnabled ? SnapshotHerdrMetadata(session, state) : null;
+        if (ReferenceEquals(session, Session))
+        {
+            herdr.Report(new HerdrReport(state, message, HerdrResumeTarget(session), metadata), _lifetime.Token);
+        }
     }
 
-    private HerdrSession? HerdrResumeTarget()
+    private long? EstimateHerdrContext()
     {
-        var id = Session.SessionId;
-        if (!_herdrCanResume || !File.Exists(_store.FilePath))
+        try
+        {
+            return CurrentContextFill().Tokens;
+        }
+        catch (Exception ex)
+        {
+            // An unavailable estimate shouldn't disrupt either the prompt or the lifecycle report.
+            LogHerdrFailure("report-metadata", ex.GetType().Name);
+            return null;
+        }
+    }
+
+    private HerdrMetadata SnapshotHerdrMetadata(Session.Session session, HerdrState state)
+    {
+        var profile = session.CurrentProfile;
+        var reportedTokens = _promptTokens.Last;
+        var context = (reportedTokens ?? _herdrEstimatedContext) is long tokens
+            ? new ContextFill(tokens, Estimated: reportedTokens is null, profile.ContextWindow)
+            : null;
+        var activeAgents = Volatile.Read(ref _statusAgents);
+        var activity = state switch
+        {
+            HerdrState.Blocked => "Waiting for input",
+            _ when activeAgents == 1 => "Running 1 agent",
+            _ when activeAgents > 1 => FormattableString.Invariant($"Running {activeAgents} agents"),
+            HerdrState.Idle => "Ready",
+            _ => "Working"
+        };
+        return HerdrMetadata.Create(session.SessionId, profile.Model, session.Usage.Report().Total, context, activity);
+    }
+
+    private HerdrSession? HerdrResumeTarget(Session.Session session)
+    {
+        var id = session.SessionId;
+        if (!_herdrCanResume || !File.Exists(session.Store?.FilePath))
         {
             return null;
         }
@@ -132,7 +209,8 @@ public partial class Repl
 
     private void LogHerdrFailure(string command, string error)
     {
-        if (Interlocked.Exchange(ref _herdrFailureLogged, 1) != 0)
+        ref var logged = ref (command == "report-metadata" ? ref _herdrMetadataFailureLogged : ref _herdrFailureLogged);
+        if (Interlocked.Exchange(ref logged, 1) != 0)
         {
             return;
         }

@@ -115,6 +115,11 @@ public sealed class SettingsCatalogTests
         Assert.False(SettingsEditor.Find("tools.read.maxFullChars")!.Live);
         Assert.Equal("true", SettingsEditor.Find("herdr.enabled")!.Default);
         Assert.False(SettingsEditor.Find("herdr.enabled")!.Live);
+        foreach (var key in new[] { "herdr.metadata", "herdr.panes" })
+        {
+            Assert.Equal("false", SettingsEditor.Find(key)!.Default);
+            Assert.False(SettingsEditor.Find(key)!.Live);
+        }
         Assert.Equal("\"balanced\"", SettingsEditor.Find("agents.routing.policy")!.Default);
         foreach (var runner in new[] { "claude", "agy" })
         {

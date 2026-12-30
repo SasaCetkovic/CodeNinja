@@ -9,7 +9,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: tests/run-all.sh [--no-tool] [--aot] [--docker]
+Usage: tests/run-all.sh [--no-tool] [--aot] [--docker] [--herdr]
 
 Runs from the repository root and stops at the first failing step:
   build    dotnet build CodeNinja.slnx -warnaserror
@@ -42,6 +42,7 @@ Options:
   --aot       also run the aot step; fails when neither clang nor gcc is on PATH, or on Linux when neither objcopy
               nor llvm-objcopy is
   --docker    also build the e2e image, tagged codeninja-e2e; fails when docker is not on PATH
+  --herdr     run the Debug CLI in isolated Herdr sessions (macOS/Linux, herdr on PATH, no credentials required)
   -h, --help  show this help
 EOF
 }
@@ -49,11 +50,13 @@ EOF
 no_tool=0
 aot=0
 docker=0
+herdr=0
 for arg in "$@"; do
   case "$arg" in
     --no-tool) no_tool=1 ;;
     --aot) aot=1 ;;
     --docker) docker=1 ;;
+    --herdr) herdr=1 ;;
     -h | --help) usage; exit 0 ;;
     *) echo "run-all: unknown argument: $arg" >&2; usage >&2; exit 2 ;;
   esac
@@ -89,6 +92,10 @@ if [[ $aot -eq 1 ]] && ! command -v clang >/dev/null 2>&1 && ! command -v gcc >/
 fi
 if [[ $aot -eq 1 && $(uname -s) == Linux ]] && ! command -v objcopy >/dev/null 2>&1 && ! command -v llvm-objcopy >/dev/null 2>&1; then
   echo "missing prerequisite: objcopy or llvm-objcopy (--aot on Linux strips the binary's symbols into CodeNinja.dbg)" >&2
+  missing=1
+fi
+if [[ $herdr -eq 1 ]] && ! command -v herdr >/dev/null 2>&1; then
+  echo "missing prerequisite: herdr (--herdr needs a local Herdr installation)" >&2
   missing=1
 fi
 if [[ $docker -eq 1 ]] && ! command -v docker >/dev/null 2>&1; then
@@ -134,6 +141,11 @@ check_no_native_grammars() {
 
 begin build "dotnet build CodeNinja.slnx -warnaserror"
 dotnet build CodeNinja.slnx -warnaserror
+
+if [[ $herdr -eq 1 ]]; then
+  begin herdr "python3 -B tests/e2e/herdr/lifecycle.py -v"
+  CODENINJA_CMD="$ROOT/src/CodeNinja/bin/Debug/net11.0/CodeNinja" python3 -B tests/e2e/herdr/lifecycle.py -v
+fi
 
 begin test "dotnet test CodeNinja.slnx"
 dotnet test CodeNinja.slnx

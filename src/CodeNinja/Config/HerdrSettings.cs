@@ -2,7 +2,10 @@ using System.Text.Json.Serialization;
 
 namespace CodeNinja.Config;
 
-public record HerdrSettings([property: JsonPropertyName("enabled")] bool? Enabled = null)
+public record HerdrSettings(
+    [property: JsonPropertyName("enabled")] bool? Enabled = null,
+    [property: JsonPropertyName("metadata")] bool? Metadata = null,
+    [property: JsonPropertyName("panes")] bool? Panes = null)
 {
     // Strip these from harness children and hooks so their Herdr integrations cannot report into CodeNinja's pane.
     public static readonly IReadOnlyList<string> PaneVariables =

@@ -4,7 +4,7 @@ internal sealed record TmuxQuestionRequest(string FeedPath, string InboxPath, st
 
 internal sealed record TmuxQuestionOpening(TmuxQuestionPane? Pane, IReadOnlyList<TmuxFailure> Failures);
 
-internal sealed partial class TmuxPanes
+internal abstract partial class ViewerPanes
 {
     public async Task<TmuxQuestionOpening> OpenQuestionAsync(TmuxQuestionRequest request, CancellationToken cancellationToken)
     {
@@ -21,13 +21,17 @@ internal sealed partial class TmuxPanes
 
         try
         {
+            var viewer = PrepareViewer(new Viewer(request.FeedPath, request.InboxPath, request.Title));
             if (!await CloseAsync(_panes.OfType<TmuxPane>().Where(p => p.Finished).ToList(), failures, cancellationToken) ||
-                await PlaceAsync(failures, cancellationToken) is not { } placement)
+                await OpenViewerAsync(viewer, failures, cancellationToken) is not { } opened)
             {
                 return new TmuxQuestionOpening(null, failures);
             }
 
-            return new TmuxQuestionOpening(await SplitQuestionAsync(request, placement, failures, cancellationToken), failures);
+            var pane = new TmuxQuestionPane(opened.Split.Id, viewer.FeedPath, viewer.InboxPath!, opened.Feed);
+            _panes.Add(pane);
+
+            return new TmuxQuestionOpening(pane, failures);
         }
         finally
         {
@@ -51,15 +55,9 @@ internal sealed partial class TmuxPanes
         try
         {
             pane.CloseFeed();
-            var kill = await RunAsync(["kill-pane", "-t", pane.Id], cancellationToken);
-            if (kill is null)
+            if (!await StopAsync(pane.Id, failures, cancellationToken))
             {
                 return failures;
-            }
-
-            if (!kill.Succeeded)
-            {
-                failures.Add(new TmuxFailure("kill-pane", kill.Error ?? "failed"));
             }
 
             DeleteFeed(pane.FeedPath);
@@ -72,83 +70,6 @@ internal sealed partial class TmuxPanes
         {
             _lock.Release();
         }
-    }
-
-    private async Task<TmuxQuestionPane?> SplitQuestionAsync(TmuxQuestionRequest request, TmuxPlacement placement, List<TmuxFailure> failures,
-        CancellationToken cancellationToken)
-    {
-        FileStream feed;
-        try
-        {
-            // Create, not CreateNew: a killed run can leave this session's files, and the session lock makes them ours.
-            feed = new FileStream(request.FeedPath, FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            failures.Add(new TmuxFailure("split-window", $"cannot create {request.FeedPath}: {DisplayText.OneLine(ex.Message)}"));
-
-            return null;
-        }
-
-        try
-        {
-            using (new FileStream(request.InboxPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
-            {
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            failures.Add(new TmuxFailure("split-window", $"cannot create {request.InboxPath}: {DisplayText.OneLine(ex.Message)}"));
-            feed.Dispose();
-            DeleteFeed(request.FeedPath);
-
-            return null;
-        }
-
-        // A question can arrive while the user is typing. Don't steal focus.
-        List<string> split = ["split-window", "-d", .. placement.Flags];
-        if (placement.Target is { } target)
-        {
-            split.AddRange(["-t", target]);
-        }
-
-        split.AddRange(["-P", "-F", "#{pane_id} #{pane_width}", "--"]);
-        split.AddRange(_viewer);
-        split.AddRange([TmuxChatCommand.Name, request.FeedPath, request.InboxPath, _parentPid]);
-
-        var result = await RunAsync(split, cancellationToken);
-        if (result is not { Succeeded: true } || !TryParsePane(result.Output, out var id, out var width))
-        {
-            if (result is not null)
-            {
-                failures.Add(new TmuxFailure("split-window", result.Succeeded ? "no pane id in its output" : result.Error ?? "failed"));
-            }
-
-            feed.Dispose();
-            DeleteFeed(request.FeedPath);
-            DeleteFeed(request.InboxPath);
-
-            return null;
-        }
-
-        var pane = new TmuxQuestionPane(id, request.FeedPath, request.InboxPath, feed);
-
-        // The border between panes takes one column.
-        if (placement is { Flags: ["-h", ..], Listed: { } listed } && _panes.Find(p => p.Id == listed.Id) is TmuxPane narrowed)
-        {
-            narrowed.View.SetWidth(Math.Max(1, listed.Width - width - 1));
-        }
-
-        _panes.Add(pane);
-
-        // tmux expands formats in a title, so each # is doubled to show it as written.
-        var title = await RunAsync(["select-pane", "-t", id, "-T", request.Title.Replace("#", "##", StringComparison.Ordinal)], cancellationToken);
-        if (title is { Succeeded: false })
-        {
-            failures.Add(new TmuxFailure("select-pane", title.Error ?? "failed"));
-        }
-
-        return pane;
     }
 }
 

@@ -70,6 +70,8 @@ public sealed record ReplOptions
 
     public IHerdrRunner? HerdrRunner { get; init; }
 
+    internal ITmuxRunner? HerdrPaneRunner { get; init; }
+
     public Func<string, string?>? HerdrEnvironment { get; init; }
 
     public TimeProvider? InteractiveTime { get; init; }

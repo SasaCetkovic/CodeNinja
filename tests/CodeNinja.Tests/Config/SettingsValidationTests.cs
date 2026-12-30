@@ -99,6 +99,8 @@ public class SettingsValidationTests
     [InlineData("""{ "tmux": { "statusPane": 1 } }""", "tmux.statusPane")]
     [InlineData("""{ "tmux": { "panes": true } }""", "tmux.panes")]
     [InlineData("""{ "herdr": { "enabled": "no" } }""", "herdr.enabled")]
+    [InlineData("""{ "herdr": { "metadata": "yes" } }""", "herdr.metadata")]
+    [InlineData("""{ "herdr": { "panes": 1 } }""", "herdr.panes")]
     [InlineData("""{ "herdr": { "pane": "w1:p1" } }""", "herdr.pane")]
     // The chat limits: positive integers, and a wake budget from 0 to 1000.
     [InlineData("""{ "chat": { "maxMessageChars": 0 } }""", "chat.maxMessageChars")]

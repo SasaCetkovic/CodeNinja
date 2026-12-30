@@ -51,7 +51,7 @@ internal sealed record HerdrCheck(HerdrReporter? Reporter, string? Note);
 // Herdr needs the resume command to reopen the session after a restart.
 internal sealed record HerdrSession(string Id, IReadOnlyList<string> ResumeCommand);
 
-internal sealed record HerdrReport(HerdrState State, string? Message, HerdrSession? Session);
+internal sealed record HerdrReport(HerdrState State, string? Message, HerdrSession? Session, HerdrMetadata? Metadata = null);
 
 internal sealed class HerdrReporter
 {
@@ -75,6 +75,11 @@ internal sealed class HerdrReporter
     private bool _released;
 
     private Task? _worker;
+
+    // Owned by the reporter worker; release reads them only after that worker stops.
+    private HerdrReport? _sentLifecycle;
+    private (HerdrState State, HerdrMetadata Data)? _sentMetadata;
+    private string? _metadataSessionId;
 
     public HerdrReporter(IHerdrRunner runner, string pane, Func<long>? clock = null)
     {
@@ -162,6 +167,11 @@ internal sealed class HerdrReporter
 
         try
         {
+            if (_metadataSessionId is not null)
+            {
+                await SendMetadataAsync(null, cancellationToken, logFailure: false);
+            }
+
             await _runner.RunAsync(["pane", "release-agent", _pane, "--source", Name, "--agent", Name, "--seq", NextSeq()], cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -216,20 +226,99 @@ internal sealed class HerdrReporter
                 _queued = null;
             }
 
-            string? error;
             try
             {
-                error = await _runner.RunAsync(ReportArguments(_pane, report, NextSeq()), cancellationToken);
+                await SendReportAsync(report, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                continue;
+                // Release will clear any metadata that could have made it to the pane.
             }
+        }
+    }
 
-            if (error is not null)
-            {
-                Failed?.Invoke("report-agent", error);
-            }
+    private async Task SendReportAsync(HerdrReport report, CancellationToken cancellationToken)
+    {
+        var lifecycleAccepted = await SendLifecycleAsync(report, cancellationToken);
+        if (report.Metadata is not { } metadata || !StillCurrent(cancellationToken))
+        {
+            return;
+        }
+
+        if (_metadataSessionId is { } previous && previous != metadata.SessionId)
+        {
+            // Clear previous tokens even if the new lifecycle report failed or a replacement update fails.
+            await SendMetadataAsync(null, cancellationToken);
+        }
+
+        if (lifecycleAccepted && _sentMetadata != (report.State, metadata) && StillCurrent(cancellationToken))
+        {
+            await SendMetadataAsync(report, cancellationToken);
+        }
+    }
+
+    private bool StillCurrent(CancellationToken cancellationToken)
+    {
+        lock (_lock)
+        {
+            return !_released && _queued is null && !cancellationToken.IsCancellationRequested;
+        }
+    }
+
+    private async Task<bool> SendLifecycleAsync(HerdrReport report, CancellationToken cancellationToken)
+    {
+        if (report.Metadata is { } metadata && _sentLifecycle is { } sent &&
+            sent.Metadata?.SessionId == metadata.SessionId && sent.State == report.State && sent.Message == report.Message &&
+            SameSession(sent.Session, report.Session))
+        {
+            return true;
+        }
+
+        var error = await _runner.RunAsync(ReportArguments(_pane, report, NextSeq()), cancellationToken);
+        if (error is not null)
+        {
+            _sentLifecycle = null;
+            Failed?.Invoke("report-agent", error);
+
+            return false;
+        }
+
+        _sentLifecycle = report;
+
+        return true;
+
+        static bool SameSession(HerdrSession? a, HerdrSession? b) => a is null ? b is null
+            : b is not null && a.Id == b.Id && a.ResumeCommand.SequenceEqual(b.ResumeCommand);
+    }
+
+    private async Task SendMetadataAsync(HerdrReport? report, CancellationToken cancellationToken, bool logFailure = true)
+    {
+        // A timed-out request may have reached the server, but a failed replacement cannot confirm old tokens were cleared.
+        _metadataSessionId ??= report?.Metadata?.SessionId;
+
+        _sentMetadata = null;
+        string? error;
+        try
+        {
+            error = await _runner.RunAsync(HerdrMetadata.Arguments(_pane, report, NextSeq()), cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            error = ex.GetType().Name;
+        }
+
+        if (error is null)
+        {
+            _sentMetadata = report?.Metadata is { } sent ? (report.State, sent) : null;
+            _metadataSessionId = report?.Metadata?.SessionId;
+        }
+        else if (logFailure)
+        {
+            Failed?.Invoke("report-metadata", error);
         }
     }
 

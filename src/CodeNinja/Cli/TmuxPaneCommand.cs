@@ -31,7 +31,7 @@ internal static class TmuxPaneCommand
             var parent = parseResult.GetValue(pid);
             await using var output = streams.OpenStandardOutput();
 
-            return await RunAsync(parseResult.GetValue(feed)!, () => IsRunning(parent), output, streams.Error, PollInterval, cancellationToken);
+            return await RunAsync(parseResult.GetValue(feed)!, () => IsRunning(parent), output, streams.Error, PollInterval, cancellationToken, HerdrPanes.IsViewer);
         });
 
         return command;
@@ -44,7 +44,8 @@ internal static class TmuxPaneCommand
         Stream output,
         TextWriter error,
         TimeSpan pollInterval,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool watchFeed = false)
     {
         ArgumentNullException.ThrowIfNull(feedPath);
         ArgumentNullException.ThrowIfNull(parentAlive);
@@ -54,11 +55,13 @@ internal static class TmuxPaneCommand
         try
         {
             await using var feed = new FileStream(feedPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, _BufferSize, useAsync: false);
+            // Native Herdr panes exec this viewer. Closing them by deleting the feed avoids
+            // targeting a stale pane id. An unlinked file is still readable through its open handle.
             var buffer = new byte[_BufferSize];
             while (true)
             {
                 // Checking after the copy could miss a final write between EOF and the parent's exit.
-                var alive = parentAlive();
+                var alive = parentAlive() && (!watchFeed || File.Exists(feedPath));
                 int read;
                 while ((read = await feed.ReadAsync(buffer, cancellationToken)) > 0)
                 {
@@ -73,6 +76,11 @@ internal static class TmuxPaneCommand
 
                 await Task.Delay(pollInterval, cancellationToken);
             }
+        }
+        catch (Exception ex) when (watchFeed && ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // The parent closed the pane before the queued viewer got as far as opening its feed.
+            return 0;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {

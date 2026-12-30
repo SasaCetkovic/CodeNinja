@@ -113,7 +113,7 @@ internal static class QuestionPane
 
     public static string NoPaneReason(bool interactive)
     {
-        return interactive ? "tmux panes are off" : "this is a one-shot run";
+        return interactive ? "no question pane is available" : "this is a one-shot run";
     }
 
     public static string NoPaneDetail(bool interactive)

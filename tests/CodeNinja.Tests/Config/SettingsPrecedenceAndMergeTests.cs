@@ -282,6 +282,8 @@ public class SettingsPrecedenceAndMergeTests
         { """{"tmux":{"statusPane":false}}""", """{"tmux":{"statusPane":true}}""", "tmux.statusPane", "true" },
         { """{"herdr":{"enabled":true}}""", """{"herdr":{"enabled":false}}""", "herdr.enabled", "false" },
         { """{"herdr":{"enabled":false}}""", """{"herdr":{}}""", "herdr.enabled", "false" },
+        { """{"herdr":{"enabled":true,"metadata":true}}""", """{"herdr":{"panes":true}}""", "herdr", """{"enabled":true,"metadata":true,"panes":true}""" },
+        { """{"herdr":{"metadata":true,"panes":true}}""", """{"herdr":{"metadata":false}}""", "herdr", """{"metadata":false,"panes":true}""" },
         // A set scalar replaces the lower one.
         { """{"editor":{"variable":"VISUAL"}}""", """{"editor":{"variable":"EDITOR"}}""", "editor.variable", "\"EDITOR\"" },
         // Lists replace the lower list.

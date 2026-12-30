@@ -1031,16 +1031,16 @@ public sealed class ReplTmuxTests : IDisposable
         await using var repl = await CreateAsync([parent], new FakeTmux(), terminal, Settings(tmux: null, statusPane: true));
         var running = Task.Run(() => repl.RunAsync());
         await input.Reading(1).WaitAsync(TimeSpan.FromSeconds(10));
-        await Until(() => Status()?.Contains("Git first", StringComparison.Ordinal) == true);
+        await Until(() => Status()?.Contains(" first", StringComparison.Ordinal) == true);
         Assert.Contains("Changes 0", Status());
 
         input.Give("work");
         await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
-        await Until(() => Status()?.Contains("Git next", StringComparison.Ordinal) == true);
+        await Until(() => Status()?.Contains(" next", StringComparison.Ordinal) == true);
         Assert.Contains("Changes 1", Status());
         input.Give(null);
         Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.DoesNotContain("Git next", _stdout.ToString() + _stderr);
+        Assert.DoesNotContain(" next", _stdout.ToString() + _stderr);
     }
 
     [Fact]
@@ -1372,7 +1372,7 @@ public sealed class ReplTmuxTests : IDisposable
 
     [Theory]
     [InlineData(null, "tmux.statusPane is on, but CodeNinja is not running inside tmux (TMUX is not set), so no status pane opens")]
-    [InlineData(true, "tmux.enabled and tmux.statusPane are on, but CodeNinja is not running inside tmux (TMUX is not set), so sub-agents get no panes and no status pane opens")]
+    [InlineData(true, "tmux.enabled and tmux.statusPane are on, but CodeNinja is not running inside tmux (TMUX is not set), so sub-agents get no tmux panes and no status pane opens")]
     public async Task NotInsideTmux_StatusPaneOn_RunsNoTmuxCommand_AndLogsOneNoteNamingTheKeys(bool? enabled, string note)
     {
         var tmux = new FakeTmux();

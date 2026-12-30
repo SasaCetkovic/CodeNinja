@@ -22,7 +22,7 @@ public partial class Repl
     private async Task<(OpenQuestion? Question, string? Detail, string? Escalate)> AskUserAsync(QuestionAsker asker, long? recordId,
         QuestionVerdict verdict, ForkTurn fork, CancellationToken cancellationToken)
     {
-        if (!_chatPaneOn || _tmuxPanes is not { } panes)
+        if (!_chatPaneOn || Viewers is not { } panes)
         {
             if (Interlocked.Exchange(ref _questionNoteLogged, 1) == 0)
             {
@@ -70,7 +70,7 @@ public partial class Repl
         return question is null ? (null, QuestionPane.PaneFailedDetail, escalate) : (question, null, escalate);
     }
 
-    private async Task<OpenQuestion?> OpenQuestionPaneAsync(TmuxPanes panes, QuestionAsker asker, long? recordId, QuestionVerdict verdict,
+    private async Task<OpenQuestion?> OpenQuestionPaneAsync(ViewerPanes panes, QuestionAsker asker, long? recordId, QuestionVerdict verdict,
         ForkTurn fork, int timeoutMinutes, CancellationToken cancellationToken)
     {
         var number = Interlocked.Increment(ref _questionPanesOpened);
@@ -81,7 +81,7 @@ public partial class Repl
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            LogTmuxFailures([new TmuxFailure("split-window", $"cannot create {_sessionFolder}: {DisplayText.OneLine(ex.Message)}")]);
+            LogViewerFailures([new TmuxFailure("split-window", $"cannot create {_sessionFolder}: {DisplayText.OneLine(ex.Message)}")]);
 
             return null;
         }
@@ -89,7 +89,7 @@ public partial class Repl
         var request = new TmuxQuestionRequest(files + ".pane", files + ".inbox", QuestionPane.Title(recordId, asker.Agent));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         var opening = await panes.OpenQuestionAsync(request, linked.Token);
-        LogTmuxFailures(opening.Failures);
+        LogViewerFailures(opening.Failures);
         if (opening.Pane is not { } pane)
         {
             return null;
@@ -154,7 +154,7 @@ public partial class Repl
         // Closing must survive child cancellation; tmux has its own timeouts.
         using (var closing = new CancellationTokenSource())
         {
-            LogTmuxFailures(await _tmuxPanes!.CloseQuestionAsync(question.Pane, closing.Token));
+            LogViewerFailures(await Viewers!.CloseQuestionAsync(question.Pane, closing.Token));
         }
 
         CloseHerdrQuestion(question);

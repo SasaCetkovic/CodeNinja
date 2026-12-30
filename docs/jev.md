@@ -135,7 +135,7 @@ In an [interactive Agy pane](../README.md#interactive-claude-and-agy-children), 
 
 ### `input.escalate`
 
-When main's fork answers a sub-agent's [`RequestInput`](../README.md#asking-questions) with `ASK USER:` and a recommended `DEFAULT:` option, Jev decides whether to interrupt you. It runs only in an interactive REPL with tmux [question panes](../README.md#the-question-pane) and remaining question budget (`agents.questions.maxPerWindow`); otherwise it skips.
+When main's fork answers a sub-agent's [`RequestInput`](../README.md#asking-questions) with `ASK USER:` and a recommended `DEFAULT:` option, Jev decides whether to interrupt you. It runs only in an interactive REPL with tmux or [Herdr](herdr.md) [question panes](../README.md#the-question-pane) and remaining question budget (`agents.questions.maxPerWindow`); otherwise it skips.
 
 Jev sees the sub-agent's task description and mode, the question, its options, and the recommended option. If Jev is confident you'd accept the default (for example, a safe, conventional, or easily reversible choice), CodeNinja uses it without opening a pane or spending a question slot. Otherwise, or on fallback, the pane opens as usual.
 

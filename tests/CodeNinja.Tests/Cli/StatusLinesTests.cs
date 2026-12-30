@@ -70,7 +70,7 @@ public sealed class StatusLinesTests
     {
         var snapshot = Snapshot() with { Git = new GitSummary("topic/\u001b[2J\nname\u202e" + new string('x', 100), 0) };
         var text = StatusLines.Format(snapshot, TimeSpan.Zero);
-        Assert.Contains("Changes 0 · Git topic/_[2J name_", text);
+        Assert.Contains("Changes 0 ·  topic/_[2J name_", text);
         Assert.Equal(2, text.Count(c => c == '\n'));
         Assert.Contains("Changes 0", TmuxStatusCommand.Frame(text, 80, 2));
     }
@@ -83,7 +83,7 @@ public sealed class StatusLinesTests
         var snapshot = Snapshot(new ContextFill(123_456, Estimated: true, 200_000), "Deepseek 4.1 Flash (Fireworks)") with { Git = new GitSummary(branch, 12) };
         var frame = TmuxStatusCommand.Frame(StatusLines.Format(snapshot, TimeSpan.Zero), 80, 2);
         Assert.Contains("edit · Working · Turns 12 · Agents 2 · Deepseek 4.1 Flash (Fireworks)", frame);
-        Assert.Contains("Context ~123,456 / 200,000 tokens (~61%) · Changes 12 · Git " + branch, frame);
+        Assert.Contains("Context ~123,456 / 200,000 tokens (~61%) · Changes 12 ·  " + branch, frame);
     }
 
     [Fact]

@@ -1,0 +1,232 @@
+"""Opt-in real Herdr test: CODENINJA_CMD=/path/to/codeninja python3 tests/e2e/herdr/lifecycle.py"""
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import uuid
+from contextlib import contextmanager
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness"))
+from test_scenario import FakeProvider, codeninja_cmd  # noqa: E402
+
+
+class HerdrLifecycle(unittest.TestCase):
+    def setUp(self):
+        herdr = shutil.which("herdr")
+        command = codeninja_cmd()
+        ninja = shutil.which(command)  # Accept raw paths with spaces as well as harness shell quoting.
+        if not ninja:
+            argv = shlex.split(command)
+            if len(argv) == 1:
+                ninja = shutil.which(argv[0])
+        self.assertTrue(herdr, "herdr is required on PATH")
+        self.assertTrue(ninja, "CODENINJA_CMD must be a single executable")
+        tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="cn-")  # Keep Unix socket paths short.
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.workspace = root / "repo"
+        self.workspace.mkdir()
+        self.sessions = root / "state" / "codeninja" / "sessions"
+        # Automatic resume launches `codeninja` by name, even for an absolute Debug apphost.
+        (root / "codeninja").symlink_to(Path(ninja).absolute())
+        self.cmd = [os.path.abspath(herdr), "--session", "cn-" + uuid.uuid4().hex[:12]]
+        self.env = {
+            "HOME": str(root), "SHELL": "/bin/sh", "TERM": "xterm-256color",
+            "PATH": str(root) + os.pathsep + os.environ["PATH"],
+            "HERDR_CONFIG_PATH": str(root / "herdr.toml"),
+            "CODENINJA_PROJECT_ROOT": str(self.workspace),
+            "XDG_RUNTIME_DIR": str(root / "runtime"),
+        }
+        (root / "herdr.toml").write_text("[update]\nversion_check = false\nmanifest_check = false\n", encoding="utf-8")
+        (root / "runtime").mkdir(mode=0o700)
+        for name in ("config", "state", "data", "cache"):
+            self.env[f"XDG_{name.upper()}_HOME"] = str(root / name)
+
+    def configure(self, responses=None, **options):
+        root = self.workspace.parent
+        # Hold each ordinary turn open long enough to observe the real working report.
+        responses = responses or [
+            {"delay": 2, "content": "FIRST_REPLY", "usage": {"prompt_tokens": 123, "completion_tokens": 17, "total_tokens": 140}},
+            {"delay": 2, "content": "SECOND_REPLY", "usage": {"prompt_tokens": 200, "completion_tokens": 13, "total_tokens": 213}},
+        ]
+        with patch.dict(os.environ, self.env, clear=True):
+            self.provider = FakeProvider(root, responses)
+        self.addCleanup(self.provider.stop)
+        settings = root / "config" / "codeninja" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        self.provider.settings(settings)
+        if options:
+            config = json.loads(settings.read_text(encoding="utf-8"))
+            config["herdr"] = options
+            settings.write_text(json.dumps(config), encoding="utf-8")
+
+    def cli(self, *args):
+        proc = subprocess.run([*self.cmd, *args], env=self.env, cwd=self.workspace, capture_output=True, text=True, timeout=5)
+        if proc.returncode:
+            raise RuntimeError(f"{args}: {proc.stderr} {proc.stdout}")
+        if args[:2] in (("server", "stop"), ("pane", "read"), ("pane", "run")):
+            return proc.stdout
+        return json.loads(proc.stdout)["result"]
+
+    def wait_for(self, label, read, ready):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            try:
+                value = read()
+                if ready(value):
+                    return value
+            except RuntimeError as exc:  # The socket may not be ready yet.
+                value = str(exc)
+            time.sleep(0.1)
+        self.fail(f"Timed out waiting for {label}; last result: {value}")
+
+    @contextmanager
+    def server(self):
+        proc = subprocess.Popen([*self.cmd, "server"], env=self.env, cwd=self.workspace, stdin=subprocess.DEVNULL)
+        try:
+            self.wait_for("server", lambda: self.cli("workspace", "list"), lambda result: result is not None)
+            yield
+        finally:
+            if proc.poll() is None:
+                try:
+                    self.cli("server", "stop")
+                    proc.wait(10)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(5)
+        self.assertEqual(proc.returncode, 0)
+
+    def wait_text(self, text):
+        return self.wait_for(text, lambda: self.cli("pane", "read", self.pane), lambda output: text in output)
+
+    def wait_status(self, expected):
+        def matches(result):
+            agents = [a for a in result["agents"] if a["pane_id"] == self.pane]
+            if expected is None:
+                return not agents
+            return any(a["agent"] == "codeninja" and a["agent_status"] == expected for a in agents)
+
+        self.wait_for(expected or "agent release", lambda: self.cli("agent", "list"), matches)
+
+    def turn(self, prompt, reply):
+        self.cli("pane", "run", self.pane, prompt)
+        self.wait_status("working")
+        self.wait_status("idle")
+        self.wait_text(reply)
+
+    def launch(self):
+        workspace = self.cli("workspace", "create", "--cwd", str(self.workspace))
+        self.pane = workspace["root_pane"]["pane_id"]
+        self.cli("pane", "run", self.pane, "codeninja --mode ask --profile fake")
+        self.wait_text("to save trust")
+        self.cli("pane", "run", self.pane, "trust")
+        self.wait_text("ask>")
+        self.wait_status("idle")
+
+    def test_metadata(self):
+        self.configure(metadata=True)
+
+        def pane():
+            return self.cli("pane", "get", self.pane)["pane"]
+
+        def metadata(activity, **usage):
+            expected = {"codeninja_activity": activity, "codeninja_model": "fake-model"}
+            expected.update({f"codeninja_{key}": value for key, value in usage.items()})
+            return self.wait_for(str(expected), pane, lambda p: expected.items() <= p.get("tokens", {}).items())
+
+        with self.server():
+            self.launch()
+            ready = metadata("Ready")
+            self.assertIn("fake-model", ready["display_agent"])
+            self.cli("pane", "run", self.pane, "private first prompt")
+            working = metadata("Working")
+            self.assertIn("Working", working["state_labels"]["working"])
+            self.assertNotIn("private first prompt", str(working))
+            self.wait_status("idle")
+            metadata("Ready", input_tokens="123", output_tokens="17", context="123 tokens")
+            self.turn("second turn", "SECOND_REPLY")
+            # Session totals accumulate, but context reflects the latest request only.
+            metadata("Ready", input_tokens="323", output_tokens="30", context="200 tokens")
+            self.cli("pane", "run", self.pane, "/exit")
+            self.wait_status(None)
+            released = pane()
+            self.assertFalse(any(key.startswith("codeninja_") for key in released.get("tokens", {})))
+            self.assertNotIn("display_agent", released)
+            self.assertNotIn("state_labels", released)
+
+    def test_native_chat_pane(self):
+        self.configure(panes=True, responses=[
+            {"tool_calls": [{"name": "Agent", "arguments": {"description": "Port selection", "prompt": "Select a port", "model": "fake"}}]},
+            {"tool_calls": [{"name": "RequestInput", "arguments": {"question": "Which port?"}}]},
+            {"content": "ASK USER: Which port?\n1. 8080\n2. 9090\nDEFAULT: 1"},
+            {"content": "Child complete"},
+            {"content": "Main complete"},
+        ])
+
+        def panes():
+            return {p["pane_id"]: p for p in self.cli("pane", "list")["panes"]}
+
+        with self.server():
+            self.launch()
+            opened = self.wait_for("chat pane", panes, lambda ps: len(ps) == 2)
+            chat, = opened.keys() - {self.pane}
+            self.assertEqual(opened[self.pane]["tab_id"], opened[chat]["tab_id"])
+            self.wait_for("chat viewer", lambda: self.cli("pane", "process-info", "--pane", chat)["process_info"],
+                          lambda info: any("tmux-chat" in p["argv"] for p in info["foreground_processes"]))
+            self.assertTrue(panes()[self.pane]["focused"])
+
+            self.cli("pane", "run", self.pane, "Choose a port.")
+            self.wait_status("blocked")
+
+            def viewers():
+                return {pid: self.cli("pane", "read", pid) for pid in panes().keys() - opened.keys()}
+
+            output = self.wait_for("question options", viewers, lambda v: any("2. 9090" in text for text in v.values()))
+            question, = [pid for pid, text in output.items() if "2. 9090" in text]
+            child, = output.keys() - {question}
+            self.wait_for("child request", lambda: self.cli("pane", "read", child), lambda text: "RequestInput" in text)
+            self.assertTrue(panes()[self.pane]["focused"])
+            self.cli("pane", "run", question, "2")
+            self.wait_text("Main complete")
+            self.wait_status("idle")
+            answer = self.provider.bodies()[3]["messages"][-1]
+            self.assertEqual(answer["role"], "tool")
+            self.assertIn("9090", answer["content"])
+            self.wait_for("question closed", panes, lambda ps: question not in ps)
+            self.cli("pane", "run", self.pane, "/exit")
+            self.wait_status(None)
+            self.wait_for("viewers closed", panes, lambda ps: set(ps) == {self.pane})
+
+    def test_restart(self):
+        self.configure()
+        with self.server():
+            self.launch()
+            self.turn("first turn", "FIRST_REPLY")
+            transcripts = [p for p in self.sessions.glob("*/*.jsonl") if p.suffixes == [".jsonl"]]
+            self.assertEqual(len(transcripts), 1, transcripts)
+            transcript = transcripts[0]
+            self.assertIn("FIRST_REPLY", transcript.read_text(encoding="utf-8"))
+            time.sleep(1)  # Allow Herdr's debounced session snapshot to reach disk.
+
+        with self.server():
+            self.wait_status("idle")
+            self.wait_text(f"Resumed session {transcript.stem}")
+            self.turn("second turn", "SECOND_REPLY")
+            messages = self.provider.bodies()[-1]["messages"]
+            self.assertTrue(any(m["role"] == "assistant" and m["content"] == "FIRST_REPLY" for m in messages))
+            self.assertIn("second turn", messages[-1]["content"])
+            self.assertIn("SECOND_REPLY", transcript.read_text(encoding="utf-8"))
+            self.cli("pane", "run", self.pane, "/exit")
+            self.wait_status(None)
+
+
+if __name__ == "__main__":
+    unittest.main()

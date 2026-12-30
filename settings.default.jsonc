@@ -405,8 +405,14 @@
     // Independent of enabled: show a two-line session and context status pane.
     "statusPane": false
   },
-  // Report working/idle/blocked state when running interactively inside Herdr.
-  "herdr": { "enabled": true },
+  "herdr": {
+    // Master switch for interactive sessions inside Herdr. Report status and a resume command.
+    "enabled": true,
+    // Also publish the model, token counts, context utilization and activity to Herdr.
+    "metadata": false,
+    // Use native Herdr splits for chat, subagent output and questions (macOS/Linux).
+    "panes": false
+  },
   // Environment variable to consult for the external editor: EDITOR or VISUAL.
   "editor": { "variable": "EDITOR" },
 

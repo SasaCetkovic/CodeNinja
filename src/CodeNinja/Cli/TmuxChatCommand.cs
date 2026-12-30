@@ -61,7 +61,7 @@ internal static class TmuxChatCommand
         var forward = Task.Run(() => ForwardAsync(input, inboxPath, error, stop.Token), stop.Token);
         try
         {
-            return await TmuxPaneCommand.RunAsync(feedPath, parentAlive, output, error, pollInterval, cancellationToken);
+            return await TmuxPaneCommand.RunAsync(feedPath, parentAlive, output, error, pollInterval, cancellationToken, HerdrPanes.IsViewer);
         }
         finally
         {
@@ -71,14 +71,20 @@ internal static class TmuxChatCommand
         }
     }
 
-    private static async Task ForwardAsync(TextReader input, string inboxPath, TextWriter error, CancellationToken cancellationToken)
+    internal static async Task ForwardAsync(TextReader input, string inboxPath, TextWriter error, CancellationToken cancellationToken)
     {
         while (await input.ReadLineAsync(cancellationToken) is { } line)
         {
             try
             {
-                await using var inbox = new FileStream(inboxPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                // One viewer writes this inbox. Never recreate it if a line arrives after cleanup.
+                await using var inbox = new FileStream(inboxPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                inbox.Seek(0, SeekOrigin.End);
                 await inbox.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"), cancellationToken);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

@@ -627,11 +627,11 @@ public sealed partial class ReplQuestionPaneTests : IDisposable
 
         Assert.Equal("The user cannot be asked; proceed with the default: 9090", ToolResult(child, "ask-1"));
         Assert.StartsWith("The user cannot be asked; proceed with the default: 9090", ToolResult(child, "ask-2"));
-        Assert.All(QuestionLog(), l => Assert.Equal("the user cannot be asked: tmux panes are off", Field(l, "detail")));
+        Assert.All(QuestionLog(), l => Assert.Equal("the user cannot be asked: no question pane is available", Field(l, "detail")));
         Assert.Equal(2, QuestionLog().Length);
         var note = Assert.Single(LogLines(Path.Combine(Sessions, ParentId + ".log.jsonl"), "startup-note"),
             l => Field(l, "message")!.Contains("sub-agent question", StringComparison.Ordinal));
-        Assert.Equal("a sub-agent question needs the user, but tmux panes are off, so the fork's recommended default stands, or the sub-agent decides itself",
+        Assert.Equal("a sub-agent question needs the user, but no question pane is available, so the fork's recommended default stands, or the sub-agent decides itself",
             Field(note, "message"));
         Assert.DoesNotContain("answer in its pane", _stderr.ToString());
     }

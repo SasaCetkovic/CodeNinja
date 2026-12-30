@@ -11,6 +11,7 @@ This folder holds the Docker image, fixture repo, and Python harness for running
 | `harness/diagnostics_summary.py` | Prints per-run request, protocol-error, retry, cache, and tool counts ([model profiles](../../docs/model-profiles.md)) |
 | `harness/success_signal.py` | Verifies the five success-signal steps, protocol errors, and resume; prints a per-model report ([success signal](../../docs/success-signal.md)) |
 | `harness/test_*.py` | Offline self-tests for the fixture, harness, CLI, and real-console paste (`unittest`) |
+| `herdr/lifecycle.py` | [Opt-in Herdr integration tests](../../docs/herdr.md#run-the-integration-tests) in isolated named sessions with a loopback provider |
 
 ## Build the image
 

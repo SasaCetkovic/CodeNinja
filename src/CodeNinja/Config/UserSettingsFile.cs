@@ -79,7 +79,7 @@ public static class UserSettingsFile
                 ChatSettings.DefaultMaxMessages,
                 ChatSettings.DefaultMaxDeliveryMessages,
                 ChatSettings.DefaultMaxWakeRuns),
-            Herdr = new HerdrSettings(true)
+            Herdr = new HerdrSettings(Enabled: true, Metadata: false, Panes: false)
         };
 
         return JsonSerializer.Serialize(settings, SettingsJsonContext.Write.Settings) + "\n";

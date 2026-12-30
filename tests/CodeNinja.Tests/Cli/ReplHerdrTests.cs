@@ -37,12 +37,13 @@ public sealed class ReplHerdrTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, true);
 
-    private static Settings Settings(bool? herdr = null) => new(
+    private static Settings Settings(bool? herdr = null, bool? metadata = null) => new(
         DefaultProfile: "parent", Profiles: [
-            new("parent", Model: "parent-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm")
+            new("parent", Model: "parent-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm",
+                ContextWindow: metadata == true ? 1_000 : null)
         ],
         Jev: new JevSettings(ApiKey: ""),
-        Herdr: herdr is null ? null : new HerdrSettings(herdr));
+        Herdr: herdr is null && metadata is null ? null : new HerdrSettings(herdr, metadata));
 
     /// <summary>Answers each request with the next round; <see cref="OnRequestAsync"/> runs first, with the request's number from 1.</summary>
     private sealed class Handler(params string[] rounds) : HttpMessageHandler
@@ -91,8 +92,16 @@ public sealed class ReplHerdrTests : IDisposable
             index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) }
         } } } } } }, TestJson.Options);
 
-    private Task<Repl> CreateAsync(Handler handler, ITerminal terminal, FakeHerdr? herdr, Settings? settings = null,
-        Func<string, string?>? environment = null, bool codeninjaOnPath = true, string? worktree = null, AgentMode mode = AgentMode.Ask)
+    private Task<Repl> CreateAsync(
+        Handler handler,
+        ITerminal terminal,
+        FakeHerdr? herdr,
+        Settings? settings = null,
+        Func<string, string?>? environment = null,
+        bool codeninjaOnPath = true,
+        string? worktree = null,
+        AgentMode mode = AgentMode.Ask,
+        ITmuxRunner? tmux = null)
     {
         settings ??= Settings();
         return TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("parent"), terminal, new ReplOptions
@@ -100,11 +109,31 @@ public sealed class ReplHerdrTests : IDisposable
             ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
             SessionFolder = Sessions, ProfileName = "parent", InitialMode = mode,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config"),
-            ResolveExecutable = name => name == "codeninja" && codeninjaOnPath ? Path.Combine(_root, "codeninja") : null,
+            ResolveExecutable = name => (name == "codeninja" && codeninjaOnPath) || (name == "tmux" && tmux is not null)
+                ? Path.Combine(_root, name) : null,
             HerdrEnvironment = environment ?? InsideHerdr,
             HerdrRunner = herdr,
+            TmuxRunner = tmux,
+            TmuxEnvironment = name => tmux is null ? null : name switch { "TMUX" => "/tmp/tmux-1/default,1,0", "TMUX_PANE" => "%0", _ => null },
             WorktreeName = worktree
         });
+    }
+
+    private sealed class FakeChatPane : ITmuxRunner
+    {
+        public TaskCompletionSource<string> Inbox { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<TmuxResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+        {
+            var args = arguments.ToArray();
+            if (args[0] == "split-window" && Array.IndexOf(args, "tmux-chat") is var command and >= 0)
+            {
+                Inbox.TrySetResult(args[command + 2]);
+                return Task.FromResult(TmuxResult.Success("%1 100\n"));
+            }
+
+            return Task.FromResult(TmuxResult.Success());
+        }
     }
 
     private string RootId() => SessionFiles.IdOf(SessionFiles.Latest(Sessions));
@@ -408,11 +437,141 @@ public sealed class ReplHerdrTests : IDisposable
         Assert.Equal(outputs[0], outputs[1]);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public async Task MetadataNotEnabled_LeavesOnlyLifecycleAndResumeReports(bool? metadata)
+    {
+        var herdr = new FakeHerdr();
+        using var input = new GatedInput();
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync(new Handler(), terminal, herdr, Settings(metadata: metadata)))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            input.Give("hello");
+            await Until(() => herdr.Reports.LastOrDefault() is { } last && FakeHerdr.Value(last, "--agent-session-id") is not null &&
+                              FakeHerdr.Value(last, "--state") == "idle");
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        Assert.Empty(herdr.Metadata);
+        Assert.Equal(RootId(), FakeHerdr.Value(herdr.Reports[^1], "--agent-session-id"));
+        Assert.Equal("release-agent", herdr.Commands[^1][1]);
+    }
+
+    [Fact]
+    public async Task OptInMetadataShowsCumulativeUsageAndCurrentActivity_AndClearsUponSessionSwitchAndExit()
+    {
+        const string privatePrompt = "private user prompt";
+        const string privateReply = "private assistant reply";
+        const string privateToolArg = "private content to write";
+        static string Tokens(int input, int output) => $$$"""{"choices":[{"delta":{"content":"{{{privateReply}}}"}}],"usage":{"prompt_tokens":{{{input}}},"completion_tokens":{{{output}}}}}""";
+        var herdr = new FakeHerdr();
+        var turn = new Gate();
+        var handler = new Handler(
+            Tokens(100, 8),
+            Call("Write", new { file_path = Path.Combine(Project, ".agents", "plans", "plan.md"), content = privateToolArg }, "write-plan"),
+            Tokens(250, 12))
+        {
+            OnRequestAsync = (number, token) => number == 2 ? turn.HoldAsync(token) : Task.CompletedTask
+        };
+        using var input = new GatedInput();
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync(handler, terminal, herdr, Settings(metadata: true), mode: AgentMode.Plan))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            await Until(() => LastMetadataMatches(herdr, "codeninja_activity=Ready"));
+            Assert.Equal("codeninja · parent-model", FakeHerdr.Value(herdr.Metadata[^1], "--display-agent"));
+            Assert.Contains("codeninja_input_tokens", FakeHerdr.Values(herdr.Metadata[^1], "--clear-token"));
+
+            input.Give(privatePrompt);
+            await Until(() => LastMetadataMatches(herdr, "codeninja_activity=Ready", "codeninja_input_tokens=100", "codeninja_output_tokens=8", "codeninja_context=10%"));
+            Assert.Contains("idle=Ready · ctx 10%", FakeHerdr.Values(herdr.Metadata[^1], "--state-label"));
+
+            input.Give("plan it");
+            await turn.Entered.WaitAsync(Wait);
+            await Until(() => LastMetadataMatches(herdr, "codeninja_activity=Working", "codeninja_input_tokens=100"));
+            turn.Release();
+            await Until(() => LastMetadataMatches(herdr, "codeninja_activity=Waiting for input", "codeninja_context=25%"));
+            Assert.Equal("Implement in edit mode?", FakeHerdr.Value(herdr.Reports[^1], "--message"));
+            input.Give("n");
+            await Until(() => LastMetadataMatches(herdr, "codeninja_activity=Ready", "codeninja_input_tokens=350*", "codeninja_output_tokens=20*", "codeninja_context=25%"));
+            int beforeClear = herdr.Metadata.Length;
+
+            input.Give("/clear");
+            await Until(() => herdr.Metadata.Length > beforeClear && LastMetadataMatches(herdr, "codeninja_activity=Ready") &&
+                              FakeHerdr.Values(herdr.Metadata[^1], "--clear-token").Contains("codeninja_input_tokens"));
+            Assert.Contains(herdr.Metadata[beforeClear..], c => c.Contains("--clear-state-labels"));
+            Assert.DoesNotContain("codeninja_context=25%", herdr.Metadata[^1]);
+
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        Assert.Equal("release-agent", herdr.Commands[^1][1]);
+        Assert.Contains("--clear-state-labels", herdr.Commands[^2]);
+        Assert.Contains("--clear-display-agent", herdr.Commands[^2]);
+        Assert.DoesNotContain(herdr.Metadata.SelectMany(c => c), a => a.Contains(privatePrompt) || a.Contains(privateReply) ||
+            a.Contains(privateToolArg) || a.Contains("Implement in edit mode?"));
+    }
+
+    [Fact]
+    public async Task AChatForkUpdatesIdleUsageWithoutReplacingTheRootContext()
+    {
+        var herdr = new FakeHerdr();
+        var chat = new FakeChatPane();
+        var handler = new Handler(
+            """{"choices":[{"delta":{"content":"main answer"}}],"usage":{"prompt_tokens":100,"completion_tokens":8}}""",
+            """{"choices":[{"delta":{"content":"fork answer"}}],"usage":{"prompt_tokens":500,"completion_tokens":4}}""");
+        var settings = Settings(metadata: true) with { Tmux = new TmuxSettings(Enabled: true) };
+        using var input = new GatedInput();
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using var repl = await CreateAsync(handler, terminal, herdr, settings, tmux: chat);
+        var running = Task.Run(() => repl.RunAsync());
+        var inbox = await chat.Inbox.Task.WaitAsync(Wait);
+        input.Give("main turn");
+        await Until(() => LastMetadataMatches(herdr, "codeninja_activity=Ready", "codeninja_input_tokens=100", "codeninja_context=10%"));
+        int lifecycleReports = herdr.Reports.Length;
+
+        File.AppendAllText(inbox, "@main a private fork question\n");
+        await Until(() => LastMetadataMatches(herdr, "codeninja_activity=Ready", "codeninja_input_tokens=600", "codeninja_output_tokens=12", "codeninja_context=10%"));
+        Assert.Equal(lifecycleReports, herdr.Reports.Length);
+        Assert.DoesNotContain(herdr.Metadata.SelectMany(c => c), a => a.Contains("a private fork question") || a.Contains("fork answer"));
+
+        input.Give(null);
+        Assert.Equal(0, await running.WaitAsync(Wait));
+    }
+
+    [Fact]
+    public async Task OptInMetadataTracksAProfileSwitchWithoutAnotherTurn()
+    {
+        var herdr = new FakeHerdr();
+        var settings = Settings(metadata: true);
+        var profile = settings.ProfileNamed("parent");
+        settings = settings with { Profiles = [profile, profile with { Name = "second", Model = "second-model" }] };
+        using var input = new GatedInput();
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using var repl = await CreateAsync(new Handler(), terminal, herdr, settings);
+        var running = Task.Run(() => repl.RunAsync());
+        await Until(() => LastMetadataMatches(herdr, "codeninja_activity=Ready", "codeninja_model=parent-model"));
+
+        input.Give("/profile second");
+        await Until(() => LastMetadataMatches(herdr, "codeninja_activity=Ready", "codeninja_model=second-model"));
+        Assert.Equal("codeninja · second-model", FakeHerdr.Value(herdr.Metadata[^1], "--display-agent"));
+
+        input.Give(null);
+        Assert.Equal(0, await running.WaitAsync(Wait));
+    }
+
+    private static bool LastMetadataMatches(FakeHerdr herdr, params string[] expected) => herdr.Metadata.LastOrDefault() is { } last &&
+        expected.All(token => FakeHerdr.Values(last, "--token").Contains(token));
+
     [Fact]
     public async Task AOneShotRun_ReportsNothing()
     {
         var herdr = new FakeHerdr();
-        await using (var repl = await CreateAsync(new Handler(), new OneShotTerminal(_stdout, _stderr), herdr))
+        await using (var repl = await CreateAsync(new Handler(), new OneShotTerminal(_stdout, _stderr), herdr, Settings(metadata: true)))
         {
             Assert.Equal(0, await repl.RunOneShotAsync("hello"));
         }
@@ -426,13 +585,27 @@ public sealed class ReplHerdrTests : IDisposable
     {
         var herdr = new FakeHerdr();
         var terminal = new ConsoleTerminal(new StringReader("hello\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
-        await using (var repl = await CreateAsync(new Handler(), terminal, herdr, Settings(herdr: false)))
+        await using (var repl = await CreateAsync(new Handler(), terminal, herdr, Settings(herdr: false, metadata: true)))
         {
             Assert.Equal(0, await repl.RunAsync());
         }
 
         Assert.Empty(herdr.Commands);
         Assert.Empty(LogLines(Path.Combine(Sessions, RootId() + ".log.jsonl"), "startup-note"));
+    }
+
+    [Fact]
+    public async Task RestrictedSessionsDoNotStartHerdrEvenWithExplicitOptIn()
+    {
+        var herdr = new FakeHerdr();
+        var settings = Settings(herdr: true, metadata: true) with { Restricted = true };
+        using var terminal = new ConsoleTerminal(new StringReader("hello\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync(new Handler(), terminal, herdr, settings))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Empty(herdr.Commands);
     }
 
     [Fact]

@@ -722,6 +722,8 @@ public sealed partial class SettingsEditor
             new SettingsKey("chat.maxDeliveryMessages", Live: false, Json(ChatSettings.DefaultMaxDeliveryMessages)),
             new SettingsKey("chat.maxWakeRuns", Live: false, Json(ChatSettings.DefaultMaxWakeRuns)),
             new SettingsKey("herdr.enabled", Live: false, Json(true)),
+            new SettingsKey("herdr.metadata", Live: false, Json(false)),
+            new SettingsKey("herdr.panes", Live: false, Json(false)),
             new SettingsKey("logging.logLevel.default", Live: false, Json(LoggingSettings.Levels[(int)LoggingSettings.DefaultLevel])),
             new SettingsKey("logging.file", Live: false, _None)
         ]);

@@ -30,7 +30,7 @@ public interface ITmuxRunner
     }
 }
 
-internal sealed class TmuxProcessRunner(string executable) : ITmuxRunner
+internal sealed class TmuxProcessRunner(string executable, string name = "tmux") : ITmuxRunner
 {
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
 
@@ -65,7 +65,7 @@ internal sealed class TmuxProcessRunner(string executable) : ITmuxRunner
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
-            return TmuxResult.Failure("cannot start tmux: " + DisplayText.OneLine(ex.Message));
+            return TmuxResult.Failure($"cannot start {name}: " + DisplayText.OneLine(ex.Message));
         }
 
         if (run.TimedOut)
@@ -109,29 +109,14 @@ internal sealed record TmuxPaneSize(string Id, int Width, int Height)
     public long Area => (long)Width * Height;
 }
 
-internal sealed partial class TmuxPanes
+internal sealed partial class TmuxPanes : ViewerPanes
 {
-    private readonly SemaphoreSlim _lock = new(1, 1);
-
     private readonly string? _mainPane;
-
-    // Opening order breaks ties between equally large split targets.
-    private readonly List<TmuxAgentPane> _panes = [];
-
-    // Keep chat and status out of the split targets so new agents don't shrink them.
-    private TmuxChatPane? _chat;
-
     private TmuxStatusPane? _status;
-    private readonly string _parentPid;
-    private readonly ITmuxRunner _runner;
-    private readonly IReadOnlyList<string> _viewer;
 
-    public TmuxPanes(ITmuxRunner runner, string? mainPane, IReadOnlyList<string> viewer, int parentPid)
+    public TmuxPanes(ITmuxRunner runner, string? mainPane, IReadOnlyList<string> viewer, int parentPid) : base(runner, viewer, parentPid)
     {
-        _runner = runner ?? throw new ArgumentNullException(nameof(runner));
         _mainPane = string.IsNullOrEmpty(mainPane) ? null : mainPane;
-        _viewer = viewer ?? throw new ArgumentNullException(nameof(viewer));
-        _parentPid = parentPid.ToString(CultureInfo.InvariantCulture);
     }
 
     public static TmuxCheck Check(
@@ -148,9 +133,9 @@ internal sealed partial class TmuxPanes
 
         var (keys, loss) = (agentPanes, statusPane) switch
         {
-            (true, true) => ("tmux.enabled and tmux.statusPane are on", "so sub-agents get no panes and no status pane opens"),
+            (true, true) => ("tmux.enabled and tmux.statusPane are on", "so sub-agents get no tmux panes and no status pane opens"),
             (false, true) => ("tmux.statusPane is on", "so no status pane opens"),
-            _ => ("tmux.enabled is on", "so sub-agents get no panes")
+            _ => ("tmux.enabled is on", "so sub-agents get no tmux panes")
         };
 
         if (string.IsNullOrEmpty(environment("TMUX")))
@@ -188,6 +173,62 @@ internal sealed partial class TmuxPanes
             : [processPath];
     }
 
+}
+
+// Only the launch and shutdown of a viewer depend on the multiplexer. The feed, inbox,
+// rendering, ownership and cleanup rules are identical for both backends.
+internal abstract partial class ViewerPanes(ITmuxRunner runner, IReadOnlyList<string> viewer, int parentPid)
+{
+    protected readonly SemaphoreSlim _lock = new(1, 1);
+    protected readonly ITmuxRunner _runner = runner ?? throw new ArgumentNullException(nameof(runner));
+    protected readonly IReadOnlyList<string> _viewer = viewer ?? throw new ArgumentNullException(nameof(viewer));
+    protected readonly string _parentPid = parentPid.ToString(CultureInfo.InvariantCulture);
+
+    // Opening order breaks ties between equally large split targets. Never split the chat or status pane.
+    protected readonly List<TmuxAgentPane> _panes = [];
+    private TmuxChatPane? _chat;
+
+    protected sealed record Viewer(string FeedPath, string? InboxPath, string Title, bool Chat = false);
+    protected sealed record Split(string Id, int Width);
+
+    protected virtual Viewer PrepareViewer(Viewer viewer) => viewer;
+
+    protected abstract Task<Split?> LaunchAsync(Viewer viewer, List<TmuxFailure> failures, CancellationToken cancellationToken);
+    protected abstract Task<bool> StopAsync(string id, List<TmuxFailure> failures, CancellationToken cancellationToken);
+
+    protected bool Owns(string id) => _chat?.Id == id || _panes.Any(p => p.Id == id);
+
+    protected IReadOnlyList<string> ViewerCommand(Viewer request)
+    {
+        return request.InboxPath is { } inbox
+            ? [.. _viewer, TmuxChatCommand.Name, request.FeedPath, inbox, _parentPid]
+            : [.. _viewer, TmuxPaneCommand.Name, request.FeedPath, _parentPid];
+    }
+
+    protected async Task<TmuxResult?> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _runner.RunAsync(arguments, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    protected static void DeleteFeed(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A stale feed shouldn't prevent cleanup of the remaining panes.
+        }
+    }
+
     public async Task<TmuxPaneOpening> OpenAsync(TmuxPaneRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -208,7 +249,16 @@ internal sealed partial class TmuxPanes
                 return new TmuxPaneOpening(null, failures);
             }
 
-            return new TmuxPaneOpening(await SplitAsync(request, failures, cancellationToken), failures);
+            var viewer = PrepareViewer(new Viewer(request.FeedPath, null, request.Title));
+            if (await OpenViewerAsync(viewer, failures, cancellationToken) is not { } opened)
+            {
+                return new TmuxPaneOpening(null, failures);
+            }
+
+            var pane = new TmuxPane(opened.Split.Id, viewer.FeedPath, opened.Feed, opened.Split.Width, request.ReasoningVisible, request.ProjectRoot);
+            _panes.Add(pane);
+
+            return new TmuxPaneOpening(pane, failures);
         }
         finally
         {
@@ -261,7 +311,15 @@ internal sealed partial class TmuxPanes
                 return new TmuxChatOpening(null, failures);
             }
 
-            return new TmuxChatOpening(await SplitChatAsync(request, failures, cancellationToken), failures);
+            var viewer = PrepareViewer(new Viewer(request.FeedPath, request.InboxPath, "Chat", Chat: true));
+            if (await OpenViewerAsync(viewer, failures, cancellationToken) is not { } opened)
+            {
+                return new TmuxChatOpening(null, failures);
+            }
+
+            _chat = new TmuxChatPane(opened.Split.Id, viewer.FeedPath, viewer.InboxPath!, opened.Feed);
+
+            return new TmuxChatOpening(_chat, failures);
         }
         finally
         {
@@ -293,6 +351,88 @@ internal sealed partial class TmuxPanes
         }
     }
 
+    protected async Task<bool> CloseAsync(List<TmuxPane> panes, List<TmuxFailure> failures, CancellationToken cancellationToken)
+    {
+        foreach (var pane in panes)
+        {
+            pane.CloseFeed();
+            if (!await StopAsync(pane.Id, failures, cancellationToken))
+            {
+                return false;
+            }
+
+            DeleteFeed(pane.FeedPath);
+            _panes.Remove(pane);
+        }
+
+        return true;
+    }
+
+    private async Task<bool> CloseChatPaneAsync(List<TmuxFailure> failures, CancellationToken cancellationToken)
+    {
+        if (_chat is not { } chat)
+        {
+            return true;
+        }
+
+        chat.CloseFeed();
+        if (!await StopAsync(chat.Id, failures, cancellationToken))
+        {
+            return false;
+        }
+
+        DeleteFeed(chat.FeedPath);
+        DeleteFeed(chat.InboxPath);
+        _chat = null;
+
+        return true;
+    }
+
+    private async Task<(Split Split, FileStream Feed)?> OpenViewerAsync(Viewer viewer, List<TmuxFailure> failures, CancellationToken cancellationToken)
+    {
+        var path = viewer.FeedPath;
+        FileStream? feed = null;
+        try
+        {
+            // Chat and question paths may survive a killed run. The session lock makes them ours.
+            var mode = viewer.InboxPath is null ? FileMode.CreateNew : FileMode.Create;
+            feed = new FileStream(path, mode, FileAccess.Write, FileShare.Read | FileShare.Delete);
+            if (viewer.InboxPath is { } inbox)
+            {
+                path = inbox;
+                using var empty = new FileStream(inbox, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            failures.Add(new TmuxFailure("split-window", $"cannot create {path}: {DisplayText.OneLine(ex.Message)}"));
+            if (feed is not null)
+            {
+                feed.Dispose();
+                DeleteFeed(viewer.FeedPath);
+            }
+
+            return null;
+        }
+
+        if (await LaunchAsync(viewer, failures, cancellationToken) is { } split)
+        {
+            return (split, feed);
+        }
+
+        feed.Dispose();
+        DeleteFeed(viewer.FeedPath);
+        if (viewer.InboxPath is { } file)
+        {
+            DeleteFeed(file);
+        }
+
+        return null;
+    }
+}
+
+internal sealed partial class TmuxPanes
+{
     public async Task<TmuxStatusOpening> OpenStatusAsync(TmuxStatusRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -350,38 +490,9 @@ internal sealed partial class TmuxPanes
         return text?.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
     }
 
-    private async Task<bool> CloseAsync(List<TmuxPane> panes, List<TmuxFailure> failures, CancellationToken cancellationToken)
+    protected override async Task<bool> StopAsync(string id, List<TmuxFailure> failures, CancellationToken cancellationToken)
     {
-        foreach (var pane in panes)
-        {
-            pane.CloseFeed();
-            var kill = await RunAsync(["kill-pane", "-t", pane.Id], cancellationToken);
-            if (kill is null)
-            {
-                return false;
-            }
-
-            if (!kill.Succeeded)
-            {
-                failures.Add(new TmuxFailure("kill-pane", kill.Error ?? "failed"));
-            }
-
-            DeleteFeed(pane.FeedPath);
-            _panes.Remove(pane);
-        }
-
-        return true;
-    }
-
-    private async Task<bool> CloseChatPaneAsync(List<TmuxFailure> failures, CancellationToken cancellationToken)
-    {
-        if (_chat is not { } chat)
-        {
-            return true;
-        }
-
-        chat.CloseFeed();
-        var kill = await RunAsync(["kill-pane", "-t", chat.Id], cancellationToken);
+        var kill = await RunAsync(["kill-pane", "-t", id], cancellationToken);
         if (kill is null)
         {
             return false;
@@ -391,10 +502,6 @@ internal sealed partial class TmuxPanes
         {
             failures.Add(new TmuxFailure("kill-pane", kill.Error ?? "failed"));
         }
-
-        DeleteFeed(chat.FeedPath);
-        DeleteFeed(chat.InboxPath);
-        _chat = null;
 
         return true;
     }
@@ -483,87 +590,11 @@ internal sealed partial class TmuxPanes
         return null;
     }
 
-    private async Task<TmuxChatPane?> SplitChatAsync(TmuxChatRequest request, List<TmuxFailure> failures, CancellationToken cancellationToken)
+    protected override async Task<Split?> LaunchAsync(Viewer request, List<TmuxFailure> failures, CancellationToken cancellationToken)
     {
-        FileStream feed;
-        try
+        var placement = request.Chat ? new TmuxPlacement(["-v"], _mainPane) : await PlaceAsync(failures, cancellationToken);
+        if (placement is null)
         {
-            // Create, not CreateNew: a killed run can leave this session's files, and the session lock makes them ours.
-            feed = new FileStream(request.FeedPath, FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            failures.Add(new TmuxFailure("split-window", $"cannot create {request.FeedPath}: {DisplayText.OneLine(ex.Message)}"));
-
-            return null;
-        }
-
-        try
-        {
-            using (new FileStream(request.InboxPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
-            {
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            failures.Add(new TmuxFailure("split-window", $"cannot create {request.InboxPath}: {DisplayText.OneLine(ex.Message)}"));
-            feed.Dispose();
-            DeleteFeed(request.FeedPath);
-
-            return null;
-        }
-
-        List<string> split = ["split-window", "-d", "-v"];
-        if (_mainPane is { } target)
-        {
-            split.AddRange(["-t", target]);
-        }
-
-        split.AddRange(["-P", "-F", "#{pane_id} #{pane_width}", "--"]);
-        split.AddRange(_viewer);
-        split.AddRange([TmuxChatCommand.Name, request.FeedPath, request.InboxPath, _parentPid]);
-
-        var result = await RunAsync(split, cancellationToken);
-        if (result is not { Succeeded: true } || !TryParsePane(result.Output, out var id, out _))
-        {
-            if (result is not null)
-            {
-                failures.Add(new TmuxFailure("split-window", result.Succeeded ? "no pane id in its output" : result.Error ?? "failed"));
-            }
-
-            feed.Dispose();
-            DeleteFeed(request.FeedPath);
-            DeleteFeed(request.InboxPath);
-
-            return null;
-        }
-
-        _chat = new TmuxChatPane(id, request.FeedPath, request.InboxPath, feed);
-        var title = await RunAsync(["select-pane", "-t", id, "-T", "Chat"], cancellationToken);
-        if (title is { Succeeded: false })
-        {
-            failures.Add(new TmuxFailure("select-pane", title.Error ?? "failed"));
-        }
-
-        return _chat;
-    }
-
-    private async Task<TmuxPane?> SplitAsync(TmuxPaneRequest request, List<TmuxFailure> failures, CancellationToken cancellationToken)
-    {
-        if (await PlaceAsync(failures, cancellationToken) is not { } placement)
-        {
-            return null;
-        }
-
-        FileStream feed;
-        try
-        {
-            feed = new FileStream(request.FeedPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            failures.Add(new TmuxFailure("split-window", $"cannot create {request.FeedPath}: {DisplayText.OneLine(ex.Message)}"));
-
             return null;
         }
 
@@ -574,8 +605,7 @@ internal sealed partial class TmuxPanes
         }
 
         split.AddRange(["-P", "-F", "#{pane_id} #{pane_width}", "--"]);
-        split.AddRange(_viewer);
-        split.AddRange([TmuxPaneCommand.Name, request.FeedPath, _parentPid]);
+        split.AddRange(ViewerCommand(request));
 
         var result = await RunAsync(split, cancellationToken);
         if (result is not { Succeeded: true } || !TryParsePane(result.Output, out var id, out var width))
@@ -585,21 +615,14 @@ internal sealed partial class TmuxPanes
                 failures.Add(new TmuxFailure("split-window", result.Succeeded ? "no pane id in its output" : result.Error ?? "failed"));
             }
 
-            feed.Dispose();
-            DeleteFeed(request.FeedPath);
-
             return null;
         }
-
-        var pane = new TmuxPane(id, request.FeedPath, feed, width, request.ReasoningVisible, request.ProjectRoot);
 
         // The border between panes takes one column.
         if (placement is { Flags: ["-h", ..], Listed: { } listed } && _panes.Find(p => p.Id == listed.Id) is TmuxPane narrowed)
         {
             narrowed.View.SetWidth(Math.Max(1, listed.Width - width - 1));
         }
-
-        _panes.Add(pane);
 
         // tmux expands formats in a title, so each # is doubled to show it as written.
         var title = await RunAsync(["select-pane", "-t", id, "-T", request.Title.Replace("#", "##", StringComparison.Ordinal)], cancellationToken);
@@ -608,7 +631,7 @@ internal sealed partial class TmuxPanes
             failures.Add(new TmuxFailure("select-pane", title.Error ?? "failed"));
         }
 
-        return pane;
+        return new Split(id, width);
     }
 
     private async Task<TmuxPlacement?> PlaceAsync(List<TmuxFailure> failures, CancellationToken cancellationToken)
@@ -670,18 +693,6 @@ internal sealed partial class TmuxPanes
         return largest;
     }
 
-    private async Task<TmuxResult?> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await _runner.RunAsync(arguments, cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return null;
-        }
-    }
-
     private static bool TryParsePane(string output, out string id, out int width)
     {
         var fields = output.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
@@ -691,18 +702,6 @@ internal sealed partial class TmuxPanes
             : TerminalWidth.Default;
 
         return id.StartsWith('%');
-    }
-
-    private static void DeleteFeed(string path)
-    {
-        try
-        {
-            File.Delete(path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // A stale feed shouldn't prevent cleanup of the remaining panes.
-        }
     }
 }
 
