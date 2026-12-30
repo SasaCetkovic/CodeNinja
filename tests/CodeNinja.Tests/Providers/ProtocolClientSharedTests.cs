@@ -14,6 +14,20 @@ public sealed class ProtocolClientSharedTests
 {
     private const string Chunk = """{"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]}""";
 
+    [Theory]
+    [InlineData("responses", "reasoning", "{\"effort\":\"low\"}", "low")]
+    [InlineData("responses", "reasoning", "{\"summary\":\"auto\"}", null)]
+    [InlineData("anthropic", "output_config", "{\"effort\":\"max\"}", "max")]
+    public void EffortOverride_UsesOnlyTheNestedLevelWhenAnExtraReplacesTheWholeField(string protocol, string field, string json, string? expected)
+    {
+        var profile = new Profile(Model: "m", Endpoint: "https://example.com/v1", Protocol: protocol, Effort: "high", Extras: new() { [field] = System.Text.Json.JsonElement.Parse(json) });
+        using var http = new HttpClient();
+        using ProtocolChatClient client = protocol == "responses" ? new ResponsesClient(http, profile) : new AnthropicMessagesClient(http, profile);
+
+        Assert.Equal(field, client.EffortOverride?.Key);
+        Assert.Equal(expected, client.EffortOverride?.Level);
+    }
+
     [Fact]
     public async Task ChatCompletions_Retry_SendsOneBody_BuiltOnce_AsUtf8Json()
     {

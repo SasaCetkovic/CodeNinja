@@ -6,6 +6,7 @@ using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -929,6 +930,8 @@ public sealed class ReplTmuxTests : IDisposable
 
     // --- The status pane (tmux.statusPane) ---
 
+    private const string ParentStatus = @"  ·  Effort provider default  ·  Profile parent \(parent-model\)";
+
     private static string Pid => Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
     private string StatusFile(string? sessions = null) => Path.Combine(sessions ?? Sessions, "status-" + Pid + ".pane");
 
@@ -973,7 +976,7 @@ public sealed class ReplTmuxTests : IDisposable
         // The last frame: /exit was being handled, after one turn and its child.
         var lines = tmux.Snapshots["%1"].Split('\n');
         Assert.Equal(3, lines.Length);
-        Assert.Matches(@"^Session \d\d:\d\d:\d\d  ·  Profile parent  ·  Mode ask  ·  Working$", lines[0]);
+        Assert.Matches(@"^Session \d\d:\d\d:\d\d  ·  Mode ask  ·  Working" + ParentStatus + "$", lines[0]);
         Assert.Matches(@"^Context ~[\d,]+ tokens  ·  Turns 1  ·  Agents 0$", lines[1]);
         Assert.Equal("", lines[2]);
         Assert.False(File.Exists(StatusFile()));
@@ -1054,7 +1057,7 @@ public sealed class ReplTmuxTests : IDisposable
             var running = Task.Run(() => repl.RunAsync());
             await input.Reading(1).WaitAsync(TimeSpan.FromSeconds(10));
 
-            Assert.Matches(@"^Session 00:00:0\d  ·  Profile parent  ·  Mode ask  ·  Idle\nContext ~[1-9][\d,]* tokens  ·  Turns 0  ·  Agents 0\n$", Status());
+            Assert.Matches(@"^Session 00:00:0\d  ·  Mode ask  ·  Idle" + ParentStatus + @"\nContext ~[1-9][\d,]* tokens  ·  Turns 0  ·  Agents 0\n$", Status());
             input.Give(null);
             Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
         }
@@ -1084,7 +1087,7 @@ public sealed class ReplTmuxTests : IDisposable
             await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
 
             // Back at the prompt: the reported fill stands, and no estimate replaces it.
-            Assert.Matches(@"  ·  Idle\nContext 43,210 / 128,000 tokens \(33%\)  ·  Turns 1  ·  Agents 0\n$", Status());
+            Assert.Matches(@"  ·  Idle" + ParentStatus + @"\nContext 43,210 / 128,000 tokens \(33%\)  ·  Turns 1  ·  Agents 0\n$", Status());
             input.Give("second prompt");
             await input.Reading(3).WaitAsync(TimeSpan.FromSeconds(10));
             input.Give(null);
@@ -1092,8 +1095,8 @@ public sealed class ReplTmuxTests : IDisposable
         }
 
         Assert.Equal(2, atRequest.Count);
-        Assert.Matches(@"  ·  Mode ask  ·  Working\nContext ~[\d,]+ / 128,000 tokens \(~\d+%\)  ·  Turns [01]  ·  Agents 0\n$", atRequest[0]);
-        Assert.Matches(@"^Session 00:00:0\d  ·  Profile parent  ·  Mode ask  ·  Working\nContext 43,210 / 128,000 tokens \(33%\)  ·  Turns 2  ·  Agents 0\n$", atRequest[1]);
+        Assert.Matches(@"  ·  Mode ask  ·  Working" + ParentStatus + @"\nContext ~[\d,]+ / 128,000 tokens \(~\d+%\)  ·  Turns [01]  ·  Agents 0\n$", atRequest[0]);
+        Assert.Matches(@"^Session 00:00:0\d  ·  Mode ask  ·  Working" + ParentStatus + @"\nContext 43,210 / 128,000 tokens \(33%\)  ·  Turns 2  ·  Agents 0\n$", atRequest[1]);
     }
 
     [Fact]
@@ -1116,12 +1119,12 @@ public sealed class ReplTmuxTests : IDisposable
             var running = Task.Run(() => repl.RunAsync());
             await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
 
-            Assert.Matches(@"  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 0\n$", Status());
+            Assert.Matches(@"  ·  Idle" + ParentStatus + @"\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 0\n$", Status());
             input.Give(null);
             Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
         }
 
-        Assert.Matches(@"  ·  Working\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 1\n$", whileChild);
+        Assert.Matches(@"  ·  Working" + ParentStatus + @"\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 1\n$", whileChild);
 
         // Status only: the child got no pane.
         Assert.Equal(["split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
@@ -1178,8 +1181,8 @@ public sealed class ReplTmuxTests : IDisposable
             Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
         }
 
-        Assert.Matches(@"^Session 00:00:0[2-9]  ·  .*  ·  Idle\nContext 50,000 tokens  ·  Turns 2  ·  Agents 0\n$", beforeClear);
-        Assert.Matches(@"^Session 00:00:0[01]  ·  Profile parent  ·  Mode ask  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 0  ·  Agents 0\n$", afterClear);
+        Assert.Matches(@"^Session 00:00:0[2-9]  ·  .*  ·  Idle" + ParentStatus + @"\nContext 50,000 tokens  ·  Turns 2  ·  Agents 0\n$", beforeClear);
+        Assert.Matches(@"^Session 00:00:0[01]  ·  Mode ask  ·  Idle" + ParentStatus + @"\nContext ~[\d,]+ tokens  ·  Turns 0  ·  Agents 0\n$", afterClear);
     }
 
     [Fact]
@@ -1207,35 +1210,75 @@ public sealed class ReplTmuxTests : IDisposable
             Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
         }
 
-        Assert.Matches(@"  ·  Mode ask  ·  Working\nContext 43,210 tokens  ·  Turns 1  ·  Agents 0\n$", atSecondRound);
+        Assert.Matches(@"  ·  Mode ask  ·  Working" + ParentStatus + @"\nContext 43,210 tokens  ·  Turns 1  ·  Agents 0\n$", atSecondRound);
+    }
+
+    [Theory]
+    [InlineData(null, "provider default", "high")]
+    [InlineData("low|High", "low", "High")]
+    public async Task Effort_UpdatesAndResetsAtThePromptWithoutATurn(string? levels, string initial, string selected)
+    {
+        var settings = Settings(tmux: null, statusPane: true);
+        settings = settings with { Profiles = [settings.ProfileNamed("parent") with { Effort = levels }] };
+        using var input = new GatedInput(null);
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using var repl = await CreateAsync([new Handler()], new FakeTmux(), terminal, settings);
+        var running = Task.Run(() => repl.RunAsync());
+        await input.Reading(1).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains($"Effort {initial}  ·  Profile parent (parent-model)", Status());
+        input.Give("/effort HIGH");
+        await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains($"Effort {selected}  ·  Profile parent (parent-model)", Status());
+        input.Give("/effort invalid");
+        await input.Reading(3).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains($"Effort {selected}  ·  Profile parent (parent-model)", Status());
+        input.Give("/effort default");
+        await input.Reading(4).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains($"Effort {initial}  ·  Profile parent (parent-model)", Status());
+        input.Give(null);
+        Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Theory]
+    [InlineData("low", "low")]
+    [InlineData("private-value", "overridden")]
+    public async Task Effort_AnExtraOverridesTheSelectionWithoutExposingArbitraryValues(string extra, string displayed)
+    {
+        var settings = Settings(tmux: null, statusPane: true);
+        var profile = settings.ProfileNamed("parent") with { Effort = "high|max", Extras = new() { ["reasoning_effort"] = JsonValues.FromString(extra) } };
+        using var terminal = new ConsoleTerminal(new StringReader("/effort max\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using var repl = await CreateAsync([new Handler()], new FakeTmux(), terminal, settings with { Profiles = [profile] });
+        Assert.Equal(0, await repl.RunAsync());
+        Assert.Contains($"Effort {displayed}  ·  Profile parent (parent-model)", Status());
+        Assert.DoesNotContain("private-value", Status());
     }
 
     [Fact]
-    public async Task ProfileSwitch_TheStatusShowsTheNewProfile_AndItsWindow()
+    public async Task ProfileSwitch_TheStatusShowsTheNewProfile_FallbackEffortAndWindow()
     {
         var tmux = new FakeTmux();
         var settings = Settings(tmux: null, statusPane: true);
+        var parent = settings.ProfileNamed("parent");
         settings = settings with
         {
-            Profiles = [
-                settings.ProfileNamed("parent") with { Name = "parent" },
-                new("second", Model: "second-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm", ContextWindow: 64_000)
-            ]
+            Profiles = [parent, parent with { Name = "second", Model = "second-model", Effort = "low|medium", ContextWindow = 64_000 }]
         };
-        using var input = new GatedInput("/profile second");
+        using var input = new GatedInput("/effort high");
         using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
         string? afterSwitch;
         await using (var repl = await CreateAsync([new Handler(), new Handler()], tmux, terminal, settings))
         {
             var running = Task.Run(() => repl.RunAsync());
             await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+            input.Give("/profile second");
+            await input.Reading(3).WaitAsync(TimeSpan.FromSeconds(10));
             afterSwitch = Status();
             input.Give(null);
             Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
         }
 
         Assert.Contains("Switched to profile 'second'", _stdout.ToString());
-        Assert.Matches(@"  ·  Profile second  ·  Mode ask  ·  Idle\nContext ~[\d,]+ / 64,000 tokens \(~\d+%\)  ·  Turns 0  ·  Agents 0\n$", afterSwitch);
+        Assert.Matches(@"  ·  Mode ask  ·  Idle  ·  Effort low  ·  Profile second \(second-model\)\nContext ~[\d,]+ / 64,000 tokens \(~\d+%\)  ·  Turns 0  ·  Agents 0\n$", afterSwitch);
     }
 
     [Fact]
@@ -1261,7 +1304,7 @@ public sealed class ReplTmuxTests : IDisposable
             Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
         }
 
-        Assert.Matches(@"  ·  Mode plan  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 0\n$", atOffer);
+        Assert.Matches(@"  ·  Mode plan  ·  Idle" + ParentStatus + @"\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 0\n$", atOffer);
     }
 
     [Fact]
@@ -1288,7 +1331,7 @@ public sealed class ReplTmuxTests : IDisposable
             Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
         }
 
-        Assert.Matches(@"  ·  Mode ask  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 2  ·  Agents 0\n$", atOffer);
+        Assert.Matches(@"  ·  Mode ask  ·  Idle" + ParentStatus + @"\nContext ~[\d,]+ tokens  ·  Turns 2  ·  Agents 0\n$", atOffer);
     }
 
     [Fact]
@@ -1328,8 +1371,8 @@ public sealed class ReplTmuxTests : IDisposable
             Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
         }
 
-        Assert.Matches(@"^Session \d\d:\d\d:\d\d  ·  Profile parent  ·  Mode edit  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 0  ·  Agents 0\n$", beforeResume);
-        Assert.Matches(@"^Session 00:00:0[01]  ·  Profile parent  ·  Mode ask  ·  Idle\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 0\n$", afterResume);
+        Assert.Matches(@"^Session \d\d:\d\d:\d\d  ·  Mode edit  ·  Idle" + ParentStatus + @"\nContext ~[\d,]+ tokens  ·  Turns 0  ·  Agents 0\n$", beforeResume);
+        Assert.Matches(@"^Session 00:00:0[01]  ·  Mode ask  ·  Idle" + ParentStatus + @"\nContext ~[\d,]+ tokens  ·  Turns 1  ·  Agents 0\n$", afterResume);
     }
 
     [Fact]

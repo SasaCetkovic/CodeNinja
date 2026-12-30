@@ -112,8 +112,10 @@ public partial class Repl
         }
 
         _settings = _settings with { Effort = level };
+        RefreshStatusView();
+
         var selected = profile.EffectiveEffort ?? "provider default";
-        if (_provider is ProtocolChatClient { EffortOverrideExtra: { } key })
+        if (_provider is ProtocolChatClient { EffortOverride: { Key: var key } })
         {
             _terminal.WriteError(DisplayText.Safe($"warning: extras.{key} overrides the selected effort ({selected}) for this profile."));
             return;

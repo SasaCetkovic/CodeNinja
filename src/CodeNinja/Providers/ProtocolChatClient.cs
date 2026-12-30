@@ -1,5 +1,6 @@
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
@@ -59,7 +60,25 @@ public abstract class ProtocolChatClient : IChatClient
     // Extras replace the whole top-level field, even when effort is nested inside it.
     private protected abstract string EffortField { get; }
 
-    internal string? EffortOverrideExtra => ProtocolClientSupport.BodyExtras(Profile).Any(extra => extra.Key == EffortField) ? EffortField : null;
+    internal (string Key, string? Level)? EffortOverride
+    {
+        get
+        {
+            var extra = ProtocolClientSupport.BodyExtras(Profile).FirstOrDefault(extra => extra.Key == EffortField);
+            if (extra.Key is null)
+            {
+                return null;
+            }
+
+            var value = extra.Value;
+            if (this is not ChatCompletionsClient)
+            {
+                value = value.ValueKind == JsonValueKind.Object && value.TryGetProperty("effort", out var nested) ? nested : default;
+            }
+
+            return (extra.Key, value.ValueKind == JsonValueKind.String ? value.GetString() : null);
+        }
+    }
 
     private protected string OriginProvider => _originProvider;
 

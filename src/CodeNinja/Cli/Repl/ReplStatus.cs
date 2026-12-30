@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using CodeNinja.Providers;
 using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
@@ -203,7 +204,22 @@ public partial class Repl
 
     private void PublishStatusView()
     {
-        Volatile.Write(ref _statusView, new StatusView(CurrentProfileName, CurrentProfile.ContextWindow, Mode, Session));
+        var profile = CurrentProfile;
+        Volatile.Write(ref _statusView, new StatusView(CurrentProfileName, profile.Model, StatusEffort(profile), profile.ContextWindow, Mode, Session));
+    }
+
+    private string? StatusEffort(Profile profile)
+    {
+        if (_provider is not ProtocolChatClient { EffortOverride: { } extra })
+        {
+            return profile.EffectiveEffort;
+        }
+
+        // Extras can contain expanded environment variables. Only display known effort levels.
+        var level = extra.Level;
+        return level is null || profile.MatchEffort(level) is not null || Profile.DefaultEffortOptions.Contains(level, StringComparer.OrdinalIgnoreCase)
+            ? level
+            : "overridden";
     }
 
     private void RenderStatus()
@@ -219,6 +235,8 @@ public partial class Repl
 
             var snapshot = new StatusSnapshot(
                 view.Profile,
+                view.Model,
+                view.Effort,
                 view.Mode,
                 Working: !Volatile.Read(ref _statusIdle),
                 context with { Window = view.Window },
@@ -291,5 +309,5 @@ public partial class Repl
         }
     }
 
-    private sealed record StatusView(string Profile, int? Window, AgentMode Mode, Session.Session Root);
+    private sealed record StatusView(string Profile, string? Model, string? Effort, int? Window, AgentMode Mode, Session.Session Root);
 }

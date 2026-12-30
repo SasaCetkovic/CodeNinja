@@ -10,7 +10,7 @@ public sealed class StatusLinesTests
 {
     private static StatusSnapshot Snapshot(ContextFill? context = null, string profile = "gpt-6.1-sol", AgentMode mode = AgentMode.Edit,
         bool working = true, int turns = 12, int agents = 2) =>
-        new(profile, mode, working, context ?? new ContextFill(43_210, Estimated: false, 128_000), turns, agents);
+        new(profile, "model-id", "high", mode, working, context ?? new ContextFill(43_210, Estimated: false, 128_000), turns, agents);
 
     [Fact]
     public void Format_IsTwoLines_EachEndingInANewline_WithTheFieldsJoinedByADot()
@@ -18,7 +18,7 @@ public sealed class StatusLinesTests
         string text = StatusLines.Format(Snapshot(), new TimeSpan(0, 24, 18));
 
         Assert.Equal(
-            "Session 00:24:18  ·  Profile gpt-6.1-sol  ·  Mode edit  ·  Working\n" +
+            "Session 00:24:18  ·  Mode edit  ·  Working  ·  Effort high  ·  Profile gpt-6.1-sol (model-id)\n" +
             "Context 43,210 / 128,000 tokens (33%)  ·  Turns 12  ·  Agents 2\n",
             text);
     }
@@ -26,10 +26,11 @@ public sealed class StatusLinesTests
     [Fact]
     public void Format_Idle_AskMode_NoTurnsOrAgents()
     {
-        string text = StatusLines.Format(Snapshot(new ContextFill(812, Estimated: true, null), "parent", AgentMode.Ask, working: false, 0, 0), TimeSpan.Zero);
+        var snapshot = Snapshot(new ContextFill(812, Estimated: true, null), "parent", AgentMode.Ask, working: false, 0, 0) with { Model = null, Effort = null };
+        string text = StatusLines.Format(snapshot, TimeSpan.Zero);
 
         Assert.Equal(
-            "Session 00:00:00  ·  Profile parent  ·  Mode ask  ·  Idle\n" +
+            "Session 00:00:00  ·  Mode ask  ·  Idle  ·  Effort provider default  ·  Profile parent\n" +
             "Context ~812 tokens  ·  Turns 0  ·  Agents 0\n",
             text);
     }
@@ -82,16 +83,17 @@ public sealed class StatusLinesTests
     {
         var snapshot = Snapshot(new ContextFill(123_456, Estimated: true, 200_000), "Deepseek 4.1 Flash (Fireworks)") with { Git = new GitSummary(branch, 12) };
         var frame = TmuxStatusCommand.Frame(StatusLines.Format(snapshot, TimeSpan.Zero), 80, 2);
-        Assert.Contains("edit · Working · Turns 12 · Agents 2 · Deepseek 4.1 Flash (Fireworks)", frame);
+        Assert.Contains("edit · Working · Turns 12 · Agents 2 · Effort high · Deepseek", frame);
         Assert.Contains("Context ~123,456 / 200,000 tokens (~61%) · Changes 12 ·  " + branch, frame);
     }
 
     [Fact]
-    public void Format_MakesTheProfileNameSafeToShow()
+    public void Format_MakesTheProfileModelAndEffortSafeToShow()
     {
-        string text = StatusLines.Format(Snapshot(profile: "evil\u001b[2J\nname\u200B"), TimeSpan.Zero);
+        var snapshot = Snapshot(profile: "evil\u001b[2J\nname\u200B") with { Model = "test\nmodel", Effort = "h\u001bigh" };
+        string text = StatusLines.Format(snapshot, TimeSpan.Zero);
 
-        Assert.StartsWith("Session 00:00:00  ·  Profile evil_[2J name_  ·  Mode edit", text);
+        Assert.Contains("Effort h_igh  ·  Profile evil_[2J name_ (test model)", text);
         Assert.Equal(2, text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
         Assert.DoesNotContain('\u001b', text);
     }

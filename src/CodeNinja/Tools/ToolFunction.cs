@@ -38,7 +38,7 @@ public sealed class ToolFunction : AIFunction
         }
 
         Name = name;
-        Description = description ?? string.Empty;
+        Description = description;
         JsonSchema = Canonicalize(schemaJson);
         _handler = handler ?? throw new ArgumentNullException(nameof(handler));
         ManagesOwnTimeout = managesOwnTimeout;

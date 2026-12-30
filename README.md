@@ -434,7 +434,7 @@ The [chat log](docs/architecture.md#session-chat-records) also records each chil
 
 Start inside tmux 2.6+ with `tmux.enabled: true` for per-child panes plus chat and question panes in interactive sessions. In the chat pane, type `@agent-1 What did you find?` to reach a child, or `@main` (or no mention) for a tool-free side reply; use the main prompt to assign work.
 
-`tmux.statusPane: true` independently adds a two-line session and context bar. In trusted Git working trees it also shows the branch or detached commit and a [change count](docs/security.md#passive-git-inspection). Staged and unstaged edits to the same file count once; untracked files count individually.
+`tmux.statusPane: true` independently adds a two-line session and context bar showing the profile, model and [reasoning effort](docs/model-profiles.md#customizing-profiles) for the next turn. In trusted Git working trees it also shows the branch or detached commit and a [change count](docs/security.md#passive-git-inspection). Staged and unstaged edits to the same file count once; untracked files count individually.
 
 ### The question pane
 
