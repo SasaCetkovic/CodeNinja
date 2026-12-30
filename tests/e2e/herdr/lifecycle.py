@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness"))
-from test_scenario import FakeProvider, codeninja_cmd  # noqa: E402
+from test_scenario import FakeProvider, codeninja_cmd, read_jsonl  # noqa: E402
 
 
 class HerdrLifecycle(unittest.TestCase):
@@ -49,7 +49,7 @@ class HerdrLifecycle(unittest.TestCase):
         for name in ("config", "state", "data", "cache"):
             self.env[f"XDG_{name.upper()}_HOME"] = str(root / name)
 
-    def configure(self, responses=None, **options):
+    def configure(self, responses=None, interactive=None, **options):
         root = self.workspace.parent
         # Hold each ordinary turn open long enough to observe the real working report.
         responses = responses or [
@@ -62,9 +62,16 @@ class HerdrLifecycle(unittest.TestCase):
         settings = root / "config" / "codeninja" / "settings.json"
         settings.parent.mkdir(parents=True)
         self.provider.settings(settings)
-        if options:
+        if options or interactive:
             config = json.loads(settings.read_text(encoding="utf-8"))
             config["herdr"] = options
+            if interactive:
+                runner = root / interactive
+                shutil.copyfile(Path(__file__).with_name("fake_runner.py"), runner)
+                runner.chmod(0o700)
+                config["tmux"] = {"enabled": False}
+                config["agents"] = {interactive: {"interactive": True}}
+                config["profiles"].append({"name": interactive, "type": "sub", "provider": interactive})
             settings.write_text(json.dumps(config), encoding="utf-8")
 
     def cli(self, *args):
@@ -125,7 +132,8 @@ class HerdrLifecycle(unittest.TestCase):
     def launch(self):
         workspace = self.cli("workspace", "create", "--cwd", str(self.workspace))
         self.pane = workspace["root_pane"]["pane_id"]
-        self.cli("pane", "run", self.pane, "codeninja --mode ask --profile fake")
+        # A login shell can reorder PATH. Keep the isolated apphost and runner stand-ins first.
+        self.cli("pane", "run", self.pane, 'PATH="$HOME:$PATH" codeninja --mode ask --profile fake')
         self.wait_text("to save trust")
         self.cli("pane", "run", self.pane, "trust")
         self.wait_text("ask>")
@@ -145,7 +153,9 @@ class HerdrLifecycle(unittest.TestCase):
         with self.server():
             self.launch()
             ready = metadata("Ready")
-            self.assertIn("fake-model", ready["display_agent"])
+            self.assertEqual(ready["agent"], "codeninja")
+            self.assertEqual(ready["display_agent"], "fake")
+            self.assertNotIn("codeninja_input_tokens_label", ready["tokens"])
             self.cli("pane", "run", self.pane, "private first prompt")
             working = metadata("Working")
             self.assertIn("Working", working["state_labels"]["working"])
@@ -154,13 +164,59 @@ class HerdrLifecycle(unittest.TestCase):
             metadata("Ready", input_tokens="123", output_tokens="17", context="123 tokens")
             self.turn("second turn", "SECOND_REPLY")
             # Session totals accumulate, but context reflects the latest request only.
-            metadata("Ready", input_tokens="323", output_tokens="30", context="200 tokens")
+            updated = metadata("Ready", input_tokens="323", output_tokens="30", context="200 tokens")
+            for key, label in {"model": "Model", "activity": "Activity", "context": "Context",
+                               "input_tokens": "Input", "output_tokens": "Output"}.items():
+                self.assertEqual(updated["tokens"][f"codeninja_{key}_label"], label)
             self.cli("pane", "run", self.pane, "/exit")
             self.wait_status(None)
             released = pane()
             self.assertFalse(any(key.startswith("codeninja_") for key in released.get("tokens", {})))
             self.assertNotIn("display_agent", released)
             self.assertNotIn("state_labels", released)
+
+    def panes(self):
+        return {p["pane_id"]: p for p in self.cli("pane", "list")["panes"]}
+
+    def test_interactive_claude(self):
+        self.interactive_runner("claude")
+
+    def test_interactive_agy(self):
+        self.interactive_runner("agy")
+
+    def interactive_runner(self, runner):
+        task = "Echo this literally:\n'quoted' \"$HOME\"; $(printf unexpected) | `pwd` &"
+        mention = "Check the second line"
+        self.configure(panes=True, interactive=runner, responses=[
+            {"tool_calls": [{"name": "Agent", "arguments": {"description": "Echo task", "prompt": task, "model": runner}}]},
+            {"tool_calls": [{"name": "ChatPost", "arguments": {"text": mention, "mentions": ["agent-1"]}}]},
+            {"content": "Main complete"},
+        ])
+        with self.server():
+            self.launch()
+            opened = self.wait_for("chat pane", self.panes, lambda ps: len(ps) == 2)
+            self.cli("pane", "run", self.pane, "Delegate the task.")
+            self.wait_text("Main complete")
+            result = self.provider.bodies()[1]["messages"][-1]
+            self.assertEqual(result["role"], "tool")
+            # Agy receives the first prompt via -i; Claude receives it via bracketed paste.
+            prompt = ("CodeNinja task:\n" if runner == "agy" else "") + task
+            self.assertIn(f"{runner} task: {prompt}", result["content"])
+
+            # Both runners must now receive a fresh paste and return a second Stop in the same pane.
+            child, = self.panes().keys() - opened.keys()
+            self.wait_for("interactive wake", lambda: self.cli("pane", "read", child), lambda text: f"{runner} ready" in text)
+            transcript, = self.sessions.glob("*/*.1.jsonl")
+            messages = [row["msg"]["contents"][0]["text"] for row in read_jsonl(transcript) if row["t"] == "msg"]
+            self.assertEqual(len(messages), 4, messages)
+            wake = messages[2]
+            self.assertIn("\n\n", wake)
+            self.assertIn(mention, wake)
+            self.assertEqual(messages, [task, f"{runner} task: {prompt}", wake, f"{runner} wake: {wake}"])
+            self.assertTrue(self.panes()[self.pane]["focused"])
+            self.cli("pane", "run", self.pane, "/exit")
+            self.wait_status(None)
+            self.wait_for("interactive panes closed", self.panes, lambda ps: set(ps) == {self.pane})
 
     def test_native_chat_pane(self):
         self.configure(panes=True, responses=[
@@ -171,9 +227,7 @@ class HerdrLifecycle(unittest.TestCase):
             {"content": "Main complete"},
         ])
 
-        def panes():
-            return {p["pane_id"]: p for p in self.cli("pane", "list")["panes"]}
-
+        panes = self.panes
         with self.server():
             self.launch()
             opened = self.wait_for("chat pane", panes, lambda ps: len(ps) == 2)

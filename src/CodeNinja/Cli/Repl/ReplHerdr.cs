@@ -173,7 +173,7 @@ public partial class Repl
             HerdrState.Idle => "Ready",
             _ => "Working"
         };
-        return HerdrMetadata.Create(session.SessionId, profile.Model, session.Usage.Report().Total, context, activity);
+        return HerdrMetadata.Create(session.SessionId, CurrentProfileName, profile.Model, session.Usage.Report().Total, context, activity, profile.EffectiveEffort);
     }
 
     private HerdrSession? HerdrResumeTarget(Session.Session session)

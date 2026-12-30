@@ -374,7 +374,7 @@
       // "*": "codeninja", "reviewer": "agy"
     },
     "claude": {
-      // Interactive Claude children require tmux.enabled, an interactive session and a non-Windows host.
+      // Interactive Claude and Agy children need herdr.panes or tmux.enabled in an interactive session on macOS or Linux.
       "interactive": false,
       "idleMinutes": 30
     },
@@ -410,7 +410,7 @@
     "enabled": true,
     // Also publish the model, token counts, context utilization and activity to Herdr.
     "metadata": false,
-    // Use native Herdr splits for chat, subagent output and questions (macOS/Linux).
+    // Use native Herdr splits for chat, questions, subagent output and opted-in interactive runners (macOS/Linux).
     "panes": false
   },
   // Environment variable to consult for the external editor: EDITOR or VISUAL.

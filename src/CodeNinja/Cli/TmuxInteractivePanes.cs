@@ -1,6 +1,6 @@
 namespace CodeNinja.Cli;
 
-internal sealed partial class TmuxPanes
+internal sealed partial class TmuxPanes : IInteractivePanes
 {
     // The interactive runner lives in the pane itself, so feed cleanup must not close it.
     public async Task<TmuxInteractiveOpening> OpenInteractiveAsync(TmuxInteractiveRequest request, CancellationToken cancellationToken)

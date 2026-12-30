@@ -27,9 +27,12 @@ public partial class Repl
     private bool _interactiveAgy;
     private readonly AgyDialogPoint _agyDialogPoint = new();
 
+    private IInteractivePanes? InteractivePanes => (IInteractivePanes?)_herdrPanes ?? _tmuxPanes;
+
     private void DecideInteractiveRunners(bool interactiveRepl)
     {
-        var blocker = InteractiveRunnerBlocker(interactiveRepl, _settings.Tmux?.Enabled == true, _tmuxPanes is not null, OperatingSystem.IsWindows());
+        var enabled = _settings.Tmux?.Enabled == true || _settings.Herdr is { Enabled: not false, Panes: true };
+        var blocker = InteractiveRunnerBlocker(interactiveRepl, enabled, InteractivePanes is not null, OperatingSystem.IsWindows());
         _interactiveClaude = Enabled(ExternalRunner.Claude, _settings.Agents?.Claude);
         _interactiveAgy = Enabled(ExternalRunner.Agy, _settings.Agents?.Agy);
 
@@ -51,21 +54,21 @@ public partial class Repl
         }
     }
 
-    internal static string? InteractiveRunnerBlocker(bool interactiveRepl, bool tmuxEnabled, bool tmuxPanes, bool windows)
+    internal static string? InteractiveRunnerBlocker(bool interactiveRepl, bool enabled, bool available, bool windows)
     {
         if (!interactiveRepl)
         {
             return "this is a one-shot run";
         }
 
-        if (!tmuxEnabled)
+        if (!enabled)
         {
-            return "tmux.enabled is off";
+            return "neither Herdr nor tmux panes are enabled";
         }
 
-        if (!tmuxPanes)
+        if (!available)
         {
-            return "the tmux panes are not available";
+            return "no interactive pane backend is available";
         }
 
         return windows ? "CodeNinja runs on Windows" : null;

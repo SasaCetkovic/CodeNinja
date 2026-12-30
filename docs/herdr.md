@@ -18,31 +18,39 @@ These are the defaults. Change the `herdr` section of your [CodeNinja settings](
 
 - `enabled` controls the entire integration. By default CodeNinja reports `working`, `idle` and `blocked`, including the question when waiting for a decision. It releases the pane on exit.
 - `metadata` adds the current model, activity, token totals and context usage to Herdr. It doesn't require extra panes.
-- `panes` opens native Herdr splits for chat, sub-agent output and questions. It doesn't require metadata or tmux.
+- `panes` opens native Herdr splits for chat, sub-agent output, questions and [opted-in interactive runners](#interactive-claude-and-agy). It doesn't require metadata or tmux.
 
 Outside Herdr, in [restricted mode](security.md), in a one-shot run or with `codeninja acp`, CodeNinja doesn't start the integration. No settings in Herdr itself are required. The optional features below were tested with Herdr 0.9.5.
 
 ## Sidebar and metadata
 
-With `metadata: true`, the agent label includes the current model, for example `codeninja · fake-model`. Herdr's `state_text` shows activity and context, for example `Ready · ctx 25%`. To see both and the session input and output totals, add these rows to the `[ui.sidebar.agents]` section of **Herdr's** `config.toml` and run `herdr server reload-config`:
+With `metadata: true`, Herdr's `agent` row shows just the active CodeNinja profile name. The model ID is available separately. Each value has a matching `_label` token so you can style, move or omit the label without changing the value. For one item per line, update `[ui.sidebar.agents]` in **Herdr's** `config.toml`, then reload the config in Herdr (default: `Ctrl+B`, then `Shift+R`):
 
 ```toml
 [ui.sidebar.agents]
 rows = [
-  ["state_icon", "agent", "state_text"],
-  ["workspace", "tab"],
-  ["$codeninja_input_tokens", "$codeninja_output_tokens"],
+  ["state_icon", "agent"],
+  ["$codeninja_model_label", "$codeninja_model"],
+  ["$codeninja_effort_label", "$codeninja_effort"],
+  ["$codeninja_activity_label", "$codeninja_activity"],
+  ["$codeninja_context_label", "$codeninja_context"],
+  ["$codeninja_input_tokens_label", "$codeninja_input_tokens"],
+  ["$codeninja_output_tokens_label", "$codeninja_output_tokens"],
+  ["workspace"],
+  ["tab"],
 ]
 ```
 
-This changes the default [expanded agent layout](https://herdr.dev/tui/docs/configuration/) for all agents. Unreported tokens disappear. Use `rows`, not `rows_by_agent.codeninja`, because Herdr treats self-reporting agents as custom agents.
+This changes the default [expanded agent layout](https://herdr.dev/tui/docs/configuration/) for all agents. Each label disappears with its value, so there is no empty `Input` or `Output` row before the first usage report. Herdr still identifies the agent as `codeninja` for automation. Use `rows`, not `rows_by_agent.codeninja`, because Herdr treats self-reporting agents as custom agents.
 
-| Sidebar token | Value |
-| --- | --- |
-| `$codeninja_model` | Current model name, without the `codeninja` prefix |
-| `$codeninja_activity` | Ready, working, running agents or waiting for input |
-| `$codeninja_input_tokens`, `$codeninja_output_tokens` | Cumulative session counts when known; `*` means partial coverage |
-| `$codeninja_context` | Main conversation's context fill as a percentage, or a token count when the window is unknown; `~` marks an estimate |
+| Sidebar token | Label | Value |
+| --- | --- | --- |
+| `$codeninja_model` | Model | Current model ID |
+| `$codeninja_effort` | Effort | Current `/effort` level or `provider default` |
+| `$codeninja_activity` | Activity | Ready, working, running agents or waiting for input |
+| `$codeninja_context` | Context | Main conversation's context fill as a percentage, or a token count when the window is unknown; `~` marks an estimate |
+| `$codeninja_input_tokens` | Input | Cumulative session input tokens when known; `*` means partial coverage |
+| `$codeninja_output_tokens` | Output | Cumulative session output tokens when known; `*` means partial coverage |
 
 Metadata is separate from the lifecycle report. It doesn't include prompts, replies, tool arguments or question text. The ordinary blocked report can include a question even with metadata off. Treat the sidebar, pane contents and Herdr socket as private. CodeNinja clears its metadata on session change and normal exit.
 
@@ -50,9 +58,29 @@ Metadata is separate from the lifecycle report. It doesn't include prompts, repl
 
 Enable `panes` on macOS or Linux with a Bourne-compatible pane shell such as `sh`, `bash` or `zsh`. A chat pane opens below the main session without taking focus. Type `@agent-1 What did you find?` in chat to reach a child. Use the main prompt to assign work. Sub-agent panes show streamed output. When a child needs a decision, enter an option number or your own answer in the [question pane](../README.md#the-question-pane).
 
-Inside Herdr, native viewers take precedence over `tmux.enabled` for these three kinds of panes. Outside Herdr the existing tmux settings still apply. The two-line tmux status bar and the interactive Claude and Agy CLI runners still require tmux. A Herdr output viewer is not an interactive third-party CLI.
+When available, native Herdr panes take precedence over `tmux.enabled` for viewers and interactive children. Outside Herdr, the existing tmux settings still apply. The two-line tmux status bar still requires tmux.
 
-Viewers run as a separate CodeNinja process in the split. They share the same local feeds as tmux viewers and exit when the feed disappears or the parent exits. CodeNinja does not close an arbitrary pane by a remembered ID. If the shell cannot launch the viewer, you may need to close the empty split yourself.
+### Interactive Claude and Agy
+
+With `herdr.panes` on, opt into either interactive runner in CodeNinja settings. You don't need tmux or `herdr.metadata`:
+
+```json
+{
+  "herdr": { "enabled": true, "panes": true },
+  "agents": {
+    "claude": { "interactive": true, "idleMinutes": 30 },
+    "agy": { "interactive": true, "idleMinutes": 30 }
+  }
+}
+```
+
+Restart CodeNinja in a trusted project in Herdr. The settings change how an [external runner](../README.md#interactive-claude-and-agy-children) launches, not which agent is selected. Install and sign in to the corresponding CLI first. When CodeNinja delegates to it, you can type in its pane, answer approval dialogs or mention the agent in chat. An idle pane closes after `idleMinutes`; mentioning the child can reopen its conversation while the parent session is live.
+
+CodeNinja uses Herdr's local Unix socket to send input and close interactive panes. It checks the pane and terminal identities first. The runner replaces the pane's shell through a private, temporary launcher. Multiline input relies on the CLI enabling bracketed paste. If the pane can't be verified, CodeNinja won't send the prompt or retry an uncertain submission. Fix the pane or socket issue and start a new child. One-shot runs and sessions with no supported pane backend use print mode.
+
+### Output viewer cleanup
+
+Each output viewer runs as a separate CodeNinja process in its split. It uses the same local feed format as a tmux viewer and exits when its feed disappears or the parent exits. CodeNinja does not close a viewer by a remembered pane ID. If the shell cannot launch the viewer, you may need to close the empty split yourself.
 
 ## Detach, restart and troubleshooting
 
@@ -69,4 +97,4 @@ dotnet build CodeNinja.slnx -warnaserror
 CODENINJA_CMD="$PWD/src/CodeNinja/bin/Debug/net11.0/CodeNinja" python3 -B tests/e2e/herdr/lifecycle.py -v
 ```
 
-Or run `tests/run-all.sh --herdr` to include these checks in the full suite. The [test script](../tests/e2e/herdr/lifecycle.py) uses a temporary home, workspace and named Herdr server, not your default session. It talks only to a loopback model fixture. It checks state transitions, usage and metadata clearing, native chat and child panes, a round trip from `RequestInput` through a human answer in the question pane, viewer cleanup and restoration of the same conversation after a server restart.
+Or run `tests/run-all.sh --herdr` to include these checks in the full suite. The [test script](../tests/e2e/herdr/lifecycle.py) uses a temporary home, workspace and named Herdr server, not your default session. It talks only to a loopback model fixture. It checks state transitions, metadata, native chat and child panes, a `RequestInput` round trip, cleanup and restoration after a server restart. Local Claude and Agy stand-ins exercise the real hook relay, multiline input and chat wakes without external accounts.

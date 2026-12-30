@@ -5,21 +5,22 @@ using CodeNinja.Session;
 namespace CodeNinja.Cli;
 
 // Only display data, never prompt, tool, question, or transcript text. SessionId is for local ordering, not a token.
-internal sealed record HerdrMetadata(string SessionId, string? Model, string? Input, string? Output, string? Context, string Activity)
+internal sealed record HerdrMetadata(string SessionId, string? ProfileName, string? Model, string? Input, string? Output, string? Context, string Activity, string? Effort = null)
 {
     private const string _Source = HerdrReporter.Name + ":metadata";
-    private const string _DisplayPrefix = HerdrReporter.Name + " · ";
     private const int _MaxTextLength = 80;
 
     public static HerdrMetadata Create(
         string sessionId,
+        string profileName,
         string? model,
         UsageSnapshot usage,
         ContextFill? context,
-        string activity)
+        string activity,
+        string? effort = null)
     {
-        return new HerdrMetadata(sessionId, model is null ? null : SafeText(model, _MaxTextLength),
-            Count(usage.Input, usage), Count(usage.Output, usage), ContextText(context), activity);
+        return new HerdrMetadata(sessionId, SafeText(profileName, _MaxTextLength), model is null ? null : SafeText(model, _MaxTextLength),
+            Count(usage.Input, usage), Count(usage.Output, usage), ContextText(context), activity, SafeText(effort ?? "provider default", _MaxTextLength));
     }
 
     public static List<string> Arguments(string pane, HerdrReport? report, string seq)
@@ -27,14 +28,7 @@ internal sealed record HerdrMetadata(string SessionId, string? Model, string? In
         List<string> arguments = ["pane", "report-metadata", pane, "--source", _Source, "--agent", HerdrReporter.Name,
             "--applies-to-source", HerdrReporter.Name, "--seq", seq];
         var metadata = report?.Metadata;
-        if (metadata?.Model is { } model)
-        {
-            arguments.AddRange(["--display-agent", _DisplayPrefix + SafeText(model, _MaxTextLength - _DisplayPrefix.Length)]);
-        }
-        else
-        {
-            arguments.Add("--clear-display-agent");
-        }
+        arguments.AddRange(metadata?.ProfileName is { } profile ? ["--display-agent", profile] : ["--clear-display-agent"]);
 
         if (metadata is not null)
         {
@@ -52,17 +46,21 @@ internal sealed record HerdrMetadata(string SessionId, string? Model, string? In
         }
 
         // The metadata guards only cover presentation, not tokens. Own unique keys, and clear every absent field.
-        AddToken("codeninja_model", metadata?.Model);
-        AddToken("codeninja_input_tokens", metadata?.Input);
-        AddToken("codeninja_output_tokens", metadata?.Output);
-        AddToken("codeninja_context", metadata?.Context);
-        AddToken("codeninja_activity", metadata?.Activity);
+        AddToken("codeninja_model", "Model", metadata?.Model);
+        AddToken("codeninja_effort", "Effort", metadata?.Effort);
+        AddToken("codeninja_input_tokens", "Input", metadata?.Input);
+        AddToken("codeninja_output_tokens", "Output", metadata?.Output);
+        AddToken("codeninja_context", "Context", metadata?.Context);
+        AddToken("codeninja_activity", "Activity", metadata?.Activity);
 
         return arguments;
 
-        void AddToken(string name, string? value)
+        void AddToken(string name, string label, string? value)
         {
-            arguments.AddRange(value is null ? ["--clear-token", name] : ["--token", name + "=" + value]);
+            // Herdr hides a row only when all its tokens are absent.
+            arguments.AddRange(value is null
+                ? ["--clear-token", name, "--clear-token", name + "_label"]
+                : ["--token", name + "=" + value, "--token", name + "_label=" + label]);
         }
     }
 

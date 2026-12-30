@@ -482,8 +482,9 @@ public sealed class ReplHerdrTests : IDisposable
         {
             var running = Task.Run(() => repl.RunAsync());
             await Until(() => LastMetadataMatches(herdr, "codeninja_activity=Ready"));
-            Assert.Equal("codeninja · parent-model", FakeHerdr.Value(herdr.Metadata[^1], "--display-agent"));
+            Assert.Equal("parent", FakeHerdr.Value(herdr.Metadata[^1], "--display-agent"));
             Assert.Contains("codeninja_input_tokens", FakeHerdr.Values(herdr.Metadata[^1], "--clear-token"));
+            Assert.Contains("codeninja_input_tokens_label", FakeHerdr.Values(herdr.Metadata[^1], "--clear-token"));
 
             input.Give(privatePrompt);
             await Until(() => LastMetadataMatches(herdr, "codeninja_activity=Ready", "codeninja_input_tokens=100", "codeninja_output_tokens=8", "codeninja_context=10%"));
@@ -558,7 +559,7 @@ public sealed class ReplHerdrTests : IDisposable
 
         input.Give("/profile second");
         await Until(() => LastMetadataMatches(herdr, "codeninja_activity=Ready", "codeninja_model=second-model"));
-        Assert.Equal("codeninja · second-model", FakeHerdr.Value(herdr.Metadata[^1], "--display-agent"));
+        Assert.Equal("second", FakeHerdr.Value(herdr.Metadata[^1], "--display-agent"));
 
         input.Give(null);
         Assert.Equal(0, await running.WaitAsync(Wait));

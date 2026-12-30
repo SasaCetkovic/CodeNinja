@@ -84,7 +84,7 @@ public partial class Repl
         private string Buffer { get; }
         private TmuxInteractivePane? Pane { get; set; }
 
-        private TmuxPanes Tmux => _repl._tmuxPanes!;
+        private IInteractivePanes Panes => _repl.InteractivePanes!;
 
         public void Joined(int earlierMessages)
         {
@@ -131,7 +131,7 @@ public partial class Repl
             {
                 try
                 {
-                    _agyFolder ??= AgyHooks.CreateFolder(Tmux.OwnCommand, _repl.InteractiveRelay.SocketPath, _token!);
+                    _agyFolder ??= AgyHooks.CreateFolder(Panes.OwnCommand, _repl.InteractiveRelay.SocketPath, _token!);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
                 {
@@ -144,7 +144,7 @@ public partial class Repl
             }
             else
             {
-                var settings = ClaudeHookSettings.Build(Tmux.OwnCommand, _repl.InteractiveRelay.SocketPath, _token!, ExternalRunner.LeavesOutBash(_request.Tools));
+                var settings = ClaudeHookSettings.Build(Panes.OwnCommand, _repl.InteractiveRelay.SocketPath, _token!, ExternalRunner.LeavesOutBash(_request.Tools));
                 arguments = ExternalRunner.InteractiveClaudeArguments(_request, ClaudeSessionId!, resume, settings);
             }
 
@@ -156,11 +156,12 @@ public partial class Repl
 
             var title = $"Agent {ChildLabel(Scope.Child.SessionId)}: {DisplayText.Safe(Description)}";
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _repl._lifetime.Token);
-            var opening = await Tmux.OpenInteractiveAsync(new TmuxInteractiveRequest(title, _repl._projectRoot, command), linked.Token);
-            _repl.LogTmuxFailures(opening.Failures);
+            var opening = await Panes.OpenInteractiveAsync(new TmuxInteractiveRequest(title, _repl._projectRoot, command), linked.Token);
+            _repl.LogViewerFailures(opening.Failures);
             if (opening.Pane is not { } pane)
             {
-                return Canceled(cancellationToken) ?? $"error: child failed: cannot open a tmux pane for {_request.Runner}";
+                var backend = Panes is HerdrPanes ? "Herdr" : "tmux";
+                return Canceled(cancellationToken) ?? $"error: child failed: cannot open a {backend} pane for {_request.Runner}";
             }
 
             lock (_lock)
@@ -227,14 +228,14 @@ public partial class Repl
             string? told = null;
             while (time.GetUtcNow() < deadline)
             {
-                var state = await Tmux.PaneStateAsync(pane, cancellationToken);
+                var state = await Panes.PaneStateAsync(pane, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!IsAgy || state != TmuxPaneState.Alive)
                 {
                     return state;
                 }
 
-                var screen = await Tmux.CaptureAsync(pane, cancellationToken);
+                var screen = await Panes.CaptureAsync(pane, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (AgyDialogScreen.CanPaste(screen))
                 {
@@ -270,17 +271,17 @@ public partial class Repl
             {
                 while (!started.Task.IsCompleted)
                 {
-                    switch (await Tmux.PaneStateAsync(pane, cancellationToken))
+                    switch (await Panes.PaneStateAsync(pane, cancellationToken))
                     {
                         case TmuxPaneState.Alive:
                             break;
                         case null:
-                            return InteractiveStart.Canceled;
+                            return cancellationToken.IsCancellationRequested ? InteractiveStart.Canceled : InteractiveStart.Exited;
                         case var state:
                             return started.Task.IsCompleted ? InteractiveStart.Started : state == TmuxPaneState.Gone ? InteractiveStart.Gone : InteractiveStart.Exited;
                     }
 
-                    var screen = started.Task.IsCompleted ? null : await Tmux.CaptureAsync(pane, cancellationToken);
+                    var screen = started.Task.IsCompleted ? null : await Panes.CaptureAsync(pane, cancellationToken);
                     if (Dialog(screen) is { } dialog)
                     {
                         if (asked.Add(dialog.Key))
@@ -338,7 +339,7 @@ public partial class Repl
             if (IsAgy)
             {
                 // The user might have answered or moved the selection while Jev was running.
-                var current = Dialog(await Tmux.CaptureAsync(pane, cancellationToken));
+                var current = Dialog(await Panes.CaptureAsync(pane, cancellationToken));
                 if (current is null || current.Key != dialog.Key || started.IsCompleted)
                 {
                     return;
@@ -347,10 +348,10 @@ public partial class Repl
                 dialog = current;
             }
 
-            if (await Tmux.SendKeysAsync(pane, dialog.KeysFor(option), cancellationToken) is { } failure)
+            if (await Panes.SendKeysAsync(pane, dialog.KeysFor(option), cancellationToken) is { } failure)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                _repl.LogTmuxFailures([failure]);
+                _repl.LogViewerFailures([failure]);
                 _repl.ChildStatus(Scope.Child.SessionId, DialogLeft);
             }
         }
@@ -384,18 +385,18 @@ public partial class Repl
 
             using var closing = new CancellationTokenSource();
             // We cannot recognize all of Agy's mid-run dialogs. Don't send Enter on its behalf.
-            if (IsAgy || ClaudeDialogScreen.Parse(await Tmux.CaptureAsync(pane, closing.Token)) is not null)
+            if (IsAgy || ClaudeDialogScreen.Parse(await Panes.CaptureAsync(pane, closing.Token)) is not null)
             {
                 await ClosePaneAsync(pane, TmuxPaneState.Alive);
 
                 return;
             }
 
-            var failure = await Tmux.TypeAsync(pane, "/exit", closing.Token);
-            var state = await Tmux.PaneStateAsync(pane, closing.Token);
+            var failure = await Panes.TypeAsync(pane, "/exit", closing.Token);
+            var state = await Panes.PaneStateAsync(pane, closing.Token);
             if (failure is not null && state != TmuxPaneState.Gone)
             {
-                _repl.LogTmuxFailures([failure]);
+                _repl.LogViewerFailures([failure]);
             }
 
             var time = _repl._interactiveTime;
@@ -403,7 +404,7 @@ public partial class Repl
             while (state == TmuxPaneState.Alive && time.GetUtcNow() < deadline)
             {
                 await Task.Delay(InteractivePoll, time, closing.Token);
-                state = await Tmux.PaneStateAsync(pane, closing.Token);
+                state = await Panes.PaneStateAsync(pane, closing.Token);
             }
 
             await ClosePaneAsync(pane, state ?? TmuxPaneState.Alive);
@@ -420,7 +421,7 @@ public partial class Repl
             }
 
             using var closing = new CancellationTokenSource();
-            _repl.LogTmuxFailures(await Tmux.CloseInteractiveAsync(pane, kill: state != TmuxPaneState.Gone, closing.Token));
+            _repl.LogViewerFailures(await Panes.CloseInteractiveAsync(pane, kill: state != TmuxPaneState.Gone, closing.Token));
         }
 
         public async Task<string> RunAsync(string text, InteractivePaste kind, CancellationToken cancellationToken, long? operatorMentionId = null)
@@ -459,10 +460,10 @@ public partial class Repl
                     }
 
                     var pasted = text.StartsWith('!') || text.StartsWith('/') ? " " + text : text;
-                    if (await Tmux.PasteAsync(pane, Buffer, pasted, cancellationToken) is { } failure)
+                    if (await Panes.PasteAsync(pane, Buffer, pasted, cancellationToken) is { } failure)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        _repl.LogTmuxFailures([failure]);
+                        _repl.LogViewerFailures([failure]);
 
                         return $"error: child failed: cannot paste into {_request.Runner}'s pane: " + DisplayText.OneLine(failure.Error);
                     }
@@ -581,12 +582,23 @@ public partial class Repl
                     }
 
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (await Tmux.PaneStateAsync(pane, cancellationToken) is { } state and not TmuxPaneState.Alive)
+                    var state = await Panes.PaneStateAsync(pane, cancellationToken);
+                    if (next.IsCompletedSuccessfully)
                     {
-                        return InteractiveStop.RunnerExited(state);
+                        return next.Result;
                     }
 
-                    var screen = await Tmux.CaptureAsync(pane, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (state is null)
+                    {
+                        return InteractiveStop.TurnFailed($"cannot verify {_request.Runner}'s pane");
+                    }
+                    if (state != TmuxPaneState.Alive)
+                    {
+                        return InteractiveStop.RunnerExited(state.Value);
+                    }
+
+                    var screen = await Panes.CaptureAsync(pane, cancellationToken);
                     var wasWaiting = waitingForInput;
                     waitingForInput = IsAgy && AgyDialogScreen.HasFooter(screen);
                     if (IsAgy ? waitingForInput && !wasWaiting : Dialog(screen) is { } dialog && run.Dialogs.Add(dialog.Key))
@@ -598,9 +610,9 @@ public partial class Repl
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 using var escape = new CancellationTokenSource();
-                if (await Tmux.SendKeysAsync(pane, ["Escape"], escape.Token) is { } failure)
+                if (await Panes.SendKeysAsync(pane, ["Escape"], escape.Token) is { } failure)
                 {
-                    _repl.LogTmuxFailures([failure]);
+                    _repl.LogViewerFailures([failure]);
                 }
 
                 return InteractiveStop.Canceled;
@@ -610,7 +622,7 @@ public partial class Repl
         private async Task WaitWhileClaudeDialogAsync(TmuxInteractivePane pane, CancellationToken cancellationToken)
         {
             var told = false;
-            while (ClaudeDialogScreen.Parse(await Tmux.CaptureAsync(pane, cancellationToken)) is not null)
+            while (ClaudeDialogScreen.Parse(await Panes.CaptureAsync(pane, cancellationToken)) is not null)
             {
                 if (!told)
                 {

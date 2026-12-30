@@ -241,8 +241,8 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
     {
         Assert.Equal("this is a one-shot run", Repl.InteractiveRunnerBlocker(false, false, false, true));
         Assert.Equal("this is a one-shot run", Repl.InteractiveRunnerBlocker(false, true, true, false));
-        Assert.Equal("tmux.enabled is off", Repl.InteractiveRunnerBlocker(true, false, false, false));
-        Assert.Equal("the tmux panes are not available", Repl.InteractiveRunnerBlocker(true, true, false, false));
+        Assert.Equal("neither Herdr nor tmux panes are enabled", Repl.InteractiveRunnerBlocker(true, false, false, false));
+        Assert.Equal("no interactive pane backend is available", Repl.InteractiveRunnerBlocker(true, true, false, false));
         Assert.Equal("CodeNinja runs on Windows", Repl.InteractiveRunnerBlocker(true, true, true, true));
         Assert.Null(Repl.InteractiveRunnerBlocker(true, true, true, false));
     }
@@ -287,7 +287,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
 
         Assert.Equal("printed", ToolResult(parent.Requests[1], "spawn"));
         Assert.Empty(script.Tmux.Commands);
-        Assert.Equal("agents.claude.interactive is on, but tmux.enabled is off, so claude sub-agents run in print mode",
+        Assert.Equal("agents.claude.interactive is on, but neither Herdr nor tmux panes are enabled, so claude sub-agents run in print mode",
             Assert.Single(RootLog("startup-note")).GetProperty("message").GetString());
     }
 

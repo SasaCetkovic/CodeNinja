@@ -2,7 +2,12 @@ using System.Text.Json;
 
 namespace CodeNinja.Cli;
 
-internal sealed class HerdrPanes(ITmuxRunner runner, string parent, IReadOnlyList<string> viewer, int parentPid) : ViewerPanes(runner, viewer, parentPid)
+internal sealed partial class HerdrPanes(
+    ITmuxRunner runner,
+    string parent,
+    IReadOnlyList<string> viewer,
+    int parentPid,
+    string socketPath = "") : ViewerPanes(runner, viewer, parentPid), IInteractivePanes
 {
     private const string ViewerVariable = "CODENINJA_HERDR_VIEWER";
 
@@ -21,7 +26,7 @@ internal sealed class HerdrPanes(ITmuxRunner runner, string parent, IReadOnlyLis
     public static HerdrPanes? Create(Func<string, string?> environment, ITmuxRunner? runner)
     {
         if (environment("HERDR_ENV") != "1" || environment("HERDR_PANE_ID") is not { } pane || !ValidId(pane) ||
-            !Path.IsPathFullyQualified(environment("HERDR_BIN_PATH") ?? "") || string.IsNullOrWhiteSpace(environment("HERDR_SOCKET_PATH")) ||
+            !Path.IsPathFullyQualified(environment("HERDR_BIN_PATH") ?? "") || !Path.IsPathFullyQualified(environment("HERDR_SOCKET_PATH") ?? "") ||
             Environment.ProcessPath is not { } process)
         {
             return null;
@@ -29,7 +34,7 @@ internal sealed class HerdrPanes(ITmuxRunner runner, string parent, IReadOnlyLis
 
         var command = TmuxPanes.ViewerCommand(process, Environment.GetCommandLineArgs().FirstOrDefault());
 
-        return new HerdrPanes(runner ?? new TmuxProcessRunner(environment("HERDR_BIN_PATH")!, "herdr"), pane, command, Environment.ProcessId);
+        return new HerdrPanes(runner ?? new TmuxProcessRunner(environment("HERDR_BIN_PATH")!, "herdr"), pane, command, Environment.ProcessId, environment("HERDR_SOCKET_PATH")!);
     }
 
     protected override async Task<Split?> LaunchAsync(Viewer request, List<TmuxFailure> failures, CancellationToken cancellationToken)
@@ -115,16 +120,19 @@ internal sealed class HerdrPanes(ITmuxRunner runner, string parent, IReadOnlyLis
     private static bool ValidId(string id) => id.Length is > 0 and <= 128 && char.IsAsciiLetterOrDigit(id[0]) &&
         id.All(c => char.IsAsciiLetterOrDigit(c) || c is ':' or '-' or '_');
 
-    private (string Id, string Terminal)? NewPane(string output)
+    private (string Id, string Terminal)? NewPane(string output) =>
+        Identity(output) is { } pane && pane.Id != parent && !Owns(pane.Id) ? pane : null;
+
+    private static (string Id, string Terminal)? Identity(string output)
     {
         try
         {
-            using var document = JsonDocument.Parse(output);
+            using var document = JsonDocument.Parse(output, new JsonDocumentOptions { AllowDuplicateProperties = false });
             var pane = document.RootElement.GetProperty("result").GetProperty("pane");
             var id = pane.GetProperty("pane_id").GetString();
             var terminal = pane.GetProperty("terminal_id").GetString();
 
-            return id is not null && ValidId(id) && id != parent && !Owns(id) && !string.IsNullOrWhiteSpace(terminal) ? (id, terminal) : null;
+            return id is not null && ValidId(id) && !string.IsNullOrWhiteSpace(terminal) ? (id, terminal) : null;
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
         {

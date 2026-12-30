@@ -400,11 +400,11 @@ Switching runtimes drops the type's `model` and `effort`. Selecting a harness pr
 
 #### Interactive Claude and Agy children
 
-Start CodeNinja inside tmux on macOS or Linux. Enable either runner independently to give its children native CLI panes:
+Start CodeNinja inside [Herdr](docs/herdr.md#interactive-claude-and-agy) or tmux on macOS or Linux. Enable either runner independently to give its children native CLI panes. For tmux, replace the `herdr` line with `"tmux": { "enabled": true },`.
 
 ```json
 {
-  "tmux": { "enabled": true },
+  "herdr": { "panes": true },
   "agents": {
     "agy": { "interactive": true, "idleMinutes": 30 },
     "claude": { "interactive": true, "idleMinutes": 30 }
@@ -412,7 +412,7 @@ Start CodeNinja inside tmux on macOS or Linux. Enable either runner independentl
 }
 ```
 
-This changes how selected runners launch, not which runner is selected. Each child joins session chat. You can type in its pane or mention it in chat. After `idleMinutes` of inactivity (default 30), the pane closes; a mention reopens the same conversation while the parent session is live. Ctrl+C during startup or a chat wake cancels the run without reporting a tmux or reopen failure. Both runners default to print mode, which is also used for one-shot runs, on Windows, or when tmux panes are unavailable.
+This changes how selected runners launch, not which runner is selected. Each child joins session chat. You can type in its pane or mention it in chat. After `idleMinutes` of inactivity (default 30), the pane closes; a mention reopens the same conversation while the parent session is live. Ctrl+C during startup or a chat wake cancels the run. Both runners default to print mode, which is also used for one-shot runs, on Windows, or when neither pane backend is available. If both are available, Herdr takes precedence.
 
 For Agy (tested with 1.6.4), CodeNinja puts its relay hooks in a private, temporary `--add-dir` folder. It doesn't modify or disable your user or project hooks. CodeNinja reads the final answer from Agy's turn transcript, preferring the full log. Answer workspace trust in the pane or configure [Jev startup decisions](docs/jev.md#agydialog). Mid-run questions and approvals are yours to answer. Chat wakes wait for the pane to return to its input prompt.
 
@@ -444,7 +444,7 @@ Enter an option number or type your own answer. After `agents.questions.timeoutM
 
 Run `codeninja` in a [Herdr](https://herdr.dev) pane in a trusted project. CodeNinja reports working, idle and blocked states itself. No plugin is needed. Once the transcript exists, Herdr can restart the session if `codeninja` is on `PATH`.
 
-To show model and usage details and open native chat, sub-agent and question panes, add this to your CodeNinja settings and restart the CLI:
+To display the active profile name in the sidebar, publish model, reasoning effort and usage values with separate [label tokens](docs/herdr.md#sidebar-and-metadata), and open native chat, sub-agent and question panes, add this to your CodeNinja settings and restart the CLI:
 
 ```json
 {

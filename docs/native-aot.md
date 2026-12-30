@@ -109,7 +109,7 @@ Not yet run in the native binary:
 - HTTP MCP servers
 - ChatGPT sign-in (`codeninja login chatgpt` and token refresh)
 - External runners (`claude`, `agy`, `codex`, `opencode`)
-- Interactive `claude` and `agy` tmux panes and the `interactive-relay` Unix socket
+- Interactive `claude` and `agy` panes (tmux or Herdr) and the `interactive-relay` Unix socket
 - `tmux` panes (`tmux.enabled`, `tmux.statusPane`)
 - [Herdr](herdr.md) lifecycle reporting, metadata and native viewer panes
 - Shared session chat (`SessionChat`, `ChatPost`/`ChatRead`) and sub-agent questions (`RequestInput`/question panes)

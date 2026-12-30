@@ -263,10 +263,10 @@ public sealed class HerdrReporterTests : IDisposable
     {
         var usage = new CodeNinja.Session.UsageLedger("session").Report().Total;
         var model = "--option=$(unsafe)\r\n\0\u202e" + string.Concat(Enumerable.Repeat("🎨", 80));
-        var metadata = HerdrMetadata.Create("session", model, usage, new ContextFill(long.MaxValue, Estimated: false, Window: 1), "Working");
+        var metadata = HerdrMetadata.Create("session", model, model, usage, new ContextFill(long.MaxValue, Estimated: false, Window: 1), "Working");
         var args = HerdrMetadata.Arguments("w1:p2", new HerdrReport(HerdrState.Working, null, null, metadata), "1").ToArray();
         var display = FakeHerdr.Value(args, "--display-agent")!;
-        Assert.StartsWith("codeninja · --option=$(unsafe)", display);
+        Assert.StartsWith("--option=$(unsafe)", display);
         Assert.True(display.Length <= 80);
         Assert.Equal(metadata.Model, Assert.Single(FakeHerdr.Values(args, "--token"), t => t.StartsWith("codeninja_model="))["codeninja_model=".Length..]);
         Assert.DoesNotContain(new[] { '\r', '\n', '\0', '\u202e' }, c => display.Contains(c) || metadata.Model!.Contains(c));
@@ -279,9 +279,9 @@ public sealed class HerdrReporterTests : IDisposable
     {
         var herdr = new FakeHerdr { Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
         var reporter = new HerdrReporter(herdr, "w1:p2", () => 1_000);
-        reporter.Report(new HerdrReport(HerdrState.Working, null, null, new("old", "old-model", "99", "12", "50%", "Working")), CancellationToken.None);
+        reporter.Report(new HerdrReport(HerdrState.Working, null, null, new("old", "first", "old-model", "99", "12", "50%", "Working")), CancellationToken.None);
         await Until(() => herdr.Reports.Length == 1);
-        reporter.Report(new HerdrReport(HerdrState.Idle, null, null, new("new", "new-model", null, null, "~10%", "Ready")), CancellationToken.None);
+        reporter.Report(new HerdrReport(HerdrState.Idle, null, null, new("new", "second", "new-model", null, null, "~10%", "Ready")), CancellationToken.None);
         herdr.Gate.SetResult();
         await Until(() => herdr.Metadata.Length == 1);
         await reporter.ReleaseAsync(CancellationToken.None);
@@ -294,8 +294,10 @@ public sealed class HerdrReporterTests : IDisposable
         Assert.Equal("codeninja", FakeHerdr.Value(herdr.Metadata[0], "--applies-to-source"));
         Assert.Contains("--clear-display-agent", herdr.Metadata[1]);
         Assert.Contains("--clear-state-labels", herdr.Metadata[1]);
-        Assert.Equal(["codeninja_model", "codeninja_input_tokens", "codeninja_output_tokens", "codeninja_context", "codeninja_activity"],
-            FakeHerdr.Values(herdr.Metadata[1], "--clear-token"));
+        Assert.Equal(["codeninja_model", "codeninja_model_label", "codeninja_effort", "codeninja_effort_label",
+            "codeninja_input_tokens", "codeninja_input_tokens_label",
+            "codeninja_output_tokens", "codeninja_output_tokens_label", "codeninja_context", "codeninja_context_label",
+            "codeninja_activity", "codeninja_activity_label"], FakeHerdr.Values(herdr.Metadata[1], "--clear-token"));
     }
 
     [Fact]
@@ -309,7 +311,7 @@ public sealed class HerdrReporterTests : IDisposable
         var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var failures = 0;
         reporter.Failed += (_, _) => { if (Interlocked.Increment(ref failures) == 2) failed.TrySetResult(); };
-        var old = new HerdrMetadata("old-session", "old", "99", "12", "50%", "Working");
+        var old = new HerdrMetadata("old-session", "profile", "old", "99", "12", "50%", "Working");
         var next = new HerdrReport(HerdrState.Idle, null, null, old with { SessionId = "new-session", Model = "new", Activity = "Ready" });
         reporter.Report(new HerdrReport(HerdrState.Working, null, null, old), CancellationToken.None);
         await Until(() => herdr.Metadata.Length == 1);
@@ -334,7 +336,7 @@ public sealed class HerdrReporterTests : IDisposable
         var reporter = new HerdrReporter(herdr, "w1:p2");
         var failed = new TaskCompletionSource<(string, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
         reporter.Failed += (cmd, error) => failed.TrySetResult((cmd, error));
-        var metadata = new HerdrMetadata("session", "model", "99", "12", "50%", "Working");
+        var metadata = new HerdrMetadata("session", "profile", "model", "99", "12", "50%", "Working");
         reporter.Report(new HerdrReport(HerdrState.Working, null, null, metadata), CancellationToken.None);
         Assert.Equal(("report-metadata", "unrecognized subcommand"), await failed.Task.WaitAsync(Wait));
 
@@ -351,7 +353,7 @@ public sealed class HerdrReporterTests : IDisposable
         var herdr = new FakeHerdr { Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), GateSubcommand = "report-metadata" };
         var reporter = new HerdrReporter(herdr, "w1:p2");
         using var lifetime = new CancellationTokenSource();
-        reporter.Report(new HerdrReport(HerdrState.Working, null, null, new("session", "model", null, null, null, "Working")), lifetime.Token);
+        reporter.Report(new HerdrReport(HerdrState.Working, null, null, new("session", "profile", "model", null, null, null, "Working")), lifetime.Token);
         await Until(() => herdr.Metadata.Length == 1);
 
         await lifetime.CancelAsync();

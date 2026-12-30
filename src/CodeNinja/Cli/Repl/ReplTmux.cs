@@ -4,7 +4,7 @@ namespace CodeNinja.Cli;
 
 public partial class Repl
 {
-    // Status and external interactive runners require real tmux, even when Herdr owns the viewers.
+    // Only the two-line status pane is tmux-specific. Herdr takes precedence for other panes.
     private readonly TmuxPanes? _tmuxPanes;
     private readonly TmuxPanes? _statusTmux;
     private ITmuxRunner? _herdrPaneRunner;
