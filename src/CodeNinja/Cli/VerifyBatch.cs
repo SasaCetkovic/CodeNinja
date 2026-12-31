@@ -5,6 +5,7 @@ namespace CodeNinja.Cli;
 internal sealed record VerifyObservation(string BuildId, VerifyManifest Source, long Generation, bool Passed, string Output, IReadOnlySet<string> Requesters)
 {
     internal IReadOnlyDictionary<string, string>? Claims { get; init; }
+    internal string? Mirror { get; init; }
     private int _approved;
 
     // The coordinator admits at most one request per agent in a build group. An absent
@@ -12,8 +13,8 @@ internal sealed record VerifyObservation(string BuildId, VerifyManifest Source, 
     internal bool Approve() => Interlocked.Increment(ref _approved) == Requesters.Count;
 }
 
-/// <summary>One room's live recipe. The coordinator holds the checkout lease over this entire delegate.</summary>
-internal sealed class VerifyBatch
+/// <summary>One room's fixed target. The coordinator serializes groups; only live mode leases the checkout.</summary>
+internal sealed partial class VerifyBatch
 {
     private static readonly TimeSpan _quiet = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan _maxWait = TimeSpan.FromSeconds(2);
@@ -28,18 +29,31 @@ internal sealed class VerifyBatch
     internal Func<string?, CancellationToken, Task<VerifyExecution>> Test { get; init; }
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
+    internal VerifySnapshot? Snapshot { get; init; }
+    internal Func<IReadOnlyList<VerifyWork>, Func<IReadOnlyList<VerifyWork>>>? CaptureFollowers { get; set; }
+
+    internal VerifyBatch(string root, string solution, SensitiveFiles sensitive, MutationRoom mutations)
+        : this(root, new VerifyToolSettings(VerifyToolSettings.Live, solution), sensitive, mutations, null) { }
+
     internal VerifyBatch(
         string root,
-        string solution,
+        VerifyToolSettings settings,
         SensitiveFiles sensitive,
         MutationRoom mutations,
-        Action<string>? progress = null)
+        Action<string>? progress)
     {
         _root = ProjectTrust.Canonical(root);
-        _solution = solution;
+        _solution = settings.Solution ?? string.Empty;
         _sensitive = sensitive;
         _mutations = mutations;
-        var executor = new VerifyDotnet(_root, solution, progress);
+        if (settings.Mode == VerifyToolSettings.Snapshot)
+        {
+            Snapshot = new VerifySnapshot(_root, settings, sensitive, mutations, progress);
+            Build = _ => throw new InvalidOperationException("A snapshot cannot build in the checkout.");
+            Test = (_, _) => throw new InvalidOperationException("A snapshot cannot test in the checkout.");
+            return;
+        }
+        var executor = new VerifyDotnet(_root, _solution, progress);
         Build = executor.BuildAsync;
         Test = executor.TestAsync;
     }
@@ -47,8 +61,9 @@ internal sealed class VerifyBatch
     internal Func<IReadOnlyDictionary<string, string>>? SnapshotClaims { get; set; }
     private sealed record Source(VerifyManifest Manifest, long Generation, IReadOnlyDictionary<string, string>? Claims);
 
-    internal Task<bool> IsStaleAsync(VerifyObservation observation, CancellationToken token) =>
-        SourceChangedAsync(new Source(observation.Source, observation.Generation, observation.Claims), token);
+    internal async Task<bool> IsStaleAsync(VerifyObservation observation, CancellationToken token) => Snapshot is { } snapshot
+        ? await snapshot.FreshnessAsync(observation.Source, token) != "current"
+        : await SourceChangedAsync(new Source(observation.Source, observation.Generation, observation.Claims), token);
     private sealed record TestCase(string Id, string? Filter);
     private sealed record Caller(VerifyWork Work, TestCase[] Tests);
 
@@ -61,6 +76,11 @@ internal sealed class VerifyBatch
 
     internal async Task ExecuteAsync(IReadOnlyList<VerifyWork> group, CancellationToken cancellationToken)
     {
+        if (Snapshot is { } snapshot)
+        {
+            await ExecuteSnapshotAsync(snapshot, group, cancellationToken);
+            return;
+        }
         var callers = group.Select(Prepare).ToArray();
         var previous = string.Empty;
         for (var attempt = 0; attempt < 2; attempt++)
@@ -155,12 +175,12 @@ internal sealed class VerifyBatch
         catch (IOException) { return true; }
     }
 
-    private static void Observe(Caller[] callers, string id, Source source, VerifyExecution result)
+    private static void Observe(Caller[] callers, string id, Source source, VerifyExecution result, string? mirror = null)
     {
         // Only a shape check. The routing layer resolves locations against the manifest and rechecks freshness.
-        if (!result.Passed && !Regex.IsMatch(result.Output, @"[^\r\n]\([0-9]+,[0-9]+\):\s*error\s+[A-Za-z]+[0-9]+", RegexOptions.NonBacktracking)) return;
+        if (!result.Passed && !Regex.IsMatch(result.Output, @"[^\r\n](?:\([0-9]+,[0-9]+\)|:[0-9]+:[0-9]+):\s*error(?:\s+[A-Za-z]+[0-9]+|:)", RegexOptions.NonBacktracking)) return;
         var requesters = callers.Select(c => c.Work.Request.Agent).ToHashSet(StringComparer.Ordinal);
-        var observation = new VerifyObservation(id, source.Manifest, source.Generation, result.Passed, result.Output, requesters) { Claims = source.Claims };
+        var observation = new VerifyObservation(id, source.Manifest, source.Generation, result.Passed, result.Output, requesters) { Claims = source.Claims, Mirror = mirror };
         foreach (var caller in callers)
         {
             try { caller.Work.Request.Observed?.Invoke(observation); }
@@ -257,7 +277,8 @@ internal sealed class VerifyBatch
             if (lines.Length > 1) diagnostics.Add($"{test.Id}: {lines[1]}");
         }
         var status = halt != null ? "error: inconclusive" : passed ? "passed" : "error: failed";
-        var header = $"{status} {caller.Tests[0].Id} · build {label} · {Elapsed(caller)}";
+        var prefix = Snapshot?.TestOnly == true ? "" : "build ";
+        var header = $"{status} {caller.Tests[0].Id} · {prefix}{label} · {Elapsed(caller)}";
         if (halt != null)
         {
             header += $" · {halt}; resubmit for current sources";

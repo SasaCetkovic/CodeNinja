@@ -29,7 +29,9 @@ Set each shell's cap **in whole seconds** in [settings](../README.md#settings). 
 
 A command gets the smaller of its `timeout` (or the 120,000 ms default) and the active shell's cap, up to a hard ceiling of 4,294,967,294 ms. Raising a cap does not increase the default. In this example Bash is active and capped at 30 s even without an override. Switching to Zsh gives a 90 s cap and PowerShell keeps its 600 s cap.
 
-`tools.timeoutSeconds` (default `120`) applies to other tool calls, including [MCP](mcp.md) requests. In layered settings, `0` inherits the lower layer and a negative value resets the timeout to 120 seconds. It does **not** shorten a running shell command. It normally caps the wait behind earlier writes or commands in the same batch; a call queued behind [Verify](verification.md) can wait within Verify's finite remaining budget and cleanup allowance. Verify has its own queue and process deadlines; the shell timeout settings don't control it. Hook, MCP connection, and [LSP](lsp.md) timeouts are separate.
+`tools.timeoutSeconds` (default `120`) applies to other tool calls, including [MCP](mcp.md) requests. In layered settings, `0` inherits the lower layer and a negative value resets the timeout to 120 seconds. It does **not** shorten a running shell command. It normally caps the wait behind earlier writes or commands in the same batch. Hook, MCP connection, and [LSP](lsp.md) timeouts are separate.
+
+[Verify](verification.md) runs commands directly in both live and snapshot mode. Its limits are 120 s in the queue, 600 s per process and 1,800 s total including the queue. Neither shell caps nor `tools.timeoutSeconds` set these deadlines. A call queued behind Verify in the same batch can wait within Verify's remaining budget and cleanup allowance.
 
 ## Zsh command behavior
 

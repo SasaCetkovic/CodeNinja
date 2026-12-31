@@ -6,33 +6,45 @@ namespace CodeNinja.Config;
 
 public sealed partial record VerifyToolSettings(
     [property: JsonPropertyName("mode")] string? Mode = null,
-    [property: JsonPropertyName("solution")] string? Solution = null)
+    [property: JsonPropertyName("solution")] string? Solution = null,
+    [property: JsonPropertyName("recipe")] VerifyRecipeSettings? Recipe = null)
 {
     public const string Off = "off";
     public const string Live = "live";
+    public const string Snapshot = "snapshot";
     internal const string ToolName = "Verify";
     internal const string ModeKey = "tools.verify.mode";
     internal const string SolutionKey = "tools.verify.solution";
+    internal const string RecipeKey = "tools.verify.recipe";
 
-    internal void ValidateLayer(string path)
+    internal void ValidateLayer(string path, SensitiveFiles? sensitive = null)
     {
-        if (Mode is not (null or Off or Live))
+        if (Mode is not (null or Off or Live or Snapshot))
         {
-            throw new SettingsValidationException(path, ModeKey, "Expected 'off' or 'live'");
+            throw new SettingsValidationException(path, ModeKey, "Expected 'off', 'live' or 'snapshot'");
         }
 
         if (Solution is not null)
         {
             _ = SolutionParts(Solution, path);
         }
+
+        Recipe?.Validate(path, sensitive);
     }
 
-    internal void ValidateEffective(string settingsPath, string projectRoot)
+    internal void ValidateEffective(string settingsPath, string projectRoot, SensitiveFiles? sensitive = null)
     {
-        ValidateLayer(settingsPath);
-        if (Mode == Live)
+        ValidateLayer(settingsPath, sensitive);
+        switch (Mode)
         {
-            _ = ValidateSolution(projectRoot, Solution, settingsPath);
+            case Live when Recipe is not null:
+                throw new SettingsValidationException(settingsPath, RecipeKey, "Live verification supports only a solution; explicit recipes require snapshot mode");
+            case Snapshot when (Solution is null) == (Recipe is null):
+                throw new SettingsValidationException(settingsPath, RecipeKey, "Snapshot verification requires exactly one of tools.verify.solution and tools.verify.recipe");
+            case Live:
+            case Snapshot when Solution is not null:
+                _ = ValidateSolution(projectRoot, Solution, settingsPath);
+                break;
         }
     }
 

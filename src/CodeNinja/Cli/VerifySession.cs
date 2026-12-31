@@ -31,7 +31,8 @@ internal sealed partial class VerifySession : IAsyncDisposable
         _log = log;
         _batch = batch;
         _batch.SnapshotClaims = room.Claims.Snapshot;
-        _coordinator = new VerifyCoordinator(_root, sessionFolder, _batch.ExecuteAsync);
+        _coordinator = new VerifyCoordinator(_root, sessionFolder, _batch.ExecuteAsync, snapshot: batch.Snapshot != null);
+        _batch.CaptureFollowers = _coordinator.CaptureFollowers;
     }
 
     internal void RegisterNative(string agent)
@@ -98,14 +99,15 @@ internal sealed partial class VerifySession : IAsyncDisposable
     private bool Post(VerifyObservation result, string? owner, string detail)
     {
         if (_stop.IsCancellationRequested || _room.CoordinatedFiles?.State != (result.Generation, 0)) return false;
-        var text = $"{result.BuildId} (live {result.Source.Id[..12]}) {detail}";
+        var mode = result.Mirror == null ? "live " : "snapshot S";
+        var text = $"{result.BuildId} ({mode}{result.Source.Id[..12]}) {detail}";
         var posted = _room.Chat.Post("verify", text, owner is null ? [] : [owner]);
         _log(posted.Message is null ? "verifyNoticeFailed" : "verifyNotice", owner, posted.Message?.Id, result.BuildId);
         return posted.Message is not null;
     }
 
     // Parse only the location and diagnostic ID. A compiler's prose is not a trusted chat message.
-    [GeneratedRegex(@"^(.+?)\(([0-9]{1,9}),([0-9]{1,9})\):\s*error\s+([A-Za-z]{1,12}[0-9]{1,9})\b", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?<file>.+?)(?:\((?<line>[0-9]{1,9}),(?<column>[0-9]{1,9})\)|:(?<line>[0-9]{1,9}):(?<column>[0-9]{1,9})):\s*error(?:\s+(?<code>[A-Za-z]{1,12}[0-9]{1,9})\b|:)", RegexOptions.CultureInvariant)]
     private static partial Regex Diagnostic();
 
     private IEnumerable<(string? Owner, string Location)> Locations(VerifyObservation result)
@@ -114,7 +116,7 @@ internal sealed partial class VerifySession : IAsyncDisposable
         {
             var match = Diagnostic().Match(DisplayText.OneLine(line).Trim());
             if (!match.Success) continue;
-            var path = Resolve(match.Groups[1].Value, line, result.Source);
+            var path = Resolve(match.Groups["file"].Value, line, result);
             if (path == null || path.Length > 320) continue;
             var claim = result.Claims?.GetValueOrDefault(path);
             if (_room.Claims.Owner(path) != claim) continue;
@@ -122,26 +124,31 @@ internal sealed partial class VerifySession : IAsyncDisposable
             if (writer != null && result.Requesters.Contains(writer)) continue;
             string? recipient;
             lock (_gate) recipient = writer != null && _native.Contains(writer) ? writer : null;
-            yield return (recipient, $"{path}({match.Groups[2].Value},{match.Groups[3].Value}) {match.Groups[4].Value}");
+            var location = $"{path}({match.Groups["line"].Value},{match.Groups["column"].Value})";
+            yield return (recipient, match.Groups["code"].Success ? location + " " + match.Groups["code"].Value : location);
         }
     }
 
-    private string? Resolve(string file, string line, VerifyManifest source)
+    private string? Resolve(string file, string line, VerifyObservation result)
     {
+        // A private diagnostic can refer to an absolute path in a mirror already reclaimed.
+        // Translate only by lexical containment and the captured input list, without opening it.
+        var root = result.Mirror ?? _root;
+        var source = result.Source;
         try
         {
             var candidates = new HashSet<string>(ProjectPaths.Comparer);
             void Add(string parent)
             {
                 var absolute = Path.GetFullPath(file, parent);
-                if (ProjectPaths.TryRelative(_root, absolute) is { } path && source.Files.ContainsKey(path)) candidates.Add(path);
+                if (ProjectPaths.TryRelative(root, absolute) is { } path && source.Files.ContainsKey(path)) candidates.Add(path);
             }
-            Add(_root);
+            Add(root);
             var start = line.LastIndexOf('[');
             if (!Path.IsPathRooted(file) && start >= 0 && line.TrimEnd().EndsWith(']'))
             {
-                var project = Path.GetFullPath(line.TrimEnd()[(start + 1)..^1], _root);
-                if (ProjectPaths.TryRelative(_root, project) is { } name && source.Files.ContainsKey(name)) Add(Path.GetDirectoryName(project)!);
+                var project = Path.GetFullPath(line.TrimEnd()[(start + 1)..^1], root);
+                if (ProjectPaths.TryRelative(root, project) is { } name && source.Files.ContainsKey(name)) Add(Path.GetDirectoryName(project)!);
             }
             return candidates.Count == 1 ? candidates.Single() : null;
         }
@@ -164,5 +171,6 @@ internal sealed partial class VerifySession : IAsyncDisposable
         Close();
         await _coordinator.DisposeAsync();
         await PendingDelivery;
+        if (!_coordinator.UnsafeOutputs) _batch.Snapshot?.Clear();
     }
 }

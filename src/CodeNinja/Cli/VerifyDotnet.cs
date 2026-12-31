@@ -1,20 +1,12 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Xml;
+using static CodeNinja.Cli.VerifyProcess;
 
 namespace CodeNinja.Cli;
 
-internal sealed record VerifyExecution(bool Passed, string Output, bool UnsafeOutputs = false, bool Canceled = false)
+internal sealed partial class VerifyDotnet(string root, string solution, Action<string>? progress = null) : IVerifyRunner
 {
-    internal bool BuildFailed { get; init; }
-}
-
-internal sealed partial class VerifyDotnet(string root, string solution, Action<string>? progress = null)
-{
-    private const int _Head = 3072;
-    private const int _Tail = 5120;
-    private static readonly TimeSpan _heartbeat = TimeSpan.FromSeconds(15);
-
     internal string? Dotnet { get; init; } = ExecutableSearch.FindOnPath(OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
     internal Func<ProcessStartInfo, ProcessRunOptions, CancellationToken, Task<ProcessRunResult>> Run { get; init; } = ProcessRunner.RunAsync;
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
@@ -42,7 +34,7 @@ internal sealed partial class VerifyDotnet(string root, string solution, Action<
             var start = Command(Dotnet, results, filter);
             // Fail closed on unexpected exceptions after launch. A normal cancellation returns a cleanup receipt.
             unsafeOutputs = true;
-            var run = await RunAsync(start, test, cancellationToken);
+            var run = await new VerifyProcess(progress, Clock, Run).RunAsync(start, test, cancellationToken);
             unsafeOutputs = run.CleanupIncomplete;
             if (run.StartFailure is not null)
             {
@@ -60,8 +52,9 @@ internal sealed partial class VerifyDotnet(string root, string solution, Action<
                 return await ReadResultsAsync(results!, assembly!, filter, run, cancellationToken);
             }
 
-            return run.ExitCode == 0 ? new(true, "dotnet build succeeded") :
-                new(false, $"dotnet build failed (exit code: {run.ExitCode})" + Diagnostics(run)) { BuildFailed = run.ExitCode.HasValue };
+            if (run.ExitCode != 0)
+                return new(false, $"dotnet build failed (exit code: {run.ExitCode})" + Diagnostics(run)) { BuildFailed = run.ExitCode.HasValue };
+            return new(true, "dotnet build succeeded");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -113,43 +106,4 @@ internal sealed partial class VerifyDotnet(string root, string solution, Action<
         }
         return start;
     }
-
-    private async Task<ProcessRunResult> RunAsync(ProcessStartInfo start, bool test, CancellationToken cancellationToken)
-    {
-        var started = Clock.GetUtcNow().Ticks;
-        var lastActivity = started;
-        using var timer = progress is null ? null : Clock.CreateTimer(_ =>
-        {
-            var now = Clock.GetUtcNow().Ticks;
-            var elapsed = (now - started) / TimeSpan.TicksPerSecond;
-            var silent = (now - Interlocked.Read(ref lastActivity)) / TimeSpan.TicksPerSecond;
-            try
-            {
-                progress($"{(test ? "testing" : "building")} · {elapsed}s elapsed · silent {silent}s");
-            }
-            catch (Exception)
-            {
-                // Losing the status display must not abandon the process or release its lease.
-            }
-        }, null, _heartbeat, _heartbeat);
-        var options = new ProcessRunOptions(TimeSpan.FromSeconds(600), _Head + _Tail, MergeOutput: true)
-        {
-            ReportCancellation = true,
-            TailChars = _Tail,
-            OnOutputActivity = () => Interlocked.Exchange(ref lastActivity, Clock.GetUtcNow().Ticks)
-        };
-        return await Run(start, options, cancellationToken);
-    }
-
-    private static string Diagnostics(ProcessRunResult run)
-    {
-        var output = run.StandardOutput;
-        if (run.StdoutCapped && output.Length >= _Head)
-        {
-            output = output.Insert(_Head, "\n… output omitted …\n");
-        }
-        return output.Length == 0 ? string.Empty : "\n" + string.Join('\n', output.ReplaceLineEndings("\n").Split('\n').Select(DisplayText.Safe)).TrimEnd();
-    }
-
-    private static string Detail(string value) => DisplayText.Safe(value.Length > 1024 ? value[..1024] + "…" : value);
 }

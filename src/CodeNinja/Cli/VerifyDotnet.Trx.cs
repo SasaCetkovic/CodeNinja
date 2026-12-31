@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
+using static CodeNinja.Cli.VerifyProcess;
 
 namespace CodeNinja.Cli;
 

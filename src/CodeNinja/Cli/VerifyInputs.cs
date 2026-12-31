@@ -51,7 +51,7 @@ internal sealed record VerifyManifest(string Id, IReadOnlyDictionary<string, str
 
 // A bounded live observation, not an atomic snapshot. As with other real filesystem reads, a
 // stuck kernel/filesystem call is not a cancelable operation. No Git command or index is used.
-internal sealed class VerifyInputs
+internal sealed partial class VerifyInputs
 {
     internal const int DescriptorLimit = 1024 * 1024;
     private const int _MaxEntries = 50_000;
@@ -74,8 +74,14 @@ internal sealed class VerifyInputs
     internal string Root { get; }
     internal CancellationToken Token => _token;
 
-    private VerifyInputs(string root, SensitiveFiles sensitive, bool outputs, CancellationToken cancellationToken)
+    private VerifyInputs(
+        string root,
+        SensitiveFiles sensitive,
+        bool outputs,
+        CancellationToken cancellationToken,
+        bool snapshot)
     {
+        _snapshot = snapshot;
         _token = cancellationToken;
         _token.ThrowIfCancellationRequested();
         _sensitive = sensitive;
@@ -84,6 +90,7 @@ internal sealed class VerifyInputs
         if (Root != ProjectTrust.Canonical(Root) || TurnNode.Inspect(Root) is not { Directory: true } directory)
             throw new IOException("Verify requires a safe, canonical checkout root without links.");
         _nodes.Add(string.Empty, directory);
+        if (_snapshot) _physicalPaths.Add(directory.Id, string.Empty);
     }
 
     internal static async Task<T> ObserveAsync<T>(
@@ -91,11 +98,12 @@ internal sealed class VerifyInputs
         SensitiveFiles sensitive,
         bool outputs,
         CancellationToken cancellationToken,
-        Func<VerifyInputs, Task<T>> observe)
+        Func<VerifyInputs, Task<T>> observe,
+        bool snapshot = false)
     {
         try
         {
-            var scan = new VerifyInputs(root, sensitive, outputs, cancellationToken);
+            var scan = new VerifyInputs(root, sensitive, outputs, cancellationToken, snapshot);
             var result = await observe(scan);
             scan.Recheck();
             return result;
@@ -116,6 +124,7 @@ internal sealed class VerifyInputs
     // is eligible, so a dirty fixture, untracked source or ignored MSBuild configuration drifts.
     internal bool IsInput(string path)
     {
+        if (_snapshot && VerifyRecipeSettings.IsExcludedState(path)) return false;
         // Agent instruction files at the checkout root are not build inputs and may be hardlinked.
         // Keep checking nested files with these names, and don't hide a subtree with either name.
         if ((path is "AGENTS.md" or "CLAUDE.md") && TurnNode.Inspect(Full(path)) is not { Directory: true }) return false;
@@ -162,16 +171,26 @@ internal sealed class VerifyInputs
         return Inspect(path);
     }
 
-    private TurnNode? Inspect(string path)
+    private TurnNode? Inspect(string path, bool generatedArtifact = false)
     {
-        var node = TurnNode.Inspect(Full(path));
+        var node = InspectPath(path, generatedArtifact);
         if (_nodes.TryGetValue(path, out var previous) && previous != node)
             throw new IOException($"Verify path changed during observation: {path}.");
         if (node is not { } entry) return null;
         if (!entry.Directory && !entry.Regular) throw new IOException($"Unsupported Verify path type or link: {path}.");
+        if (_snapshot && !_physicalPaths.TryAdd(entry.Id, path))
+        {
+            var first = _physicalPaths[entry.Id];
+            if (first != path && (entry.GeneratedLinkCount == 0 || _nodes[first] != entry))
+                throw new IOException("Verify encountered multiple paths for one filesystem entry.");
+        }
         _nodes.TryAdd(path, entry);
         return entry;
     }
+
+    private TurnNode? InspectPath(string path, bool generatedArtifact) => generatedArtifact
+        ? TurnNode.InspectGeneratedArtifact(Full(path))
+        : TurnNode.Inspect(Full(path));
 
     private void Validate(string path)
     {
@@ -188,6 +207,17 @@ internal sealed class VerifyInputs
         if (!IsInput(path)) throw new IOException("A required Verify input is excluded or sensitive.");
         if (Probe(path) is not { Regular: true, Size: >= 0 and <= DescriptorLimit } node)
             throw new IOException($"Missing, unsafe or oversized Verify descriptor: {path}.");
+        var data = await ReadBytesAsync(path, node);
+        if (_snapshot)
+        {
+            var digest = Convert.ToHexStringLower(SHA256.HashData(data));
+            RecordDescriptorDigest(path, digest);
+        }
+        return data;
+    }
+
+    private async Task<byte[]> ReadBytesAsync(string path, TurnNode node)
+    {
         Reserve(node.Size);
         var data = new byte[(int)node.Size];
         using var stream = Open(path, node);
@@ -248,13 +278,10 @@ internal sealed class VerifyInputs
         }
     }
 
-    private async Task HashFileAsync(string path, TurnNode node)
+    private async Task HashFileAsync(string path, TurnNode node, Stream? copy = null)
     {
         if (_files.ContainsKey(path)) return;
-        var limit = _outputs ? _OutputFileBytes : _SourceFileBytes;
-        if (node.Size < 0 || node.Size > limit)
-            throw new IOException($"Verify file exceeds the {limit / (1024 * 1024)} MiB observation limit: {path}.");
-        Reserve(node.Size);
+        ReserveFile(path, node);
         using var stream = Open(path, node);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(64 * 1024);
@@ -266,15 +293,26 @@ internal sealed class VerifyInputs
                 var count = await stream.ReadAsync(buffer.AsMemory(0, length), _token);
                 if (count == 0) throw new IOException($"Verify file became shorter during observation: {path}.");
                 hash.AppendData(buffer.AsSpan(0, count));
+                if (copy != null) await copy.WriteAsync(buffer.AsMemory(0, count), _token);
                 remaining -= count;
             }
             await VerifyEndAsync(stream, path, node);
-            _files.Add(path, Convert.ToHexStringLower(hash.GetHashAndReset()));
+            var digest = Convert.ToHexStringLower(hash.GetHashAndReset());
+            if (_snapshot) CheckDescriptorDigest(path, digest);
+            _files.Add(path, digest);
         }
         finally
         {
             System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
         }
+    }
+
+    private void ReserveFile(string path, TurnNode node)
+    {
+        var limit = _outputs ? _OutputFileBytes : _SourceFileBytes;
+        if (node.Size < 0 || node.Size > limit)
+            throw new IOException($"Verify file exceeds the {limit / (1024 * 1024)} MiB observation limit: {path}.");
+        Reserve(node.Size);
     }
 
     private void Reserve(long size)
@@ -285,7 +323,7 @@ internal sealed class VerifyInputs
 
     private FileStream Open(string path, TurnNode expected)
     {
-        var handle = VerifyInputHandles.Open(Root, path, expected);
+        var handle = VerifyInputHandles.Open(Root, path, expected, allowHardLinks: expected.GeneratedLinkCount > 1);
         try { return new FileStream(handle, FileAccess.Read, bufferSize: 1); }
         catch { handle.Dispose(); throw; }
     }
@@ -293,7 +331,7 @@ internal sealed class VerifyInputs
     private async Task VerifyEndAsync(FileStream stream, string path, TurnNode expected)
     {
         var trailing = new byte[1];
-        if (await stream.ReadAsync(trailing.AsMemory(), _token) != 0 || TurnNode.Inspect(Full(path)) != expected)
+        if (await stream.ReadAsync(trailing.AsMemory(), _token) != 0 || InspectPath(path, expected.GeneratedLinkCount > 1) != expected)
             throw new IOException($"Verify file changed during observation: {path}.");
     }
 
@@ -323,7 +361,7 @@ internal sealed class VerifyInputs
         foreach (var (path, expected) in _nodes.OrderBy(entry => entry.Key, StringComparer.Ordinal))
         {
             _token.ThrowIfCancellationRequested();
-            if (TurnNode.Inspect(Full(path)) != expected)
+            if (InspectPath(path, expected.GeneratedLinkCount > 1) != expected)
                 throw new IOException(path.Length == 0 ? "Verify checkout directory changed during observation." : $"Verify path changed during observation: {path}.");
         }
     }

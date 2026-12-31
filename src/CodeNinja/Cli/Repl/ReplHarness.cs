@@ -46,7 +46,7 @@ internal sealed record HarnessPolicy(string Preset, int MapTokens, IReadOnlySet<
             "custom" => config.Tools!,
             _ => null
         };
-        var verifyEnabled = !settings.Restricted && settings.Tools?.Verify?.Mode == VerifyToolSettings.Live &&
+        var verifyEnabled = !settings.Restricted && settings.Tools?.Verify?.Mode is (VerifyToolSettings.Live or VerifyToolSettings.Snapshot) &&
             (preset == "standard" || (preset == "custom" && config.Tools!.Contains(VerifyToolSettings.ToolName, StringComparer.Ordinal)));
         if (!verifyEnabled)
         {

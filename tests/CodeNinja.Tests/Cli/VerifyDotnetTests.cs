@@ -53,6 +53,45 @@ public sealed class VerifyDotnetTests : IDisposable
     private static ProcessRunResult Exit(int code = 0, string text = "") => new(code, text, "", false, false, false);
 
     [Fact]
+    public async Task IdentityUsesSelectedSdkAndHostBytesWithoutRequiringALockFile()
+    {
+        var host = Path.Combine(_root, "dotnet");
+        File.WriteAllText(host, "host A");
+        var sdk = "11.0.101";
+        var adapter = Adapter((start, options) =>
+        {
+            Assert.Equal(_root, start.WorkingDirectory);
+            Assert.Equal(host, start.FileName);
+            Assert.Equal("--version", Assert.Single(start.ArgumentList));
+            Assert.NotNull(options.Timeout);
+            return Exit(text: sdk + "\n");
+        });
+
+        var first = await adapter.IdentityAsync(default);
+        Assert.NotNull(first);
+        Assert.Equal(first, await adapter.IdentityAsync(default));
+        sdk = "12.0.100-preview.1";
+        Assert.NotEqual(first, await adapter.IdentityAsync(default));
+        sdk = "11.0.101";
+        var modified = File.GetLastWriteTimeUtc(host);
+        File.WriteAllText(host, "host B");
+        File.SetLastWriteTimeUtc(host, modified);
+        Assert.NotEqual(first, await adapter.IdentityAsync(default));
+    }
+
+    [Theory]
+    [InlineData(1, "11.0.101")]
+    [InlineData(0, "")]
+    [InlineData(0, "not an SDK version")]
+    public async Task UnavailableSdkDisablesReuseButDoesNotPreventAnOrdinaryBuild(int exitCode, string output)
+    {
+        File.WriteAllText(Path.Combine(_root, "dotnet"), "host");
+        var adapter = Adapter((start, _) => start.ArgumentList[0] == "--version" ? Exit(exitCode, output) : Exit());
+        Assert.Null(await adapter.IdentityAsync(default));
+        Assert.True((await adapter.BuildAsync(default)).Passed);
+    }
+
+    [Fact]
     public async Task Build_UsesFixedFlags_ReportsActivityAndSilence_AndKeepsCompilerLocations()
     {
         var adapter = Adapter((start, options) =>

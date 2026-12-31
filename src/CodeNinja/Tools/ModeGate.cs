@@ -167,7 +167,7 @@ public sealed class ModeGate
             {
                 return $"tool call blocked: not available in {mode.ToWire()} mode";
             }
-            return HasVerifyAccess ? null : "tool call blocked: Verify requires live verification and access to the selected shell";
+            return HasVerifyAccess ? null : "tool call blocked: Verify requires live or snapshot verification and access to the selected shell";
         }
 
         var access = ToolFunction.GetAccess(function);

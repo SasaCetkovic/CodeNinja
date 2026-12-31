@@ -9,22 +9,39 @@ internal readonly partial record struct TurnNode(string Id, string Revision, lon
 {
     internal string Stamp => $"{Id}:{Revision}:{Size}:{Mode}";
 
-    internal static TurnNode? Inspect(string path)
+    internal uint GeneratedLinkCount { get; init; }
+    internal ulong LinuxMount { get; init; }
+    private const uint _StatxMountId = 0x1000;
+
+    // Only installed tools may use allowHardLinks without accounting for the aliases.
+    internal static TurnNode? Inspect(string path, bool allowHardLinks = false) => Inspect(path, allowHardLinks, generatedArtifact: false);
+
+    internal static TurnNode? InspectGeneratedArtifact(string path) => Inspect(path, allowHardLinks: true, generatedArtifact: true);
+
+    internal static ulong InspectLinuxMount(string path) =>
+        Statx(-100, path, 0x100, _StatxMountId, out var s) == 0 ? RequireLinuxMount(s) : throw new IOException("Cannot inspect the Verify mirror mount.");
+
+    private static ulong RequireLinuxMount(LinuxStat s) =>
+        (s.Mask & _StatxMountId) != 0 ? s.Mount : throw new IOException("Cannot establish containment of hard-linked Verify artifacts on this filesystem.");
+
+    private static TurnNode? Inspect(string path, bool allowHardLinks, bool generatedArtifact)
     {
-        if (OperatingSystem.IsWindows()) return InspectWindows(path);
+        if (OperatingSystem.IsWindows()) return InspectWindows(path, allowHardLinks, generatedArtifact);
         if (OperatingSystem.IsLinux())
         {
             // statx has the same layout on x64 and arm64. AT_FDCWD, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS.
-            if (Statx(-100, path, 0x100, 0x7ff, out var s) != 0) return MissingOrThrow(path);
+            if (Statx(-100, path, 0x100, generatedArtifact ? 0x7ff | _StatxMountId : 0x7ff, out var s) != 0) return MissingOrThrow(path);
             if ((s.Mask & 0x3c7) != 0x3c7) throw new IOException("Incomplete file metadata.");
-            return Unix($"{s.Major}:{s.Minor}:{s.Inode}", s.Seconds, s.Nanos, s.Size, s.Mode, s.Links);
+            var node = Unix($"{s.Major}:{s.Minor}:{s.Inode}", s.Seconds, s.Nanos, s.Size, s.Mode, s.Links, allowHardLinks);
+            return generatedArtifact && node.Regular && s.Links > 1 ? node with { GeneratedLinkCount = s.Links, LinuxMount = RequireLinuxMount(s) } : node;
         }
         if (OperatingSystem.IsMacOS())
         {
             DarwinStat s;
             var code = RuntimeInformation.ProcessArchitecture == Architecture.X64 ? LStat64(path, out s) : LStat(path, out s);
             if (code != 0) return MissingOrThrow(path);
-            return Unix($"{s.Device}:{s.Inode}", s.Seconds, s.Nanos, s.Size, s.Mode, s.Links);
+            var node = Unix($"{s.Device}:{s.Inode}", s.Seconds, s.Nanos, s.Size, s.Mode, s.Links, allowHardLinks);
+            return generatedArtifact && node.Regular && s.Links > 1 ? node with { GeneratedLinkCount = s.Links } : node;
         }
         throw new PlatformNotSupportedException("Cannot establish file identity on this platform.");
     }
@@ -36,9 +53,16 @@ internal readonly partial record struct TurnNode(string Id, string Revision, lon
             ? null : throw new IOException($"Cannot verify {path} (OS error {error}).");
     }
 
-    private static TurnNode Unix(string id, long seconds, long nanos, long size, int mode, uint links) =>
+    private static TurnNode Unix(
+        string id,
+        long seconds,
+        long nanos,
+        long size,
+        int mode,
+        uint links,
+        bool allowHardLinks) =>
         new(id, $"{seconds}:{nanos}", size, mode & 511, (mode & 0xf000) == 0x4000,
-            (mode & 0xfe00) == 0x8000 && links == 1); // No set-id or sticky bits.
+            (mode & 0xfe00) == 0x8000 && (links == 1 || allowHardLinks && links > 1)); // No set-id or sticky bits.
 
     // Mode stores only metadata we can reproduce on a replacement. Archive/Normal are incidental;
     // never clear ReadOnly or silently drop compression, encryption or other unsupported attributes.
@@ -47,7 +71,7 @@ internal readonly partial record struct TurnNode(string Id, string Revision, lon
     internal static bool ValidMode(int mode) => OperatingSystem.IsWindows()
         ? ((FileAttributes)mode & ~_WindowsMode) == 0 : mode is >= 0 and <= 511;
 
-    private static TurnNode? InspectWindows(string path)
+    private static TurnNode? InspectWindows(string path, bool allowHardLinks, bool generatedArtifact)
     {
         // Metadata only; OPEN_REPARSE_POINT | BACKUP_SEMANTICS also handles directories and dangling links.
         using var handle = Open(path, 0, 7, 0, 3, 0x02200000, 0);
@@ -56,8 +80,11 @@ internal readonly partial record struct TurnNode(string Id, string Revision, lon
         var dir = (s.Attributes & FileAttributes.Directory) != 0;
         var mode = dir ? 0 : (int)(s.Attributes & _WindowsMode);
         var unsupported = s.Attributes & ~(FileAttributes.Archive | FileAttributes.Normal | _WindowsMode);
-        return new TurnNode($"{s.Volume}:{s.High}:{s.Low}", $"{s.Written}", ((long)s.SizeHigh << 32) + s.SizeLow, mode,
-            safe && dir, safe && !dir && s.Links == 1 && unsupported == 0);
+        var regular = safe && !dir && (s.Links == 1 || allowHardLinks && s.Links > 1) && unsupported == 0;
+        return new TurnNode($"{s.Volume}:{s.High}:{s.Low}", $"{s.Written}", ((long)s.SizeHigh << 32) + s.SizeLow, mode, safe && dir, regular)
+        {
+            GeneratedLinkCount = generatedArtifact && regular && s.Links > 1 ? s.Links : 0,
+        };
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 256)]
@@ -72,6 +99,7 @@ internal readonly partial record struct TurnNode(string Id, string Revision, lon
         [FieldOffset(104)] public uint Nanos;
         [FieldOffset(136)] public uint Major;
         [FieldOffset(140)] public uint Minor;
+        [FieldOffset(144)] public ulong Mount;
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 144)]

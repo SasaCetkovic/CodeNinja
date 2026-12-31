@@ -8,9 +8,10 @@ internal static partial class VerifyInputHandles
     // Metadata-only checks at the pathname are insufficient if it is replaced between lstat and open.
     // Open Unix ancestors relative to verified directory handles, never following links, and use
     // NONBLOCK on the leaf so a racing FIFO cannot make the scan wait for a writer.
-    internal static SafeFileHandle Open(string root, string relative, TurnNode expected)
+    // Only installed executables and fully accounted generated artifacts may opt into shared file identities.
+    internal static SafeFileHandle Open(string root, string relative, TurnNode expected, bool allowHardLinks = false)
     {
-        if (OperatingSystem.IsWindows()) return OpenWindows(root, relative, expected);
+        if (OperatingSystem.IsWindows()) return OpenWindows(root, relative, expected, allowHardLinks);
         var linux = OperatingSystem.IsLinux();
         if (!linux && !OperatingSystem.IsMacOS()) throw new IOException("Verify file inspection is unsupported on this platform.");
 
@@ -32,7 +33,7 @@ internal static partial class VerifyInputHandles
             }
             if (ancestor.IsInvalid) throw Unstable(relative);
             var file = OpenAt(ancestor.DangerousGetHandle().ToInt32(), parts[^1], noFollow | closeOnExec | nonBlocking);
-            if (!file.IsInvalid && MatchesUnix(file, expected, linux)) return file;
+            if (!file.IsInvalid && MatchesUnix(file, expected, linux, allowHardLinks)) return file;
             file.Dispose();
             throw Unstable(relative);
         }
@@ -42,25 +43,39 @@ internal static partial class VerifyInputHandles
         }
     }
 
-    private static bool MatchesUnix(SafeFileHandle file, TurnNode expected, bool linux)
+    private static bool MatchesUnix(SafeFileHandle file, TurnNode expected, bool linux, bool allowHardLinks)
     {
         if (linux)
         {
             // AT_EMPTY_PATH binds statx to the open descriptor, not to the current pathname.
-            return Statx(file, "", 0x1000, 0x7ff, out var s) == 0 && (s.Mask & 0x3c7) == 0x3c7 &&
-                Matches(expected, $"{s.Major}:{s.Minor}:{s.Inode}", s.Seconds, s.Nanos, s.Size, s.Mode, s.Links);
+            var mask = expected.GeneratedLinkCount > 1 ? 0x17ffu : 0x7ffu;
+            return Statx(file, "", 0x1000, mask, out var s) == 0 && (s.Mask & 0x3c7) == 0x3c7 &&
+                (expected.GeneratedLinkCount == 0 || (s.Mask & 0x1000) != 0 && expected.LinuxMount == s.Mount) &&
+                Matches(expected, $"{s.Major}:{s.Minor}:{s.Inode}", s.Seconds, s.Nanos, s.Size, s.Mode, s.Links, allowHardLinks);
         }
 
         DarwinStat d;
         var code = RuntimeInformation.ProcessArchitecture == Architecture.X64 ? FStat64(file, out d) : FStat(file, out d);
-        return code == 0 && Matches(expected, $"{d.Device}:{d.Inode}", d.Seconds, d.Nanos, d.Size, d.Mode, d.Links);
+        return code == 0 && Matches(expected, $"{d.Device}:{d.Inode}", d.Seconds, d.Nanos, d.Size, d.Mode, d.Links, allowHardLinks);
     }
 
-    private static bool Matches(TurnNode expected, string id, long seconds, long nanos, long size, int mode, uint links) =>
-        (mode & 0xfe00) == 0x8000 && links == 1 && expected.Id == id && expected.Revision == $"{seconds}:{nanos}" &&
-        expected.Size == size && expected.Mode == (mode & 511);
+    private static bool Matches(
+        TurnNode expected,
+        string id,
+        long seconds,
+        long nanos,
+        long size,
+        int mode,
+        uint links,
+        bool allowHardLinks) =>
+        (mode & 0xfe00) == 0x8000 && MatchesLinks(expected, links, allowHardLinks) &&
+        expected.Id == id && expected.Revision == $"{seconds}:{nanos}" && expected.Size == size && expected.Mode == (mode & 511);
 
-    private static SafeFileHandle OpenWindows(string root, string relative, TurnNode expected)
+    private static bool MatchesLinks(TurnNode expected, uint links, bool allowHardLinks) => expected.GeneratedLinkCount > 1
+        ? allowHardLinks && links == expected.GeneratedLinkCount
+        : links == 1 || allowHardLinks && links > 1;
+
+    private static SafeFileHandle OpenWindows(string root, string relative, TurnNode expected, bool allowHardLinks)
     {
         const uint openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
         var parts = relative.Split('/');
@@ -79,7 +94,7 @@ internal static partial class VerifyInputHandles
                 path = Path.Combine(path, part);
             }
             var file = OpenWindowsFile(path, 0x80000000, 7, 0, 3, openReparsePoint, 0);
-            if (!file.IsInvalid && GetInfo(file, out var s) != 0 && MatchesWindows(expected, s)) return file;
+            if (!file.IsInvalid && GetInfo(file, out var s) != 0 && MatchesWindows(expected, s, allowHardLinks)) return file;
             file.Dispose();
             throw Unstable(relative);
         }
@@ -89,10 +104,11 @@ internal static partial class VerifyInputHandles
         }
     }
 
-    private static bool MatchesWindows(TurnNode expected, WindowsInfo s)
+    private static bool MatchesWindows(TurnNode expected, WindowsInfo s, bool allowHardLinks)
     {
         const FileAttributes mode = FileAttributes.Hidden | FileAttributes.NotContentIndexed;
-        return (s.Attributes & ~(FileAttributes.Archive | FileAttributes.Normal | mode)) == 0 && s.Links == 1 &&
+        return (s.Attributes & ~(FileAttributes.Archive | FileAttributes.Normal | mode)) == 0 &&
+            MatchesLinks(expected, s.Links, allowHardLinks) &&
             expected.Id == $"{s.Volume}:{s.High}:{s.Low}" && expected.Revision == $"{s.Written}" &&
             expected.Size == ((long)s.SizeHigh << 32) + s.SizeLow && expected.Mode == (int)(s.Attributes & mode);
     }
@@ -111,6 +127,7 @@ internal static partial class VerifyInputHandles
         [FieldOffset(104)] public uint Nanos;
         [FieldOffset(136)] public uint Major;
         [FieldOffset(140)] public uint Minor;
+        [FieldOffset(144)] public ulong Mount;
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 144)]

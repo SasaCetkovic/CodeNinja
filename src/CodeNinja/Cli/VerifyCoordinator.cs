@@ -1,29 +1,44 @@
 namespace CodeNinja.Cli;
 
-/// <summary>Room-local FIFO batching; the checkout lane spans the shared build and every dependent test.</summary>
+/// <summary>One build and its dependent tests at a time per room. Live groups also lease the checkout.</summary>
 internal sealed class VerifyCoordinator : IAsyncDisposable
 {
     private const int _capacity = 64;
     private const int _batchSize = 8;
     private const string _timedOut = "Verification timed out while running";
     private const string _noResult = "Verification executor did not provide a result";
+    private const string _quarantined = "error: Verification snapshot outputs are unsafe. Start a new room to verify again.";
     internal static readonly TimeSpan BatchWindow = TimeSpan.FromMilliseconds(300);
     internal static readonly TimeSpan QueueLimit = TimeSpan.FromSeconds(120);
     internal static readonly TimeSpan TotalLimit = TimeSpan.FromSeconds(1800);
     internal static readonly TimeSpan CleanupGrace = TimeSpan.FromSeconds(10);
 
     private readonly Lock _gate = new();
-    private readonly VerifyLane _lane;
+    private readonly VerifyLane? _lane;
     private readonly TimeProvider _clock;
     private readonly Func<IReadOnlyList<VerifyWork>, CancellationToken, Task> _execute;
     private readonly CancellationTokenSource _room = new();
     private readonly LinkedList<VerifyWork> _pending = new();
     private VerifyWork[] _active = [];
     private Task? _pump;
+    private Compilation? _compilation;
+    private volatile bool _unsafeOutputs;
 
-    internal VerifyCoordinator(string root, string sessionFolder, Func<IReadOnlyList<VerifyWork>, CancellationToken, Task> execute, TimeProvider? clock = null)
+    private sealed record Compilation(VerifyWork[] Group, TimeSpan Deadline)
     {
-        _lane = new VerifyLane(root, sessionFolder);
+        internal HashSet<VerifyWork>? Candidates { get; set; }
+    }
+
+    internal bool UnsafeOutputs => _unsafeOutputs;
+
+    internal VerifyCoordinator(
+        string root,
+        string sessionFolder,
+        Func<IReadOnlyList<VerifyWork>, CancellationToken, Task> execute,
+        TimeProvider? clock = null,
+        bool snapshot = false)
+    {
+        _lane = snapshot ? null : new VerifyLane(root, sessionFolder);
         _execute = execute;
         _clock = clock ?? TimeProvider.System;
     }
@@ -38,7 +53,7 @@ internal sealed class VerifyCoordinator : IAsyncDisposable
         lock (_gate)
         {
             Prune(discarded);
-            admitted = !_room.IsCancellationRequested && _pending.Count + _active.Count(w => !w.Settled) < _capacity;
+            admitted = !UnsafeOutputs && !_room.IsCancellationRequested && _pending.Count + _active.Count(w => !w.Settled) < _capacity;
             if (admitted)
             {
                 _pending.AddLast(work);
@@ -48,7 +63,7 @@ internal sealed class VerifyCoordinator : IAsyncDisposable
         DisposeAll(discarded);
         if (!admitted)
         {
-            work.Settle("error: Verification queue is full (64 waiters per room).");
+            work.Settle(UnsafeOutputs ? _quarantined : "error: Verification queue is full (64 waiters per room).");
             work.Dispose();
         }
         return work.Result;
@@ -100,23 +115,56 @@ internal sealed class VerifyCoordinator : IAsyncDisposable
         }
     }
 
-    private VerifyWork[] TakeBatch()
+    // Freeze the cutoff at compile exit, not after checking freshness. The snapshot executor
+    // invokes the returned function only if revalidation succeeds; until then nobody moves.
+    internal Func<IReadOnlyList<VerifyWork>> CaptureFollowers(IReadOnlyList<VerifyWork> active)
     {
-        List<VerifyWork> discarded = [];
         lock (_gate)
         {
-            Prune(discarded);
-            var agents = new HashSet<string>(StringComparer.Ordinal);
-            var group = new List<VerifyWork>(_batchSize);
-            while (group.Count < _batchSize && _pending.First is { Value: var work } && agents.Add(work.Request.Agent))
+            if (_compilation is not { Candidates: null } compilation || !ReferenceEquals(compilation.Group, active)) return static () => [];
+            compilation.Candidates = [.. _pending];
+            return () => TakeBatch(compilation);
+        }
+    }
+
+    private VerifyWork[] TakeBatch(Compilation? joining = null)
+    {
+        List<VerifyWork> discarded = [];
+        VerifyWork[] added;
+        lock (_gate)
+        {
+            if (joining is not null)
             {
-                _pending.RemoveFirst();
-                group.Add(work);
+                if (!ReferenceEquals(joining, _compilation)) return [];
+                _compilation = null;
+                if (_room.IsCancellationRequested || VerifyQueueClock.Now(_clock) >= joining.Deadline ||
+                    joining.Group.All(work => work.Settled || work.Abandoned)) return [];
             }
-            _active = group.ToArray();
+            Prune(discarded);
+            added = TakePrefix(joining, discarded);
+            if (added.Length > 0) _active = joining is null ? added : [.. _active, .. added];
         }
         DisposeAll(discarded);
-        return _active;
+        return added;
+    }
+
+    private VerifyWork[] TakePrefix(Compilation? joining, List<VerifyWork> discarded)
+    {
+        var agents = _active.Select(work => work.Request.Agent).ToHashSet(StringComparer.Ordinal);
+        var group = new List<VerifyWork>(_batchSize);
+        while (_active.Length + group.Count < _batchSize && _pending.First is { Value: var work })
+        {
+            if (joining is not null && joining.Candidates?.Contains(work) != true) break;
+            if (!agents.Add(work.Request.Agent)) break;
+            _pending.RemoveFirst();
+            if (joining is null || work.TryStart(joining.Deadline)) group.Add(work);
+            else
+            {
+                agents.Remove(work.Request.Agent);
+                discarded.Add(work);
+            }
+        }
+        return group.ToArray();
     }
 
     private void Prune(List<VerifyWork> discarded)
@@ -133,22 +181,33 @@ internal sealed class VerifyCoordinator : IAsyncDisposable
         }
     }
 
+    private static Task DrainAsync(VerifyWork[] batch) => VerifyWork.ObserveAsync(Task.WhenAll(batch.Select(work => work.Result)));
+
+    private async Task<VerifyLane.Lease?> AcquireAsync(Task drained, CancellationTokenSource laneWait)
+    {
+        if (_lane is null) return null;
+        var acquire = _lane.AcquireAsync(_clock, laneWait.Token);
+        if (await Task.WhenAny(acquire, drained) == drained) laneWait.Cancel();
+        return await acquire;
+    }
+
     private async Task RunBatchAsync(VerifyWork[] batch)
     {
-        var drained = VerifyWork.ObserveAsync(Task.WhenAll(batch.Select(work => work.Result)));
+        var drained = DrainAsync(batch);
         using var laneWait = new CancellationTokenSource();
         var fallback = "error: " + _noResult + ".";
+        bool clean = true;
         try
         {
             if (drained.IsCompleted) return;
-            var acquire = _lane.AcquireAsync(_clock, laneWait.Token);
-            if (await Task.WhenAny(acquire, drained) == drained) laneWait.Cancel();
-            using var lease = await acquire;
+            using var lease = await AcquireAsync(drained, laneWait);
             if (drained.IsCompleted) return;
 
-            lease.MarkDirty();
-            var (clean, reason) = await ExecuteAsync(batch, drained);
-            if (clean) lease.MarkClean();
+            lease?.MarkDirty();
+            clean = false;
+            string? reason;
+            (clean, reason) = await ExecuteAsync(batch, drained);
+            if (clean) lease?.MarkClean();
             fallback = "error: " + (reason ?? _noResult) + (clean ? "." : "; the output lane remains unsafe.");
         }
         catch (OperationCanceledException) when (laneWait.IsCancellationRequested) { }
@@ -156,18 +215,46 @@ internal sealed class VerifyCoordinator : IAsyncDisposable
         catch (Exception) { fallback = "error: Verification output lane could not be used safely."; }
         finally
         {
+            if (_lane is null && !clean) Quarantine();
             // A deadline releases the tool's sequencing slot only once the lane is clean or quarantined.
-            foreach (var work in batch) work.Settle(fallback);
-            DisposeAll(batch);
+            foreach (var work in _active) work.Settle(fallback);
+            DisposeAll(_active);
         }
     }
 
-    // The marker can be cleared only if the executor fully stopped and reported no uncertain outputs.
+    private void Quarantine()
+    {
+        VerifyWork[] pending;
+        lock (_gate)
+        {
+            _compilation = null;
+            _unsafeOutputs = true;
+            pending = [.. _pending];
+            _pending.Clear();
+        }
+        foreach (var work in pending) work.Settle(_quarantined);
+        DisposeAll(pending);
+    }
+
+    // Close admission atomically with observing all dependents. The original batch may include
+    // expired or canceled work that never started; only append the newly admitted followers.
+    private VerifyWork[] CloseAdmission(VerifyWork[] initial, int batchSize)
+    {
+        if (_lane is not null) return initial;
+        lock (_gate)
+        {
+            _compilation = null;
+            if (_active.Length == batchSize) return initial;
+            return initial.Length == batchSize ? _active : [.. initial, .. _active[batchSize..]];
+        }
+    }
+
+    // Outputs can be reused only if the executor fully stopped and reported no uncertain outputs.
     private async Task<(bool Clean, string? Reason)> ExecuteAsync(VerifyWork[] batch, Task drained)
     {
         var deadline = batch.Where(work => !work.Settled).Select(work => work.QueuedAt).DefaultIfEmpty(VerifyQueueClock.Now(_clock)).Min() + TotalLimit;
-        var active = batch.Where(work => work.TryStart(deadline)).ToArray();
-        if (active.Length == 0) return (true, null);
+        var initial = batch.Where(work => work.TryStart(deadline)).ToArray();
+        if (initial.Length == 0) return (true, null);
 
         using var alarms = CancellationTokenSource.CreateLinkedTokenSource(_room.Token);
         var remaining = deadline - VerifyQueueClock.Now(_clock);
@@ -176,15 +263,28 @@ internal sealed class VerifyCoordinator : IAsyncDisposable
         var roomAlarm = Task.Delay(Timeout.InfiniteTimeSpan, alarms.Token);
         // No linked registrations or timer: let an abandoned delegate keep using its canceled token.
         var run = new CancellationTokenSource();
+        if (_lane is null)
+        {
+            lock (_gate) _compilation = new Compilation(initial, deadline);
+        }
         // Keep the pump responsive even if a delegate fails before reaching its first await.
-        var execution = Task.Run(() => _room.IsCancellationRequested || active.All(work => work.Settled)
+        var active = initial;
+        var execution = Task.Run(() => _room.IsCancellationRequested || initial.All(work => work.Settled)
             ? Task.CompletedTask
-            : _execute(active, run.Token), run.Token);
+            : _execute(initial, run.Token), run.Token);
         string? reason = null;
         try
         {
             var first = await Task.WhenAny(execution, deadlineAlarm, roomAlarm, drained);
-            if (first == drained && !active.Any(work => work.Abandoned))
+            active = CloseAdmission(initial, batch.Length);
+            if (first == drained && active.Length > initial.Length)
+            {
+                drained = DrainAsync(active);
+                first = await Task.WhenAny(execution, deadlineAlarm, roomAlarm, drained);
+            }
+            // An earlier cancellation should not interrupt publication/cleanup by a group that
+            // delivered results to the other callers. Only losing the last dependent stops the job.
+            if (first == drained && active.Any(work => !work.Abandoned))
                 first = await Task.WhenAny(execution, deadlineAlarm, roomAlarm);
             if (first != execution)
             {

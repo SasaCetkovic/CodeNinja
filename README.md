@@ -284,9 +284,11 @@ CodeNinja picks one shell at startup: `zsh` on macOS, `powershell` on Windows, `
 
 Ask and plan mode check `tools.<shell>.readOnlyPrefixes` (for example, `tools.zsh.readOnlyPrefixes`). Per-call timeouts are positive numbers in milliseconds, rounded up to whole milliseconds (default `120000`) and capped by `tools.<shell>.timeout` in seconds (default `600`). `Ctrl+C` cancels a running command, allowing up to a second for process exit and output cleanup ([shell timeouts](docs/shell-timeouts.md)). Other tools like MCP use `tools.timeoutSeconds` (default `120` s), and `tools.maxIterations` caps tool rounds per turn (default unlimited). For both settings, `0` inherits the lower layer and negative values restore the default.
 
-### Coordinated .NET verification
+### Coordinated verification
 
-[`Verify`](docs/verification.md) is off by default. In a trusted checkout, set `"tools": {"verify":{"mode":"live","solution":"CodeNinja.slnx"}}` and restart. In edit mode, agents with `Verify` and shell access can request a Debug build, with or without tests. Nearby requests can share one build; tests run serially against its outputs. This checks the live checkout, not a snapshot, and does not run smoke tests or benchmarks.
+[`Verify`](docs/verification.md) is off by default. In a trusted project, set `"tools": {"verify":{"mode":"live","solution":"CodeNinja.slnx"}}` and restart to check a .NET solution in place. Use `"mode":"snapshot"` for a private copy of the inputs, with either a .NET `solution` or a [command recipe](docs/verification.md#command-recipes) for projects such as Python or Node.js. A recipe needs just a `build` or `test` command. For example, `"recipe":{"build":["npm","run","build"]}` uses automatic input and output discovery. Add `inputs`, `exclude` or `outputs` globs to customize it. The copy isn't a sandbox.
+
+In edit mode, agents with `Verify` and shell access can share a build. Snapshot builds with artifacts reuse the room's last successful build when source, toolchain and artifact fingerprints match. Set `reuse: false` in a command recipe to disable this. Tests run serially and are never cached. Snapshot results identify the inputs tested and whether they still matched the checkout at the last check.
 
 ### Sensitive files
 

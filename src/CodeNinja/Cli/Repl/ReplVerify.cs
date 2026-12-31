@@ -5,11 +5,11 @@ public partial class Repl
     private void ConfigureCoordination(ChatRoom room)
     {
         room.CoordinatedFiles = MutationRoom.Open(_projectRoot, room.Claims.Owner);
-        if (!_harness.VerifyEnabled || _toolSettings.Verify?.Solution is not { } solution) return;
+        if (!_harness.VerifyEnabled || _toolSettings.Verify is not { } settings) return;
 
         try
         {
-            var batch = new VerifyBatch(_projectRoot, solution, _sensitiveFiles, room.CoordinatedFiles, Progress);
+            var batch = new VerifyBatch(_projectRoot, settings, _sensitiveFiles, room.CoordinatedFiles, Progress);
             room.Verification = new VerifySession(room, _projectRoot, _sessionFolder, batch, LogChat);
         }
         catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex) || ex is ArgumentException)

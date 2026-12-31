@@ -266,10 +266,197 @@ public sealed class VerifyCoordinatorTests : IDisposable
         Assert.Equal(throws || flag, File.Exists(Marker));
     }
 
-    private VerifyCoordinator New(Func<IReadOnlyList<VerifyWork>, CancellationToken, Task> execute)
+    [Theory]
+    [InlineData(2, false)] // The cutoff excludes requests arriving during revalidation.
+    [InlineData(3, true)]  // A repeated agent blocks the rest of the queue.
+    [InlineData(8, false)] // Only seven more callers fit.
+    public async Task SnapshotJoinsOnlyEligibleFifoPrefixWhileLiveCheckoutIsBusy(int count, bool repeat)
     {
         Directory.CreateDirectory(Root);
-        return new VerifyCoordinator(Root, Store, execute, _clock);
+        using var live = await new VerifyLane(Root, Store).AcquireAsync(_clock, default);
+        live.MarkDirty();
+        var started = Signal<IReadOnlyList<VerifyWork>>();
+        var release = Signal<IReadOnlyList<VerifyWork>>();
+        int runs = 0;
+        await using var coordinator = New(async (group, token) =>
+        {
+            var run = Interlocked.Increment(ref runs);
+            if (run == 1)
+            {
+                started.SetResult(group);
+                var joined = await release.Task.WaitAsync(token);
+                foreach (var work in joined) work.Complete("joined");
+            }
+            foreach (var work in group) work.Complete($"build {run}");
+        }, snapshot: true);
+
+        var lead = Submit(coordinator, "lead");
+        await AdvanceBatchAsync();
+        var active = await started.Task.WaitAsync(_wait);
+        var names = Enumerable.Range(1, count).Select(i => repeat && i == 2 ? "lead" : $"agent-{i}").ToArray();
+        var calls = names.Select(name => Submit(coordinator, name)).ToArray();
+        var take = coordinator.CaptureFollowers(active);
+        var late = Submit(coordinator, "too-late");
+        var followers = take();
+        var fit = repeat ? 1 : Math.Min(count, 7);
+        Assert.Equal(names[..fit], followers.Select(work => work.Request.Agent));
+        Assert.Empty(take());
+        _clock.Advance(VerifyCoordinator.BatchWindow);
+        Assert.Equal(1, Volatile.Read(ref runs));
+        release.SetResult(followers);
+        Assert.Equal("build 1", await lead.WaitAsync(_wait));
+        var results = await Task.WhenAll(calls).WaitAsync(_wait);
+        Assert.All(results[..fit], result => Assert.Equal("joined", result));
+        Assert.All(results[fit..], result => Assert.Equal("build 2", result));
+        Assert.Equal("build 2", await late.WaitAsync(_wait));
+        Assert.True(File.Exists(Marker));
+        live.MarkClean();
+    }
+
+    [Fact]
+    public async Task SnapshotFollowersKeepQueueExpiryAndIndependentCancellation()
+    {
+        using var leadStop = new CancellationTokenSource();
+        using var followerStop = new CancellationTokenSource();
+        using var pendingStop = new CancellationTokenSource();
+        var started = Signal<IReadOnlyList<VerifyWork>>();
+        var stopped = Signal<bool>();
+        await using var coordinator = New(async (group, token) =>
+        {
+            started.SetResult(group);
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+            finally { stopped.SetResult(token.IsCancellationRequested); }
+        }, snapshot: true);
+        var lead = Submit(coordinator, "lead", leadStop.Token);
+        await AdvanceBatchAsync();
+        var active = await started.Task.WaitAsync(_wait);
+        var expired = Submit(coordinator, "expired");
+        _clock.Advance(VerifyCoordinator.QueueLimit - TimeSpan.FromSeconds(1));
+        var pending = Submit(coordinator, "pending", pendingStop.Token);
+        var follower = Submit(coordinator, "follower", followerStop.Token);
+        var take = coordinator.CaptureFollowers(active);
+        pendingStop.Cancel();
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Contains("timed out while queued", await expired.WaitAsync(_wait));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(_wait));
+        var joined = Assert.Single(take());
+        Assert.Equal("follower", joined.Request.Agent);
+        leadStop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => lead.WaitAsync(_wait));
+        _clock.Advance(VerifyCoordinator.QueueLimit);
+        Assert.False(stopped.Task.IsCompleted);
+        Assert.False(joined.CancellationToken.IsCancellationRequested);
+        Assert.False(follower.IsCompleted);
+        followerStop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => follower.WaitAsync(_wait));
+        Assert.True(await stopped.Task.WaitAsync(_wait));
+        await coordinator.DisposeAsync().AsTask().WaitAsync(_wait);
+        Assert.False(coordinator.UnsafeOutputs);
+        Assert.False(Directory.Exists(Store));
+    }
+
+    [Fact]
+    public async Task SnapshotCannotReviveACanceledCompilationDuringRevalidation()
+    {
+        using var cancel = new CancellationTokenSource();
+        var started = Signal<IReadOnlyList<VerifyWork>>();
+        var release = Signal<bool>();
+        var runs = 0;
+        await using var coordinator = New(async (group, token) =>
+        {
+            if (Interlocked.Increment(ref runs) == 1)
+            {
+                started.SetResult(group);
+                await release.Task.WaitAsync(token);
+                return;
+            }
+            foreach (var work in group) work.Complete("fresh");
+        }, snapshot: true);
+        var lead = Submit(coordinator, "lead", cancel.Token);
+        await AdvanceBatchAsync();
+        var active = await started.Task.WaitAsync(_wait);
+        var pending = Submit(coordinator, "pending");
+        var take = coordinator.CaptureFollowers(active);
+        _clock.Advance(VerifyCoordinator.BatchWindow);
+        cancel.Cancel();
+        Assert.Empty(take());
+        release.SetResult(true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => lead.WaitAsync(_wait));
+        Assert.Equal("fresh", await pending.WaitAsync(_wait));
+        Assert.False(coordinator.UnsafeOutputs);
+    }
+
+    [Fact]
+    public async Task SnapshotDeadlineIncludesFollowersAndQuarantinesAnAbandonedMirror()
+    {
+        var started = Signal<IReadOnlyList<VerifyWork>>();
+        var release = Signal<bool>();
+        var runs = 0;
+        await using var coordinator = New(async (group, _) =>
+        {
+            Interlocked.Increment(ref runs);
+            started.SetResult(group);
+            await release.Task;
+        }, snapshot: true);
+        try
+        {
+            var lead = Submit(coordinator, "lead");
+            await AdvanceBatchAsync();
+            var active = await started.Task.WaitAsync(_wait);
+            _clock.Advance(TimeSpan.FromMinutes(1));
+            var follower = Submit(coordinator, "follower");
+            var joined = Assert.Single(coordinator.CaptureFollowers(active)());
+            _clock.Advance(VerifyCoordinator.TotalLimit - VerifyCoordinator.BatchWindow - TimeSpan.FromMinutes(1));
+            await WaitUntilAsync(() => _clock.NextDueIn == VerifyCoordinator.CleanupGrace);
+            Assert.True(joined.CancellationToken.IsCancellationRequested);
+            joined.Complete("ignored");
+            Assert.False(follower.IsCompleted);
+            var pending = Submit(coordinator, "waiting");
+            _clock.Advance(VerifyCoordinator.CleanupGrace);
+            Assert.Contains("timed out while running", await lead.WaitAsync(_wait));
+            Assert.Equal(await lead, await follower.WaitAsync(_wait));
+            Assert.Contains("unsafe", await pending.WaitAsync(_wait));
+            Assert.True(coordinator.UnsafeOutputs);
+            Assert.Contains("unsafe", await Submit(coordinator, "next").WaitAsync(_wait));
+            await coordinator.DisposeAsync().AsTask().WaitAsync(_wait);
+            Assert.Equal(1, runs);
+            Assert.False(Directory.Exists(Store));
+        }
+        finally { release.TrySetResult(true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SnapshotExecutorExceptionOrUnsafeFollowerStopsFurtherUse(bool throws)
+    {
+        var started = Signal<IReadOnlyList<VerifyWork>>();
+        var finish = Signal<bool>();
+        await using var coordinator = New(async (group, token) =>
+        {
+            started.SetResult(group);
+            await finish.Task.WaitAsync(token);
+            if (throws) throw new InvalidOperationException();
+        }, snapshot: true);
+        var lead = Submit(coordinator, "lead");
+        await AdvanceBatchAsync();
+        var active = await started.Task.WaitAsync(_wait);
+        var follower = Submit(coordinator, "follower");
+        var joined = Assert.Single(coordinator.CaptureFollowers(active)());
+        joined.UnsafeOutputs = !throws;
+        var pending = Submit(coordinator, "next");
+        finish.SetResult(true);
+        Assert.Contains(throws ? "failed unexpectedly" : "unsafe", await lead.WaitAsync(_wait));
+        Assert.Equal(await lead, await follower.WaitAsync(_wait));
+        Assert.Contains("unsafe", await pending.WaitAsync(_wait));
+        Assert.True(coordinator.UnsafeOutputs);
+        Assert.False(Directory.Exists(Store));
+    }
+
+    private VerifyCoordinator New(Func<IReadOnlyList<VerifyWork>, CancellationToken, Task> execute, bool snapshot = false)
+    {
+        Directory.CreateDirectory(Root);
+        return new VerifyCoordinator(Root, Store, execute, _clock, snapshot);
     }
 
     private static Task<string> Submit(VerifyCoordinator coordinator, string agent, CancellationToken token = default) =>

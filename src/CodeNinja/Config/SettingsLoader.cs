@@ -109,7 +109,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             ("CLI overrides", cliOverrides?.Lsp)
         ]);
         CheckHarness(current, [(userConfigPath, userSettings), (projectConfigPath, projectSettings), (localConfigPath, localSettings), ("--harness", cliOverrides)]);
-        CheckVerify(current.Tools?.Verify, projectRoot,
+        CheckVerify(current, projectRoot,
             [(userConfigPath, userSettings), (projectConfigPath, projectSettings), (localConfigPath, localSettings), ("CLI overrides", cliOverrides)]);
         CheckProfileProviders(current, [(userConfigPath, userSettings), (projectConfigPath, projectSettings), (localConfigPath, localSettings)]);
         var mcpPath = Path.Combine(projectRoot, ".mcp.json");
@@ -154,14 +154,29 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         }
     }
 
-    private static void CheckVerify(VerifyToolSettings? verify, string projectRoot, IEnumerable<(string Path, Settings? Settings)> layers)
+    private static void CheckVerify(Settings merged, string projectRoot, IEnumerable<(string Path, Settings? Settings)> layers)
     {
-        if (verify is null) return;
+        if (merged.Tools?.Verify is not { } verify) return;
 
-        var (path, _) = layers.LastOrDefault(layer => verify.Solution is null
-            ? layer.Settings?.Tools?.Verify?.Mode is not null
-            : layer.Settings?.Tools?.Verify?.Solution is not null);
-        verify.ValidateEffective(path ?? "effective settings", projectRoot);
+        try
+        {
+            var sensitive = verify.Recipe is null ? null : SensitiveFiles.FromSettings(projectRoot, merged);
+            verify.ValidateEffective("effective settings", projectRoot, sensitive);
+        }
+        catch (SettingsValidationException ex)
+        {
+            var (path, _) = layers.LastOrDefault(layer => ex.Key switch
+            {
+                VerifyToolSettings.SolutionKey when verify.Solution is not null => layer.Settings?.Tools?.Verify?.Solution is not null,
+                VerifyToolSettings.RecipeKey when verify is { Mode: VerifyToolSettings.Snapshot, Solution: not null, Recipe: not null } =>
+                    layer.Settings?.Tools?.Verify is { Solution: not null } or { Recipe: not null },
+                VerifyToolSettings.RecipeKey when verify.Recipe is not null => layer.Settings?.Tools?.Verify?.Recipe is not null,
+                _ when ex.Key.StartsWith(VerifyToolSettings.RecipeKey + ".", StringComparison.Ordinal) => layer.Settings?.Tools?.Verify?.Recipe is not null,
+                _ => layer.Settings?.Tools?.Verify?.Mode is not null
+            });
+            if (path is null) throw;
+            throw new SettingsValidationException(path, ex.Key, ex.Reason);
+        }
     }
 
     // Validate after merging because a different layer may define the profile's provider.
@@ -757,10 +772,35 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "maxfullchars", PositiveInt("") }
     });
 
+    private static readonly FrozenDictionary<string, Rule> _verifyRecipeRules = Rules(new()
+    {
+        { "inputs", _nonEmptyStrings },
+        { "exclude", _nonEmptyStrings },
+        { "outputs", _nonEmptyStrings },
+        { "build", _nonEmptyStrings },
+        { "test", _nonEmptyStrings },
+        { "filterargs", _nonEmptyStrings },
+        { "environment", OneOf([VerifyRecipeSettings.Development, VerifyRecipeSettings.Isolated]) },
+        { "reuse", _booleanValue }
+    });
+
+    private static void CheckVerifyRecipe(string file, string key, JsonElement value)
+    {
+        CheckValueKind(file, key, value, JsonValueKind.Object);
+        ValidateObject(file, key, value, _verifyRecipeRules, safeNames: true);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in value.EnumerateObject())
+        {
+            if (!names.Add(property.Name))
+                throw new SettingsValidationException(file, $"{key}.{property.Name}", "Duplicate Verify recipe key");
+        }
+    }
+
     private static readonly FrozenDictionary<string, Rule> _verifyToolRules = Rules(new()
     {
-        { "mode", OneOf([VerifyToolSettings.Off, VerifyToolSettings.Live]) },
-        { "solution", _stringValue }
+        { "mode", OneOf([VerifyToolSettings.Off, VerifyToolSettings.Live, VerifyToolSettings.Snapshot]) },
+        { "solution", _stringValue },
+        { "recipe", CheckVerifyRecipe }
     });
 
     private static readonly FrozenDictionary<string, Rule> _toolsRules = Rules(new()
@@ -1787,7 +1827,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 h.MaxRepairs ?? l.MaxRepairs,
                 MergeObjects(l.Read, h.Read, (lr, hr) => new ReadToolSettings(hr.MaxFullChars ?? lr.MaxFullChars)),
                 MergeShellTool(l.Zsh, h.Zsh, (timeout, prefixes) => new ZshToolSettings(timeout, prefixes)),
-                MergeObjects(l.Verify, h.Verify, (lv, hv) => new VerifyToolSettings(hv.Mode ?? lv.Mode, hv.Solution ?? lv.Solution)))),
+                // An explicit recipe is one value; never inherit missing fields from another layer.
+                MergeObjects(l.Verify, h.Verify, (lv, hv) => new VerifyToolSettings(hv.Mode ?? lv.Mode, hv.Solution ?? lv.Solution, hv.Recipe ?? lv.Recipe)))),
 
             MergeHooksInternal(lower.Hooks, higher.Hooks),
             MergeJev(lower.Jev, higher.Jev),

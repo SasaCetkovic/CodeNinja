@@ -10,7 +10,7 @@ public static class PromptAssembler
 {
     private const string _toolListStart = "- Call only tools from your tool list (";
     private const string _verifyListStart = _toolListStart + "`" + VerifyToolSettings.ToolName + "`, ";
-    private const string _verifyGuidance = "\n\nIn edit mode, use `Verify` for configured builds and tests. Put multiple filters in one call. If blocked, wait for a fix or report the gap; do not poll or run a competing shell build.";
+    private const string _verifyGuidance = "\n\nIn edit mode, use `Verify` for the configured checks it supports. If blocked, wait for a fix or report the gap; do not poll or run competing shell checks.";
 
     public static IReadOnlyList<AITool> BuildToolsParameter(IEnumerable<AITool> tools)
     {

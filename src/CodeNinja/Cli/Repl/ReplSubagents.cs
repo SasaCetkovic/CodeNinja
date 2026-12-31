@@ -525,7 +525,7 @@ public partial class Repl
             ChatTools.PostName => post,
             ChatTools.ReadName => read,
             RequestInputTool.Name => requestInput,
-            VerifyToolSettings.ToolName when plan.Gate.HasVerifyAccess => VerifyTools.Create(agent, () => room),
+            VerifyToolSettings.ToolName when plan.Gate.HasVerifyAccess => VerifyTools.Create(agent, () => room, _toolSettings.Verify),
             _ => t
         }));
     }

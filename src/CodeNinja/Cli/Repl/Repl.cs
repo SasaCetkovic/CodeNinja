@@ -442,7 +442,7 @@ public partial class Repl : IAsyncDisposable
             .Concat(McpTools.Create(_mcpConnections, _settings.Mcp?.Exposure)).Append(RootRequestInputTool());
         if (_harness.VerifyEnabled)
         {
-            candidates = candidates.Append(VerifyTools.Create(SessionChat.MainAgent, () => _chat?.Room));
+            candidates = candidates.Append(VerifyTools.Create(SessionChat.MainAgent, () => _chat?.Room, _toolSettings.Verify));
         }
         if (ArchiveEnabled)
         {

@@ -163,7 +163,7 @@ public sealed partial class SettingsEditor
 
     private Action<Settings>? VerifyCheck(SettingsLayer target, SettingsKey key)
     {
-        if (Restricted || key.Name is not (VerifyToolSettings.ModeKey or VerifyToolSettings.SolutionKey))
+        if (Restricted || key.Name is not (VerifyToolSettings.ModeKey or VerifyToolSettings.SolutionKey or VerifyToolSettings.RecipeKey or "search.sensitiveFiles"))
         {
             return null;
         }
@@ -173,17 +173,24 @@ public sealed partial class SettingsEditor
             var layers = LayersWithWrite(target, written);
             try
             {
-                Merge(layers.Where(layer => layer.Kind <= target)).Tools?.Verify?.ValidateEffective(PathOf(target), _projectRoot);
+                ValidateVerify(Merge(layers.Where(layer => layer.Kind <= target)), target, key);
                 if (layers[^1].Kind > target)
                 {
-                    Merge(layers).Tools?.Verify?.ValidateEffective(PathOf(target), _projectRoot);
+                    ValidateVerify(Merge(layers), target, key);
                 }
             }
             catch (SettingsValidationException ex)
             {
-                throw new SettingsEditException($"{ex.Reason}. Set tools.verify.solution before turning tools.verify.mode on.");
+                throw new SettingsEditException($"{ex.Reason}. Configure only a solution for live mode or exactly one of solution and recipe for snapshot mode.");
             }
         };
+    }
+
+    private void ValidateVerify(Settings settings, SettingsLayer target, SettingsKey key)
+    {
+        if (settings.Tools?.Verify is not { } verify || key.Name == "search.sensitiveFiles" && verify.Recipe is null) return;
+        var sensitive = verify.Recipe is null ? null : SensitiveFiles.FromSettings(_projectRoot, settings);
+        verify.ValidateEffective(PathOf(target), _projectRoot, sensitive);
     }
 
     private Layer[] LayersWithWrite(SettingsLayer target, Settings written)
@@ -706,6 +713,7 @@ public sealed partial class SettingsEditor
             new("tools.read.maxFullChars", Live: false, Json(ReadToolSettings.DefaultMaxFullChars)),
             new(VerifyToolSettings.ModeKey, Live: false, Json(VerifyToolSettings.Off)),
             new(VerifyToolSettings.SolutionKey, Live: false, _None),
+            new(VerifyToolSettings.RecipeKey, Live: false, _None),
             new("hooks.askDefault", Live: false, Json(hooks.AskDefault)),
             new("hooks.maxStopContinuations", Live: true, Json(hooks.MaxStopContinuations)),
             new("jev.enabled", Live: false, Json(false)),

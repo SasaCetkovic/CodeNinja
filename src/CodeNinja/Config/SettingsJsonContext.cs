@@ -7,6 +7,7 @@ namespace CodeNinja.Config;
 [JsonSerializable(typeof(HookSettings))]
 [JsonSerializable(typeof(McpServerSettings))]
 [JsonSerializable(typeof(VerifyToolSettings))]
+[JsonSerializable(typeof(VerifyRecipeSettings))]
 internal sealed partial class SettingsJsonContext : JsonSerializerContext
 {
     public static SettingsJsonContext Read { get; } = new(new JsonSerializerOptions

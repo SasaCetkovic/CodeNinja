@@ -182,11 +182,23 @@
     },
     // Read with full:true fails rather than truncating a selection above this limit.
     "read": { "maxFullChars": 100000 },
-    // Restart required. Set mode to live only for a trusted checkout; prefer project settings.
-    // Verify runs Debug .NET builds and tests in the live checkout in edit mode. Write scopes do not sandbox MSBuild.
-    // Use a regular checkout-relative .sln or .slnx without links (forward slashes for nested paths).
+    // Restart required. Enable Verify in edit mode only for a trusted checkout; prefer project settings.
+    // "live" runs Debug .NET builds and tests in the checkout. "snapshot" runs in a private source copy.
+    // Neither write scopes nor private snapshots sandbox build and test commands.
     "verify": {
+      // Live requires a solution; snapshot requires exactly one of solution and recipe.
+      // Use a regular checkout-relative .sln or .slnx without links (forward slashes for nested paths).
       // "solution": "CodeNinja.slnx",
+      // A recipe replaces the lower layer's entire recipe. Supply build, test or both as argv arrays.
+      // By default, discover inputs and build outputs, reuse matching builds, and use the development
+      // environment. Optional overrides: inputs/exclude/outputs (relative paths or *, ?, ** globs),
+      // reuse: false and environment: "isolated". Only configure filterArgs for tests that support it.
+      // Tests must produce a JUnit {report} or end stdout with codeninja-tests: passed=N failed=N skipped=N.
+      // "recipe": {
+      //   "build": ["python3", "build.py"], "exclude": ["docs/**"],
+      //   "test": [".venv/bin/python", "-m", "pytest", "-p", "no:cacheprovider", "--junitxml", "{report}", "tests"],
+      //   "filterArgs": ["-k", "{filter}"]
+      // },
       "mode": "off"
     }
   },
@@ -213,7 +225,7 @@
     // Changing presets clears the previous preset's override.
     // "repoMapTokens": 512,
     // Only for preset custom. Use distinct, case-sensitive names and at most the selected shell.
-    // Verify requires tools.verify.mode=live and the selected shell in this list. Lean and minimal have no Verify.
+    // Verify requires live or snapshot mode and the selected shell in this list. Lean and minimal have no Verify.
     // RequestInput requires Agent; plan mode needs Write. Example for a Bash host:
     // "tools": ["Read", "Grep", "Glob", "Search", "Symbols", "LSP", "Write", "Edit", "Delete", "Skill", "Agent", "ChatPost", "ChatRead", "RequestInput", "Bash"],
     "preset": "standard"

@@ -1,3 +1,4 @@
+using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
@@ -78,13 +79,16 @@ public sealed class ModeGateTests : IDisposable
         Assert.Equal(1, asked);
     }
 
-    [Fact]
-    public async Task VerifyRequiresEditMode_IncludingAfterAWakeCeilingChanges()
+    [Theory]
+    [InlineData(VerifyToolSettings.Live)]
+    [InlineData(VerifyToolSettings.Snapshot)]
+    public async Task VerifyRequiresEditMode_IncludingAfterAWakeCeilingChanges(string mode)
     {
         var verify = Custom(ToolAccess.Exec, name: "Verify");
+        var settings = new Settings(Tools: new ToolSettings(Shell: "bash", Verify: new VerifyToolSettings(mode, "one.sln")));
         var gate = new ModeGate(_root, editScope: ["nothing/**"])
         {
-            VerifyEnabled = true,
+            VerifyEnabled = HarnessPolicy.Resolve(settings, AgentMode.Edit).VerifyEnabled,
             ShellTool = "Bash",
             Mode = AgentMode.Edit
         };

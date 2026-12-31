@@ -244,14 +244,15 @@ public class PromptAssemblerTests
 
     [Theory]
     [MemberData(nameof(ShippedNames))]
-    public void LiveVerify_AdaptsOnlyShippedGuidance_AndCanBeRemovedFromForks(string variant)
+    public void Verify_AdaptsOnlyShippedGuidance_AndCanBeRemovedFromForks(string variant)
     {
         var profile = new Profile(Model: "m", PromptVariant: variant);
         var off = PromptAssembler.ResolveVariant(profile, shellTool: "Zsh", mcpDiscovery: true);
         var on = PromptAssembler.ResolveVariant(profile, shellTool: "Zsh", mcpDiscovery: true, verify: true);
         Assert.DoesNotContain("`Verify`", off);
-        Assert.Contains("In edit mode, use `Verify`", on);
-        Assert.Contains("Put multiple filters in one call", on);
+        Assert.Contains("In edit mode, use `Verify` for the configured checks it supports", on);
+        Assert.DoesNotContain("filters", on);
+        Assert.DoesNotContain(".NET", on);
         Assert.DoesNotContain("run commands only with `Zsh`", on);
         if (variant != "descriptive")
         {
