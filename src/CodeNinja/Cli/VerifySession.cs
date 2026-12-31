@@ -101,6 +101,11 @@ internal sealed partial class VerifySession : IAsyncDisposable
         if (_stop.IsCancellationRequested || _room.CoordinatedFiles?.State != (result.Generation, 0)) return false;
         var mode = result.Mirror == null ? "live " : "snapshot S";
         var text = $"{result.BuildId} ({mode}{result.Source.Id[..12]}) {detail}";
+        if (owner is not null)
+        {
+            var hint = $". This message automatically notifies {owner}. No manual dispatch needed.";
+            if (text.Length + hint.Length <= _room.Chat.MaxMessageChars) text += hint;
+        }
         var posted = _room.Chat.Post("verify", text, owner is null ? [] : [owner]);
         _log(posted.Message is null ? "verifyNoticeFailed" : "verifyNotice", owner, posted.Message?.Id, result.BuildId);
         return posted.Message is not null;

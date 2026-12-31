@@ -138,7 +138,7 @@ Each room keeps at most one successful build. A cache miss starts from a clean c
 
 Live observations (`L…`) detect some source and output drift, but can't exclude an intervening change and reversal. Live mode never reuses a previous group's build. `Verify {"action":"test","follow_edits":true}` allows one fresh build if sources change during compilation, within the original deadline. This option also works with `build`; it doesn't retry stable failures or completed tests. Resubmit inconclusive results after edits settle.
 
-For matching compiler locations, the `verify` chat sender can notify a native file claimant or matching last writer without including compiler prose. Changed ownership, stale inputs or caller output policy can suppress notices. A later successful build can announce recovery without waking anyone or retrying tests.
+For matching compiler locations, the `verify` chat sender can mention a native file claimant or matching last writer without including compiler prose. When `chat.maxMessageChars` allows, the notice also names the agent in the text so main knows not to repeat the mention. The mention doesn't guarantee the agent woke up or started a fix. Changed ownership, stale inputs or caller output policy can suppress notices. A later successful build can announce recovery without waking anyone or retrying tests.
 
 The live output lock coordinates participating Verify calls across processes sharing the project state directory. Raw commands, other CLIs, editors and separate state directories bypass it. Schedule checks sharing outputs after the queue drains.
 

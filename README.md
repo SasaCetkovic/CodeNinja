@@ -290,6 +290,8 @@ Ask and plan mode check `tools.<shell>.readOnlyPrefixes` (for example, `tools.zs
 
 In edit mode, agents with `Verify` and shell access can share a build. Snapshot builds with artifacts reuse the room's last successful build when source, toolchain and artifact fingerprints match. Set `reuse: false` in a command recipe to disable this. Tests run serially and are never cached. Snapshot results identify the inputs tested and whether they still matched the checkout at the last check.
 
+When a `verify` build failure notice mentions an agent, it notifies that agent automatically. Main doesn't need to repeat the mention.
+
 ### Sensitive files
 
 Searches include ignored files by default (`search.respectIgnore: true` honors ignore rules). `Search`, `Grep`, `Glob`, `Symbols`, and the repository map hide common credential files and the contents of `.git`, `.claude`, `.codeninja`, `.ssh`, and `.aws` directories. `.env*` files are hidden except `.env.example`, `.env.sample`, and `.env.template`. See [the default patterns](settings.default.jsonc).

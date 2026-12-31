@@ -100,6 +100,8 @@ public sealed partial class SessionChat : IDisposable
 
     public string FilePath { get; }
 
+    internal int MaxMessageChars => _limits.MaxMessageChars;
+
     public bool IsClosed
     {
         get

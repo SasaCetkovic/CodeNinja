@@ -20,6 +20,7 @@ public sealed class VerifySessionTests : IAsyncLifetime
     private int _builds;
     private bool _repair;
     private bool _transfer;
+    private string _extraDiagnostic = "";
 
     public VerifySessionTests()
     {
@@ -29,7 +30,8 @@ public sealed class VerifySessionTests : IAsyncLifetime
         File.WriteAllText(_source, "uncompilable");
         File.WriteAllText(Path.Combine(root, "App.slnx"), "<Solution><Project Path=\"App.csproj\" /></Solution>");
         File.WriteAllText(Path.Combine(root, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>");
-        _chat = new SessionChat(_folder, "test", new SessionChatLimits(4000, 0, 20));
+        // One diagnostic fits with the dispatch hint; two fit only without it.
+        _chat = new SessionChat(_folder, "test", new SessionChatLimits(155, 0, 20));
         _chat.AddMember("agent-1", "owner");
         _chat.AddMember("agent-2", "tester");
         _room = new ChatRoom(_chat, 0, default);
@@ -60,7 +62,7 @@ public sealed class VerifySessionTests : IAsyncLifetime
         if (_repair) return Task.FromResult(new VerifyExecution(true, "built"));
         if (_transfer) _room.Claims.Change("agent-1", "transfer", Path.GetFileName(_source), "agent-2", _chat);
         var error = $"{_source}(4,17): error CS1002: never paste raw compiler text in chat [App.csproj]";
-        return Task.FromResult(new VerifyExecution(false, $"{error}\n{error}\n../elsewhere(1,2): error CS1999") { BuildFailed = true });
+        return Task.FromResult(new VerifyExecution(false, $"{error}\n{error}\n{_extraDiagnostic}\n../elsewhere(1,2): error CS1999") { BuildFailed = true });
     }
 
     private ToolInvoker Invoker(bool deny = false)
@@ -110,6 +112,7 @@ public sealed class VerifySessionTests : IAsyncLifetime
         Assert.Equal("verify", failure.Sender);
         Assert.Equal("agent-1", Assert.Single(failure.Mentions));
         Assert.Contains("File with spaces.cs(4,17) CS1002", failure.Text);
+        Assert.Contains("This message automatically notifies agent-1. No manual dispatch needed.", _room.TakeDeliveryBlock("main"));
         Assert.Equal(2, failure.Text.Split("CS1002").Length);
         Assert.DoesNotContain("CS1999", failure.Text);
         Assert.DoesNotContain("compiler text", failure.Text);
@@ -123,7 +126,30 @@ public sealed class VerifySessionTests : IAsyncLifetime
         var notice = await recovery.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Empty(notice.Mentions);
         Assert.Contains("B2", notice.Text);
+        Assert.DoesNotContain("No manual dispatch needed", notice.Text);
         Assert.Equal(2, _chat.Messages.Count);
+    }
+
+    [Fact]
+    public async Task DispatchHintNeverCrowdsOutDiagnosticsOrTheMention()
+    {
+        _room.Claims.Change("agent-1", "claim", Path.GetFileName(_source), null, _chat);
+        _extraDiagnostic = $"{_source}(7,3): error CS0103: unknown name [App.csproj]";
+        Assert.StartsWith("error: failed B1", await Check("main"));
+        await _verification.PendingDelivery;
+        var failure = Assert.Single(_chat.Messages);
+        Assert.Equal("agent-1", Assert.Single(failure.Mentions));
+        Assert.EndsWith("File with spaces.cs(4,17) CS1002; File with spaces.cs(7,3) CS0103", failure.Text);
+    }
+
+    [Fact]
+    public async Task UnownedFailureDoesNotSuggestAnAgentWasNotified()
+    {
+        Assert.StartsWith("error: failed B1", await Check("main"));
+        await _verification.PendingDelivery;
+        var failure = Assert.Single(_chat.Messages);
+        Assert.Empty(failure.Mentions);
+        Assert.EndsWith("File with spaces.cs(4,17) CS1002", failure.Text);
     }
 
     [Theory]
