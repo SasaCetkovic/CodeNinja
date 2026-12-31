@@ -140,6 +140,43 @@ public class JevClientTests
         Assert.True(result.RawAnswers.TryGetProperty("pick", out _));
     }
 
+    [Theory]
+    [InlineData("\"noul\": 0.25", "\"noul\": -0.2")]
+    [InlineData("\"noul\": 0.25", "\"noul\": 1.2")]
+    [InlineData("\"confidence\": 0.9,", "\"confidence\": 1.2,")]
+    [InlineData("\"confidence\": 0.99", "\"confidence\": -0.1")]
+    [InlineData("\"read\": 0.1", "\"read\": 1e500")]
+    [InlineData("\"read\": 0.1", "\"read\": -0.1")]
+    [InlineData("\"2\": 0.0", "\"2\": 1.1")]
+    [InlineData("\"score\": 0.01", "\"score\": 2.1")]
+    public async Task AskAsync_InvalidProbabilityOrScore_RejectsTheEntireBatch(string before, string after)
+    {
+        var handler = FakeJevHandler.Json(ThreeAnswers.Replace(before, after, StringComparison.Ordinal));
+
+        var ex = await Assert.ThrowsAsync<DecisionEngineException>(() => Client(handler).AskAsync("s", ThreeQuestions, CancellationToken.None));
+
+        Assert.Null(ex.StatusCode);
+        Assert.Equal(1, handler.RequestCount);
+    }
+
+    [Fact]
+    public async Task AskAsync_AcceptsProbabilityBoundariesAndTheHighestScoreLevel()
+    {
+        var handler = FakeJevHandler.Json("""
+            {"model":"jev-1","answers":{
+              "relevant":{"type":"noul","noul":0},
+              "pick":{"type":"choice","choice":"edit","confidence":1,"probabilities":{"edit":1,"read":0}},
+              "effort":{"type":"score","score":2,"confidence":0}}}
+            """);
+
+        var result = await Client(handler).AskAsync("s", ThreeQuestions, CancellationToken.None);
+
+        Assert.Equal(0, result.Answers["relevant"].Noul);
+        Assert.Equal(1, result.Answers["pick"].Confidence);
+        Assert.Equal(0, result.Answers["effort"].Confidence);
+        Assert.Equal(2, result.Answers["effort"].Score);
+    }
+
     /// <summary>A failed status keeps its code; a body that does not answer every question has none.</summary>
     [Theory]
     [InlineData(401, """{ "error": "nope" }""")]

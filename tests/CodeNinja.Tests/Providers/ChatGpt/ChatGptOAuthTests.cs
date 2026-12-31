@@ -100,9 +100,54 @@ public sealed class ChatGptOAuthTests
 
         Assert.Equal(TimeSpan.FromMinutes(15), ex.Timeout);
         Assert.Equal(FakeClock.Start.AddMinutes(15), pendingClock.GetUtcNow());
-        // One user-code request, then a poll at 0 s, 5 s, ..., 900 s.
-        Assert.Equal(1 + 181, pending.Requests.Count);
+        // One user-code request, then a poll at 0 s, 5 s, ..., 895 s. No poll at the deadline.
+        Assert.Equal(1 + 180, pending.Requests.Count);
         pending.AssertComplete();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DeviceFlow_CancelsAnInFlightPoll_AndDistinguishesCallerCancellation(bool callerCancels)
+    {
+        var clock = new ManualTimeProvider();
+        var handler = new HangingHandler();
+        using var caller = new CancellationTokenSource();
+        var wait = OAuth(handler).WaitForDeviceAuthorizationAsync(new("id", "code", TimeSpan.FromSeconds(5)), clock, Task.Delay, ChatGptOAuth.DeviceCodeTimeout, caller.Token);
+        Assert.Equal(1, handler.Count);
+        clock.Advance(ChatGptOAuth.DeviceCodeTimeout - TimeSpan.FromSeconds(1));
+        Assert.False(wait.IsCompleted);
+
+        if (callerCancels)
+        {
+            caller.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        else
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await Assert.ThrowsAsync<ChatGptDeviceCodeTimeoutException>(() => wait.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+
+        Assert.Equal(0, clock.Waiting);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(5, 1)]
+    public async Task DeviceFlow_NeverAcceptsApprovalAtOrAfterTheDeadline(int timeoutSeconds, int expectedPolls)
+    {
+        // This clock advances without firing timers, so even a successful late response must be checked.
+        var clock = new FakeClock();
+        var handler = new ResponsesHandler(() => ResponsesHandler.Status(200, """{"authorization_code":"late","code_verifier":"v"}"""))
+        {
+            OnRequest = _ => clock.Advance(TimeSpan.FromSeconds(5))
+        };
+
+        await Assert.ThrowsAsync<ChatGptDeviceCodeTimeoutException>(() => OAuth(handler).WaitForDeviceAuthorizationAsync(
+            new("id", "code", TimeSpan.FromSeconds(1)), clock, Task.Delay, TimeSpan.FromSeconds(timeoutSeconds), CancellationToken.None));
+
+        Assert.Equal(expectedPolls, handler.Requests.Count);
     }
 
     [Theory]

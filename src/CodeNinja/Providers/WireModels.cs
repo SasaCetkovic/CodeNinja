@@ -399,8 +399,18 @@ internal sealed record ResponsesFunctionCallOutputItem(
 }
 
 // Encrypted reasoning must survive replay unchanged, including fields we don't interpret.
-internal sealed record ResponsesRawItem : ResponsesInputItem
+[JsonConverter(typeof(ResponsesRawItemConverter))]
+internal sealed record ResponsesRawItem(JsonElement Item) : ResponsesInputItem;
+
+internal sealed class ResponsesRawItemConverter : JsonConverter<ResponsesRawItem>
 {
-    [JsonExtensionData]
-    public Dictionary<string, JsonElement> Fields { get; set; } = new(StringComparer.Ordinal);
+    public override ResponsesRawItem Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        return new ResponsesRawItem(JsonElement.ParseValue(ref reader));
+    }
+
+    public override void Write(Utf8JsonWriter writer, ResponsesRawItem value, JsonSerializerOptions options)
+    {
+        value.Item.WriteTo(writer);
+    }
 }

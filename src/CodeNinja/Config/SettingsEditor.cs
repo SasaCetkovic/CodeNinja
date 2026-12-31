@@ -542,10 +542,12 @@ public sealed partial class SettingsEditor
         return JsonSerializer.SerializeToElement(settings with { Profiles = null }, SettingsJsonContext.Default.Settings);
     }
 
+    private static bool IsLayeredToolLimit(SettingsKey key) => key.Name is "tools.maxIterations" or "tools.timeoutSeconds";
+
     private static string EffectiveText(JsonElement merged, SettingsKey key)
     {
         return Navigate(merged, key.Path) is { ValueKind: not JsonValueKind.Null } value &&
-               (key.Name != "tools.maxIterations" || value.GetInt32() > 0)
+               (!IsLayeredToolLimit(key) || value.GetInt32() > 0)
             ? Text(value)
             : key.Default;
     }
@@ -582,7 +584,7 @@ public sealed partial class SettingsEditor
     {
         // Zero inherits the lower layer's limit. Keep the raw zero visible in the per-file list.
         return RawValue(layer, key) is { } raw && !IsIgnored(layer.Kind, key, raw) &&
-               (key.Name != "tools.maxIterations" || raw.GetInt32() != 0);
+               (!IsLayeredToolLimit(key) || SettingsLoader.ToolLimitOverride(raw.GetInt32()) != null);
     }
 
     private static JsonElement? RawValue(Layer layer, SettingsKey key)

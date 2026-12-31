@@ -99,7 +99,8 @@ public partial class Repl
         new(
             "/context",
             "Show what fills the model's context",
-            ["  /context              Show what fills the model's context and how full it is"],
+            ["  /context              Show what fills the model's context and how full it is",
+             "  /context reset        Restore archived tool output when context archive is enabled"],
             RunsBeforeLoad: false,
             static (repl, input, _) => repl.ContextCommand(input)),
         new(

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Search;
 using CodeNinja.Tests.Cli;
 using CodeNinja.Tests.Tools;
@@ -92,6 +93,126 @@ public sealed class SearchToolTests : IDisposable
         Assert.Equal(P("a.txt"), await InvokeAsync(Grep(), ("pattern", "needle"), ("head_limit", 1)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FilteredTools_KeepRipgrepComponentOrderAndFirstHit(bool respectIgnore)
+    {
+        Write("src/a/b.cs", "Needle\n");
+        Write("src/a.ext.cs", "Needle\n");
+        string first = P("src/a/b.cs");
+        string expected = string.Join('\n', first, P("src/a.ext.cs"));
+
+        var glob = new GlobTool(_root, respectIgnore).Create();
+        Assert.Equal(expected, await InvokeAsync(glob, ("pattern", "*.cs"), ("path", "src")));
+        var grep = Grep(respectIgnore);
+        Assert.Equal(first, await InvokeAsync(grep, ("pattern", "Needle"), ("path", "src"), ("glob", "*.cs"), ("head_limit", 1)));
+        Assert.Equal(expected, await InvokeAsync(grep, ("pattern", "Needle"), ("path", "src"), ("glob", "*.cs"), ("type", "cs")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FilteredTools_UseTheActualFileSpellingWithoutCombiningCaseDistinctFiles(bool respectIgnore)
+    {
+        Write("sub/A.cs", "Needle\n");
+        const string requested = "sub/a.cs";
+        bool sameFile = File.Exists(P(requested));
+        if (!sameFile) Write(requested, "Needle\n");
+        string expected = sameFile ? P("sub/A.cs") : P(requested);
+
+        var grep = Grep(respectIgnore);
+        Assert.Equal(expected, await InvokeAsync(grep, ("pattern", "Needle"), ("path", requested), ("type", "cs")));
+        Assert.Equal(expected, await InvokeAsync(grep, ("pattern", "Needle"), ("path", requested), ("glob", "*.cs"), ("type", "cs")));
+        var glob = new GlobTool(_root, respectIgnore).Create();
+        Assert.Equal(expected, await InvokeAsync(glob, ("pattern", "*.cs"), ("path", requested)));
+    }
+
+    [SymlinkFact]
+    public async Task FilteredGrep_KeepsTheRequestedAliasWhenCorrectingComponentSpelling()
+    {
+        Directory.CreateSymbolicLink(P("Alias"), P("sub"));
+        string requested = OperatingSystem.IsMacOS() && File.Exists(P("alias/C.cs")) ? "alias/C.cs" : "Alias/c.cs";
+        foreach (bool respectIgnore in new[] { false, true })
+        {
+            var grep = Grep(respectIgnore);
+            Assert.Equal(P("Alias/c.cs"), await InvokeAsync(grep, ("pattern", "Needle"), ("path", requested), ("glob", "*.cs"), ("type", "cs")));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Grep_IntersectsGlobAndTypeAndHonorsTheCallersIgnoreChoice(bool respectIgnore)
+    {
+        Write("sub/.gitignore", "ignored.cs\n");
+        Write("sub/ignored.cs", "Needle\n");
+        Write("sub/other.js", "Needle\n");
+        var grep = Grep(!respectIgnore);
+        Task<string> Find(string glob, string type) => InvokeAsync(grep, ("pattern", "Needle"), ("path", "sub"),
+            ("glob", glob), ("type", type), ("respectIgnore", respectIgnore));
+
+        Assert.Equal("No matches found", await Find("*.cs", "js"));
+        Assert.Equal(P("sub/c.cs"), await Find("c.*", "cs"));
+        string expected = respectIgnore ? P("sub/c.cs") : string.Join('\n', P("sub/c.cs"), P("sub/ignored.cs"));
+        Assert.Equal(expected, await Find("*.{cs,js}", "cs"));
+        foreach (var glob in new[] { "*.cs", "*.missing" })
+        {
+            var error = await Find(glob, "noSuchType");
+            Assert.StartsWith("error: ", error);
+            Assert.Contains("noSuchType", error);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Grep_ExplicitFileMustMatchBothFilters(bool respectIgnore)
+    {
+        Write("sub/other.js", "Needle\n");
+        Task<string> Find(string? glob, string? type) => InvokeAsync(Grep(respectIgnore), ("pattern", "Needle"),
+            ("path", "sub/c.cs"), ("glob", glob), ("type", type));
+
+        Assert.Equal(P("sub/c.cs"), await Find("sub/*.cs", "cs"));
+        Assert.Equal("No matches found", await Find("*.cs", "js"));
+        Assert.Equal("No matches found", await Find("*.js", "cs"));
+        Assert.Equal("No matches found", await Find(null, "js"));
+        Assert.Equal("No matches found", await Find("*.js", null));
+    }
+
+    [Theory]
+    [InlineData("blocked")]
+    [InlineData("blocked/deep/ignored.cs")]
+    public async Task FilteredTools_RespectIgnoredAncestorsOfExplicitScopes(string scope)
+    {
+        Write(".gitignore", "blocked/\n");
+        Write("blocked/deep/ignored.cs", "Needle\n");
+        var file = P("blocked/deep/ignored.cs");
+        foreach (var respectIgnore in new[] { false, true })
+        {
+            var grep = Grep(respectIgnore);
+            foreach (var (glob, type) in new (string?, string?)[] { ("*.cs", "cs"), (null, "cs"), ("*.cs", null) })
+            {
+                var result = await InvokeAsync(grep, ("pattern", "Needle"), ("path", scope), ("glob", glob), ("type", type));
+                Assert.Equal(respectIgnore ? "No matches found" : file, result);
+            }
+            var listed = await InvokeAsync(new GlobTool(_root, respectIgnore).Create(), ("pattern", "*.cs"), ("path", scope));
+            Assert.Equal(respectIgnore ? "No files found" : file, listed);
+        }
+    }
+
+    [Fact]
+    public async Task Grep_CountReportsMatchingLinesUnlessThePatternCanSpanLines()
+    {
+        Write("counts.txt", "hit hit\nhit\n");
+        Task<string> Count(string pattern, bool multiline) => InvokeAsync(Grep(), ("pattern", pattern), ("multiline", multiline),
+            ("path", "counts.txt"), ("output_mode", "count"));
+
+        Assert.Equal(P("counts.txt") + ":2", await Count("hit", false));
+        Assert.Equal(P("counts.txt") + ":2", await Count("hit", true));
+        Assert.Equal(P("counts.txt") + ":3", await Count(@"hit\n?", true));
+    }
+
     [Fact]
     public async Task Grep_DashPattern_IsSearchedAsText_InAPathRelativeToTheRoot()
     {
@@ -163,6 +284,33 @@ public sealed class SearchToolTests : IDisposable
             await InvokeAsync(tools.Single(t => t.Name == GlobTool.Name), ("pattern", "*.txt")));
         Assert.Equal(string.Join('\n', P("a.txt") + ":1:needle in a", P("b.txt") + ":1:needle in b"),
             await InvokeAsync(tools.Single(t => t.Name == SearchTool.Name), ("query", "needle")));
+    }
+
+    [Fact]
+    public async Task Search_RejectsAnInvalidRegexBeforeBuildingTheNextBatch()
+    {
+        var engine = new SearchEngine(_root);
+        // The extra-long argument would fail during construction of a later batch and mask the regex error.
+        string[] files = [.. Enumerable.Repeat(P("a.txt"), 257), new string('x', 32_768)];
+        var error = await Assert.ThrowsAsync<SearchException>(() => engine.SearchListedFilesAsync("[", files, CancellationToken.None));
+        Assert.Contains("regex", error.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Missing files still allow the rest of the walk to contribute hits.
+        string[] partial = [.. Enumerable.Repeat(P("gone.txt"), 256), P("b.txt")];
+        var hit = Assert.Single(await engine.SearchListedFilesAsync("needle", partial, CancellationToken.None));
+        Assert.Equal(P("b.txt"), hit.FilePath);
+    }
+
+    [Fact]
+    public async Task SearchAndSymbols_UseTheDiscoveryRootAboveANestedProject()
+    {
+        Write(".gitignore", "sub/ignored.cs\n");
+        Write("sub/ignored.cs", "class Needle {}\n");
+        var tool = new SearchTool(P("sub/"), respectIgnoreDefault: true).Create();
+        Assert.Equal(P("sub/c.cs") + ":1:class Needle {}", await InvokeAsync(tool, ("query", "Needle")));
+        Assert.Equal(P("sub/c.cs") + ":1:class Needle", await InvokeAsync(tool, ("query", "^Needle$")));
+        var outline = await InvokeAsync(new SymbolsTool(P("sub/")).Create(), ("file_path", P("sub/")));
+        Assert.Equal(P("sub/c.cs") + ":\n  1-1: class Needle", outline);
     }
 
     [Fact]
@@ -307,10 +455,12 @@ public sealed class SearchToolTests : IDisposable
         File.CreateSymbolicLink(P("real/nested-file.cs"), P("other/target.cs"));
         Directory.CreateSymbolicLink(P("alias"), P("real"));
         string healthy = P("alias/healthy.cs");
-        Assert.Equal(healthy + ":1:class AliasTarget", await SearchAsync("^(AliasTarget|NestedTarget)$", "alias"));
-        foreach (bool respectIgnore in new[] { false, true })
-            Assert.Equal(healthy + ":1:class AliasTarget {}",
-                await SearchAsync("AliasTarget|NestedTarget", "alias", respectIgnore));
+        foreach (var scope in new[] { "alias", "alias/" })
+        {
+            Assert.Equal(healthy + ":1:class AliasTarget", await SearchAsync("^(AliasTarget|NestedTarget)$", scope));
+            foreach (bool respectIgnore in new[] { false, true })
+                Assert.Equal(healthy + ":1:class AliasTarget {}", await SearchAsync("AliasTarget|NestedTarget", scope, respectIgnore));
+        }
         // An explicitly requested nested link is still eligible and keeps its alias identity.
         Assert.Equal(P("alias/nested-file.cs") + ":1:class NestedTarget",
             await SearchAsync("^NestedTarget$", "alias/nested-file.cs"));

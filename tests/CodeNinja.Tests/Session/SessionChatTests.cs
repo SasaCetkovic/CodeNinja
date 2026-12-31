@@ -221,6 +221,27 @@ public sealed class SessionChatTests : IDisposable
     }
 
     [Fact]
+    public void MessagesAfter_SnapshotsOnlyTheTailWithoutReadingItOrFollowingLaterChanges()
+    {
+        using var chat = New(messages: 0, delivery: 100);
+        for (var i = 0; i < 500; i++) chat.Post("main", "backlog", null);
+        chat.AddQuestion("agent-1", "port?");
+        var before = chat.MessagesAfter(500);
+        var resolutions = new List<SessionChatMessage>();
+        chat.QuestionResolved += resolutions.Add;
+        Parallel.Invoke(() => chat.Resolve(501, "fork", "8080"),
+            () => Parallel.For(0, 40, i => chat.Post("agent-2", "post " + i, null)));
+
+        Assert.Null(Assert.Single(before).Resolution);
+        var entries = chat.MessagesAfter(500);
+        Assert.Equal(Assert.Single(resolutions), entries[0]);
+        Assert.Equal(Enumerable.Range(501, 41).Select(i => (long)i), entries.Select(m => m.Id));
+        Assert.Empty(chat.MessagesAfter(entries[^1].Id));
+        Assert.Equal(entries, chat.TakeUnread("main")!.Messages);
+        Assert.Null(chat.TakeUnread("main"));
+    }
+
+    [Fact]
     public void Read_ReturnsAfterId_InPages_AndMovesTheCursorOnlyWhenItIncludesTheFirstUnread()
     {
         using var chat = New();
@@ -662,6 +683,66 @@ public sealed class SessionChatTests : IDisposable
         Assert.Null(chat.TakeUnread("agent-2"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Resuming_PreservesHeldAnswersAndTheirAcknowledgmentsWithoutMovingTheCursor(bool explicitRead)
+    {
+        var limits = Limits with { MaxDeliveryMessages = 1 };
+        using (var chat = New())
+        {
+            chat.AddQuestion("agent-1", "first?");
+            chat.AddQuestion("agent-2", "second?");
+            chat.Post("agent-1", "later", null);
+            Assert.Equal(3, Assert.Single(chat.TakeUnread("main")!.Messages).Id);
+            chat.Resolve(2, "fork", "two");
+        }
+
+        using (var chat = SessionChat.Open(Folder, Id, limits, out var skipped))
+        {
+            Assert.Equal(0, skipped);
+            Assert.True(chat.HasUnread("main"));
+            chat.Resolve(1, "operator", "one");
+            // An explicit read can acknowledge #2 without returning #1. Automatic delivery takes #1 first.
+            var page = explicitRead ? chat.Read("main", 1, 1) : chat.TakeUnread("main");
+            Assert.Equal(explicitRead ? "two" : "one", Assert.Single(page!.Messages).Resolution!.Answer);
+        }
+
+        using (var chat = SessionChat.Open(Folder, Id, limits, out var skipped))
+        {
+            Assert.Equal(0, skipped);
+            Assert.Equal(explicitRead ? "one" : "two", Assert.Single(chat.TakeUnread("main")!.Messages).Resolution!.Answer);
+            Assert.Null(chat.TakeUnread("main"));
+        }
+
+        using var resumed = SessionChat.Open(Folder, Id, limits, out var badLines);
+        Assert.Equal(0, badLines);
+        Assert.Null(resumed.TakeUnread("main"));
+        resumed.Post("agent-1", "new", null);
+        Assert.Equal(4, Assert.Single(resumed.TakeUnread("main")!.Messages).Id);
+    }
+
+    [Fact]
+    public void LegacyCursor_RecoversOnlyQuestionsStillOpenAtTheCursorLine()
+    {
+        Directory.CreateDirectory(Folder);
+        File.WriteAllText(SessionChat.PathFor(Folder, Id), Header(2) +
+            QuestionLine(1, "agent-1", "first?") + ResolutionLine(1, "operator", "already read") +
+            QuestionLine(2, "agent-1", "second?") + Msg(3, "operator", "later") +
+            "{\"t\":\"cursor\",\"ts\":\"2026-10-21T10:42:00.000Z\",\"agent\":\"main\",\"id\":3}\n" +
+            ResolutionLine(2, "fork", "unread"));
+
+        using (var chat = SessionChat.Open(Folder, Id, Limits, out var skipped))
+        {
+            Assert.Equal(0, skipped);
+            Assert.Equal("unread", Assert.Single(chat.TakeUnread("main")!.Messages).Resolution!.Answer);
+        }
+
+        using var resumed = SessionChat.Open(Folder, Id, Limits, out var badLines);
+        Assert.Equal(0, badLines);
+        Assert.Null(resumed.TakeUnread("main"));
+    }
+
     [Fact]
     public void ADeliveryCap_TakesHeldBackRecordsFirst_AndCountsTheRest()
     {
@@ -775,8 +856,8 @@ public sealed class SessionChatTests : IDisposable
             Assert.Equal(0, skipped);
             Assert.Equal(written, reloaded.Messages, Same);
             Assert.Equal(["fork", "operator", "default", "none", "canceled"], reloaded.ResolvedQuestions().Select(r => r.Resolution!.Source));
-            // main's cursor came back at #3; held-back sets are not saved, so what it passed counts as delivered. The open
-            // record is never delivered, but ChatRead returns it.
+            // Main read the already resolved #2 before its cursor reached #3. The open record is not
+            // delivered until resolved, but ChatRead returns it.
             var unread = reloaded.TakeUnread("main")!.Messages;
             Assert.Equal([4L, 5L, 6L, 7L, 8L, 9L, 10L, 11L, 13L], unread.Select(m => m.Id));
             Assert.Contains(reloaded.Read("main", 11, 1)!.Messages, m => m is { Id: 12, IsQuestion: true, Resolution: null });

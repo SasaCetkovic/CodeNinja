@@ -1758,9 +1758,9 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             MergeProfiles(lower.Profiles, higher.Profiles),
             MergeDictionary(lower.Providers, higher.Providers, StringComparer.Ordinal),
             MergeObjects(lower.Tools, higher.Tools, (l, h) => new ToolSettings(
-                Set(h.MaxResultChars) ?? l.MaxResultChars,
-                Set(h.MaxIterations) ?? l.MaxIterations,
-                Set(h.TimeoutSeconds) ?? l.TimeoutSeconds,
+                ToolLimitOverride(h.MaxResultChars) ?? l.MaxResultChars,
+                ToolLimitOverride(h.MaxIterations) ?? l.MaxIterations,
+                ToolLimitOverride(h.TimeoutSeconds) ?? l.TimeoutSeconds,
                 MergeShellTool(l.Bash, h.Bash, (timeout, prefixes) => new BashToolSettings(timeout, prefixes)),
                 h.Shell ?? l.Shell,
                 MergeShellTool(l.PowerShell, h.PowerShell, (timeout, prefixes) => new PowerShellToolSettings(timeout, prefixes)),
@@ -1904,8 +1904,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         return result;
     }
 
-    // Zero inherits the lower layer's limit for maxIterations and timeoutSeconds, but disables maxRepairs.
-    private static int? Set(int? value)
+    // Zero inherits for maxIterations and timeoutSeconds; a negative override resets them to their defaults.
+    internal static int? ToolLimitOverride(int? value)
     {
         return value is 0 ? null : value;
     }

@@ -3,12 +3,13 @@ using System.Text.Json;
 using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.Decisions;
+using CodeNinja.Tests.Search;
 
 namespace CodeNinja.Tests.Agents;
 
 /// <summary>
 /// The <c>input.reply</c> decision point: one <c>isAnswer</c> noul over the state <c>{question, options, exchange, line}</c>,
-/// each text capped rune-safe with <c>…</c> and only the last ten follow-ups kept; a probability of at least 0.5 reads as
+/// the full trimmed line, capped context and up to ten recent follow-ups; a probability of at least 0.5 reads as
 /// <c>answer</c>, a lower one as <c>followUp</c> with <c>1 - p</c>, and every runner fallback is <c>answer</c>: the line
 /// answers the question, as without Jev.
 /// </summary>
@@ -53,11 +54,12 @@ public sealed class InputReplyPointTests
     }
 
     [Fact]
-    public void BuildRequest_CapsEveryText_RuneSafe_AndKeepsTheLastTenFollowUps()
+    public void BuildRequest_CapsContext_RuneSafe_AndKeepsTheLastTenFollowUpsWhenTheyFit()
     {
         string Long(int bytes) => new string('a', bytes - 2) + "😀😀";
         var exchange = Enumerable.Range(1, 12).Select(i => new InputReplyExchange($"q{i} " + Long(1_100), i % 2 == 0 ? Long(1_100) : null)).ToList();
-        var input = Input(line: Long(4_100), exchange: exchange, question: Long(4_100), options: Enumerable.Range(0, 21).Select(_ => Long(1_100)).ToList());
+        var input = Input(line: new string('a', InputReplyPoint.MaxLineBytes - 4) + "😀", exchange: exchange, question: Long(4_100),
+            options: Enumerable.Range(0, 21).Select(i => i < 5 ? Long(1_100) : "short").ToList());
 
         var state = JsonDocument.Parse(Point.BuildRequest(input).State.ToWireText()).RootElement;
 
@@ -69,9 +71,9 @@ public sealed class InputReplyPointTests
 
         Assert.Equal(["question", "options", "exchange", "line"], state.EnumerateObject().Select(p => p.Name));
         Capped(state.GetProperty("question").GetString()!, InputReplyPoint.MaxQuestionBytes);
-        Capped(state.GetProperty("line").GetString()!, InputReplyPoint.MaxLineBytes);
+        Assert.Equal(input.Line, state.GetProperty("line").GetString());
         Assert.Equal(20, state.GetProperty("options").GetArrayLength());
-        Assert.All(state.GetProperty("options").EnumerateArray(), o => Capped(o.GetString()!, InputReplyPoint.MaxOptionBytes));
+        Assert.All(state.GetProperty("options").EnumerateArray().Take(5), o => Capped(o.GetString()!, InputReplyPoint.MaxOptionBytes));
         var kept = state.GetProperty("exchange").EnumerateArray().ToArray();
         Assert.Equal(10, kept.Length);
         Assert.StartsWith("q3 ", kept[0].GetProperty("user").GetString());
@@ -79,6 +81,45 @@ public sealed class InputReplyPointTests
         Assert.All(kept, e => Capped(e.GetProperty("user").GetString()!, InputReplyPoint.MaxExchangeBytes));
         Assert.Equal(JsonValueKind.Null, kept[0].GetProperty("main").ValueKind);
         Capped(kept[1].GetProperty("main").GetString()!, InputReplyPoint.MaxExchangeBytes);
+    }
+
+    [Fact]
+    public async Task Runner_DropsOldestEscapedExchangesBeforeLosingTheCurrentLine()
+    {
+        var line = new string('"', 3_900) + " latest?";
+        var prior = Enumerable.Range(1, 10).Select(i => new InputReplyExchange($"q{i} " + new string('"', 990), new string('\\', 1_000))).ToList();
+        var input = Input(line, prior, options: Enumerable.Repeat(new string('"', 1_000), 5).ToList());
+        var engine = RecordingDecisionEngine.Answering(PointFallbackCases.Noul("isAnswer", 0.01));
+        var runner = new DecisionRunner(engine, new JevSettings(Enabled: true), new CapturingJevDiagnostics().LoggerFor<DecisionRunner>(), TimeProvider.System);
+
+        var decision = await runner.RunAsync(Point, input, CancellationToken.None);
+
+        Assert.Equal(InputReplyPoint.FollowUp, decision.Value);
+        var (state, questions) = Assert.Single(engine.Requests);
+        Assert.True(Encoding.UTF8.GetByteCount(state) + DecisionLimits.QuestionBytes(Assert.Single(questions)) <= DecisionLimits.MaxStateAndQuestionBytes);
+        var obj = JsonElement.Parse(state);
+        Assert.Equal(line, obj.GetProperty("line").GetString());
+        Assert.Equal(input.Options, obj.GetProperty("options").EnumerateArray().Select(e => e.GetString()));
+        var kept = obj.GetProperty("exchange").EnumerateArray().ToList();
+        Assert.InRange(kept.Count, 1, prior.Count - 1);
+        Assert.Equal(prior.TakeLast(kept.Count).Select(e => e.User), kept.Select(e => e.GetProperty("user").GetString()));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Runner_FallsBackWithoutSendingAPartialLineOrQuestion(bool oversizedLine)
+    {
+        var input = oversizedLine ? Input(new string('x', InputReplyPoint.MaxLineBytes) + "?")
+            : Input(options: Enumerable.Repeat(new string('"', 1_000), 20).ToList());
+        var engine = RecordingDecisionEngine.Answering(PointFallbackCases.Noul("isAnswer", 0.01));
+        var runner = new DecisionRunner(engine, new JevSettings(Enabled: true), new CapturingJevDiagnostics().LoggerFor<DecisionRunner>(), TimeProvider.System);
+
+        var decision = await runner.RunAsync(Point, input, CancellationToken.None);
+
+        Assert.Empty(engine.Requests);
+        Assert.Equal(InputReplyPoint.Answer, decision.Value);
+        Assert.Equal(DecisionFallbackReasons.InvalidRequest, decision.FallbackReason);
     }
 
     [Theory]

@@ -20,6 +20,15 @@ public record HookContext(
     string? AgentTranscriptPath = null,
     string? AgentType = null)
 {
+    // Reuse the schema validator's snapshot. For tools without a schema only a matching hook needs JSON.
+    internal Lazy<JsonElement>? DeferredToolInput { get; init; }
+
+    public JsonElement? ToolInput
+    {
+        get => field ?? DeferredToolInput?.Value;
+        init;
+    } = ToolInput;
+
     // Callers translate agent modes to strings so Hooks need not reference Tools.
     public string EffectivePermissionMode => PermissionMode ?? "default";
 

@@ -171,6 +171,36 @@ public sealed class ProjectTrustTests : IDisposable
         Assert.Equal(2, (await RunAsync(["--trust-project", "--restricted", "-p", "refuse"])).ExitCode);
     }
 
+    [Fact]
+    public async Task RestrictedExitHintReopensTheSessionEvenWithSavedTrust()
+    {
+        Assert.Equal(0, (await RunAsync(["trust", "grant"])).ExitCode);
+        var first = await RunAsync(["--restricted"], ["hello", "/exit"]);
+        Assert.True(first.ExitCode == 0, first.Stderr);
+        var id = SessionFiles.IdOf(SessionFiles.Single(SessionPaths.GetSessionFolder(Project, State) + ".restricted"));
+        var command = first.Stdout.Split("Resume with: codeninja ").Last().Trim();
+        Assert.Equal($"--restricted --resume {id}", command);
+
+        var resumed = await RunAsync(command.Split(' '), ["/exit"]);
+        Assert.True(resumed.ExitCode == 0, resumed.Stderr);
+        Assert.Contains($"Resumed session {id}", resumed.Stdout);
+        Assert.Contains("Project trust: restricted", resumed.Stdout);
+        Assert.Contains("Trust: trusted", (await RunAsync(["trust"])).Stdout);
+    }
+
+    [Theory]
+    [InlineData("once\n", true)]
+    [InlineData("trust\n", false)]
+    public async Task ExitReminderDistinguishesInteractiveOneTimeTrustFromSavedTrust(string answer, bool once)
+    {
+        var run = await RunAsync([], ["hello", "/exit"], answer: answer);
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        var id = SessionFiles.IdOf(SessionFiles.Single(SessionPaths.GetSessionFolder(Project, State)));
+        Assert.Equal(once, run.Stdout.Contains("add --trust-project only after reviewing", StringComparison.Ordinal));
+        Assert.EndsWith($"Resume with: codeninja --resume {id}\n", run.Stdout);
+        Assert.Contains(once ? "Trust: restricted" : "Trust: trusted", (await RunAsync(["trust"])).Stdout);
+    }
+
     private sealed class RedirectedErrorStreams(TextReader input) : IStandardStreams
     {
         public TextReader In => input;

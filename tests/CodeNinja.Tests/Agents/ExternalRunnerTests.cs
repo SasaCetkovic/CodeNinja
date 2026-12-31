@@ -116,6 +116,25 @@ public sealed class ExternalRunnerTests : IDisposable
         Assert.Equal(expected, File.ReadAllText(ArgsFile));
     }
 
+    [Fact]
+    public void StreamParser_DoesNotCopyLargeToolEventsAndRetainsOnlyTheResultText()
+    {
+        var parser = new ExternalRunner.StreamParser("codex");
+        var line = $$$"""{"type":"item.completed","item":{"type":"command_execution","output":"{{{new string('x', 128_000)}}}"}}""";
+        parser.Read("""{"type":"thread.started","thread_id":"s1"}""");
+        parser.Read(line); // Warm JsonDocument's pooled buffers.
+        int calls = 0;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 16; ++i) calls += parser.Read(line);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(16, calls);
+        Assert.True(allocated < 1_000_000, $"Allocated {allocated:N0} bytes for 16 tool events.");
+        parser.Read("""{"type":"item.completed","item":{"type":"agent_message","text":"done"}}""");
+        parser.Read("""{"type":"turn.completed"}""");
+        Assert.Equal(new ExternalRunResult(true, "done", "s1"), parser.Finish(0));
+    }
+
     [Theory]
     [InlineData("claude", """
         echo '{"type":"system","subtype":"init","session_id":"s1"}'

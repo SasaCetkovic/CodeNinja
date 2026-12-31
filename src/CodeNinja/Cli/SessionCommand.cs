@@ -151,18 +151,29 @@ internal sealed partial class SessionCommand(
         // A one-shot resume must not inherit the saved session's permissions.
         var mode = start.Request.Mode ?? AgentMode.Ask;
 
+        // Redirected JSONL is a byte protocol, independent of the console's code page. Never dispose streams.Out.
+        var jsonl = start.Request.OutputFormat == OutputFormat.Jsonl;
+        using var redirected = jsonl && streams.IsOutputRedirected
+            ? new StreamWriter(streams.OpenStandardOutput(), new System.Text.UTF8Encoding(false, true))
+            : null;
+        var jsonLines = jsonl ? new JsonLinesOutput(redirected ?? streams.Out) : null;
+
         return start.Request.Resume
-            ? await ResumeOneShotAsync(start, prompt, mode, cancellationToken)
-            : await StartOneShotAsync(start, prompt, mode, cancellationToken);
+            ? await ResumeOneShotAsync(start, prompt, mode, jsonLines, cancellationToken)
+            : await StartOneShotAsync(start, prompt, mode, jsonLines, cancellationToken);
     }
 
-    private async Task<int> ResumeOneShotAsync(SessionStart start, string prompt, AgentMode mode, CancellationToken cancellationToken)
+    private async Task<int> ResumeOneShotAsync(
+        SessionStart start,
+        string prompt,
+        AgentMode mode,
+        JsonLinesOutput? jsonLines,
+        CancellationToken cancellationToken)
     {
         var (request, prompts, profileName) = start;
         var resumeProfile = request.Profile
                             ?? ProfileResolver.Find(request.Settings, profileName)
                             ?? new Profile();
-        var jsonLines = JsonLinesFor(request);
         using var terminal = terminals.CreateOneShot(jsonLines);
         using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Repl repl;
@@ -195,7 +206,12 @@ internal sealed partial class SessionCommand(
         }
     }
 
-    private async Task<int> StartOneShotAsync(SessionStart start, string prompt, AgentMode mode, CancellationToken cancellationToken)
+    private async Task<int> StartOneShotAsync(
+        SessionStart start,
+        string prompt,
+        AgentMode mode,
+        JsonLinesOutput? jsonLines,
+        CancellationToken cancellationToken)
     {
         if (!TryGetNewSessionProfile(start, out var chosen, out _))
         {
@@ -203,7 +219,6 @@ internal sealed partial class SessionCommand(
         }
 
         var request = start.Request;
-        var jsonLines = JsonLinesFor(request);
         using var terminal = terminals.CreateOneShot(jsonLines);
         sessionSignIn.Write = terminal.WriteError;
         using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -357,11 +372,6 @@ internal sealed partial class SessionCommand(
         chosen = new NewSessionProfile(profileName, profile, signIn);
 
         return true;
-    }
-
-    private JsonLinesOutput? JsonLinesFor(CliRequest request)
-    {
-        return request.OutputFormat == OutputFormat.Jsonl ? new JsonLinesOutput(streams.Out) : null;
     }
 
     private sealed record SessionStart(CliRequest Request, PromptLibrary Prompts, string ProfileName);

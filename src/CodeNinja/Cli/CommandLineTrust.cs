@@ -45,17 +45,17 @@ internal sealed partial class CommandLineBuilder
         }
     }
 
-    private async Task<bool> IsTrustedAsync(string root, bool interactive, CancellationToken cancellationToken)
+    private async Task<(bool Trusted, bool Once)> ResolveTrustAsync(string root, bool interactive, CancellationToken cancellationToken)
     {
         if (ProjectTrust.IsGranted(root))
         {
-            return true;
+            return (true, false);
         }
 
         // The trust question goes to stderr. Don't consume an answer if the question isn't visible.
         if (!interactive || _streams.IsInputRedirected || _streams.IsOutputRedirected || _streams.IsErrorRedirected)
         {
-            return false;
+            return (false, false);
         }
 
         var canonical = ProjectTrust.Canonical(root);
@@ -65,7 +65,7 @@ internal sealed partial class CommandLineBuilder
         var answer = (await _streams.In.ReadLineAsync(cancellationToken))?.Trim();
         if (answer is not ("trust" or "once"))
         {
-            return false;
+            return (false, false);
         }
 
         try
@@ -80,7 +80,7 @@ internal sealed partial class CommandLineBuilder
                 ProjectTrust.Set(canonical, true);
             }
 
-            return true;
+            return (true, answer == "once");
         }
         catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {

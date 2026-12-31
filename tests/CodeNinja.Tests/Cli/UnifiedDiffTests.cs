@@ -42,6 +42,30 @@ public sealed class UnifiedDiffTests
         Assert.Equal(["@@ -1 +1 @@", "-a", "+b"], UnifiedDiff.Lines("a\n", "b\n"));
     }
 
+    [Theory]
+    [InlineData(1_800, false)] // One-sided middle, even within the edit budget.
+    [InlineData(2_001, false)]
+    [InlineData(2_002, true)] // Both sides nonempty, but the line-count difference alone exceeds the budget.
+    public void LargeInsertionsAndDeletionsKeepContextWithoutBuildingAQuadraticTrace(int count, bool replace)
+    {
+        var shortText = replace ? "head\nold\ntail" : "head\ntail";
+        var longText = "head\n" + Numbered(count) + "tail";
+        var shortRange = replace ? "1,3" : "1,2";
+        var longRange = $"1,{count + 2}";
+        var numbers = Enumerable.Range(1, count);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var added = UnifiedDiff.Lines(shortText, longText);
+        var deleted = UnifiedDiff.Lines(longText, shortText);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal([$"@@ -{shortRange} +{longRange} @@", " head", .. replace ? ["-old"] : Array.Empty<string>(),
+            .. numbers.Select(i => $"+{i}"), " tail", NoNewline], added);
+        Assert.Equal([$"@@ -{longRange} +{shortRange} @@", " head", .. numbers.Select(i => $"-{i}"),
+            .. replace ? ["+old"] : Array.Empty<string>(), " tail", NoNewline], deleted);
+        // A single 1,800-edit trace takes >12 MiB. Leave ample room for both inputs and rendered hunks.
+        Assert.True(allocated < 4 * 1024 * 1024, $"Allocated {allocated:N0} bytes");
+    }
+
     [Fact]
     public void ChangesAtMostSixLinesApartShareAHunk_FartherOnesSplit()
     {

@@ -297,6 +297,31 @@ public sealed class ContextArchiveUnitTests
     }
 
     [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "messages[0].role is unsupported", false)]
+    [InlineData(HttpStatusCode.UnprocessableEntity, "input[2].name is invalid", false)]
+    [InlineData(HttpStatusCode.BadRequest, "messages[0].role is unsupported", true)]
+    public async Task UnrelatedHistoryErrorsAreNotRetriedOrMasked(HttpStatusCode status, string reason, bool afterRollback)
+    {
+        Commit(("source", "Read", Body, ""));
+        var entry = Assert.Single(_archive.Entries);
+        Stage(entry.Id);
+        var error = new HttpRequestException(reason, null, status);
+        var client = new ScriptedChatClient();
+        client.OnGetStreamingResponse = (_, _) => afterRollback && client.RequestsReceived.Count == 1
+            ? throw new HttpRequestException("messages[2].content: invalid tool_result", null, HttpStatusCode.UnprocessableEntity)
+            : throw error;
+        using var wrapper = new ArchiveChatClient(client, _archive, _warnings.Add);
+        await using var updates = wrapper.GetStreamingResponseAsync(_session.Transcript).GetAsyncEnumerator();
+
+        Assert.Same(error, await Assert.ThrowsAsync<HttpRequestException>(() => updates.MoveNextAsync().AsTask()));
+        Assert.Equal(afterRollback ? 2 : 1, client.RequestsReceived.Count);
+        Assert.Equal(entry.Reference, Values(client.RequestsReceived[0])[0]);
+        if (afterRollback) Assert.Equal(Body, Values(client.RequestsReceived[1])[0]);
+        Assert.Equal(afterRollback ? 1 : 0, _warnings.Count);
+        Assert.False(_archive.Archived(entry.Id));
+    }
+
+    [Theory]
     [InlineData("partial")]
     [InlineData(null)]
     public async Task ADiscardMarkerAfterAProviderUpdateDoesNotReopenRollback(string? text)

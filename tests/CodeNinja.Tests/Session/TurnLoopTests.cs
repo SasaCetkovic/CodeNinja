@@ -205,6 +205,56 @@ public class TurnLoopTests
         Assert.Equal(before + 2, session.Transcript.Count);
     }
 
+    private sealed class FailingCompletionTerminal(bool cancel) : ConsoleTerminal(outWriter: TextWriter.Null, errorWriter: TextWriter.Null), ITurnTerminal
+    {
+        public int Completions { get; private set; }
+
+        void ITurnTerminal.ResponseCompleted(string text, string? reasoning)
+        {
+            if (++Completions != 1) return;
+            if (cancel) throw new OperationCanceledException();
+            throw new IOException("output failed");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailureAfterCommittingAToolRound_DoesNotSaveItAgain(bool cancel)
+    {
+        var folder = Directory.CreateTempSubdirectory("cn-turn-commit-").FullName;
+        try
+        {
+            var id = Guid.CreateVersion7().ToString();
+            var hashes = PrefixHashes.Compute([], new PrefixParts("v", "i"));
+            using var terminal = new FailingCompletionTerminal(cancel);
+            using var client = new ScriptedStreamChatClient(_ => new[] { Calls("c1"), Results("c1") }.ToAsyncEnumerable());
+            using (var store = SessionStore.Create(folder, id, () => new SessionHeader(id, folder, "p", hashes)))
+            {
+                var session = new CodeNinja.Session.Session(folder, _dummyProfile, id, store);
+                var result = await new TurnLoop(session, client, terminal).RunTurnAsync("Q", _dummyPrefix);
+
+                Assert.False(result.IsSuccess);
+                Assert.Equal(cancel, result.IsCanceled);
+                if (!cancel) Assert.IsType<IOException>(result.Error);
+                Assert.Equal(1, terminal.Completions);
+                Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], session.Transcript.Select(m => m.Role));
+            }
+
+            // Use the strict reader: ordinary resume tolerates duplicate IDs in older histories.
+            using var stream = File.OpenRead(SessionStore.PathFor(folder, id));
+            var loaded = SessionStore.ReadIntactRoot(stream, id, null, CancellationToken.None);
+            Assert.Equal(2, loaded.Units.Count);
+            var messages = loaded.Units[1].Messages;
+            Assert.Equal("c1", Assert.Single(messages[0].Contents.OfType<FunctionCallContent>()).CallId);
+            Assert.Equal("c1", Assert.Single(messages[1].Contents.OfType<FunctionResultContent>()).CallId);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     private static ChatResponseUpdate Calls(params string[] callIds) => new()
     {
         Role = ChatRole.Assistant,

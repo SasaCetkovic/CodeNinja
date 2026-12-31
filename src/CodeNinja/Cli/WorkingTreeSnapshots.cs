@@ -79,8 +79,12 @@ public static partial class WorkingTreeSnapshots
         if (pane)
         {
             await view.CopyPaneIndexAsync(repository.IndexPath, cancellationToken);
-            // In linked worktrees the common info/exclude is beside objects, not beside the worktree's index.
-            view.CopyExcludes(Path.GetDirectoryName(repository.ObjectsPath)!);
+        }
+
+        // Cleanup must still see untracked files hidden by a local exclude before removing a worktree.
+        if (purpose != GitStatusPurpose.WorktreeCleanup)
+        {
+            view.CopyExcludes(repository.CommonDirectory);
         }
 
         return await view.StatusAsync(projectRoot, environment, purpose, options, cancellationToken);
@@ -298,6 +302,7 @@ public static partial class WorkingTreeSnapshots
             using var view = new PassiveGit();
             Directory.CreateDirectory(store);
             var environment = view.Prepare(projectRoot, repository.IndexPath, repository.ObjectsPath, repository.Format, store);
+            view.CopyExcludes(repository.CommonDirectory);
 
             // Exit 1: some paths could not be indexed and are left out; any other failure (128 is fatal and can leave
             // a stale index) fails the snapshot.
@@ -426,7 +431,11 @@ public static partial class WorkingTreeSnapshots
 
     private sealed record GitRun(int ExitCode, string Stdout, string Stderr, string? Failure = null);
 
-    private sealed record Repository(string IndexPath, string ObjectsPath, string Format);
+    private sealed record Repository(string IndexPath, string ObjectsPath, string Format)
+    {
+        // In linked worktrees the common info/exclude is beside objects, not beside the worktree's index.
+        public string CommonDirectory => Path.GetDirectoryName(ObjectsPath)!;
+    }
 
     private sealed record GitLocation(SnapshotResult Status, Repository? Repository);
 }

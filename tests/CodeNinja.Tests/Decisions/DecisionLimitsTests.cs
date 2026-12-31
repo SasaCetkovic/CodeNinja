@@ -1,6 +1,8 @@
 using System.Text;
+using System.Text.Json;
 using CodeNinja.Decisions;
 using CodeNinja.Exceptions;
+using CodeNinja.Jev;
 
 namespace CodeNinja.Tests.Decisions;
 
@@ -66,6 +68,34 @@ public class DecisionLimitsTests
         Assert.StartsWith(prefix, state, StringComparison.Ordinal);
         Assert.False(char.IsHighSurrogate(prefix[^1]));
         Assert.Equal(enforcedText, DecisionLimits.Enforce(new DecisionRequest(state, [question])).State.ToWireText());
+    }
+
+    [Fact]
+    public void Enforce_BatchedQuestionsAlsoShareOneRequestContext()
+    {
+        var questions = Enumerable.Range(1, 3).Select(i => new NoulQuestion($"q{i}", new string('a', 18_000))).ToArray();
+        var state = new string('"', 12_000); // Text counts once, before JSON transport escaping.
+
+        var enforced = DecisionLimits.Enforce(new DecisionRequest(state, questions));
+        var wire = JsonElement.Parse(JevWire.Body("jev-latest", enforced.State, questions));
+        var batchBytes = Encoding.UTF8.GetByteCount(wire.GetProperty("questions").GetRawText());
+
+        Assert.EndsWith(TruncationMarker, enforced.State.ToWireText());
+        Assert.Equal(DecisionLimits.MaxRequestContextBytes, Encoding.UTF8.GetByteCount(wire.GetProperty("state").GetString()!) + batchBytes);
+        Assert.Same(enforced, DecisionLimits.Enforce(enforced));
+        Assert.Throws<DecisionRequestException>(() => DecisionLimits.Enforce(
+            new DecisionRequest("s", [.. questions, new NoulQuestion("q4", new string('b', 18_000))])));
+    }
+
+    [Fact]
+    public void Enforce_ExactFitNeedsNoSpaceForATruncationMarker()
+    {
+        var question = new NoulQuestion("q", "");
+        int room = DecisionLimits.MaxStateAndQuestionBytes - DecisionLimits.QuestionBytes(question);
+        var request = new DecisionRequest("s", [question with { Instructions = new string('a', room - 1) }]);
+
+        Assert.Same(request, DecisionLimits.Enforce(request));
+        Assert.Throws<DecisionRequestException>(() => DecisionLimits.Enforce(request with { State = "ss" }));
     }
 
     [Theory]

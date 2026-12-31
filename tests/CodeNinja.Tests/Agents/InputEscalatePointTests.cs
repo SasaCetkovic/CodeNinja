@@ -3,6 +3,9 @@ using System.Text.Json;
 using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.Decisions;
+using CodeNinja.Jev;
+using CodeNinja.Tests.Jev;
+using CodeNinja.Tests.Search;
 
 namespace CodeNinja.Tests.Agents;
 
@@ -99,7 +102,29 @@ public sealed class InputEscalatePointTests
     {
         Assert.Null(Point.Interpret(Input(), PointFallbackCases.Noul("needsUser", null), 0.7));
         Assert.Null(Point.Interpret(Input(), PointFallbackCases.Noul("needsUser", double.NaN), 0.7));
+        Assert.Null(Point.Interpret(Input(), PointFallbackCases.Noul("needsUser", -0.2), 0.7));
+        Assert.Null(Point.Interpret(Input(), PointFallbackCases.Noul("needsUser", 1.2), 0.7));
         Assert.Null(Point.Interpret(Input(), PointFallbackCases.Noul("isAnswer", 0.1), 0.7));
+    }
+
+    [Theory]
+    [InlineData(-0.2, false, InputEscalatePoint.AskUser, DecisionFallbackReasons.InvalidResponse)]
+    [InlineData(0, false, InputEscalatePoint.KeepDefault, null)]
+    [InlineData(1, false, InputEscalatePoint.AskUser, null)]
+    [InlineData(0, true, InputEscalatePoint.AskUser, DecisionFallbackReasons.InvalidRequest)]
+    public async Task Runner_UsesTheDefaultOnlyWithAValidProbabilityAndCompleteState(double probability, bool oversized, string expected, string? reason)
+    {
+        var input = oversized ? Input(options: Enumerable.Repeat(new string('"', 1_000), 20).ToList()) : Input();
+        var answer = new { model = "jev-1", answers = new { needsUser = new { type = "noul", noul = probability } } };
+        var handler = FakeJevHandler.Json(JsonSerializer.Serialize(answer, TestJson.Options));
+        using var http = new HttpClient(handler);
+        var runner = new DecisionRunner(new JevClient(http, "test", "jev-latest"), new JevSettings(Enabled: true),
+            new CapturingJevDiagnostics().LoggerFor<DecisionRunner>(), TimeProvider.System);
+
+        var decision = await runner.RunAsync(Point, input, CancellationToken.None);
+
+        Assert.Equal((expected, reason), (decision.Value, decision.FallbackReason));
+        Assert.Equal(oversized ? 0 : 1, handler.RequestCount);
     }
 
     [Theory]

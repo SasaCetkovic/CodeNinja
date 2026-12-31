@@ -29,7 +29,8 @@ public sealed class FileLogProvider : ILoggerProvider, ISupportExternalScope
     private readonly ConcurrentDictionary<string, FileLogger> _loggers = new(StringComparer.Ordinal);
     private readonly HashSet<string> _onceKeys = new(StringComparer.Ordinal);
     private readonly FileLogOptions _options;
-    private readonly Channel<byte[]> _queue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(QueueCapacity) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
+    // TryWrite never waits. Wait mode makes it return false on a full queue so Enqueue can count the drop.
+    private readonly Channel<byte[]> _queue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(QueueCapacity) { FullMode = BoundedChannelFullMode.Wait, SingleReader = true });
     private int _heldCount;
     private int _linesDropped;
     private int _linesFormatted;

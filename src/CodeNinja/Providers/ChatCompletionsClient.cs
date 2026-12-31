@@ -35,7 +35,7 @@ public class ChatCompletionsClient : ProtocolChatClient
 
     private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin)
     {
-        var request = BuildRequestPayload(chatMessages, options, effectiveModelId, isStreaming: true);
+        var request = BuildRequestPayload(chatMessages, options, effectiveModelId, origin);
 
         return JsonSerializer.SerializeToUtf8Bytes(request, ProvidersJsonContext.Default.ChatCompletionsRequest);
     }
@@ -65,19 +65,15 @@ public class ChatCompletionsClient : ProtocolChatClient
         return new StreamState();
     }
 
-    private ChatCompletionsRequest BuildRequestPayload(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, bool isStreaming)
+    private ChatCompletionsRequest BuildRequestPayload(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin)
     {
         var request = new ChatCompletionsRequest
         {
             Model = effectiveModelId,
-            Messages = BuildWireMessages(chatMessages, effectiveModelId)
+            Messages = BuildWireMessages(chatMessages, origin)
         };
 
-        if (isStreaming)
-        {
-            AddStreaming(request);
-        }
-
+        AddStreaming(request);
         AddSamplingAndLimits(request, options);
         AddTools(request, options);
         AddBodyExtras(request);
@@ -208,7 +204,7 @@ public class ChatCompletionsClient : ProtocolChatClient
         };
     }
 
-    private List<ChatCompletionsMessage> BuildWireMessages(IEnumerable<ChatMessage> chatMessages, string targetModelId)
+    private List<ChatCompletionsMessage> BuildWireMessages(IEnumerable<ChatMessage> chatMessages, string origin)
     {
         var wireMessages = new List<ChatCompletionsMessage>();
 
@@ -228,7 +224,7 @@ public class ChatCompletionsClient : ProtocolChatClient
             }
             else if (message.Role == ChatRole.Assistant)
             {
-                wireMessages.Add(AssistantMessage(message, targetModelId));
+                wireMessages.Add(AssistantMessage(message, origin));
             }
             else
             {
@@ -260,10 +256,10 @@ public class ChatCompletionsClient : ProtocolChatClient
         }
     }
 
-    private ChatCompletionsAssistantMessage AssistantMessage(ChatMessage message, string targetModelId)
+    private ChatCompletionsAssistantMessage AssistantMessage(ChatMessage message, string origin)
     {
         string? reasoningContent = null;
-        if (!ShouldStripReasoning(message, targetModelId))
+        if (ProtocolClientSupport.CanReplayReasoning(message, origin, protectedData: false))
         {
             var reasoningItems = message.Contents.OfType<TextReasoningContent>().ToList();
             if (reasoningItems.Count > 0)
@@ -293,68 +289,11 @@ public class ChatCompletionsClient : ProtocolChatClient
             new ChatCompletionsToolCallFunction(call.Name, ProtocolClientSupport.ArgumentsJson(call)));
     }
 
-    private bool ShouldStripReasoning(ChatMessage message, string targetModelId)
-    {
-        if (message.AdditionalProperties == null || !message.AdditionalProperties.TryGetValue("cn.origin", out var stamp))
-        {
-            return false;
-        }
-
-        var origin = stamp is JsonElement element ? element.GetString() : stamp?.ToString();
-
-        if (string.IsNullOrWhiteSpace(origin))
-        {
-            return false;
-        }
-
-        var parts = origin.Split('|');
-        if (parts.Length >= 3)
-        {
-            var originModel = parts[1];
-            var originProtocol = parts[2];
-
-            if (!string.Equals(originModel, targetModelId, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(originProtocol, Protocol, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            return false;
-        }
-
-        var currentOrigin = $"{OriginProvider}|{targetModelId}|{Protocol}";
-
-        return !string.Equals(origin, currentOrigin, StringComparison.OrdinalIgnoreCase);
-    }
-
     private Uri GetRequestUri()
     {
-        var endpoint = _profile.Endpoint;
-        if (!string.IsNullOrWhiteSpace(endpoint))
-        {
-            var trimmed = endpoint.Trim().TrimEnd('/');
+        var endpoint = string.IsNullOrWhiteSpace(_profile.Endpoint) ? HttpClient.BaseAddress?.AbsoluteUri ?? "https://api.openai.com/v1" : _profile.Endpoint;
 
-            if (trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
-            {
-                return new Uri(trimmed, UriKind.RelativeOrAbsolute);
-            }
-
-            return new Uri(trimmed + "/chat/completions", UriKind.RelativeOrAbsolute);
-        }
-
-        if (HttpClient.BaseAddress != null)
-        {
-            var baseUri = HttpClient.BaseAddress.AbsoluteUri.TrimEnd('/');
-
-            if (baseUri.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
-            {
-                return new Uri(baseUri, UriKind.Absolute);
-            }
-
-            return new Uri(baseUri + "/chat/completions", UriKind.Absolute);
-        }
-
-        return new Uri("https://api.openai.com/v1/chat/completions");
+        return ProtocolClientSupport.RequestUri(endpoint, "/chat/completions");
     }
 
     private static ChatFinishReason? ParseFinishReason(string? reason)

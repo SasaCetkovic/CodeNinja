@@ -18,6 +18,7 @@ public readonly record struct JsonRpcReply(JsonElement? Result, int? ErrorCode =
 public sealed class JsonRpcConnection : IAsyncDisposable
 {
     private static readonly TimeSpan _closeGrace = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan _backgroundWriteTimeout = TimeSpan.FromSeconds(2);
 
     private readonly Stream _input;
     private readonly Action<string, JsonElement> _onNotification;
@@ -84,7 +85,11 @@ public sealed class JsonRpcConnection : IAsyncDisposable
         }
         finally
         {
-            _pending.TryRemove(id, out _);
+            if (!_pending.TryRemove(id, out _) && !sent)
+            {
+                // Close may have faulted the reply before the write finished.
+                _ = ObserveAsync(answer.Task);
+            }
         }
     }
 
@@ -131,10 +136,8 @@ public sealed class JsonRpcConnection : IAsyncDisposable
         }
     }
 
-    // Caller cancellation mid-write would leave a partial frame on the shared stream.
     private async Task WriteAsync(byte[] body, CancellationToken cancellationToken)
     {
-        var header = Encoding.ASCII.GetBytes(string.Create(CultureInfo.InvariantCulture, $"Content-Length: {body.Length}\r\n\r\n"));
         await _writeLock.WaitAsync(cancellationToken);
         try
         {
@@ -143,20 +146,60 @@ public sealed class JsonRpcConnection : IAsyncDisposable
                 throw new JsonRpcClosedException(reason);
             }
 
-            await _output.WriteAsync(header, _stop.Token);
-            await _output.WriteAsync(body, _stop.Token);
-            await _output.FlushAsync(_stop.Token);
-        }
-        catch (Exception ex) when ((ex is IOException && ex is not JsonRpcClosedException) || ex is ObjectDisposedException ||
-                                   (ex is OperationCanceledException && _stop.IsCancellationRequested))
-        {
-            throw new JsonRpcClosedException(_closedReason ?? "the connection was closed");
+            cancellationToken.ThrowIfCancellationRequested();
+            // A pipe write can block synchronously or ignore cancellation. Keep it off the caller and read loop.
+            var frame = Task.Run(() => WriteFrameAsync(body), _stop.Token);
+            try
+            {
+                await WaitForFrameAsync(frame, cancellationToken);
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException or TimeoutException)
+            {
+                // No subsequent frame may follow a partial one. Retire the connection before releasing the lock;
+                // LspManager replaces it on the next call, killing the process even if the native write is stuck.
+                Close("the connection failed while writing a frame");
+                _ = _stop.CancelAsync();
+                _ = ObserveAsync(frame);
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new JsonRpcClosedException(_closedReason!);
+            }
         }
         finally
         {
             _writeLock.Release();
         }
     }
+
+    private async Task WaitForFrameAsync(Task frame, CancellationToken cancellationToken)
+    {
+        // Replies to the peer and $/cancelRequest have no caller deadline of their own.
+        if (cancellationToken == _stop.Token)
+        {
+            await frame.WaitAsync(_backgroundWriteTimeout, cancellationToken);
+            return;
+        }
+
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
+        try
+        {
+            await frame.WaitAsync(bound.Token);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Finish a healthy in-flight notification and let the caller commit its document state exactly once.
+            await frame.WaitAsync(_closeGrace, _stop.Token);
+        }
+    }
+
+    private async Task WriteFrameAsync(byte[] body)
+    {
+        var header = Encoding.ASCII.GetBytes(string.Create(CultureInfo.InvariantCulture, $"Content-Length: {body.Length}\r\n\r\n"));
+        await _output.WriteAsync(header, _stop.Token);
+        await _output.WriteAsync(body, _stop.Token);
+        await _output.FlushAsync(_stop.Token);
+    }
+
+    private static async Task ObserveAsync(Task task) => await task.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
     private async Task ReadLoopAsync(CancellationToken cancellationToken)
     {

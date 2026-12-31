@@ -11,8 +11,9 @@ public sealed class GrepTool
 
     private const string _Description =
         "Searches file contents with a regular expression. Supports full regex syntax (e.g. \"log.*Error\", \"function\\s+\\w+\"). " +
-        "Filter files with the glob parameter (e.g. \"*.js\", \"**/*.tsx\") or the type parameter (e.g. \"js\", \"py\", \"rust\"). " +
-        "output_mode: \"files_with_matches\" (default) lists matching file paths, \"content\" shows matching lines, \"count\" shows match counts per file. " +
+        "Filter files by glob (e.g. \"*.js\", \"**/*.tsx\"), type (e.g. \"js\", \"py\", \"rust\"), or both (files must satisfy both). " +
+        "output_mode: \"files_with_matches\" (default) lists matching file paths, \"content\" shows matching lines, \"count\" counts matching lines per file, " +
+        "or individual matches when multiline is true and the pattern can span lines. " +
         "Results are in path order with absolute paths. Gitignored files are included unless respectIgnore is true. " +
         "Use multiline: true for patterns that span lines. " +
         "Sensitive files such as .env files and private keys are left out; the result says how many matches were withheld.";
@@ -25,7 +26,7 @@ public sealed class GrepTool
                                       "path": { "type": "string", "description": "File or directory to search in (absolute, or relative to the project root). Defaults to the project root." },
                                       "glob": { "type": "string", "description": "Glob pattern to filter files (e.g. \"*.js\", \"*.{ts,tsx}\")" },
                                       "type": { "type": "string", "description": "File type to search (e.g. js, py, rust, go, java). More efficient than glob for standard file types." },
-                                      "output_mode": { "type": "string", "enum": ["content", "files_with_matches", "count"], "description": "Output mode: \"content\" shows matching lines, \"files_with_matches\" shows file paths (default), \"count\" shows match counts." },
+                                      "output_mode": { "type": "string", "enum": ["content", "files_with_matches", "count"], "description": "Output mode: \"content\" shows matching lines, \"files_with_matches\" shows file paths (default), \"count\" counts matching lines per file (individual matches when multiline is true and the pattern can span lines)." },
                                       "-i": { "type": "boolean", "description": "Case insensitive search" },
                                       "-n": { "type": "boolean", "description": "Show line numbers in output. Requires output_mode: \"content\". Defaults to true." },
                                       "-A": { "type": "integer", "minimum": 0, "description": "Number of lines to show after each match. Requires output_mode: \"content\"." },
@@ -151,16 +152,17 @@ public sealed class GrepTool
     {
         var (argv, hasContext) = BuildArguments(args);
         var mode = ToolArgs.GetString(args, "output_mode") ?? "files_with_matches";
-        var glob = ToolArgs.GetString(args, "glob");
+        var glob = ToolArgs.GetString(args, "glob") is { Length: > 0 } pattern ? pattern : null;
+        var type = ToolArgs.GetString(args, "type") is { Length: > 0 } fileType ? fileType : null;
         var respectIgnore = ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault;
 
-        var result = respectIgnore && !string.IsNullOrEmpty(glob)
-            ? await SearchListedFilesAsync(
-                argv,
-                glob,
-                ToolArgs.GetString(args, "type"),
-                hasContext,
-                cancellationToken)
+        // Leave the common type-only project search to rg. Explicit files bypass filters and explicitly
+        // named directories can bypass ancestor ignores, so apply the filters through a listing there.
+        var filteredScope = (glob is not null || type is not null) && !string.IsNullOrWhiteSpace(ToolArgs.GetString(args, "path"));
+        var listFiles = (glob is not null && (type is not null || respectIgnore)) ||
+                        (filteredScope && (File.Exists(argv[^1]) || (respectIgnore && Directory.Exists(argv[^1]))));
+        var result = listFiles
+            ? await SearchListedFilesAsync(argv, glob, type, respectIgnore, hasContext, cancellationToken)
             : await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, maxOutputChars: _MaxOutputChars);
 
         // The cap may split a record. Files mode already ignores paths without a terminating NUL.
@@ -263,27 +265,26 @@ public sealed class GrepTool
         return int.TryParse(count, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 1;
     }
 
-    // --glob overrides ignore files, so let Glob filter out ignored files before the search.
+    // --glob overrides both ignore files and --type, so let Glob intersect the filters before the search.
     private async Task<RipgrepResult> SearchListedFilesAsync(
         List<string> argv,
-        string glob,
+        string? glob,
         string? type,
+        bool respectIgnore,
         bool hasContext,
         CancellationToken cancellationToken)
     {
-        var searchPath = argv[^1];
-        var listArgv = RipgrepRunner.BuildBaseArguments(true);
-        listArgv.Add("--files");
-        listArgv.Add("--null");
-        RipgrepRunner.AddGlob(listArgv, glob);
-        listArgv.Add("--");
-        listArgv.Add(searchPath);
-
-        var listing = await GlobTool.RunAsync(listArgv, respectIgnore: true, _projectRoot, cancellationToken, type);
-
-        if (listing.ExitCode >= 2 && listing.StandardOutput.Length == 0)
+        var listing = await GlobTool.RunAsync(_projectRoot, argv[^1], glob, type, respectIgnore, cancellationToken);
+        if (listing.StandardOutput.Length == 0)
         {
-            return listing;
+            if (listing.ExitCode >= 2)
+            {
+                return listing;
+            }
+
+            // Validate the regex even if no file passed both filters.
+            argv[^1] = "-";
+            return await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, standardInput: string.Empty);
         }
 
         var files = SearchPaths.SplitNul(listing.StandardOutput);
@@ -299,7 +300,8 @@ public sealed class GrepTool
             }
         }
 
-        return output.ToResult();
+        var result = output.ToResult();
+        return result.ExitCode == 1 && listing.ExitCode >= 2 ? listing with { StandardOutput = string.Empty } : result;
     }
 
     private static int? AddCount(List<string> argv, string flag, int? value)

@@ -60,10 +60,9 @@ public partial class Repl
             status += " Copied from the old workspace; the original is unchanged.";
             if (!interactive)
             {
-                var hint = _settings.Restricted
-                    ? $"--restricted --resume {session.SessionId}"
-                    : $"--resume {session.SessionId} (repeat --trust-project for one-time trust)";
-                _terminal.WriteError($"Copied conversation. Resume here with {hint}.");
+                var hint = ResumeHint.Command(session.SessionId, _settings.Restricted);
+                var reminder = _settings.Restricted ? "" : " (repeat --trust-project for one-time trust)";
+                _terminal.WriteError($"Copied conversation. Resume here with {hint}{reminder}.");
             }
         }
 
@@ -173,9 +172,7 @@ public partial class Repl
         }
 
         var id = DisplayText.Safe(Session.SessionId);
-        var resume = _worktreeName is { } worktree
-            ? $"codeninja -w {DisplayText.Safe(worktree)} --resume {id}"
-            : $"codeninja --resume {id}";
+        var resume = ResumeHint.Command(id, _settings.Restricted, _worktreeName);
         var line = $"Session {id}. Resume with: {resume}";
         return _terminal.UseColor ? TerminalStyle.GrayText(line) : line;
     }

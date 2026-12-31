@@ -53,7 +53,8 @@ internal sealed record SessionChatResolutionLine(
 internal sealed record SessionChatCursorLine(
     string Ts,
     [property: JsonPropertyName("agent")] string Agent,
-    [property: JsonPropertyName("id")] long Id) : SessionChatLine(Ts);
+    [property: JsonPropertyName("id")] long Id,
+    [property: JsonPropertyName("held")] long[] Held) : SessionChatLine(Ts);
 
 internal sealed record SessionChatRenderedMessage(
     [property: JsonPropertyName("id")] long Id,

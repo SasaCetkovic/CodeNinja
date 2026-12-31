@@ -54,9 +54,9 @@ public sealed class InputEscalatePoint : DecisionPoint<InputEscalateInput, strin
             input.Options.Take(MaxOptions).Select(option => InputPointText.Cut(option, MaxOptionBytes)).ToList(),
             InputPointText.Cut(input.Recommended, MaxOptionBytes));
 
-        return new DecisionRequest(
+        return InputPointText.Request(
             DecisionState.FromObject(state, AgentsJsonContext.Wire.InputEscalateState),
-            [new NoulQuestion(_NeedsUserQuestionId, _Instructions, _TrueCriteria, _FalseCriteria)]);
+            new NoulQuestion(_NeedsUserQuestionId, _Instructions, _TrueCriteria, _FalseCriteria));
     }
 
     public override string Fallback(InputEscalateInput input)

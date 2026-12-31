@@ -1160,6 +1160,33 @@ public sealed class ReplChatTests : IDisposable
     }
 
     [Fact]
+    public async Task ClearAfterChatOnlyActivityStartsFreshWithoutOfferingResumeOfAnAbsentTranscript()
+    {
+        using var input = new GatedInput("/help");
+        var tmux = new FakeTmux();
+        var parent = new Handler((_, _, _) => Task.FromResult(Text("side reply")));
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using var repl = await CreateAsync([parent, parent], terminal, settings: Settings(tmux: true), tmux: tmux);
+        var running = Task.Run(() => repl.RunAsync());
+        await input.Reading(2).WaitAsync(Wait);
+        var split = await tmux.ChatSplit().WaitAsync(Wait);
+        var feed = split[Array.IndexOf(split, "tmux-chat") + 1];
+        var inbox = split[Array.IndexOf(split, "tmux-chat") + 2];
+        File.AppendAllText(inbox, "@main first question\n");
+        await Until(() => ReadShared(feed).Contains("side reply", StringComparison.Ordinal));
+        var before = repl.AcpSessionId;
+        input.Give("/clear");
+        await input.Reading(3).WaitAsync(Wait);
+        input.Give(null);
+        Assert.Equal(0, await running.WaitAsync(Wait));
+        Assert.NotEqual(before, repl.AcpSessionId);
+        Assert.Contains("/context reset", _stdout.ToString());
+        Assert.DoesNotContain("/resume " + before, _stdout.ToString());
+        Assert.False(File.Exists(Path.Combine(Sessions, before + ".jsonl")));
+        Assert.Equal(2, tmux.Commands.Count(c => c.Contains("tmux-chat")));
+    }
+
+    [Fact]
     public async Task AnOperatorLineInTheChatPane_WithMentionOfMainOrNoMention_AnswersViaSideForkInChat_WithoutTouchingMainConversation()
     {
         var keys = new LiveKeys();

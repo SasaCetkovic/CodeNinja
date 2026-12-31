@@ -24,7 +24,7 @@ public sealed class SearchEngine
         SensitiveFiles? sensitiveFiles = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
-        _projectRoot = Path.GetFullPath(projectRoot);
+        _projectRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
         _ranker = ranker ?? FallbackSearchRanker.Instance;
         _symbolIndex = symbolIndex ?? new SymbolIndex();
         _respectIgnoreDefault = respectIgnoreDefault;
@@ -51,7 +51,9 @@ public sealed class SearchEngine
 
         var effectiveRespectIgnore = respectIgnore ?? _respectIgnoreDefault;
         var eligibleFiles = await RepositoryFiles.DiscoverAsync(_projectRoot, searchPath, cancellationToken);
-        var textHits = await SearchTextAsync(query, searchPath, effectiveRespectIgnore, eligibleFiles, cancellationToken);
+        var textHits = effectiveRespectIgnore
+            ? await SearchListedFilesAsync(query, eligibleFiles, cancellationToken)
+            : await SearchScopeAsync(query, searchPath, cancellationToken);
 
         var symbolHits = await SearchSymbolsAsync(query, eligibleFiles, cancellationToken);
 
@@ -94,31 +96,26 @@ public sealed class SearchEngine
     {
         return string.IsNullOrWhiteSpace(path)
             ? _projectRoot
-            : Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(_projectRoot, path));
+            : Path.TrimEndingDirectorySeparator(Path.GetFullPath(path, _projectRoot));
     }
 
-    private async Task<List<SearchHit>> SearchTextAsync(
-        string query,
-        string scope,
-        bool respectIgnore,
-        IReadOnlyList<string> eligibleFiles,
-        CancellationToken cancellationToken)
+    private async Task<List<SearchHit>> SearchScopeAsync(string query, string scope, CancellationToken cancellationToken)
     {
-        if (!respectIgnore)
+        var argv = MatchArguments(query, respectIgnore: false);
+        argv.AddRange(["--", scope]);
+        var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken);
+        var matches = ParseMatches(result.StandardOutput, cancellationToken);
+        if (result.ExitCode >= 2 && matches.Count == 0 && !(Directory.Exists(scope) && result.HasOnlyTraversalErrors))
         {
-            var argv = MatchArguments(query, respectIgnore: false);
-            argv.AddRange(["--", scope]);
-            var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken);
-            var matches = ParseMatches(result.StandardOutput, cancellationToken);
-            if (result.ExitCode >= 2 && matches.Count == 0 && !(Directory.Exists(scope) && IsRecoverableTraversalFailure(result)))
-            {
-                throw new SearchException(result.FirstErrorLine);
-            }
-
-            return matches;
+            throw new SearchException(result.FirstErrorLine);
         }
 
-        // rg bypasses ignore rules for explicit paths, so only pass files admitted by discovery.
+        return matches;
+    }
+
+    // rg bypasses ignore rules for explicit paths, so only pass files admitted by discovery.
+    internal async Task<List<SearchHit>> SearchListedFilesAsync(string query, IReadOnlyList<string> eligibleFiles, CancellationToken cancellationToken)
+    {
         if (eligibleFiles.Count == 0)
         {
             // Validate the regex even when there are no files to search.
@@ -134,8 +131,15 @@ public sealed class SearchEngine
             cancellationToken.ThrowIfCancellationRequested();
             var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken);
             hits.AddRange(ParseMatches(result.StandardOutput, cancellationToken));
-            if (result.ExitCode >= 2 && !IsRecoverableTraversalFailure(result))
+            if (result.ExitCode >= 2 && !result.HasOnlyTraversalErrors)
             {
+                // --json emits a summary even for a walk without matches. A regex compilation failure
+                // produces no records at all, so retrying the same query on every batch won't help.
+                if (result.StandardOutput.Length == 0 && hits.Count == 0)
+                {
+                    throw new SearchException(result.FirstErrorLine);
+                }
+
                 error ??= result.FirstErrorLine;
             }
         }
@@ -154,13 +158,6 @@ public sealed class SearchEngine
         argv.AddRange(["--json", "-e", query]);
 
         return argv;
-    }
-
-    private static bool IsRecoverableTraversalFailure(RipgrepResult result)
-    {
-        var errors = result.StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-        return errors.Length > 0 && errors.All(error => error.Contains("(os error ", StringComparison.Ordinal));
     }
 
     private async Task<List<SearchHit>> SearchSymbolsAsync(string query, IReadOnlyList<string> files, CancellationToken cancellationToken)

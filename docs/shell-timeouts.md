@@ -29,7 +29,7 @@ Set each shell's cap **in whole seconds** in [settings](../README.md#settings). 
 
 A command gets the smaller of its `timeout` (or the 120,000 ms default) and the active shell's cap, up to a hard ceiling of 4,294,967,294 ms. Raising a cap does not increase the default. In this example Bash is active and capped at 30 s even without an override. Switching to Zsh gives a 90 s cap and PowerShell keeps its 600 s cap.
 
-`tools.timeoutSeconds` (default `120`) applies to other tool calls, including [MCP](mcp.md) requests. It does **not** shorten a running shell command, though it caps how long a queued command can wait for an earlier write or command in the same batch before starting. Hook, MCP connection, and [LSP](lsp.md) timeouts are separate.
+`tools.timeoutSeconds` (default `120`) applies to other tool calls, including [MCP](mcp.md) requests. In layered settings, `0` inherits the lower layer and a negative value resets the timeout to 120 seconds. It does **not** shorten a running shell command, though it caps how long a queued command can wait for an earlier write or command in the same batch before starting. Hook, MCP connection, and [LSP](lsp.md) timeouts are separate.
 
 ## Zsh command behavior
 
@@ -51,4 +51,4 @@ This formatting does not change the command sent to the shell, the [JSONL](jsonl
 - A timed-out command returns `error: timed out after <seconds>s` (the effective limit) followed by any captured output, with no exit-code line. Normal [output limits](../README.md#tool-output-truncation) still apply.
 - Ctrl+C cancels the command and returns `error: canceled`, not a timeout. Do not rely on partial output.
 
-On timeout or Ctrl+C, CodeNinja tries to stop the process tree. This does not undo changes or guarantee cleanup of detached processes. On Windows, even a background command launched by Git Bash can lose its parent process and keep running.
+On timeout or Ctrl+C, CodeNinja tries to stop the process tree. It waits up to one second for the direct child to exit and for the pipes to drain, even if the child has already closed its output streams. This does not undo changes or guarantee cleanup of detached processes. On Windows, even a background command launched by Git Bash can lose its parent process and keep running.

@@ -103,6 +103,24 @@ public sealed class SymbolIndexCacheTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _index.ReadFilesAsync(Paths(), cts.Token, skipParserFailures: true));
     }
 
+    [Search.SymlinkFact]
+    public async Task SettledFileLink_ReflectsEditsAndDeletionOfItsTarget()
+    {
+        var target = Path("original.py");
+        var alias = Path("alias.py");
+        var settled = DateTime.UtcNow.AddHours(-1);
+        WriteWithTime(target, OldSource, settled);
+        File.CreateSymbolicLink(alias, target).LastWriteTimeUtc = settled;
+        var first = Assert.Single(await _index.ReadFileAsync(alias, CancellationToken.None));
+        Assert.Equal(alias, first.FilePath);
+        Assert.Equal("OldName", first.Name);
+
+        WriteWithTime(target, NewSource, settled.AddMinutes(1));
+        Assert.Equal("NewName", await NamesAsync(alias));
+        File.Delete(target);
+        await Assert.ThrowsAnyAsync<IOException>(() => NamesAsync(alias));
+    }
+
     [Fact]
     public async Task RacyMtime_IsNeverCached()
     {

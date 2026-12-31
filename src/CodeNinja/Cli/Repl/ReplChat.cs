@@ -592,7 +592,7 @@ public partial class Repl
     // Callers must hold state.FeedLock.
     private static void WriteNewEntries(ChatState state, TmuxChatPane pane)
     {
-        foreach (var message in state.Room.Chat.Messages.Where(m => m.Id > state.FeedId))
+        foreach (var message in state.Room.Chat.MessagesAfter(state.FeedId))
         {
             foreach (var line in FeedLines(message))
             {

@@ -7,14 +7,17 @@ namespace CodeNinja.Search;
 // Capped output can end mid-record even when the exit code is zero.
 public sealed record RipgrepResult(int ExitCode, string StandardOutput, string StandardError, bool OutputCapped = false)
 {
+    internal string[] ErrorLines => StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    // Only actual file errors are recoverable. A crashed backend can fail without writing a diagnostic.
+    internal bool HasOnlyTraversalErrors => ErrorLines is { Length: > 0 } errors && errors.All(error => error.Contains("(os error ", StringComparison.Ordinal));
+
     // Keep ripgrep's backend-specific prefix out of model-facing errors.
     public string FirstErrorLine
     {
         get
         {
-            var line = StandardError
-                    .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .FirstOrDefault() ?? $"search failed with exit code {ExitCode}";
+            var line = ErrorLines.FirstOrDefault() ?? $"search failed with exit code {ExitCode}";
 
             return line.StartsWith("rg: ", StringComparison.Ordinal) ? line[4..] : line;
         }

@@ -146,6 +146,16 @@ public sealed partial class SessionChat : IDisposable
         }
     }
 
+    /// <summary>Snapshot just the new entries for the pane without acknowledging any deliveries.</summary>
+    internal IReadOnlyList<SessionChatMessage> MessagesAfter(long id)
+    {
+        lock (_lock)
+        {
+            var start = IndexAfter(_messages, id);
+            return start == _messages.Count ? [] : _messages.GetRange(start, _messages.Count - start);
+        }
+    }
+
     public IReadOnlyList<ChatMember> Members
     {
         get
@@ -577,12 +587,7 @@ public sealed partial class SessionChat : IDisposable
             }
             else
             {
-                if (_heldBack.TryGetValue(agent, out var held))
-                {
-                    held.ExceptWith(taken.Select(m => m.Id));
-                }
-
-                Advance(agent, taken[^1].Id);
+                Advance(agent, taken[^1].Id, taken);
             }
 
             return new ChatDelivery(taken, remaining) { OpenRequestIds = agent == MainAgent ? RequestPreview() : [] };
@@ -605,15 +610,8 @@ public sealed partial class SessionChat : IDisposable
             var returned = source.GetRange(start, count);
             if (!requestsOnly && returned.Count > 0)
             {
-                if (FirstUnread(agent) is { } firstUnread && returned.Exists(m => m.Id == firstUnread.Id))
-                {
-                    Advance(agent, returned[^1].Id);
-                }
-
-                if (_heldBack.TryGetValue(agent, out var held))
-                {
-                    held.ExceptWith(returned.Where(m => m.Resolution is not null).Select(m => m.Id));
-                }
+                var includesFirst = FirstUnread(agent) is { } firstUnread && returned.Exists(m => m.Id == firstUnread.Id);
+                Advance(agent, includesFirst ? returned[^1].Id : 0, returned);
             }
 
             return new ChatDelivery(returned, source.Count - start - count) { OpenRequestIds = requestsOnly ? [] : RequestPreview() };
@@ -774,14 +772,34 @@ public sealed partial class SessionChat : IDisposable
 
     private SessionChatMessage? FirstUnread(string agent) => Unread(agent).FirstOrDefault();
 
-    private void Advance(string agent, long id)
+    private void Advance(string agent, long id, List<SessionChatMessage>? delivered = null)
     {
+        // A page may acknowledge an answer behind the cursor, even when it cannot advance the cursor.
+        var acknowledged = false;
+        if (delivered is not null && _heldBack.TryGetValue(agent, out var held) && held.Count > 0)
+        {
+            foreach (var message in delivered)
+            {
+                if (message.Resolution is not null) acknowledged |= held.Remove(message.Id);
+            }
+        }
+
         var cursor = _cursors.GetValueOrDefault(agent);
-        if (cursor >= id)
+        if (id > cursor)
+        {
+            HoldOpenQuestions(agent, cursor, id);
+            _cursors[agent] = id;
+        }
+        else if (!acknowledged)
         {
             return;
         }
 
+        if (agent == MainAgent) SaveMainCursor();
+    }
+
+    private void HoldOpenQuestions(string agent, long cursor, long id)
+    {
         for (var i = IndexAfter(_messages, cursor); i < _messages.Count && _messages[i].Id <= id; i++)
         {
             var entry = _messages[i];
@@ -795,8 +813,6 @@ public sealed partial class SessionChat : IDisposable
                 held.Add(entry.Id);
             }
         }
-
-        MoveCursor(agent, id);
     }
 
     private int IndexOf(long id)
@@ -846,16 +862,15 @@ public sealed partial class SessionChat : IDisposable
         return null;
     }
 
-    /// <summary>Only main's cursor needs to survive a session resume.</summary>
-    private void MoveCursor(string agent, long id)
+    private SessionChatCursorLine MainCursor(DateTime time)
     {
-        if (_cursors.GetValueOrDefault(agent) >= id)
-        {
-            return;
-        }
+        return new SessionChatCursorLine(Timestamp(time), MainAgent, _cursors[MainAgent], _heldBack.GetValueOrDefault(MainAgent)?.ToArray() ?? []);
+    }
 
-        _cursors[agent] = id;
-        if (agent != MainAgent || !_headerWritten || _file is null)
+    /// <summary>Only main's cursor needs to survive a session resume.</summary>
+    private void SaveMainCursor()
+    {
+        if (!_headerWritten || _file is null)
         {
             return;
         }
@@ -863,7 +878,7 @@ public sealed partial class SessionChat : IDisposable
         try
         {
             using var lines = new MemoryStream();
-            WriteLine(lines, new SessionChatCursorLine(Timestamp(DateTime.UtcNow), agent, id));
+            WriteLine(lines, MainCursor(DateTime.UtcNow));
             WriteAll(_file, lines);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ObjectDisposedException)
@@ -931,9 +946,9 @@ public sealed partial class SessionChat : IDisposable
             WriteEntry(lines, message);
         }
 
-        if (_messages.Count > 0 && _cursors.GetValueOrDefault(MainAgent) is var cursor and > 0)
+        if (_messages.Count > 0 && _cursors.GetValueOrDefault(MainAgent) > 0)
         {
-            WriteLine(lines, new SessionChatCursorLine(Timestamp(time), MainAgent, cursor));
+            WriteLine(lines, MainCursor(time));
         }
     }
 
@@ -1095,14 +1110,7 @@ public sealed partial class SessionChat : IDisposable
                 case "resolution":
                     return ReadResolution(root);
                 case "cursor":
-                    if (root.GetProperty("agent").GetString() is MainAgent && root.GetProperty("id").TryGetInt64(out var cursor))
-                    {
-                        _cursors[MainAgent] = cursor;
-
-                        return true;
-                    }
-
-                    return false;
+                    return ReadCursor(root);
                 default:
                     return false;
             }
@@ -1111,6 +1119,41 @@ public sealed partial class SessionChat : IDisposable
         {
             return false;
         }
+    }
+
+    private bool ReadCursor(JsonElement root)
+    {
+        if (root.GetProperty("agent").GetString() != MainAgent || !root.GetProperty("id").TryGetInt64(out var cursor) || cursor < 0)
+        {
+            return false;
+        }
+
+        if (root.TryGetProperty("held", out var list))
+        {
+            var held = new SortedSet<long>();
+            foreach (var item in list.EnumerateArray())
+            {
+                var id = item.GetInt64();
+                var index = IndexOf(id);
+                if (id > cursor || index < 0 || _messages[index] is not { IsQuestion: true, Sender: not MainAgent })
+                {
+                    return false;
+                }
+
+                held.Add(id);
+            }
+
+            _heldBack[MainAgent] = held;
+        }
+        else
+        {
+            // Legacy cursors only recorded an ID. A later advance is the only evidence an answer was read.
+            _heldBack.GetValueOrDefault(MainAgent)?.RemoveWhere(id => _messages[IndexOf(id)].Resolution is not null);
+            HoldOpenQuestions(MainAgent, _cursors.GetValueOrDefault(MainAgent), cursor);
+        }
+
+        _cursors[MainAgent] = cursor;
+        return true;
     }
 
     private bool ReadMessage(JsonElement root, bool question)

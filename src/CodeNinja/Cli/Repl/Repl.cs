@@ -1437,8 +1437,12 @@ public partial class Repl : IAsyncDisposable
         toolInvoker.SetLoopLimit(profile.LoopLimit, profileName);
         toolInvoker.ResultSuffixWithSteers = RootToolResultSuffix;
         toolInvoker.ObserveWrite = ObserveTurnWrite;
-        toolInvoker.CallStarted += _toolActivity.Started;
-        toolInvoker.CallCompleted += _toolActivity.Completed;
+        toolInvoker.CaptureFileChanges = _terminal.RendersToolActivity;
+        if (_terminal.RendersToolActivity)
+        {
+            toolInvoker.CallStarted += _toolActivity.Started;
+            toolInvoker.CallCompleted += _toolActivity.Completed;
+        }
         if (ArchiveEnabled)
         {
             session.Archive = new ContextArchive(session, _terminal.WriteError);

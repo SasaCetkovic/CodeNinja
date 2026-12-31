@@ -12,7 +12,7 @@ Only stdout changes; stderr, session files, and diagnostics logs keep their usua
 
 ## Stream format
 
-Each stdout line is one compact UTF-8 JSON object terminated by `\n` (internal newlines escaped), with camelCase keys and a `type` field. Lines are written atomically: concurrent tool calls and sub-agents interleave across lines, never within one.
+Each stdout line is one compact JSON object terminated by `\n` (internal newlines escaped), with camelCase keys and a `type` field. Pipes and redirected files receive UTF-8 without a byte order mark, regardless of the console code page. CodeNinja flushes each event and writes lines atomically: concurrent tool calls and sub-agents interleave across lines, never within one.
 
 `start.schemaVersion` (currently `1`) versions this stream independently of session files and diagnostics logs. Ignore unknown event types, fields, and `outcome` values.
 

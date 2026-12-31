@@ -2,7 +2,10 @@ using System.Text.Json;
 using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
+using CodeNinja.Providers;
+using CodeNinja.Tests.Providers;
 using CodeNinja.Utilities;
+using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Agents;
 
@@ -144,6 +147,47 @@ public sealed class ChildProfileResolverTests
 
         Assert.Equal("no permitted profile for the sub-agent: the parent's profile 'P' uses provider 'fireworks', which " +
                      "agents.routing.deniedProviders denies" + ending, ex.Message);
+    }
+
+    [Theory]
+    [InlineData("responses", "high", null, null)]
+    [InlineData("responses", "high", "low", "medium")]
+    [InlineData("responses", null, "low", null)]
+    [InlineData("responses", null, "low", "medium")]
+    [InlineData("anthropic", "high", null, null)]
+    [InlineData("anthropic", "high", "low", "medium")]
+    [InlineData("anthropic", null, "low", null)]
+    [InlineData("anthropic", null, "low", "medium")]
+    public async Task ChildSelection_SendsResolvedEffortAlongsideSiblingExtras(string protocol, string? requested, string? conflicting, string? profileDefault)
+    {
+        bool responses = protocol == Profile.ResponsesProtocol;
+        string field = responses ? "reasoning" : "output_config";
+        string sibling = responses ? "summary" : "format";
+        var nested = new Dictionary<string, JsonElement>
+        {
+            [sibling] = responses ? JsonValues.FromString("detailed") : JsonElement.Parse("""{"type":"json_schema"}""")
+        };
+        if (conflicting is not null) nested["effort"] = JsonValues.FromString(conflicting);
+        string? expected = requested ?? profileDefault;
+        var configured = new Profile("child", Provider: "custom", Model: "m", Effort: profileDefault is null ? null : $"{profileDefault}|high",
+            Extras: new() { [field] = JsonValues.FromObject(nested) });
+        var settings = new Settings(Profiles: [configured], Providers: new() { ["custom"] = new("https://example.test/v1", "key", protocol) });
+
+        var child = ChildProfileResolver.Resolve(settings, "parent", new Profile("parent"), "child", requested, null, new ChildRouteOpinion());
+        var handler = ResponsesHandler.Streams(responses
+            ? ResponsesFixtures.Events(ResponsesFixtures.Created, ResponsesFixtures.Completed())
+            : AnthropicFixtures.TextStream("done"));
+        using var http = new HttpClient(handler);
+        using ProtocolChatClient client = responses ? new ResponsesClient(http, child.Profile) : new AnthropicMessagesClient(http, child.Profile);
+        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "go")]);
+
+        var sent = Assert.Single(handler.Requests).Json().GetProperty(field);
+        Assert.Equal(expected, child.Profile.EffectiveEffort);
+        Assert.Equal(requested is null ? "profile" : "call", child.EffortSource);
+        Assert.Equal(expected, sent.TryGetProperty("effort", out var effort) ? effort.GetString() : null);
+        Assert.Equal(expected is not null, sent.TryGetProperty("effort", out _));
+        Assert.True(JsonElement.DeepEquals(nested[sibling], sent.GetProperty(sibling)));
+        Assert.True(JsonElement.DeepEquals(JsonValues.FromObject(nested), configured.Extras![field]));
     }
 
     [Fact]

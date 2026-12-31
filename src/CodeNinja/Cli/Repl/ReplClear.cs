@@ -14,21 +14,21 @@ public partial class Repl
             return false;
         }
 
-        // An empty transcript can still have pending handoff context, a goal or extra write access.
-        if (Session.Transcript.Count == 0 && _pendingHandoffContext is null && _goal is null && _additionalDirectories.Count == 0)
+        // The operator can already have a whole chat exchange before the first main prompt.
+        if (Session.Transcript.Count == 0 && _chat.Room.Chat.LastId == 0 && _pendingHandoffContext is null && _goal is null && _additionalDirectories.Count == 0)
         {
             _terminal.WriteLine("Nothing to clear: this session has no messages yet.");
 
             return false;
         }
 
-        var previousId = Session.SessionId;
+        var resume = _store.IsCreated ? $" /resume {DisplayText.Safe(Session.SessionId)} returns to the previous one." : "";
         await StartFreshSessionAsync(
             null,
             sessionId =>
             {
                 _terminal.ClearScreen();
-                _terminal.WriteLine($"Cleared: started session {sessionId} (profile '{DisplayText.Safe(CurrentProfileName)}', mode '{Mode.ToWire()}'). /resume {DisplayText.Safe(previousId)} returns to the previous one.");
+                _terminal.WriteLine($"Cleared: started session {sessionId} (profile '{DisplayText.Safe(CurrentProfileName)}', mode '{Mode.ToWire()}').{resume}");
             },
             cancellationToken);
 

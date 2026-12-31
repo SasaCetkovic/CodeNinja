@@ -43,24 +43,15 @@ public sealed class GlobTool
         return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, ExecuteAsync);
     }
 
-    private List<string> BuildArguments(AIFunctionArguments args)
-    {
-        var argv = RipgrepRunner.BuildBaseArguments(RespectIgnore(args));
-        argv.Add("--files");
-
-        // NUL-terminated paths, so a file name with a line break is read whole.
-        argv.Add("--null");
-        RipgrepRunner.AddGlob(argv, ToolArgs.GetString(args, "pattern") ?? string.Empty);
-        argv.Add("--");
-        argv.Add(SearchPaths.Resolve(_projectRoot, ToolArgs.GetString(args, "path")));
-
-        return argv;
-    }
-
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
-        var argv = BuildArguments(args);
-        var result = await RunAsync(argv, RespectIgnore(args), _projectRoot, cancellationToken);
+        var result = await RunAsync(
+            _projectRoot,
+            SearchPaths.Resolve(_projectRoot, ToolArgs.GetString(args, "path")),
+            ToolArgs.GetString(args, "pattern") ?? string.Empty,
+            type: null,
+            ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault,
+            cancellationToken);
 
         // Filtered here rather than in RunAsync, whose unfiltered listing Grep's listed-file search also uses.
         var (output, withheld) = SearchPaths.WithoutSensitivePaths(result.StandardOutput, _sensitiveFiles);
@@ -68,43 +59,116 @@ public sealed class GlobTool
         return SearchPaths.FormatHits(result with { StandardOutput = output }, "No files found", null, withheld);
     }
 
-    // A --glob whitelist overrides ignore files, so enforcing them requires a separate listing without --glob.
+    // A positive --glob overrides both --type and ignore rules. Apply those on a separate, scoped walk.
     internal static async Task<RipgrepResult> RunAsync(
-        List<string> argv,
-        bool respectIgnore,
         string projectRoot,
-        CancellationToken cancellationToken,
-        string? type = null)
+        string scope,
+        string? glob,
+        string? type,
+        bool respectIgnore,
+        CancellationToken cancellationToken)
     {
-        var result = await RipgrepRunner.RunAsync(argv, projectRoot, cancellationToken);
-
-        if ((!respectIgnore && string.IsNullOrEmpty(type)) || result.StandardOutput.Length == 0)
+        scope = ScopeSpelling(projectRoot, scope);
+        RipgrepResult? matches = null;
+        if (glob is not null)
         {
-            return result;
+            matches = await ListGlobAsync(projectRoot, scope, glob, respectIgnore, cancellationToken);
+            // Validate a supplied type even when the glob found nothing.
+            if (string.IsNullOrEmpty(type) && (!respectIgnore || matches.StandardOutput.Length == 0))
+            {
+                return matches;
+            }
         }
 
-        var listArgv = RipgrepRunner.BuildBaseArguments(true);
-        listArgv.Add("--files");
-        listArgv.Add("--null");
-        if (!string.IsNullOrEmpty(type))
+        try
         {
-            // A --glob whitelist overrides --type too, so the type filter applies to this glob-free listing.
-            listArgv.Add("--type");
-            listArgv.Add(type);
+            var (files, listing) = await RepositoryFiles.DiscoverFilteredAsync(projectRoot, scope, respectIgnore, type, cancellationToken);
+            if (matches is not null)
+            {
+                // Intersect even on exit 2 with partial output, so ignored files never leak through.
+                var matched = new HashSet<string>(SearchPaths.SplitNul(matches.StandardOutput), ProjectPaths.Comparer);
+                files.RemoveAll(path => !matched.Contains(path));
+                if (matches.ExitCode >= 2)
+                {
+                    listing = matches;
+                }
+            }
+
+            return WithFiles(listing, files);
         }
-
-        listArgv.Add("--");
-        listArgv.Add(argv[^1]);
-        var listing = await RipgrepRunner.RunAsync(listArgv, projectRoot, cancellationToken);
-        var allowed = new HashSet<string>(SearchPaths.SplitNul(listing.StandardOutput), StringComparer.Ordinal);
-        var kept = string.Concat(SearchPaths.SplitNul(result.StandardOutput).Where(allowed.Contains).Select(path => path + "\0"));
-
-        // Intersect even on exit 2 with partial output, so ignored files never leak through.
-        return result with { StandardOutput = kept, ExitCode = kept.Length == 0 && result.ExitCode < 2 ? 1 : result.ExitCode };
+        catch (SearchException ex)
+        {
+            return new RipgrepResult(2, string.Empty, ex.Message);
+        }
     }
 
-    private bool RespectIgnore(AIFunctionArguments args)
+    // A macOS volume can accept different casing than rg sees when it walks the parent.
+    // Use directory entries rather than realpath so a requested symlink keeps its alias.
+    private static string ScopeSpelling(string projectRoot, string scope)
     {
-        return ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault;
+        if (!OperatingSystem.IsMacOS() || scope == projectRoot || (!File.Exists(scope) && !Directory.Exists(scope))) return scope;
+
+        var directory = scope.StartsWith(projectRoot, StringComparison.Ordinal) && ProjectPaths.TryRelative(projectRoot, scope) is not null
+            ? projectRoot : Path.GetPathRoot(scope)!;
+        var options = new EnumerationOptions { AttributesToSkip = 0, MatchCasing = MatchCasing.CaseInsensitive };
+        try
+        {
+            foreach (var part in scope[directory.Length..].Split('/', StringSplitOptions.RemoveEmptyEntries))
+            {
+                directory = EntrySpelling(directory, part, options);
+            }
+            return directory;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            return scope; // Leave traversal diagnostics to rg.
+        }
+    }
+
+    private static string EntrySpelling(string directory, string part, EnumerationOptions options)
+    {
+        var requested = Path.Combine(directory, part);
+        var spelling = requested;
+        foreach (var entry in Directory.EnumerateFileSystemEntries(directory, part, options))
+        {
+            // A case-sensitive volume can contain both spellings. Prefer the exact one.
+            if (entry == requested) return entry;
+            if (entry.Equals(requested, StringComparison.OrdinalIgnoreCase)) spelling = entry;
+        }
+        return spelling;
+    }
+
+    private static async Task<RipgrepResult> ListGlobAsync(
+        string projectRoot,
+        string scope,
+        string glob,
+        bool respectIgnore,
+        CancellationToken cancellationToken)
+    {
+        var argv = RipgrepRunner.BuildBaseArguments(respectIgnore);
+        argv.AddRange(["--files", "--null"]);
+        RipgrepRunner.AddGlob(argv, glob);
+        if (!File.Exists(scope))
+        {
+            argv.AddRange(["--", scope]);
+            return await RipgrepRunner.RunAsync(argv, projectRoot, cancellationToken);
+        }
+
+        // rg never filters an explicitly named file. List just its parent and retain only the requested path.
+        var parent = Path.GetDirectoryName(scope)!;
+        if (RepositoryFiles.HasLinkAncestor(scope, parent, includeRoot: false))
+        {
+            argv.Add("--follow");
+        }
+
+        argv.AddRange(["--max-depth", "1", "--", parent]);
+        var result = await RipgrepRunner.RunAsync(argv, projectRoot, cancellationToken);
+        return WithFiles(result, SearchPaths.SplitNul(result.StandardOutput).Where(path => ProjectPaths.Comparer.Equals(path, scope)));
+    }
+
+    private static RipgrepResult WithFiles(RipgrepResult result, IEnumerable<string> files)
+    {
+        var output = string.Concat(files.Select(path => path + "\0"));
+        return result with { StandardOutput = output, ExitCode = result.ExitCode >= 2 ? result.ExitCode : output.Length == 0 ? 1 : 0 };
     }
 }

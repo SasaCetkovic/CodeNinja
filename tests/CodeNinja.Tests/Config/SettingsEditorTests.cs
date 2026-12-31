@@ -141,19 +141,37 @@ public sealed class SettingsEditorTests : IDisposable
         Assert.False(File.Exists(ProjectPath));
     }
 
-    [Fact]
-    public void MaxIterations_ZeroInheritsTheLowerLimitOrUnlimitedDefault()
+    [Theory]
+    [InlineData("tools.maxIterations", "unlimited", int.MaxValue)]
+    [InlineData("tools.timeoutSeconds", "120", 120)]
+    public void ToolLimits_ZeroInheritsAndNegativeResetsToDefault(string key, string displayDefault, int runtimeDefault)
     {
-        const string key = "tools.maxIterations";
+        int RuntimeLimit()
+        {
+            var tools = SinkLoggers.UnloggedSettings.Load(Project, null, Xdg, Home, TextWriter.Null).Tools!;
+            return key == "tools.maxIterations" ? tools.EffectiveMaxIterations : tools.EffectiveTimeoutSeconds;
+        }
+
         Editor.Set(SettingsLayer.Project, key, "0");
         var row = Row(key);
-        Assert.Equal(("unlimited", SettingsLayer.Default), (row.Value, row.Source));
+        Assert.Equal((displayDefault, SettingsLayer.Default), (row.Value, row.Source));
 
-        var change = Editor.Set(SettingsLayer.User, key, "40");
-        Assert.Null(change.OverriddenBy);
-        Assert.Equal(40, change.Effective!.Tools!.EffectiveMaxIterations);
+        Assert.Null(Editor.Set(SettingsLayer.User, key, "3").OverriddenBy);
+        Assert.Equal(3, RuntimeLimit());
         row = Row(key);
-        Assert.Equal(("40", SettingsLayer.User), (row.Value, row.Source));
+        Assert.Equal(("3", SettingsLayer.User), (row.Value, row.Source));
+        var inherited = Editor.Show(row.Key);
+        Assert.Equal(row, inherited.Effective);
+        Assert.Equal(["3", "0"], inherited.Layers.Select(layer => layer.Value));
+
+        Editor.Set(SettingsLayer.Project, key, "-1");
+        Assert.Equal(ProjectPath, Editor.Set(SettingsLayer.User, key, "4").OverriddenBy);
+        Assert.Equal(runtimeDefault, RuntimeLimit());
+        row = Row(key);
+        Assert.Equal((displayDefault, SettingsLayer.Project), (row.Value, row.Source));
+        var reset = Editor.Show(row.Key);
+        Assert.Equal(row, reset.Effective);
+        Assert.Equal(["4", "-1"], reset.Layers.Select(layer => layer.Value));
     }
 
     [Fact]

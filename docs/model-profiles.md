@@ -57,6 +57,8 @@ These providers are available on every load (`codeninja providers defaults`). Re
 | `chatgpt` | `responses` | `https://chatgpt.com/backend-api/codex` | ChatGPT sign-in (`auth: "chatgpt"`) |
 | `claude`, `agy`, `codex`, `opencode` | harness (built-in) | CLI default | CLI sign-in |
 
+For HTTP providers, `endpoint` can be a base URL or the complete resource URL. CodeNinja appends `/chat/completions`, `/responses`, or `/v1/messages` only if missing, before any query string. For example, `https://gateway.example/v1?api-version=1` on `responses` posts to `https://gateway.example/v1/responses?api-version=1`.
+
 ### Shipped profiles
 
 The shipped `main` profiles in fallback order. All set `type: "main"`, `editFormat: "searchReplace"` (`Edit`), and `loopLimit: 3`. Only `GPT Astra` sets `cost: "subscription"`.
@@ -96,6 +98,8 @@ Profiles don't inherit from each other, so editing `GLM 5.4` won't touch other p
 Full schema is in [Profile fields](../README.md#profile-fields). The main knobs to know:
 
 - `effort`: `|`-separated levels, default first; override via top-level `effort`, `--effort <level>`, or `/effort <level>`. Leave it unset to offer `low|medium|high|xhigh|max` without touching the provider default (`opencode` without `model` offers none). See [Reasoning effort](../README.md#reasoning-effort).
+- In a root session, `extras` replaces whole request fields. For example, `"reasoning": { "summary": "auto" }` in `extras` drops the selected Responses effort. Sub-agents keep their resolved model and effort (including the provider default), preserving sibling fields such as `reasoning.summary` or other Anthropic `output_config` settings.
+- If a string `extras.model` overrides the model, reasoning replay checks the model sent in the request. The session saves a fingerprint of that override, not the expanded value. [Usage events](jsonl-output.md#field-details) still report the requested model before overrides.
 - The [tmux status pane](../README.md#sub-agents-in-tmux-panes) updates immediately after `/effort` or `/profile`. It shows `provider default` when no level is sent. If `extras` replaces `reasoning_effort`, `reasoning.effort` or `output_config.effort`, the pane shows the override instead of the selected level. It displays `overridden` for values outside the profile and built-in level lists to avoid exposing arbitrary settings.
 - `loopLimit`: positive integer capping identical back-to-back tool calls in one turn before CodeNinja tells the model to try something else. Separate from `tools.maxIterations` (unlimited by default).
 - `contextWindow`: positive integer used locally (unless the [model-facing meter](model-meter.md) is on) by [`/context`](../README.md#context), the context meter, `context.warnPercent` (default `60`), and one-shot [automatic handoff](../README.md#automatic-handoff) (`context.handoffPercent`, default `80`). Without it, counts show without percentages and one-shot auto-handoff is off. Check the limit at your provider: third-party hosts sometimes serve smaller windows than the vendor.

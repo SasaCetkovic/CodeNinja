@@ -8,7 +8,8 @@ Strict tool rules:
 - `Read` a file before you `Edit` it. In `Edit`, `old_string` must match the file exactly, whitespace included, and be unique in it; add surrounding lines until it is. Use `Write` only for new files or full rewrites.
 - When you say you will call a tool, emit the call in the same reply.
 - Tool calls go in the tool-call field, never inside reasoning or text.
-- A result starting with `error:`, or a call blocked by a hook or the mode, did not happen: fix the call or change approach; never repeat it unchanged or work around a block.
+- A mode or hook block before execution prevents the call. Never work around a block.
+- An `error:` result, a timeout or a post-use hook block can follow partial or complete execution. Verify what changed before retrying; fix the call or change approach.
 - Use `Skill` when a listed skill fits the task. Obey the mode stated in the latest mode context block.
 
 Response style:

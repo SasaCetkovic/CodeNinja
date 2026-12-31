@@ -49,6 +49,12 @@ public sealed class InputReplyPoint : DecisionPoint<InputReplyInput, string>
     {
         ArgumentNullException.ThrowIfNull(input);
 
+        var line = input.Line.Trim();
+        if (!DecisionText.FitsUtf8(line, MaxLineBytes))
+        {
+            throw new DecisionRequestException("The reply exceeds the line byte limit.");
+        }
+
         var exchange = input.Exchange.TakeLast(MaxExchange)
             .Select(e => new ExchangeState(
                 InputPointText.Cut(e.User, MaxExchangeBytes),
@@ -58,11 +64,11 @@ public sealed class InputReplyPoint : DecisionPoint<InputReplyInput, string>
             InputPointText.Cut(input.Question, MaxQuestionBytes),
             input.Options.Take(MaxOptions).Select(option => InputPointText.Cut(option, MaxOptionBytes)).ToList(),
             exchange,
-            InputPointText.Cut(input.Line.Trim(), MaxLineBytes));
+            line);
 
-        return new DecisionRequest(
+        return InputPointText.Request(
             DecisionState.FromObject(state, AgentsJsonContext.Wire.InputReplyState),
-            [new NoulQuestion(_IsAnswerQuestionId, _Instructions, _TrueCriteria, _FalseCriteria)]);
+            new NoulQuestion(_IsAnswerQuestionId, _Instructions, _TrueCriteria, _FalseCriteria));
     }
 
     public override string Fallback(InputReplyInput input)

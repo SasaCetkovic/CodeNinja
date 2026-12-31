@@ -129,7 +129,13 @@ internal static class ProgramHarness
                 if (repoMapFactory != null) services.AddTransient<IRepoMapSource>(_ => new HarnessRepoMaps(repoMapFactory));
                 configureServices?.Invoke(services);
             }, cancellationToken);
-            return new Result(exitCode, stdout.ToString(), stderr.ToString()) { RawStdout = rawStdout.ToArray() };
+            var bytes = rawStdout.ToArray();
+            // JSONL assertions consume the same text on a terminal and a pipe. Keep raw-only commands like `prompt show` separate.
+            if (bytes.Length != 0 && args.Contains("--output-format"))
+            {
+                stdout.Write(new System.Text.UTF8Encoding(false, true).GetString(bytes));
+            }
+            return new Result(exitCode, stdout.ToString(), stderr.ToString()) { RawStdout = bytes };
         }
         finally
         {

@@ -42,6 +42,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
     // A wake or an automatic follow-up can have its own unfinished edit before the prompt resumes.
     private readonly LinkedList<(string Text, int Cursor)> _promptDrafts = new();
+    private LineEditorResult? _unfinishedPaste;
 
     // Exit and signal handlers can interrupt a read and must know whether to restore the terminal.
     private volatile bool _pasteModeOn;
@@ -496,7 +497,30 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     // A blocking read can't check for preemption while it waits for a key.
     public PromptRead ReadPromptLine(Func<bool> preempt) => ReadPromptLine(preempt, null);
 
-    public void ClearPromptDraft() => _promptDrafts.Clear();
+    public void ClearPromptDraft()
+    {
+        _promptDrafts.Clear();
+        if (_unfinishedPaste is { } pending)
+        {
+            // Forget the old session's text but drain the rest of its paste before accepting new input.
+            _unfinishedPaste = pending with { Line = null, Cursor = 0 };
+        }
+    }
+
+    private void FinishInterruptedPaste(LineEditor editor)
+    {
+        if (_unfinishedPaste is not { } pending)
+        {
+            return;
+        }
+
+        _unfinishedPaste = null;
+        var draft = editor.FinishPaste(pending);
+        if (pending.Line is not null && draft.Text.Length > 0)
+        {
+            _promptDrafts.AddLast(draft);
+        }
+    }
 
     public PromptRead ReadPromptLine(Func<bool> preempt, IInputDrafts? drafts)
     {
@@ -602,18 +626,20 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
             }
         };
 
-        // A non-prompt read mustn't consume the user's unfinished prompt.
-        var (draft, cursor) = (string.Empty, 0);
-        if (preempt is not null && _promptDrafts.First is { } first)
-        {
-            (draft, cursor) = first.Value;
-            _promptDrafts.RemoveFirst();
-        }
-
         LineEditorResult result;
         try
         {
             SwitchPasteOn();
+            FinishInterruptedPaste(editor);
+
+            // A non-prompt read mustn't consume the user's unfinished prompt.
+            var (draft, cursor) = (string.Empty, 0);
+            if (preempt is not null && _promptDrafts.First is { } first)
+            {
+                (draft, cursor) = first.Value;
+                _promptDrafts.RemoveFirst();
+            }
+
             result = editor.ReadLine(prompt, draft, cursor, preempt);
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException)
@@ -725,6 +751,12 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
     private void EndRead(bool treatControlCAsInput)
     {
+        SwitchPasteOff();
+        SetTreatControlCAsInput(treatControlCAsInput);
+    }
+
+    private void SwitchPasteOff()
+    {
         if (_pasteModeOn)
         {
             try
@@ -737,8 +769,6 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
             _pasteModeOn = false;
         }
-
-        SetTreatControlCAsInput(treatControlCAsInput);
     }
 
     private void AddToHistory(LineEditorResult result)

@@ -92,7 +92,8 @@ internal sealed class ChatRoom
     {
         var roster = RosterLine(agent);
         var delivery = Chat.TakeUnread(agent);
-        if (operatorMentionId is not { } opId)
+        // A typed turn can answer the operator while a scheduled wake waits for the pane.
+        if (operatorMentionId is not { } opId || Chat.HasPostedAfter(agent, opId))
         {
             return delivery is null ? null : SessionChat.DeliveryBlock(agent, WithRecordNote(roster, delivery.Messages), delivery, ToolHints);
         }

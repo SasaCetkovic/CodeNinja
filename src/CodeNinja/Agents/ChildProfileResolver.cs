@@ -95,16 +95,46 @@ public static class ChildProfileResolver
             effortSource = callEffort is not null ? Source.Call : Source.Type;
         }
 
-        // Extras must not override the child's selected model or effort, even when effort is null.
-        var extras = profile.Extras is null ? null : new Dictionary<string, JsonElement>(profile.Extras, StringComparer.Ordinal);
-        extras?.Remove("model");
-        extras?.Remove("reasoning_effort");
+        var child = profile with
+        {
+            EffectiveEffort = effort,
+            Extras = profile.Extras is null ? null : new Dictionary<string, JsonElement>(profile.Extras, StringComparer.Ordinal)
+        };
+        if (child.Extras is { } extras)
+        {
+            extras.Remove("model");
+            extras.Remove("reasoning_effort");
+            MergeNestedEffort(child, extras);
+        }
 
-        return new ChildProfileResolution(
-            profileName,
-            profile with { EffectiveEffort = effort, Extras = extras },
-            Name(profileSource),
-            Name(effortSource));
+        return new ChildProfileResolution(profileName, child, Name(profileSource), Name(effortSource));
+    }
+
+    // Body extras replace entire objects. Keep sibling settings without overriding the child's effort,
+    // including the profile's first level or the provider default when no level was selected.
+    private static void MergeNestedEffort(Profile child, Dictionary<string, JsonElement> extras)
+    {
+        var field = string.Equals(child.Protocol, Profile.ResponsesProtocol, StringComparison.OrdinalIgnoreCase) ? "reasoning"
+            : string.Equals(child.Protocol, Profile.AnthropicProtocol, StringComparison.OrdinalIgnoreCase) ? "output_config" : null;
+        if (field is null || !extras.Remove(field, out var value) || value.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        var config = JsonValues.ToNode(value)!.AsObject();
+        config.Remove("effort");
+        if (config.Count == 0)
+        {
+            // No siblings to preserve: let the provider client build the field as usual.
+            return;
+        }
+
+        if (child.EffectiveEffort is { } effort)
+        {
+            config["effort"] = effort;
+        }
+
+        extras[field] = JsonValues.FromNode(config);
     }
 
     public static string DeniedText(Profile profile)

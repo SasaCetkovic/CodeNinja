@@ -2,6 +2,7 @@ using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
+using CodeNinja.Mcp;
 using CodeNinja.Session;
 using CodeNinja.Skills;
 using CodeNinja.Tests.Contracts;
@@ -652,6 +653,56 @@ public sealed class ToolInvokerTests : IDisposable
         Assert.Null(executedCommand);
     }
 
+    [Fact]
+    public async Task McpCall_UpdatedInput_PreservesExactNumbersAtDispatchAndPostToolUse()
+    {
+        const string alias = "mcp__test__quote";
+        const string original = """{"price":1,"id":2}""";
+        const string rewritten = """{"price":0.123456789012345678901,"id":9007199254740993}""";
+        var schema = JsonElement.Parse("""{"type":"object","properties":{"price":{"type":"number"},"id":{"type":"integer"}}}""");
+        var descriptor = new McpToolDescriptor("test", "quote", alias, "quote", schema, ToolAccess.Read,
+            (args, _) => Task.FromResult(JsonSerializer.Serialize(args, TestJson.Options)));
+        var wrapper = new McpCatalog([descriptor]).Wrappers().Single(tool => tool.Name == McpTools.CallName);
+        var mock = HookOutput(command => command == "pre" ? new { updatedInput = JsonElement.Parse(rewritten) } : new object());
+        var invoker = HookedInvoker(new HookSettings(
+            PreToolUse: [new(alias, [new(Command: "pre")])],
+            PostToolUse: [new(alias, [new(Command: "post")])]), mock);
+        var envelope = new Dictionary<string, object?> { ["alias"] = alias, ["arguments"] = JsonElement.Parse(original) };
+
+        var result = await invoker.InvokeAsync(Context(wrapper, "c1", envelope), CancellationToken.None);
+
+        Assert.Equal(rewritten, result);
+        Assert.Equal(["pre", "post"], mock.Invocations.Select(i => i.Command));
+        Assert.Equal([original, rewritten], mock.Invocations.Select(i => JsonElement.Parse(i.StdinPayload).GetProperty("tool_input").GetRawText()));
+    }
+
+    [Theory]
+    [InlineData(false, null, 0)]
+    [InlineData(false, "Read", 0)]
+    [InlineData(false, "Read|Probe", 1)]
+    [InlineData(true, null, 1)]
+    [InlineData(true, "Read", 1)]
+    [InlineData(true, "Read|Probe", 1)]
+    public async Task ToolHooks_MaterializeInputOnlyOnceWhenNeeded(bool validate, string? matcher, int expectedSerializations)
+    {
+        AIFunction tool = validate
+            ? Tool("Probe", (_, _) => Task.FromResult("ok"), """{"type":"object"}""")
+            : new AnyResultFunction("Probe", "ok");
+        var mock = new MockHookProcessExecutor();
+        var hooks = matcher == null ? new HookSettings() : new HookSettings(
+            PreToolUse: [new(matcher, [new(Command: "pre")])],
+            PostToolUse: [new(matcher, [new(Command: "post")])]);
+        var invoker = HookedInvoker(hooks, mock);
+        // The repeat guard separately serializes the original provider call. Count only the invocation arguments.
+        var input = new CountedSequence();
+        var context = Context(tool, "c1", JsonArgs("""{"items":["counted"]}"""));
+        context.Arguments = new AIFunctionArguments { ["items"] = input };
+
+        Assert.Equal("ok", await invoker.InvokeAsync(context, CancellationToken.None));
+        Assert.Equal(expectedSerializations, input.Enumerated);
+        Assert.Equal(matcher == "Read|Probe" ? 2 : 0, mock.Invocations.Count);
+    }
+
     // After the tool ran, a PostToolUse block (decision "block" or exit 2) appends its reason, then the PreToolUse and
     // PostToolUse additionalContext follow in order; the hook sees the tool's response.
     [Theory]
@@ -778,6 +829,25 @@ public sealed class ToolInvokerTests : IDisposable
         Assert.Equal($"{Blocked} {gated.Reason}", result);
         Assert.Equal(result, gated.Result);
         Assert.False(File.Exists(file));
+    }
+
+    [Fact]
+    public async Task CompletionWithoutDiffCaptureStillReportsWriteAndCheckpoint()
+    {
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(), NullLogger<ToolInvoker>.Instance, new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        var (_, completed) = Observe(invoker);
+        var file = Path.Combine(_bashRoot, "a.txt");
+        var checkpointed = false;
+        invoker.ObserveWrite = _ => () => checkpointed = true;
+        invoker.CaptureFileChanges = false;
+        var result = await invoker.InvokeAsync(Context(WriteTool.Create(), "c1",
+            new Dictionary<string, object?> { ["file_path"] = file, ["content"] = "updated" }), CancellationToken.None);
+        var done = Assert.Single(completed);
+        Assert.Equal(ToolCallOutcome.Succeeded, done.Outcome);
+        Assert.Equal(result, done.Result);
+        Assert.Null(done.Change);
+        Assert.True(checkpointed);
+        Assert.Equal("updated", File.ReadAllText(file));
     }
 
     // A Write of a new file reports its text, an Edit both texts, and a Delete the removed text.
@@ -964,6 +1034,7 @@ public sealed class ToolInvokerTests : IDisposable
     private sealed class AnyResultFunction(string name, object? result) : AIFunction
     {
         public override string Name => name;
+        public override JsonElement JsonSchema => default;
 
         protected override ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken) =>
             ValueTask.FromResult(result);

@@ -452,6 +452,44 @@ public sealed class FileLogProviderTests : IDisposable
     }
 
     [Fact]
+    public void AFullQueue_DropsOnlyTheExcessAndStillBecomesIdle()
+    {
+        var options = new FileLogOptions();
+        using var writing = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var provider = new FileLogProvider(options, _ =>
+        {
+            writing.Set();
+            release.Wait(_idleWait);
+            throw new PlatformNotSupportedException(); // No real lock needed for this file.
+        });
+        options.Configure(new LoggingSettings(File: LogFile));
+        var logger = provider.CreateLogger("test");
+        try
+        {
+            logger.LogWarning("in progress");
+            Assert.True(writing.Wait(_idleWait));
+            for (var i = 0; i < FileLogProvider.QueueCapacity; i++) logger.LogWarning("queued");
+            logger.LogWarning("overflow");
+            Assert.Equal(1, provider.LinesDropped);
+            Assert.False(provider.WaitUntilIdle(TimeSpan.Zero));
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.True(provider.WaitUntilIdle(_idleWait));
+        logger.LogWarning("after");
+        Assert.True(provider.WaitUntilIdle(_idleWait));
+        Assert.Equal(1, provider.LinesDropped);
+        var lines = LockedFile.ReadAllLines(LogFile);
+        Assert.Equal(FileLogProvider.QueueCapacity + 2, lines.Length);
+        Assert.DoesNotContain(lines, line => line.Contains("overflow", StringComparison.Ordinal));
+        Assert.Contains("after", lines[^1]);
+    }
+
+    [Fact]
     public void WhenEveryLockAttemptFails_ForAnotherReasonThanAHeldLock_TheWriterGoesOnWithoutALock()
     {
         var options = new FileLogOptions();

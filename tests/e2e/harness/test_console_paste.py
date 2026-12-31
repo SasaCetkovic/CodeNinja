@@ -4,8 +4,8 @@ Unit tests build ConsoleTerminal with seams, so its real-console wiring never ru
 the Console.KeyAvailable fallback (without it, the \\r inside a paste submits a partial line), the ProcessExit
 handler (the only code that switches bracketed paste off when SIGINT ends the process during a read) and the SIGTERM
 and SIGHUP registrations (the only code that switches it off when those signals end the process during a read, which
-they still do by the signal; DW-236). A signal outside a read writes nothing, and a terminal that goes away at the
-prompt still lets the process end. The line editor's readline keys (Ctrl+W/H/T/K/U/D/A/E, the ESC b/f/DEL/d Alt keys,
+they still do by the signal; DW-236). The mid-turn listener keeps paste mode on even before the first steer, and a
+terminal that goes away at the prompt still lets the process end. The line editor's readline keys (Ctrl+W/H/T/K/U/D/A/E, the ESC b/f/DEL/d Alt keys,
 Alt and Ctrl with the arrows and Delete) are pinned as they arrive through Console.ReadKey, one key at a time, and an
 Esc with no key ready after it stays an Esc.
 
@@ -359,20 +359,67 @@ class RealConsolePasteTests(TempDirTestCase):
     def test_sighup_during_a_read_switches_paste_off(self):
         self.assert_signal_during_a_read_switches_paste_off(signal.SIGHUP)
 
-    def test_sigterm_outside_a_read_writes_nothing(self):
+    def test_first_steer_paste_waits_for_enter_and_sigterm_restores_the_terminal(self):
         session, provider = self.start_repl([{"content": "Too late.", "delay": SLOW_ANSWER_DELAY}])
+        since = len(session.raw)
         session.send("hello")
-        deadline = time.monotonic() + TURN_TIMEOUT
-        # The read has ended (its own ESC[?2004l is out) and the turn waits for the answer.
-        while PASTE_OFF not in session.raw or not provider.bodies():
+        self.wait_paste_on(session, since)
+        deadline = time.monotonic() + PASTE_ON_TIMEOUT
+        while not provider.bodies():
             if session.eof or time.monotonic() >= deadline:
                 self.fail(f"the turn never sent its request; {self.tail(session)}")
             session._read(0.1)
+
         since = len(session.raw)
+        session.write(b"\x1b[200~line one\rline two\r\x1b[201~")
+        self.read_for(session, SETTLE)
+        self.assertRegex(scenario.strip_ansi(session.since_mark()), r"steer> line one\r*\n +line two")
+        self.assertNotIn("steer queued", session.stderr_tail())
+        session.send("")
+        deadline = time.monotonic() + PASTE_ON_TIMEOUT
+        while "steer queued" not in session.stderr_tail():
+            if session.eof or time.monotonic() >= deadline:
+                self.fail(f"the steer was not queued; {self.tail(session)}")
+            session._read(0.1)
+        self.assertEqual(session.stderr_tail().count("steer queued"), 1)
+        self.assertNotIn(PASTE_OFF, session.raw[since:], self.tail(session))
         os.killpg(session.proc.pid, signal.SIGTERM)
         self.assertEqual(self.wait_exit(session), -signal.SIGTERM, self.tail(session))
-        self.assertNotIn(PASTE_OFF, bytes(session.raw[since:]),
-                         f"ESC[?2004l was written after the signal, outside a read; {self.tail(session)}")
+        self.assert_paste_switched_off_at_end(session)
+
+    def test_paste_split_across_turn_cancellation_waits_for_enter_at_the_next_prompt(self):
+        session, provider = self.start_repl([
+            {"content": "Canceled.", "delay": SLOW_ANSWER_DELAY}, {"content": "Got the whole block."}])
+        since = len(session.raw)
+        session.send("hold")
+        self.wait_paste_on(session, since)
+        session.write(b"\x1b[200~first")
+        deadline = time.monotonic() + PASTE_ON_TIMEOUT
+        while not provider.bodies() or "steer> " not in session.since_mark():
+            if session.eof or time.monotonic() >= deadline:
+                self.fail(f"the turn never started composing; {self.tail(session)}")
+            session._read(0.1)
+
+        since = len(session.raw)
+        os.killpg(session.proc.pid, signal.SIGINT)
+        self.wait_paste_on(session, since)  # The mid-turn reader is gone and the main prompt has taken over.
+        self.read_for(session, KEY_GAP)
+        session.write(b" second\rthird")
+        self.read_for(session, KEY_GAP)
+        session.write(b"\x1b[201~")
+        self.read_for(session, SETTLE)
+        self.assertEqual(len(provider.bodies()), 1, self.tail(session))
+        self.assertRegex(scenario.strip_ansi(session.since_mark()), r"ask> first second\r*\n +third")
+        session.send("!")
+        session.expect(TURN_TIMEOUT, SETTLE)
+        bodies = provider.bodies()
+        self.assertEqual(len(bodies), 2)
+        content = [m["content"] for m in bodies[-1]["messages"] if m["role"] == "user"][-1]
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content)
+        self.assertTrue(content.endswith("first second\nthird!"), content[-200:])
+        session.send("/exit")
+        self.assertEqual(self.wait_exit(session), 0, self.tail(session))
 
     def test_terminal_gone_at_the_prompt_ends_the_process(self):
         session, provider = self.start_repl([])

@@ -3,6 +3,7 @@ using System.Text;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
+using CodeNinja.Tests.Session;
 using CodeNinja.Tests.Tools;
 
 namespace CodeNinja.Tests.Config;
@@ -112,6 +113,24 @@ public sealed class ProcessRunnerTests : IDisposable
             ProcessRunner.RunAsync(Bash("sleep 30"), new ProcessRunOptions(TimeSpan.FromSeconds(60)), cts.Token));
 
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
+    }
+
+    [PlatformFact(Needs.Unix)]
+    public async Task Run_CancellationWaitsForExitEvenWhenTheChildHasClosedItsPipes()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ready = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var command = Bash("echo $$; exec sleep 30 >/dev/null 2>&1");
+        var running = ProcessRunner.RunAsync(command, new ProcessRunOptions(OnStdoutLine: line =>
+        {
+            ready.TrySetResult(int.Parse(line));
+            return ValueTask.CompletedTask;
+        }), cts.Token);
+        using var child = Process.GetProcessById(await ready.Task.WaitAsync(cts.Token));
+        Assert.False(child.HasExited);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+        Assert.True(child.HasExited);
     }
 
     [Fact]

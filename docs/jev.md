@@ -68,7 +68,7 @@ Example user settings:
 
 Each decision sends at most one `POST https://api.typesafe.ai/v1/systemone` request with `Authorization: Bearer <key>`. The endpoint is fixed (no custom endpoint or proxy setting), and failed requests are never retried.
 
-- Requests are capped at 32,000 UTF-8 bytes (truncated to fit) and 255 choices per question.
+- CodeNinja budgets 32,000 UTF-8 bytes for the state plus any one question, and 64,000 for the state plus all questions together. These conservative budgets approximate [Jev's default token limits](https://docs.typesafe.ai/models#context-length), not the HTTP body size. They count plain text before transport escaping, and compact JSON for structured state and questions. CodeNinja shortens the state to fit where possible. Each choice question can have up to 255 options.
 - Decisions run inline, adding up to `jev.timeout` per check. A `Search` or `Agent` call running `hook.askBrake` before `search.rerank` or `subagent.route` can wait up to roughly twice `jev.timeout`.
 - Auth and rate-limit errors pause requests across all points and sub-agents in the current process. The failing call logs `http-error`, and skipped calls fall back immediately with `backoff`:
   - `401` or `403`: stops requests until CodeNinja exits (the next run tries again).
@@ -143,7 +143,9 @@ Jev sees the sub-agent's task description and mode, the question, its options, a
 
 In a [question pane](../README.md#the-question-pane), typing an option number answers immediately and cancels any in-flight check. For any other non-blank line, Jev decides whether you're answering or asking main a follow-up. When active and not backed off, the pane footer notes you can ask main.
 
-Jev sees the question, its options, your typed line, and up to 10 prior follow-up exchanges in that pane. Answers resolve the question right away. Follow-ups go to main's fork (plain text, no tools), printing `main: ...` in the pane while keeping the question open and resetting its timeout. On fallback, your line is treated as your answer.
+Jev sees the question, its options, your trimmed line, and up to 10 prior follow-up exchanges in that pane. CodeNinja drops the oldest exchanges first to stay within the context budget. If the trimmed line exceeds 4,000 UTF-8 bytes or the state still won't fit, it falls back without sending a request.
+
+Answers resolve the question right away. Follow-ups go to main's fork (plain text, no tools), printing `main: ...` in the pane while keeping the question open and resetting its timeout. On fallback, your line is treated as your answer.
 
 ## Fallbacks
 
@@ -157,11 +159,11 @@ Checked in order; the first match sets `fallbackReason`:
 | `disabled` | `jev.enabled` isn't `true`, or `jev.<point>.enabled` is `false`. No key is read when Jev is off. |
 | `no-key` | Enabled, but `jev.apiKey` is blank or points to an unset or empty variable. |
 | `filter-error` | Failed to build the request payload. |
-| `invalid-request` | Exceeded limits after truncation (for example, more than 255 choices). |
+| `invalid-request` | Exceeded a limit (for example, more than 255 choices) or couldn't fit the required state. |
 | `backoff` | Paused after an earlier `401`/`403` or `429`/`529`. |
 | `timeout` | No response within `jev.timeout`. |
 | `http-error` | Non-2xx HTTP status or network error. |
-| `invalid-response` | Malformed, incomplete, or unlisted option in the response. |
+| `invalid-response` | Malformed or incomplete answer, unlisted option, or probability or confidence outside `[0, 1]`. |
 | `interpret-error` | Failed to interpret Jev's answer. |
 | `no-interpretation` | Valid JSON, but unusable (for example, missing confidence). |
 | `low-confidence` | Confidence fell below `jev.<point>.threshold`. |

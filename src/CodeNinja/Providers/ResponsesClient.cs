@@ -230,7 +230,7 @@ public sealed class ResponsesClient : ProtocolChatClient
     private static void AddAssistantItems(List<ResponsesInputItem> input, ChatMessage message, string origin)
     {
         // Encrypted reasoning belongs to its original provider and model. Never substitute readable summaries.
-        if (ProtocolClientSupport.HasOrigin(message, origin))
+        if (ProtocolClientSupport.CanReplayReasoning(message, origin, protectedData: true))
         {
             foreach (var reasoning in message.Contents.OfType<TextReasoningContent>())
             {
@@ -277,37 +277,27 @@ public sealed class ResponsesClient : ProtocolChatClient
             return;
         }
 
-        JsonDocument document;
+        JsonElement items;
         try
         {
-            document = JsonDocument.Parse(protectedData);
+            // The elements share the parsed array's owned storage until the request is serialized.
+            items = JsonElement.Parse(protectedData);
         }
         catch (JsonException)
         {
             return;
         }
 
-        using (document)
+        if (items.ValueKind != JsonValueKind.Array)
         {
-            if (document.RootElement.ValueKind != JsonValueKind.Array)
+            return;
+        }
+
+        foreach (var item in items.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Object)
             {
-                return;
-            }
-
-            foreach (var item in document.RootElement.EnumerateArray())
-            {
-                if (item.ValueKind != JsonValueKind.Object)
-                {
-                    continue;
-                }
-
-                var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-                foreach (var property in item.EnumerateObject())
-                {
-                    fields[property.Name] = property.Value.Clone();
-                }
-
-                input.Add(new ResponsesRawItem { Fields = fields });
+                input.Add(new ResponsesRawItem(item));
             }
         }
     }
@@ -348,11 +338,8 @@ public sealed class ResponsesClient : ProtocolChatClient
     {
         var endpoint = profile.Endpoint;
         var defaultEndpoint = chatGptAuth ? _DefaultChatGptEndpoint : _DefaultApiEndpoint;
-        var trimmed = string.IsNullOrWhiteSpace(endpoint) ? defaultEndpoint : endpoint.Trim().TrimEnd('/');
 
-        return trimmed.EndsWith("/responses", StringComparison.OrdinalIgnoreCase)
-            ? new Uri(trimmed, UriKind.RelativeOrAbsolute)
-            : new Uri(trimmed + "/responses", UriKind.RelativeOrAbsolute);
+        return ProtocolClientSupport.RequestUri(string.IsNullOrWhiteSpace(endpoint) ? defaultEndpoint : endpoint, "/responses");
     }
 
     private sealed class StreamState(string? secret) : ProtocolStreamState(secret)

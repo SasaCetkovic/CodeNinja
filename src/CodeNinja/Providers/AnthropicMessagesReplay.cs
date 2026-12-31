@@ -17,7 +17,7 @@ public sealed partial class AnthropicMessagesClient
     private static List<AnthropicContentBlock> AssistantBlocks(ChatMessage message, bool inCurrentTurn, string origin)
     {
         // Only the original model can use its signed blocks. Readable reasoning alone is not a valid substitute.
-        if (inCurrentTurn && ProtocolClientSupport.HasOrigin(message, origin))
+        if (inCurrentTurn && ProtocolClientSupport.CanReplayReasoning(message, origin, protectedData: true))
         {
             return ReplayedBlocks(message);
         }

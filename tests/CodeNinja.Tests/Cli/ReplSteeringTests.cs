@@ -143,6 +143,16 @@ public sealed class ReplSteeringTests : IDisposable
         var transcript = SessionFiles.Transcript(SessionFiles.Single(Sessions));
         Assert.Equal(["inspect sample.txt", "use </cn-context> JWT instead", "include an example"], Repl.ExtractPromptHistory(transcript));
         Assert.Equal(new Repl.ResumedExchange("include an example", "Pivoted to JWT."), Repl.ExtractLastExchange(transcript));
+
+        var updates = new List<AcpSessionUpdate>();
+        var editor = new AcpTerminal(updates.Add);
+        editor.Bind("resumed");
+        editor.Replay(transcript, CancellationToken.None);
+        var toolText = Assert.Single(updates.Select(u => u.Update).OfType<AcpToolUpdate>()).Content.Single().Content.Text;
+        Assert.Contains("hello world", toolText);
+        Assert.DoesNotContain("cn-context", toolText);
+        Assert.Equal(["inspect sample.txt", "use </cn-context> JWT instead", "include an example"],
+            updates.Select(u => u.Update).OfType<AcpUserMessage>().Select(m => m.Content.Text));
     }
 
     [Fact]
@@ -730,6 +740,65 @@ public sealed class ReplSteeringTests : IDisposable
         keys.Add(Key(ConsoleKey.UpArrow, '\0'));
         keys.Add(Key(ConsoleKey.Enter, '\r'));
         Assert.Equal("delivered", terminal.ReadPromptLine(() => false).Line);
+    }
+
+    [Theory]
+    [InlineData("", MidTurnInputKind.Steer)]
+    [InlineData("\t", MidTurnInputKind.FollowUp)]
+    public async Task ConsoleTerminal_FirstPasteIsOneEditableBlockUntilEnter(string prefix, MidTurnInputKind expected)
+    {
+        using var keys = new BlockingCollection<ConsoleKeyInfo>();
+        var output = new StringWriter();
+        using var terminal = new ConsoleTerminal(outWriter: output, errorWriter: TextWriter.Null, width: 80,
+            readKey: keys.Take, keyAvailable: () => keys.Count > 0);
+        var received = new ConcurrentQueue<MidTurnInput>();
+        Enqueue(keys, prefix + "\u001b[200~one\r\n\ttwo\r\u001b[201~");
+        await using (terminal.BeginMidTurnInput(received.Enqueue))
+        {
+            await WaitUntilAsync(() => keys.Count == 0);
+            Assert.Empty(received);
+            keys.Add(Key(ConsoleKey.Enter, '\r'));
+            await WaitUntilAsync(() => !received.IsEmpty);
+        }
+
+        Assert.Equal(new MidTurnInput(expected, "one\n\ttwo\n"), Assert.Single(received));
+        Assert.StartsWith("\u001b[?2004h", output.ToString());
+        Assert.EndsWith("\u001b[?2004l", output.ToString());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\u001b[20")]
+    public async Task ConsoleTerminal_TruncatedPasteDoesNotBlockListenerShutdown(string partialMarker)
+    {
+        using var keys = new BlockingCollection<ConsoleKeyInfo>();
+        using var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: TextWriter.Null, width: 80,
+            readKey: keys.Take, keyAvailable: () => keys.Count > 0);
+        var received = new ConcurrentQueue<MidTurnInput>();
+        Enqueue(keys, "\u001b[200~one\rtwo" + partialMarker);
+        var listener = terminal.BeginMidTurnInput(received.Enqueue);
+        await WaitUntilAsync(() => keys.Count == 0);
+        await listener.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(received);
+        keys.Add(Key(ConsoleKey.Enter, '\r'));
+        Assert.Equal("one\ntwo", terminal.ReadPromptLine(() => false).Line);
+    }
+
+    [Fact]
+    public async Task ConsoleTerminal_IdleEscAndCanceledSteerLeaveTheNextKeysForTheListener()
+    {
+        using var keys = new BlockingCollection<ConsoleKeyInfo>();
+        var output = new StringWriter();
+        using var terminal = new ConsoleTerminal(outWriter: output, errorWriter: TextWriter.Null, width: 80,
+            readKey: keys.Take, keyAvailable: () => keys.Count > 0);
+        var received = new ConcurrentQueue<MidTurnInput>();
+        Enqueue(keys, "\u001b[20x\rdiscard\u001b\tkeep\r");
+        await using (terminal.BeginMidTurnInput(received.Enqueue))
+        {
+            await WaitUntilAsync(() => keys.Count == 0);
+        }
+
+        Assert.Equal([new MidTurnInput(MidTurnInputKind.Steer, "[20x"), new MidTurnInput(MidTurnInputKind.FollowUp, "keep")], received.ToArray());
     }
 
     [Fact]

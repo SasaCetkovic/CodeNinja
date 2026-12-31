@@ -38,7 +38,7 @@ For C#, run `csharp-ls --diagnose` to check MSBuild discovery. A runtime alone i
 
 Configure `lsp.*` in any [settings file](../README.md#settings):
 
-- `lsp.timeout` (default `60`): per-call timeout in seconds, covering startup, project loading, and the request. Also available in the REPL via [`/config`](../README.md#changing-settings-in-the-repl) (applies on the next start).
+- `lsp.timeout` (default `60`): per-call timeout in seconds, covering startup, file sync, project loading, and the request. Also available in the REPL via [`/config`](../README.md#changing-settings-in-the-repl) (applies on the next start).
 - `lsp.servers.<id>`: adds a server or overrides a built-in (`csharp`, `go`, `python`, `rust`, `typescript`). Set this in a settings file, not `/config`. IDs are case-insensitive and can't be empty or contain whitespace. A higher settings layer replaces the entire entry for the same ID. Duplicate IDs in one file and unknown fields fail validation.
 
 ### Custom servers
@@ -112,14 +112,17 @@ outgoingCalls:
 
 The first call starts a process for that server ID and workspace root. The session and its sub-agents share it across all extensions mapped to the server. The workspace root sets the working directory and LSP initialization paths. Without `rootMarkers`, this is the CodeNinja project root, including for all built-in defaults.
 
-The session keeps at most eight servers across all IDs and roots. To make room it shuts down the least recently used idle server first. If all slots are busy or starting, retry later. Ctrl+C cancels only the active request. Exiting CodeNinja shuts down all running servers, including those in nested workspaces.
+The session keeps at most eight servers across all IDs and roots. To make room it shuts down the least recently used idle server first. If all slots are busy or starting, retry later. Exiting CodeNinja shuts down all running servers, including those in nested workspaces.
+
+Ctrl+C and timeouts normally cancel only the active request. If a message is already being written, CodeNinja allows up to 500 ms for it to finish. If the write stalls, CodeNinja closes the connection rather than risk sending another message after a partial one. Other requests sharing that server can fail; the next call starts a fresh process.
 
 CodeNinja waits for reported LSP work progress and JDTLS project import (`language/status`) up to `lsp.timeout`. Servers that index silently or use other custom status messages can return incomplete results at first; retry after indexing. Navigation depends on capabilities advertised at initialization, not dynamically registered providers. Each process sees one fixed workspace folder. Requests for unavailable configuration sections return `null` per item so servers can use their defaults.
 
-Before each request, CodeNinja syncs disk edits in the workspace for the server's own extensions and files matching its `rootMarkers`. Directory markers select roots; they don't subscribe to all the directory's contents. Each built-in also watches its own project files (for example, `*.csproj` for C#, `go.mod` for Go, `pyproject.toml` for Python, `Cargo.toml` for Rust, and `package.json` for JS/TS). Limits:
+Before each request, CodeNinja syncs disk edits in the workspace for the server's own extensions and files matching its `rootMarkers`. Directory markers select roots; they don't subscribe to all the directory's contents. Each built-in also watches its own project files (for example, `*.csproj` for C#, `go.mod` for Go, `pyproject.toml` for Python, `Cargo.toml` for Rust, and `package.json` for JS/TS). Sync details:
 
 - Unlisted config files and unopened ignored files (like `.gitignore` entries) aren't synced.
-- Detection uses file size and modification time, so an edit that leaves both unchanged can be missed.
+- Deleting a watched file that's open sends both a document close and a watched-file deletion.
+- Detection uses file size and modification time, so an edit that leaves both unchanged can be missed. For an explicitly opened file symlink, CodeNinja tracks the final target's path, size, and modification time but keeps the link's URI.
 - Reloading the project after a manifest file changes depends on the server.
 
 ## Errors
@@ -130,7 +133,7 @@ Failures return a single `error:` line:
 |---|---|
 | `... was not found on PATH; install it or set lsp.servers.<id> in settings` | Install the server or set `lsp.servers.<id>`. |
 | `... does not exist; fix lsp.servers.<id> in settings` | Fix the path in `lsp.servers.<id>`. |
-| `... did not answer within 60 s` / `... is still loading the project (...)` | Raise `lsp.timeout` (especially for large projects on first load). The server stays running, so retrying often works. |
+| `... did not answer within 60 s` / `... is still loading the project (...)` | Raise `lsp.timeout` (especially for large projects on first load). A server that's still indexing normally stays running, so retrying often works. |
 | `... could not start: ...` / `... failed to start: ...` / `... exited: ...` | Check the message or quoted stderr; the next call starts a fresh server. |
 | `... does not support <operation>` | The server doesn't advertise that operation at initialization. |
 | `language server limit (8) reached...` / `... is stopping; retry shortly` | Retry after another request or server shutdown finishes. |

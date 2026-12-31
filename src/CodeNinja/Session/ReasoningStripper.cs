@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodeNinja.Providers;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
@@ -35,7 +36,7 @@ public static class ReasoningStripper
 
         var sameProvider = string.Equals(source[0], target[0], StringComparison.OrdinalIgnoreCase);
         var sameModelProtocol =
-            string.Equals(source[1], target[1], StringComparison.OrdinalIgnoreCase) &&
+            ProtocolClientSupport.SameModel(source[1], target[1]) &&
             string.Equals(source[2], target[2], StringComparison.OrdinalIgnoreCase);
 
         var stripText = !sameModelProtocol;

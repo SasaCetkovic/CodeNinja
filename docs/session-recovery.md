@@ -10,7 +10,9 @@ Use the full root session ID, not a path or child ID. Close any process using th
 
 1. Check the preview: the last complete exchange, how many conversation units can be kept, and the line and byte range to omit. It may include private assistant text, but not reasoning or tool result bodies.
 2. Type `yes` in the terminal to create the copy. Enter, EOF, any other answer, or redirected I/O will not confirm, and there is no unattended overwrite option.
-3. Run the printed `codeninja … --resume <new-id>` command. Check the workspace first: actions in the omitted part may already have run, and recovery does not undo changes or rerun commands.
+3. Check the workspace before running the printed `codeninja … --resume <new-id>` command. Actions in the omitted part may already have run, and recovery does not undo changes or rerun commands.
+
+Resume hints include `--restricted` for restricted history, even if the project has a saved trust grant. One-time grants appear in a separate reminder, not in the command. If you still trust the checkout and haven't saved a grant, add `--trust-project` again (or answer `once` at the interactive prompt). When resuming with `-w`, the target also needs its own grant or `--trust-worktree`.
 
 [ACP `session/load`](acp.md) never repairs a torn tail. It validates the full session (root ID, workspace, and call/result pairs) before showing any history.
 

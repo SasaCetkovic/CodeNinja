@@ -143,6 +143,9 @@ def read():
             continue
         k, _, v = line.decode().partition(':')
         if k.strip().lower() == 'content-length': length = int(v)
+    if length > 1024 * 1024 and options().get('stallLargeFrame'):
+        record(dict(event='stalled-body'))
+        time.sleep(30)  # Bound the stall even if the client under test fails to retire us.
     return json.loads(inp.read(length))
 record(dict(event='start', cwd=os.getcwd(), args=sys.argv[3:]))
 print('fake server starting', file=sys.stderr, flush=True)

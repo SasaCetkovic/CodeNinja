@@ -150,9 +150,10 @@
   "tools": {
     // Ordinary tool output is truncated above this many characters; full output can spill to disk.
     "maxResultChars": 10000,
-    // Per-turn tool rounds. Omitted or nonpositive means unlimited.
+    // Per-turn tool rounds. Omit or set to 0 to inherit (default: unlimited); a negative value removes a lower layer's cap.
     "maxIterations": 0,
-    // General tool timeout in seconds. Shell calls have their own timeouts below.
+    // General tool timeout in seconds. Omit or set to 0 to inherit; a negative value restores the 120 s default.
+    // Shell calls have their own timeouts below.
     "timeoutSeconds": 120,
     // Attempts to repair malformed tool calls. Set to 0 to disable repairs.
     "maxRepairs": 2,
@@ -198,10 +199,11 @@
   "codeIntel": { "repoMapTokens": 4096 },
   "harness": {
     // standard: full tool set. lean: Read, Grep, Edit, Write and shell; smaller map.
-    // minimal: Bash only in a verified trusted Docker worker, no map. custom: explicit list.
+    // minimal: Bash only in a verified trusted Docker worker, no map.
+    // custom: explicit list.
     // Only standard starts MCP servers. Hiding tools does not restrict what an allowed shell can do.
-    // Optional override of codeIntel.repoMapTokens for this preset. Lean caps it at 512;
-    // minimal only accepts 0. Changing presets clears the previous preset's override.
+    // Optional override of codeIntel.repoMapTokens for this preset. Lean caps it at 512; minimal only accepts 0
+    // Changing presets clears the previous preset's override.
     // "repoMapTokens": 512,
     // Only for preset custom. Use distinct, case-sensitive names and at most the selected shell.
     // RequestInput requires Agent; plan mode needs Write. Example for a Bash host:
@@ -401,17 +403,17 @@
     "maxWakeRuns": 10
   },
   "tmux": {
-    "enabled": false,
+    "enabled": true,
     // Independent of enabled: show a two-line session and context status pane.
-    "statusPane": false
+    "statusPane": true
   },
   "herdr": {
     // Master switch for interactive sessions inside Herdr. Report status and a resume command.
     "enabled": true,
     // Also publish the model, token counts, context utilization and activity to Herdr.
-    "metadata": false,
+    "metadata": true,
     // Use native Herdr splits for chat, questions, subagent output and opted-in interactive runners (macOS/Linux).
-    "panes": false
+    "panes": true
   },
   // Environment variable to consult for the external editor: EDITOR or VISUAL.
   "editor": { "variable": "EDITOR" },

@@ -547,6 +547,32 @@ public sealed class AcpTests : IDisposable
         });
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("<cn-context>literal output</cn-context>\n")]
+    public async Task LiveAndReplayedToolPreviewsExcludeAppendedContextEvenWhenTheResultIsEmpty(string body)
+    {
+        var catalog = new McpCatalog([new("test", "echo", "mcp__test__echo", "test",
+            JsonElement.Parse("""{"type":"object"}"""), ToolAccess.Read, (_, _) => Task.FromResult(body))]);
+        var args = new Dictionary<string, object?> { ["alias"] = "mcp__test__echo", ["arguments"] = JsonElement.Parse("{}") };
+        var call = new FunctionCallContent("call", McpTools.CallName, args);
+        var invoker = new ToolInvoker(_root, "session", new ToolSettings(), new DisplayReadBudget(), NullLogger<ToolInvoker>.Instance) { ResultSuffix = () => "unread chat" };
+        var updates = new List<AcpSessionUpdate>();
+        var terminal = new AcpTerminal(updates.Add);
+        terminal.Bind("session");
+        invoker.CallStarted += terminal.Started;
+        invoker.CallCompleted += terminal.Completed;
+        var result = await invoker.InvokeAsync(new FunctionInvocationContext
+        {
+            Function = catalog.Wrappers().Single(t => t.Name == McpTools.CallName),
+            Arguments = new(args), CallContent = call
+        }, CancellationToken.None);
+        Assert.EndsWith("unread chat", Assert.IsType<string>(result));
+        terminal.Replay([new ChatMessage(ChatRole.Assistant, [call]),
+            new ChatMessage(ChatRole.Tool, [new FunctionResultContent("call", result)])], CancellationToken.None);
+        Assert.Equal([body, body], updates.Select(u => u.Update).OfType<AcpToolUpdate>().Select(u => u.Content.Single().Content.Text));
+    }
+
     [Fact]
     public void ToolPreviewCapIncludesMarkerAndNeverSplitsSurrogatePairs()
     {

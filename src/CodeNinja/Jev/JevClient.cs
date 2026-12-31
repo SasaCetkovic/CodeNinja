@@ -146,9 +146,9 @@ public sealed class JevClient : IDecisionEngine
                 Confidence: confidence,
                 Probabilities: probabilities),
             ChoiceQuestion choice => ChoiceAnswer(element, choice, type!, confidence, probabilities),
-            ScoreQuestion => new DecisionAnswer(
+            ScoreQuestion score => new DecisionAnswer(
                 type!,
-                Score: RequiredNumber(element, "score", question.Id),
+                Score: RequiredNumber(element, "score", question.Id, score.Levels.Count - 1),
                 Confidence: confidence,
                 Probabilities: probabilities,
                 Legend: OptionalStringMap(element, "legend", question.Id))
@@ -176,21 +176,23 @@ public sealed class JevClient : IDecisionEngine
             Probabilities: probabilities);
     }
 
-    private static double RequiredNumber(JsonElement element, string name, string id)
+    private static double RequiredNumber(JsonElement element, string name, string id, int maximum = 1)
     {
-        return OptionalNumber(element, name, id) ?? throw new DecisionEngineException($"Jev answer '{id}' has no '{name}'.");
+        return OptionalNumber(element, name, id, maximum) ?? throw new DecisionEngineException($"Jev answer '{id}' has no '{name}'.");
     }
 
-    private static double? OptionalNumber(JsonElement element, string name, string id)
+    private static double? OptionalNumber(JsonElement element, string name, string id, int maximum = 1)
     {
-        if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
-        {
-            return null;
-        }
+        return !element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null
+            ? null
+            : ReadNumber(value, name, id, maximum);
+    }
 
-        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var number) || !double.IsFinite(number))
+    private static double ReadNumber(JsonElement value, string name, string id, int maximum)
+    {
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var number) || !(number >= 0 && number <= maximum))
         {
-            throw new DecisionEngineException($"Jev answer '{id}' has a non-numeric '{name}'.");
+            throw new DecisionEngineException($"Jev answer '{id}' requires '{name}' values between 0 and {maximum}.");
         }
 
         return number;
@@ -211,12 +213,7 @@ public sealed class JevClient : IDecisionEngine
         var map = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var property in value.EnumerateObject())
         {
-            if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetDouble(out var number))
-            {
-                throw new DecisionEngineException($"Jev answer '{id}' has a malformed '{name}'.");
-            }
-
-            map[property.Name] = number;
+            map[property.Name] = ReadNumber(property.Value, name, id, 1);
         }
 
         return map;

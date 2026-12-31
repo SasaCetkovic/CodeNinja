@@ -20,7 +20,9 @@ internal static class McpResultFormatter
 
         if (result.StructuredContent is { } structured)
         {
-            parts.Add(JsonSerializer.Serialize(structured, CommonJsonContext.Relaxed.JsonElement));
+            // Servers may also return the JSON in a text block for clients without structured result support.
+            var json = JsonSerializer.Serialize(structured, CommonJsonContext.Relaxed.JsonElement);
+            if (!parts.Contains(json)) parts.Add(json);
         }
 
         var output = string.Join('\n', parts);

@@ -171,7 +171,12 @@ internal sealed partial class CommandLineBuilder
         try
         {
             var interactive = arguments.Prompt is null && arguments.OutputFormat != OutputFormat.Jsonl;
-            var trusted = trustProject || !restricted && await IsTrustedAsync(projectRoot, interactive, cancellationToken);
+            var trusted = trustProject;
+            if (!trustProject && !restricted)
+            {
+                (trusted, trustProject) = await ResolveTrustAsync(projectRoot, interactive, cancellationToken);
+            }
+
             foreach (var directory in AdditionalDirectoryPaths.Deduplicate(arguments.AdditionalDirectories, projectRoot))
             {
                 if (!trusted || !ProjectTrust.IsGranted(directory))
@@ -212,6 +217,7 @@ internal sealed partial class CommandLineBuilder
                 try
                 {
                     var stdout = _streams.Out;
+                    ResumeHint.WriteTrustReminder(stdout, trustProject, trustWorktree);
                     stdout.WriteLine(hint);
                     stdout.Flush();
                 }

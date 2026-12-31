@@ -27,7 +27,6 @@ public abstract class ProtocolChatClient : IChatClient
         Provider = ProtocolClientSupport.ResolveProvider(profile, provider);
         _originProvider = ProtocolClientSupport.ResolveOriginProvider(profile, Provider);
         ModelId = profile.Model ?? "default";
-        Protocol = ProtocolClientSupport.ProtocolOf(profile);
         _maxRetries = maxRetries >= 0 ? maxRetries : 3;
         _initialBackoff = initialBackoff ?? TimeSpan.FromMilliseconds(50);
         SessionCallIds = sessionCallIds ?? new HashSet<string>(StringComparer.Ordinal);
@@ -40,11 +39,7 @@ public abstract class ProtocolChatClient : IChatClient
 
     private protected string ModelId { get; }
 
-    private protected string Protocol { get; }
-
     private protected ISet<string> SessionCallIds { get; }
-
-    private string Origin => ProtocolClientSupport.Origin(_originProvider, ModelId, Protocol);
 
     private protected HttpClient HttpClient { get; }
 
@@ -80,8 +75,6 @@ public abstract class ProtocolChatClient : IChatClient
         }
     }
 
-    private protected string OriginProvider => _originProvider;
-
     public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> chatMessages, ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
         return StreamAsync(chatMessages, options, null, cancellationToken);
@@ -94,7 +87,7 @@ public abstract class ProtocolChatClient : IChatClient
         ArgumentNullException.ThrowIfNull(chatMessages);
 
         var effectiveModelId = options?.ModelId ?? ModelId;
-        var origin = ProtocolClientSupport.Origin(_originProvider, effectiveModelId, Protocol);
+        var origin = ProtocolClientSupport.Origin(Profile, _originProvider, effectiveModelId);
 
         // Built once: every attempt sends the same bytes.
         var body = BuildRequestBody(chatMessages, options, effectiveModelId, origin);
@@ -213,7 +206,7 @@ public abstract class ProtocolChatClient : IChatClient
         ArgumentNullException.ThrowIfNull(chatMessages);
 
         var effectiveModelId = options?.ModelId ?? ModelId;
-        var origin = ProtocolClientSupport.Origin(_originProvider, effectiveModelId, Protocol);
+        var origin = ProtocolClientSupport.Origin(Profile, _originProvider, effectiveModelId);
 
         return await ProtocolClientSupport.CollectAsync(GetStreamingResponseAsync(chatMessages, options, cancellationToken), effectiveModelId, origin);
     }

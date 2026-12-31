@@ -67,6 +67,19 @@ public sealed class PromptLibraryTests : IDisposable
     }
 
     [Fact]
+    public void ShippedPrompts_DistinguishExecutionBlocksFromUncertainToolOutcomes()
+    {
+        foreach (var name in Shipped)
+        {
+            var prompt = PromptLibrary.BuiltIn.Resolve(name).Text;
+            Assert.Contains("before execution", prompt);
+            Assert.Contains("Never work around a block", prompt);
+            Assert.Contains("post-use hook block", prompt);
+            Assert.Contains("Verify what changed before retrying", prompt);
+        }
+    }
+
+    [Fact]
     public void Seed_FirstStart_WritesEveryShippedPromptWithItsBytes_AndRecordsTheirHashes()
     {
         Assert.Empty(Library().Seed());

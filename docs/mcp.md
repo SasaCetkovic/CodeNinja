@@ -132,5 +132,6 @@ MCP tools get canonical aliases of the form `mcp__<server>__<tool>` (unsupported
 
 - Tool lists are loaded once at startup and stay fixed for the REPL session, including across profile switches, `/resume`, `/clear`, `/handoff`, and `tools/list_changed` notifications. Restart CodeNinja (or run `codeninja --resume`) to reload them.
 - Not supported: hot reload, automatic reconnect, built-in OAuth, sampling, elicitation, and roots.
+- CodeNinja appends `structuredContent` as compact JSON unless it exactly matches a text block already in the result. Differences in whitespace or property order count as distinct text.
 - Non-text tool outputs (images, audio, and binary resources) are omitted from context and hooks.
 - If a server's connection drops or its stdio process exits, it stays unavailable for the rest of the session. Transient HTTP or protocol errors, timeouts, and cancellations don't take a server offline.

@@ -130,7 +130,10 @@ public sealed class SymbolIndex
         {
             // Stamp before reading so a concurrent write can't put stale definitions under the new stamp.
             var info = new FileInfo(key);
-            FileStamp? stamp = info.Exists ? new FileStamp(info.LastWriteTimeUtc, info.Length) : null;
+            // FileInfo can describe the link itself, whose stamp stays unchanged when the target changes or disappears.
+            FileStamp? stamp = info.Exists && (info.Attributes & FileAttributes.ReparsePoint) == 0
+                ? new FileStamp(info.LastWriteTimeUtc, info.Length)
+                : null;
             var statTime = DateTime.UtcNow;
 
             if (stamp is not null && _cache.TryGetValue(key, out var cached) && cached.Stamp == stamp)

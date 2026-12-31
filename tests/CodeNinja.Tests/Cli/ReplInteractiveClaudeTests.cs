@@ -967,6 +967,94 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.Single(stderr.Split('\n'), l => l == "Agent 1: completed (0 tool calls)");
     }
 
+    [InteractiveRelayTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOperatorMentionWaitsForATypedTurnAndOnlyPostsTheWakeAnswer(bool failTypedTurn)
+    {
+        var script = new ClaudeScript
+        {
+            OnPaste = async (claude, text, number) =>
+            {
+                await claude.Prompt(text);
+                await claude.Stop(number == 1 ? "task answer" : "wake answer");
+            }
+        };
+        var input = new GatedInput("delegate it");
+        var parent = new ScriptedProvider(Agent(), Text("root answer"));
+        await using (var repl = await CreateAsync(parent, script, Gated(input)))
+        {
+            var running = repl.RunAsync();
+            await WaitUntil(() => input.Reads >= 2);
+            var claude = Assert.Single(script.Claudes);
+            await claude.Prompt("typed");
+            File.AppendAllText(Path.Combine(Sessions, ParentId + ".chat.inbox"), "@agent-1 report your findings\n");
+            await WaitUntil(() => Stderr().Contains("waiting for the turn in the claude pane") || script.Tmux.Named("load-buffer").Length > 1);
+            Assert.Single(script.Tmux.Named("load-buffer"));
+            Assert.DoesNotContain("wake answer", ChatText());
+            // Its PostToolUse can still read chat: the pending wake hasn't consumed the mention.
+            Assert.Contains("report your findings", FakeClaude.Context(await claude.PostTool()));
+            if (failTypedTurn)
+                await claude.StopFailure("failed", "typed failure");
+            else
+                await claude.Stop("typed answer");
+
+            await WaitUntil(() => ChatText().Contains("wake answer"));
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        await script.Done.WaitAsync(Wait);
+        var wake = script.Tmux.Commands.Last(c => c.Args[0] == "load-buffer").Input!;
+        Assert.StartsWith(Repl.WakePrompt, wake);
+        Assert.Contains("@agent-1 report your findings", wake);
+        Assert.DoesNotContain("typed answer", ChatText());
+        Assert.DoesNotContain("typed failure", ChatText());
+        string[] typed = failTypedTurn ? ["typed"] : ["typed", "typed answer"];
+        Assert.Equal(["explain the map", "task answer", .. typed, wake, "wake answer"], Transcript().Select(m => m.Text));
+    }
+
+    [InteractiveRelayTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATypedTurnThatAnswersTheOperatorOrReadsAMainMention_NeedsNoWakePaste(bool fromOperator)
+    {
+        var script = new ClaudeScript();
+        var input = new GatedInput("delegate it");
+        var mention = Call("ChatPost", new { text = "report your findings", mentions = new[] { "agent-1" } }, "ping");
+        var parent = new ScriptedProvider(Agent(), Text("root answer"), mention, Text("done"));
+        await using (var repl = await CreateAsync(parent, script, Gated(input)))
+        {
+            var running = repl.RunAsync();
+            await WaitUntil(() => input.Reads >= 2);
+            var claude = Assert.Single(script.Claudes);
+            await claude.Prompt("typed");
+            if (fromOperator)
+                File.AppendAllText(Path.Combine(Sessions, ParentId + ".chat.inbox"), "@agent-1 report your findings\n");
+            else
+                input.Give("ping it");
+
+            await WaitUntil(() => Stderr().Contains("waiting for the turn in the claude pane"));
+            Assert.Contains("report your findings", FakeClaude.Context(await claude.PostTool()));
+            if (fromOperator)
+                Assert.Contains("posted message", FakeClaude.Context(await claude.Bash("codeninja-chat post 'no issues'")));
+            await claude.Stop("typed answer");
+
+            // The REPL drains all scheduled wakes before reading the next prompt.
+            if (fromOperator) input.Give("");
+            await WaitUntil(() => input.Reads >= 3);
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        await script.Done.WaitAsync(Wait);
+        Assert.Single(script.Tmux.Named("load-buffer"));
+        Assert.Equal(["explain the map", "answer", "typed", "typed answer"], Transcript().Select(m => m.Text));
+        var posts = SessionFiles.Lines(SessionChat.PathFor(Chats, ParentId))
+            .Where(l => l.GetProperty("t").GetString() == "msg" && l.GetProperty("sender").GetString() == "agent-1");
+        Assert.Equal(fromOperator ? ["no issues"] : Array.Empty<string>(), posts.Select(p => p.GetProperty("text").GetString()));
+    }
+
     /// <summary>A child that joins a chat that already holds messages gets the join block on its task's prompt.</summary>
     [InteractiveRelayFact]
     public async Task ATaskJoiningAChatWithMessages_GetsTheJoinBlockOnItsPrompt()

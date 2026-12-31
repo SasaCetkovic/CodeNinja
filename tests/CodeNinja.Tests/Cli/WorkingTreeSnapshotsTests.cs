@@ -181,6 +181,38 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
         Assert.Equal(new GitSummary("topic/linked", 1), await WorkingTreeSnapshots.PaneStatusAsync(linked, CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SnapshotsAndChildStatusHonorCommonExcludesButCleanupStillSeesThoseFiles(bool linked)
+    {
+        var repo = NewRepository();
+        Write(repo, "tracked", "before\n");
+        TestGit.Commit(repo);
+        var root = linked ? Path.Combine(_root, "linked") : repo;
+        if (linked) TestGit.Run(repo, "worktree", "add", "-q", "-b", "topic/linked", root);
+        Write(repo, ".git/info/exclude", "scratch.log\n");
+        Write(root, "scratch.log", "ignored before\n");
+        var baseline = await CaptureAsync(root);
+        Assert.Equal(TestGit.Run(root, "rev-parse", "HEAD^{tree}").Trim(), baseline);
+
+        Write(root, "scratch.log", "ignored after\n");
+        Write(root, "visible.txt", "visible\n");
+        var diff = await DiffAsync(root, baseline);
+        Assert.Contains("+visible", diff);
+        Assert.DoesNotContain("scratch.log", diff);
+        Assert.False(SessionsHold(TestGit.Run(root, "hash-object", "scratch.log").Trim()));
+        Assert.Equal(SnapshotResult.Ok("A visible.txt"), await WorkingTreeSnapshots.ChangedFilesAsync(root, Sessions, baseline));
+        var options = new CodeNinja.Config.ProcessRunOptions();
+        var child = await WorkingTreeSnapshots.StatusAsync(root, false, options, CancellationToken.None);
+        Assert.Equal(0, child.ExitCode);
+        Assert.Contains("?? visible.txt", child.StandardOutput);
+        Assert.DoesNotContain("scratch.log", child.StandardOutput);
+        Assert.Equal(1, (await WorkingTreeSnapshots.PaneStatusAsync(root, CancellationToken.None))?.Changes);
+        var cleanup = await WorkingTreeSnapshots.StatusAsync(root, true, options, CancellationToken.None);
+        Assert.Contains("?? scratch.log", cleanup.StandardOutput);
+    }
+
     [Fact]
     public async Task PaneStatusIncludesUnbornAndDetachedHeads_ButCleanupStillRequiresACommit()
     {

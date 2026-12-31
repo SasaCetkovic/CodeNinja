@@ -81,6 +81,12 @@ public partial class Repl
                     return "{}";
                 }
 
+                // Reserve the manual turn before a chat wake can install a pending prompt.
+                if (submitting && _pending is null)
+                {
+                    _typedTurn = true;
+                }
+
                 // Agy increments invocationNum across a Stop continuation but starts a fresh range of steps.
                 if (first || _agyFirstStep is null)
                 {

@@ -65,7 +65,7 @@ public static class ProcessRunner
             run.PumpAsync(process.StandardError, stderr, options.OnStderrLine, killWhenCapped: false, abandon.Token),
             WriteInputAsync(process, options.StandardInput, abandon.Token));
 
-        // Kill synchronously inside Cancel() so the tree is gone before the caller reports the cancellation.
+        // Request termination inside Cancel(); Kill itself does not wait for the process to exit.
         // Callbacks run in reverse order: link the wait last so it sees cancellation before the kill looks like an exit.
         using var cancelRegistration = cancellationToken.Register(static state => KillTree((Process)state!), process);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
@@ -78,7 +78,8 @@ public static class ProcessRunner
         catch (OperationCanceledException)
         {
             KillTree(process);
-            await DrainAsync(pending, abandon);
+            // A child can close both pipes before exiting. Reap it within the same bounded drain grace.
+            await DrainAsync(Task.WhenAll(pending, process.WaitForExitAsync(abandon.Token)), abandon);
             cancellationToken.ThrowIfCancellationRequested();
             timedOut = true;
         }

@@ -91,8 +91,8 @@ internal sealed partial class CommandLineBuilder
 
             CheckAccess();
             var newId = SessionStore.PublishRecovery(physical, project, preview, cancellationToken);
-            var flag = !trusted ? "--restricted " : trustOnce ? "--trust-project " : "";
-            _streams.Out.WriteLine($"Recovered session {newId}. Resume with: codeninja {flag}--resume {newId}");
+            ResumeHint.WriteTrustReminder(_streams.Out, trustOnce);
+            _streams.Out.WriteLine($"Recovered session {newId}. Resume with: {ResumeHint.Command(newId, !trusted)}");
             return 0;
         }
         catch (OperationCanceledException)

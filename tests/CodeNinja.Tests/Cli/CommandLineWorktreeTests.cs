@@ -213,9 +213,10 @@ public sealed class CommandLineWorktreeTests : IDisposable
         string id = SessionFiles.IdOf(SessionFiles.Single(SessionFolder(path)));
         string hint = $"Session {id}. Resume with: codeninja -w feat --resume {id}";
         Assert.Equal(hint, Assert.Single(hints));
-        Assert.Contains(hint, stdout);
+        Assert.Contains("add --trust-project --trust-worktree only after reviewing", stdout);
+        Assert.EndsWith(hint + "\n", stdout);
 
-        // The printed command can reenter the worktree and resume that session; EOF still emits the hint.
+        // The command plus the separately opted-in grants reenters the worktree; EOF still emits the hint.
         hints.Clear();
         var resumed = await Run(["-w", "feat", "--resume", id], []);
         Assert.True(resumed.ExitCode == 0, resumed.Stderr);

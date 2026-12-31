@@ -20,6 +20,8 @@ internal static class ProtocolClientSupport
 
     private const string _AnthropicProvider = "anthropic";
 
+    private const string _ModelDigestPrefix = "cn-model-v1:";
+
     public const int MaxErrorBodyChars = 1000;
 
     private static readonly FrozenSet<string> _affinitySpellings =
@@ -76,6 +78,35 @@ internal static class ProtocolClientSupport
         return string.IsNullOrWhiteSpace(baseUrl) ? AnthropicMessagesClient.DefaultEndpoint : baseUrl.Trim();
     }
 
+    public static Uri RequestUri(string endpoint, string resource)
+    {
+        var uri = new Uri(endpoint.Trim(), UriKind.RelativeOrAbsolute);
+        if (uri.IsAbsoluteUri)
+        {
+            return new UriBuilder(uri) { Path = NormalizePath(uri.AbsolutePath, resource) }.Uri;
+        }
+
+        // A relative endpoint is resolved against HttpClient.BaseAddress when the request is sent.
+        return new Uri(NormalizePath(uri.OriginalString, resource), UriKind.Relative);
+    }
+
+    private static string NormalizePath(string address, string? resource = null)
+    {
+        var end = address.AsSpan().IndexOfAny('?', '#');
+        if (end < 0)
+        {
+            end = address.Length;
+        }
+
+        var path = address.AsSpan(0, end).TrimEnd('/');
+        if (resource != null && (path.EndsWith(resource, StringComparison.OrdinalIgnoreCase) || path.Equals(resource.AsSpan(1), StringComparison.OrdinalIgnoreCase)))
+        {
+            resource = null;
+        }
+
+        return string.Concat(path, resource, address.AsSpan(end));
+    }
+
     public static bool UsesChatGptSignIn(Profile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
@@ -88,12 +119,51 @@ internal static class ProtocolClientSupport
         ArgumentNullException.ThrowIfNull(profile);
         var provider = ResolveOriginProvider(profile, ResolveProvider(profile, null));
 
-        return Origin(provider, profile.Model ?? "default", ProtocolOf(profile));
+        return Origin(profile, provider, profile.Model ?? "default");
     }
 
-    public static string Origin(string originProvider, string modelId, string protocol)
+    public static string Origin(Profile profile, string originProvider, string requestedModel)
     {
-        return $"{originProvider}|{modelId}|{protocol}";
+        var model = requestedModel;
+        if (profile.Extras?.TryGetValue("model", out var extra) == true && extra.ValueKind == JsonValueKind.String)
+        {
+            // Body overrides win even over ChatOptions. Never persist an expanded extra in the transcript.
+            model = ModelDigest(extra.GetString()!);
+        }
+        else if (model.StartsWith(_ModelDigestPrefix, StringComparison.OrdinalIgnoreCase) || model.Contains('|'))
+        {
+            // A literal model ID must not impersonate a digest or split the origin into extra fields.
+            model = ModelDigest(model);
+        }
+
+        return $"{originProvider}|{model}|{ProtocolOf(profile)}";
+    }
+
+    private static string ModelDigest(string model)
+    {
+        return _ModelDigestPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(model.ToUpperInvariant())));
+    }
+
+    // Plain IDs include legacy origins and calls that name the same model without an override.
+    public static bool SameModel(string left, string right)
+    {
+        if (string.Equals(left, right, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var leftIsDigest = left.StartsWith(_ModelDigestPrefix, StringComparison.OrdinalIgnoreCase);
+        var rightIsDigest = right.StartsWith(_ModelDigestPrefix, StringComparison.OrdinalIgnoreCase);
+
+        if (leftIsDigest == rightIsDigest)
+        {
+            return false;
+        }
+
+        var digest = leftIsDigest ? left : right;
+        var plain = leftIsDigest ? right : left;
+
+        return string.Equals(digest, ModelDigest(plain), StringComparison.OrdinalIgnoreCase);
     }
 
     public static string ResolveOriginProvider(Profile profile, string provider)
@@ -105,11 +175,7 @@ internal static class ProtocolClientSupport
         }
 
         // Classification remains "custom"; reasoning provenance must distinguish its actual endpoint.
-        var endpoint = effective.TrimEnd('/');
-        if (Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
-        {
-            endpoint = uri.AbsoluteUri.TrimEnd('/');
-        }
+        var endpoint = NormalizePath(Uri.TryCreate(effective, UriKind.Absolute, out var uri) ? uri.AbsoluteUri : effective.Trim());
 
         return "custom:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint)));
     }
@@ -188,22 +254,33 @@ internal static class ProtocolClientSupport
         return Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out var uri) && uri.Host == host;
     }
 
-    public static bool HasOrigin(ChatMessage msg, string origin)
+    public static bool CanReplayReasoning(ChatMessage message, string origin, bool protectedData)
     {
-        if (msg.AdditionalProperties == null || !msg.AdditionalProperties.TryGetValue(OriginKey, out var value))
-        {
-            return false;
-        }
-
         // An origin restored from a session file comes back as a JsonElement string.
-        var stamped = value switch
+        var stamped = message.AdditionalProperties?.GetValueOrDefault(OriginKey) switch
         {
             string s => s,
             JsonElement { ValueKind: JsonValueKind.String } je => je.GetString(),
             _ => null
         };
 
-        return string.Equals(stamped, origin, StringComparison.OrdinalIgnoreCase);
+        // Chat Completions also accepts untagged text, but protected reasoning requires the same provider.
+        if (string.IsNullOrWhiteSpace(stamped))
+        {
+            return !protectedData;
+        }
+
+        if (string.Equals(stamped, origin, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var source = stamped.Split('|');
+        var target = origin.Split('|');
+
+        return source.Length == 3 && target.Length == 3 &&
+               (!protectedData || string.Equals(source[0], target[0], StringComparison.OrdinalIgnoreCase)) &&
+               string.Equals(source[2], target[2], StringComparison.OrdinalIgnoreCase) && SameModel(source[1], target[1]);
     }
 
     // Append by default to preserve Chat Completions' handling of duplicate headers.

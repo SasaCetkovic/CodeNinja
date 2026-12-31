@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using CodeNinja.Cli;
 using CodeNinja.Exceptions;
 
@@ -158,6 +159,72 @@ public sealed class ConsoleTerminalLineEditorTests
         foreach (var key in new Keys(" it", Enter).Drain()) keys.Enqueue(key);
         terminal.Write("> ");
         Assert.Equal(new PromptRead("fix it", Preempted: false), terminal.ReadPromptLine(() => false));
+    }
+
+    [Theory]
+    [InlineData("first", " second\rthird", "\u001b[201~", "first second\nthird")]
+    [InlineData("first", "\r", "\u001b[201~", "first\n")]
+    [InlineData("first\r", "\nthird", "\u001b[201~", "first\nthird")]
+    [InlineData("first\u001b[20", "1", "~", "first")]
+    [InlineData("", "\rthird", "\u001b[201~", "\nthird")]
+    public async Task SplitPasteAfterListenerShutdownWaitsForExplicitSubmit(string prefix, string continuation, string end, string expected)
+    {
+        using var keys = new BlockingCollection<ConsoleKeyInfo>();
+        void Add(params object[] input)
+        {
+            foreach (var key in new Keys(input).Drain()) keys.Add(key);
+        }
+
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var terminal = new ConsoleTerminal(outWriter: new StringWriter(), width: 80, readKey: keys.Take, keyAvailable: () =>
+        {
+            if (keys.Count > 0) return true;
+            drained.TrySetResult();
+            return false;
+        });
+        var received = new ConcurrentQueue<MidTurnInput>();
+        Add(Esc, "[200~", prefix);
+        var listener = terminal.BeginMidTurnInput(received.Enqueue);
+        await drained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await listener.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(received);
+
+        // Both chunks arrive after the listener has stopped. A pasted Enter must not beat the pending wake.
+        var prompt = Task.Run(() => terminal.ReadPromptLine(() => true));
+        await Task.Delay(60);
+        Add(continuation);
+        await Task.Delay(60);
+        Add(end);
+        Assert.True((await prompt.WaitAsync(TimeSpan.FromSeconds(5))).Preempted);
+        Add("!", Enter, "next", Enter);
+        Assert.Equal(expected + "!", terminal.ReadPromptLine(() => false).Line);
+        Assert.Equal("next", terminal.ReadPromptLine(() => false).Line);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InterruptedPasteStaysWithItsDraftNotAnOfferOrNewSession(bool switchSession)
+    {
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var keys = new Keys("ab", new ConsoleKeyInfo('\0', ConsoleKey.LeftArrow, false, false, false), Esc, "[200~one");
+        using var terminal = new ConsoleTerminal(outWriter: new StringWriter(), width: 80, readKey: () => keys.Read(), keyAvailable: () =>
+        {
+            if (keys.Available()) return true;
+            drained.TrySetResult();
+            return false;
+        });
+        var received = new ConcurrentQueue<MidTurnInput>();
+        var listener = terminal.BeginMidTurnInput(received.Enqueue);
+        await drained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await listener.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(received);
+
+        if (switchSession) terminal.ClearPromptDraft();
+        // A queued session switch can clear the draft before the terminal sends the rest of the block.
+        keys = new Keys("\rtwo\u001b[201~", "y", Enter, "!", Enter);
+        Assert.Equal("y", terminal.ReadLine());
+        Assert.Equal(switchSession ? "!" : "aone\ntwo!b", terminal.ReadPromptLine(() => false).Line);
     }
 
     [Fact]

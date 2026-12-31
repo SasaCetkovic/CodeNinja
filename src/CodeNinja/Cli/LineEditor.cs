@@ -19,6 +19,9 @@ public readonly record struct LineEditorResult(LineEditorOutcome Outcome, string
 {
     // A preempted read needs both the draft and the cursor to resume editing.
     public int Cursor { get; init; }
+
+    // A turn can stop between CR and LF or partway through the closing paste marker.
+    internal (bool AfterReturn, int EndPrefix)? UnfinishedPaste { get; init; }
 }
 
 public sealed partial class LineEditor
@@ -37,7 +40,8 @@ public sealed partial class LineEditor
 
     private const string _PasteStart = "[200~";
 
-    private const string _PasteEnd = "[201~";
+    private const string _PasteEnd = "\u001b[201~";
+    private static readonly TimeSpan _PasteRecoveryIdle = TimeSpan.FromSeconds(1);
 
     // Some terminals send Shift+Tab as ESC [ Z instead of a modified Tab key.
     private const string _BackTab = "[Z";
@@ -68,6 +72,7 @@ public sealed partial class LineEditor
     // A pasted CRLF must count as a single line break.
     private bool _pastedReturn;
     private bool _pasting;
+    private int _pasteEndPrefix;
 
     private string _prompt = string.Empty;
     private int _scroll;
@@ -109,6 +114,7 @@ public sealed partial class LineEditor
     // A recall may also switch the compose prompt between steer> and queue>.
     internal Func<(string Text, string? Prompt)?>? RecallInput { get; init; }
     internal Func<string>? DiscardDraft { get; init; }
+    internal bool PreemptPaste { get; init; }
 
     private string Text { get; set; } = string.Empty;
 
@@ -120,6 +126,24 @@ public sealed partial class LineEditor
 
     private int Top { get; set; }
 
+    // Share escape lookahead with the editor. An idle Esc is ignored, but any keys read after it still belong to the listener.
+    internal bool TryReadMidTurnKey(out ConsoleKeyInfo key, out bool paste)
+    {
+        key = default;
+        paste = false;
+        if (_replay.Count == 0 && _keyAvailable?.Invoke() != true)
+        {
+            return false;
+        }
+
+        key = Next();
+        paste = IsEscape(key) && ReadMarker(_PasteStart);
+
+        return true;
+    }
+
+    private static bool IsEscape(ConsoleKeyInfo key) => key.Key == ConsoleKey.Escape || key.KeyChar == '\u001b';
+
     // The caller has already printed the prompt at the start of the row.
     public LineEditorResult ReadLine(
         string prompt,
@@ -128,12 +152,18 @@ public sealed partial class LineEditor
         Func<bool>? preempt = null,
         bool escapeCancels = false,
         bool tabRotates = false,
-        bool clearOnSubmit = false)
+        bool clearOnSubmit = false,
+        bool startInPaste = false)
     {
         _escapeCancels = escapeCancels;
         _tabRotates = tabRotates;
         _clearOnSubmit = clearOnSubmit;
         Reset(prompt, initialText ?? string.Empty, initialCursor);
+        if (startInPaste)
+        {
+            StartPaste();
+        }
+
         BeginSuggestions();
         if (Text.Length > 0)
         {
@@ -142,11 +172,18 @@ public sealed partial class LineEditor
 
         while (true)
         {
-            if (preempt is not null && WaitForKeyOrPreemption(preempt))
+            if (preempt is not null && (!_pasting || PreemptPaste) && WaitForKeyOrPreemption(preempt))
             {
+                (bool, int)? unfinished = null;
+                if (_pasting)
+                {
+                    unfinished = (_pastedReturn, _pasteEndPrefix);
+                    InsertPaste();
+                }
+
                 ClearInput();
 
-                return new LineEditorResult(LineEditorOutcome.Preempted, Text) { Cursor = Cursor };
+                return new LineEditorResult(LineEditorOutcome.Preempted, Text) { Cursor = Cursor, UnfinishedPaste = unfinished };
             }
 
             switch (HandleKey(Next()))
@@ -168,10 +205,56 @@ public sealed partial class LineEditor
         }
     }
 
-    // Preempting mid-paste or during replay would lose buffered keys when the next read resets.
+    // The next reader owns the stream, even if it is another listener or an offer rather than the prompt for this draft.
+    internal (string Text, int Cursor) FinishPaste(LineEditorResult draft)
+    {
+        Text = draft.Line ?? string.Empty;
+        Cursor = draft.Cursor;
+        StartPaste();
+        (_pastedReturn, _pasteEndPrefix) = draft.UnfinishedPaste!.Value;
+
+        var first = true;
+        while (WaitForPasteChunk())
+        {
+            var key = Next();
+            if (first && draft.Line is not null && (key.Key == ConsoleKey.Enter || key.KeyChar == '\r') && !WaitForPasteChunk())
+            {
+                // A lone Enter after a truncated paste belongs to the resumed editor, not the lost end marker.
+                _replay.Add(key);
+                break;
+            }
+
+            first = false;
+            if (!ReadPasteKey(key, IsEscape(key)))
+            {
+                return (Text, Cursor);
+            }
+        }
+
+        InsertPaste();
+
+        return (Text, Cursor);
+    }
+
+    private bool WaitForPasteChunk()
+    {
+        var start = Environment.TickCount64;
+        while (!_keyAvailable!())
+        {
+            if (Environment.TickCount64 - start >= _PasteRecoveryIdle.TotalMilliseconds)
+            {
+                return false;
+            }
+
+            Thread.Sleep(_PreemptPoll);
+        }
+
+        return true;
+    }
+
     private bool WaitForKeyOrPreemption(Func<bool> preempt)
     {
-        if (_keyAvailable is null || _replay.Count > 0 || _pasting)
+        if (_keyAvailable is null || _replay.Count > 0)
         {
             return false;
         }
@@ -202,7 +285,7 @@ public sealed partial class LineEditor
         _dismissedToken = null;
         Highlight = 0;
         Top = 0;
-        _replay.Clear();
+        // Lookahead after a non-marker Esc may still contain the first keys of this edit.
         _pasting = false;
         _paste.Clear();
         _historyIndex = _history.Count;
@@ -223,27 +306,27 @@ public sealed partial class LineEditor
 
     private KeyEffect HandleKey(ConsoleKeyInfo key)
     {
-        var escape = key.Key == ConsoleKey.Escape || key.KeyChar == '\u001b';
+        var escape = IsEscape(key);
 
         if (_pasting)
         {
             return ReadPasteKey(key, escape) ? KeyEffect.Handled : KeyEffect.Edited;
         }
 
-        if (escape && ReadMarker(_PasteStart, wait: false))
+        if (escape && ReadMarker(_PasteStart))
         {
             StartPaste();
 
             return KeyEffect.Handled;
         }
 
-        if ((escape && ReadMarker(_BackTab, wait: false)) || IsShiftTab(key))
+        if ((escape && ReadMarker(_BackTab)) || IsShiftTab(key))
         {
             return RotatePrompt();
         }
 
         // CSI-u and xterm modifyOtherKeys encode Shift+Enter as a sequence instead of a modified key.
-        if (escape && (ReadMarker("[13;2u", wait: false) || ReadMarker("[27;2;13~", wait: false)))
+        if (escape && (ReadMarker("[13;2u") || ReadMarker("[27;2;13~")))
         {
             return InsertTyped('\n');
         }
@@ -362,6 +445,7 @@ public sealed partial class LineEditor
     {
         _pasting = true;
         _pastedReturn = false;
+        _pasteEndPrefix = 0;
         _paste.Clear();
     }
 
@@ -578,7 +662,7 @@ public sealed partial class LineEditor
         return key;
     }
 
-    private bool ReadMarker(string marker, bool wait)
+    private bool ReadMarker(string marker)
     {
         if (_keyAvailable is null)
         {
@@ -588,7 +672,7 @@ public sealed partial class LineEditor
         var read = new List<ConsoleKeyInfo>();
         foreach (var expected in marker)
         {
-            if (!wait && _replay.Count == 0 && !_keyAvailable())
+            if (_replay.Count == 0 && !_keyAvailable())
             {
                 break;
             }
@@ -612,23 +696,45 @@ public sealed partial class LineEditor
         return false;
     }
 
+    private void InsertPaste()
+    {
+        Text = Text.Insert(Cursor, _paste.ToString());
+        Cursor += _paste.Length;
+        _pasting = false;
+        _paste.Clear();
+    }
+
     private bool ReadPasteKey(ConsoleKeyInfo key, bool escape)
     {
         var afterReturn = _pastedReturn;
         _pastedReturn = false;
-        if (escape)
+        if (_pasteEndPrefix > 0)
         {
-            // A large paste can split the end marker across chunks.
-            if (!ReadMarker(_PasteEnd, wait: true))
+            if (key.KeyChar == _PasteEnd[_pasteEndPrefix])
             {
-                return true;
+                if (++_pasteEndPrefix < _PasteEnd.Length)
+                {
+                    return true;
+                }
+
+                InsertPaste();
+
+                return false;
             }
 
-            var block = _paste.ToString();
-            Text = Text.Insert(Cursor, block);
-            Cursor += block.Length;
+            // A false alarm: paste the printable prefix but not the escape itself.
+            _paste.Append(_PasteEnd, 1, _pasteEndPrefix - 1);
+            _pasteEndPrefix = 0;
         }
-        else if (IsControlKey(key, '\u0003', ConsoleKey.C))
+
+        if (escape)
+        {
+            _pasteEndPrefix = 1;
+
+            return true;
+        }
+
+        if (IsControlKey(key, '\u0003', ConsoleKey.C))
         {
             // The way out when the end marker never arrives.
             Clear();

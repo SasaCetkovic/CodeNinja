@@ -11,8 +11,9 @@ public static partial class DecisionLimits
     private const int _MinScoreLevels = 2;
     private const int _MaxScoreLevels = 10;
 
-    // Unlike a token estimate, UTF-8 bytes give a conservative upper bound for Jev's 32k-token limit.
+    // Conservative UTF-8 budgets for Jev's default context windows, not the HTTP body size.
     public const int MaxStateAndQuestionBytes = 32_000;
+    public const int MaxRequestContextBytes = 64_000;
 
     public const int MaxStateDepth = 32;
 
@@ -33,19 +34,23 @@ public static partial class DecisionLimits
 
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var longestQuestionBytes = 0;
+        // Two braces and one comma between each pair of question members.
+        var allQuestionBytes = 2L + request.Questions.Count - 1;
         foreach (var question in request.Questions)
         {
             Validate(question, ids);
-            longestQuestionBytes = Math.Max(longestQuestionBytes, QuestionBytes(question));
+            var bytes = QuestionBytes(question);
+            longestQuestionBytes = Math.Max(longestQuestionBytes, bytes);
+            allQuestionBytes += bytes;
         }
 
-        var stateBudget = MaxStateAndQuestionBytes - longestQuestionBytes;
-        var markerBytes = Encoding.UTF8.GetByteCount(TruncationMarker);
-
-        if (stateBudget < markerBytes)
+        var remaining = Math.Min(MaxStateAndQuestionBytes - longestQuestionBytes, MaxRequestContextBytes - allQuestionBytes);
+        if (remaining < 0)
         {
-            throw new DecisionRequestException("A decision question alone exceeds the request byte budget.");
+            throw new DecisionRequestException("Decision questions exceed the available context.");
         }
+
+        var stateBudget = (int)remaining;
 
         if (request.State.Value is JsonObject obj)
         {
@@ -56,11 +61,11 @@ public static partial class DecisionLimits
             }
 
             var text = DecisionJson.SerializeObject(obj);
-            return request with { State = Truncate(text, stateBudget, markerBytes) };
+            return request with { State = Truncate(text, stateBudget) };
         }
 
         var state = request.State.Value as string ?? string.Empty;
-        var truncated = Truncate(state, stateBudget, markerBytes);
+        var truncated = Truncate(state, stateBudget);
 
         return ReferenceEquals(truncated, state) && request.State.Value is string ? request : request with { State = truncated };
     }
@@ -235,11 +240,17 @@ public static partial class DecisionLimits
         }
     }
 
-    private static string Truncate(string state, int budget, int markerBytes)
+    private static string Truncate(string state, int budget)
     {
         if (Encoding.UTF8.GetByteCount(state) <= budget)
         {
             return state;
+        }
+
+        var markerBytes = Encoding.UTF8.GetByteCount(TruncationMarker);
+        if (budget < markerBytes)
+        {
+            throw new DecisionRequestException("Decision questions leave too little context to truncate the state.");
         }
 
         return string.Concat(DecisionText.CutUtf8(state, budget - markerBytes), TruncationMarker);

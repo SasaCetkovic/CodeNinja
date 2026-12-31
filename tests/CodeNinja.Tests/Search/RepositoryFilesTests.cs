@@ -43,13 +43,14 @@ public sealed class RepositoryFilesTests : IDisposable
         var b = Write("b.py");
         var a = Write("a.py");
         var nested = Write("src/nested.cs");
+        var adjacent = Write("src.extra.cs");
         var hidden = Write(".hidden/file.txt");
         Write("ignored/skip.py");
         Write("debug.log");
 
         var files = await RepositoryFiles.DiscoverAsync(_root, null, CancellationToken.None);
 
-        Assert.Equal(new[] { hidden, P(".gitignore"), a, b, nested }.Order(StringComparer.Ordinal), files);
+        Assert.Equal(new[] { hidden, P(".gitignore"), a, b, nested, adjacent }.Order(StringComparer.Ordinal), files);
         Assert.All(files, file => Assert.True(Path.IsPathFullyQualified(file)));
         Assert.DoesNotContain(files, file => file.Contains(Path.DirectorySeparatorChar + ".git" + Path.DirectorySeparatorChar));
     }
@@ -74,6 +75,28 @@ public sealed class RepositoryFilesTests : IDisposable
 
         // Explicit scope into an ignored directory also returns its files when respectIgnore is false.
         Assert.Equal([ignoredDirFile], await RepositoryFiles.DiscoverAsync(_root, P("ignored"), CancellationToken.None, respectIgnore: false));
+        Assert.Empty(await RepositoryFiles.DiscoverAsync(_root, P(".git"), CancellationToken.None, respectIgnore: false));
+        Assert.Empty(await RepositoryFiles.DiscoverAsync(_root, P(".git/config"), CancellationToken.None, respectIgnore: false));
+    }
+
+    [Fact]
+    public async Task NoIgnore_LongScopeWalksOnlyTheDirectoryOrTheFilesImmediateParent()
+    {
+        // Long enough to exceed the synthetic scope-glob budget on an ancestor walk.
+        var directory = new string('d', 130);
+        var file = Write($"{directory}/keep.cs");
+        var sibling = Write($"{directory}/sibling.cs");
+        var child = Write($"{directory}/nested/other.cs");
+        Write("unrelated.cs");
+
+        var (files, listing) = await RepositoryFiles.DiscoverFilteredAsync(_root, file, false, "cs", CancellationToken.None);
+        Assert.Equal([file], files);
+        Assert.Equal([file, sibling], ListedFiles(listing));
+        var (_, tree) = await RepositoryFiles.DiscoverFilteredAsync(_root, directory, false, "cs", CancellationToken.None);
+        Assert.Equal([file, child, sibling], ListedFiles(tree));
+
+        string[] ListedFiles(RipgrepResult result) => result.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+            .Select(name => Path.GetFullPath(name, P(directory))).ToArray();
     }
 
     [Session.PlatformFact(Session.Needs.Unix)]
@@ -92,6 +115,59 @@ public sealed class RepositoryFilesTests : IDisposable
             Assert.DoesNotContain(files, file => file.StartsWith(locked + Path.DirectorySeparatorChar, StringComparison.Ordinal));
         }
         finally { File.SetUnixFileMode(locked, mode); }
+    }
+
+    [Fact]
+    public void EmptyListing_RequiresActualTraversalErrorsToRecover()
+    {
+        var scope = P("src/sub");
+        var failure = new RipgrepResult(2, "", " \n");
+        var error = Assert.Throws<SearchException>(() => RepositoryFiles.ThrowOnListingFailure(failure, scope, _root));
+        Assert.Contains("exit code 2", error.Message);
+
+        const string denied = ": Permission denied (os error 13)";
+        RepositoryFiles.ThrowOnListingFailure(failure with { StandardError = "rg: sibling" + denied }, scope, _root);
+        foreach (var prefix in new[] { P("src"), "src", "rg: " + Path.Combine(".", "src") })
+        {
+            var listing = failure with { StandardError = prefix + denied, StandardOutput = "other.py\0" };
+            Assert.Throws<SearchException>(() => RepositoryFiles.ThrowOnListingFailure(listing, scope, _root));
+        }
+    }
+
+    [Fact]
+    public async Task ScopedDiscovery_AnchorsExclusionsAndIgnoreRulesAboveTheProjectRoot()
+    {
+        Write(".gitignore", "project/src/ignored.cs\nproject/blocked/\n");
+        var keep = Write("project/src/keep.cs");
+        Write("project/src/ignored.cs");
+        Write("project/blocked/file.cs");
+        Write("project-other/src/other.cs");
+        var root = P("project/");
+
+        Assert.Equal([keep], await RepositoryFiles.DiscoverAsync(root, "src/", CancellationToken.None));
+        Assert.Equal([keep], await RepositoryFiles.DiscoverAsync(root, keep, CancellationToken.None));
+        Assert.Empty(await RepositoryFiles.DiscoverAsync(root, "blocked", CancellationToken.None));
+        Assert.Equal([keep], await RepositoryFiles.DiscoverAsync(P("project-other"), P("project/src"), CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("[[...slug]]", "[[...slug]a")]
+    [InlineData("foo]]bar", "fooa]bar")]
+    [InlineData("dir]", "dirx")]
+    [InlineData("dir-", "dirx")]
+    [InlineData("dir^", "dirx")]
+    [InlineData("dir!", "dirx")]
+    public async Task ScopedGlobs_KeepTheLiteralNameAndPruneDivergingSiblings(string target, string sibling)
+    {
+        var keep = Write($"{target}/keep.py");
+        Write($"{sibling}/other.py");
+
+        // Check the walk itself: post-filtering would hide a failure to prune.
+        var argv = RepositoryFiles.BuildArguments(_root, P(target));
+        var listing = await RipgrepRunner.RunAsync(argv, _root, CancellationToken.None);
+        Assert.Equal(0, listing.ExitCode);
+        var file = Assert.Single(listing.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Equal(keep, P(file));
     }
 
     [SymlinkFact]
@@ -114,6 +190,8 @@ public sealed class RepositoryFilesTests : IDisposable
         Assert.Equal(
             [P("alias/a.txt"), P("alias/sub/b.txt"), P("alias/sub/deep/c.txt"), P("alias/sub/deep/d.txt"), P("alias/z.txt")],
             files);
+        Assert.Equal(files, await RepositoryFiles.DiscoverAsync(_root, "alias/", CancellationToken.None));
+        Assert.Equal(files, await RepositoryFiles.DiscoverAsync(P("alias/"), null, CancellationToken.None));
     }
 
     [Fact]

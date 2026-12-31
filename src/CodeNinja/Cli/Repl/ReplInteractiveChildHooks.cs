@@ -72,7 +72,6 @@ public partial class Repl
             var stop = new InteractiveStop(message);
             lock (_lock)
             {
-                _typedTurn = false;
                 if (_released)
                 {
                     return null;
@@ -80,13 +79,16 @@ public partial class Repl
 
                 if (_run is null || !_run.Stops.Writer.TryWrite(stop))
                 {
+                    // Finish the typed exchange before a waiting wake can append its prompt.
+                    Scope.Child.CommitUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, message)));
                     stop = null;
                 }
+
+                _typedTurn = false;
             }
 
             if (stop is null)
             {
-                Commit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, message)));
                 ArmIdle();
 
                 return null;

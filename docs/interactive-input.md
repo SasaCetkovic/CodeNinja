@@ -10,13 +10,17 @@ File discovery runs in the background with a two-second deadline. If discovery f
 
 | Action | Result |
 | --- | --- |
-| Start typing | Open `steer>` to redirect the current turn. |
+| Start typing or paste | Open `steer>` to redirect the current turn. |
 | Tab | Open `queue>` for a follow-up, or switch between `steer>` and `queue>`. |
 | Shift+Enter or Ctrl+J | Insert a line break without submitting. |
 | Enter | Submit the message. The queue notice shows its number, a preview and the recall key. |
 | Ctrl+R (empty editor) | Recall the **newest** pending steer or follow-up into its original prompt, keeping spaces and line breaks. |
 | Esc | Discard what you are typing, including a recalled message. |
 | Ctrl+C | Cancel the running turn. |
+
+In terminals with bracketed paste, you can paste directly into streaming output. `steer>` opens with the entire block, including tabs and trailing line breaks. Nothing is queued until you press Enter. Press Tab before or after the paste to make it a follow-up instead.
+
+If the turn ends during a paste, the rest of the block stays with the same draft. Pasted line breaks don’t submit it. If a queued command switches sessions, the terminal discards the whole block, including any lines still arriving. If the terminal never sends the closing marker, the next reader recovers the partial draft after a second of inactivity.
 
 Ctrl+R works while output streams. If you have started typing, clear the editor first; Ctrl+R will not overwrite your text or move the cursor. Recalling sends nothing and runs no hooks. Enter queues the edit at the back with a new number, even if the text is unchanged.
 

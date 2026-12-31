@@ -18,6 +18,7 @@ internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerm
     private void Emit(AcpUpdate update) => send(new(_sessionId!, update));
 
     public int Width => 100;
+    public bool RendersToolActivity => false;
     public bool ReasoningVisible { get; set; }
     public string? ReadLine() => null;
     public void Write(string text) { }
@@ -49,7 +50,19 @@ internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerm
     {
         var id = call.Context.CallContent.CallId;
         if (!call.Started) Start(id, call.Function.Name);
-        Finish(id, call.Result, call.Outcome == ToolCallOutcome.Succeeded);
+        Finish(id, Body(call.Context.CallContent, call.Result), call.Outcome == ToolCallOutcome.Succeeded);
+    }
+
+    private static string Body(FunctionCallContent? call, string text)
+    {
+        if (call?.AdditionalProperties?.TryGetValue(ToolInvoker.ResultBodyLength, out var value) == true &&
+            value is JsonElement { ValueKind: JsonValueKind.Number } number && number.TryGetInt32(out var length) &&
+            length >= 0 && length < text.Length)
+        {
+            return text[..SafeEnd(text, length)];
+        }
+
+        return text;
     }
 
     public void CallNotExecuted(FunctionCallContent call)
@@ -82,11 +95,11 @@ internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerm
     }
 
     private static int SafeEnd(string text, int limit) =>
-        limit >= text.Length ? text.Length : char.IsHighSurrogate(text[limit - 1]) ? limit - 1 : limit;
+        limit >= text.Length ? text.Length : limit > 0 && char.IsHighSurrogate(text[limit - 1]) ? limit - 1 : limit;
 
     internal void Replay(IReadOnlyList<ChatMessage> transcript, CancellationToken cancellationToken)
     {
-        var denied = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Dictionary<string, FunctionCallContent>(StringComparer.Ordinal);
         foreach (var message in transcript)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -101,7 +114,7 @@ internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerm
                     if (content is TextContent text) Message(text.Text, user: false);
                     if (content is FunctionCallContent call)
                     {
-                        if (call.AdditionalProperties?.ContainsKey(ToolInvoker.PostToolUseBlocked) == true) denied.Add(call.CallId);
+                        pending[call.CallId] = call;
                         Start(call.CallId, ReplayName(call));
                     }
                 }
@@ -116,10 +129,11 @@ internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerm
                         JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
                         _ => null
                     };
-                    var success = !denied.Remove(result.CallId) && result.Exception == null && text != null &&
+                    pending.Remove(result.CallId, out var call);
+                    var success = call?.AdditionalProperties?.ContainsKey(ToolInvoker.PostToolUseBlocked) != true && result.Exception == null && text != null &&
                         !text.StartsWith("error:", StringComparison.OrdinalIgnoreCase) &&
                         !text.StartsWith("tool call blocked:", StringComparison.OrdinalIgnoreCase);
-                    Finish(result.CallId, text ?? "", success);
+                    Finish(result.CallId, Body(call, text ?? ""), success);
                 }
             }
             if (message.Role == ChatRole.User || message.Role == ChatRole.Tool)

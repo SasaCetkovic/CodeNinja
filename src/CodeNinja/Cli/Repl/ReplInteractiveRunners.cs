@@ -132,7 +132,7 @@ public partial class Repl
                     () => ReleaseInteractiveChild(started));
                 interactive.Joined(live.EarlierMessages);
 
-                return await interactive.RunAsync(call.Prompt, InteractivePaste.Task, cancellationToken);
+                return await interactive.RunAsync(call.Prompt, cancellationToken);
             }, null, cancellationToken, feedPane: false);
         }
         finally
@@ -283,15 +283,7 @@ public partial class Repl
 
             await RunChildScopeAsync(scope, label, async () =>
             {
-                if (await interactive.EnsureOpenAsync(cancellationToken) is { } openError)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    LogChat("reopenFailed", interactive.AgentId, messageId, openError);
-
-                    return openError;
-                }
-
-                var answer = await interactive.RunAsync(WakePrompt, InteractivePaste.Wake, cancellationToken, operatorMentionId);
+                var answer = await interactive.RunAsync(WakePrompt, cancellationToken, messageId, operatorMentionId);
                 if (operatorMentionId is { } replyTo && scope.Outcome == "completed" && !interactive.Room.Chat.HasPostedAfter(interactive.AgentId, replyTo))
                 {
                     PostFallbackChildReply(interactive.Room, interactive.AgentId, replyTo, answer);

@@ -180,7 +180,7 @@ public partial class Repl
             return outcome == InteractiveStart.Canceled ? Canceled(cancellationToken) ?? "error: canceled" : IsAgy ? "error: child failed: agy did not start" : ClaudeDidNotStart;
         }
 
-        public async Task<string?> EnsureOpenAsync(CancellationToken cancellationToken)
+        private async Task<string?> EnsureOpenAsync(CancellationToken cancellationToken)
         {
             TmuxInteractivePane? pane;
             lock (_lock)
@@ -195,13 +195,15 @@ public partial class Repl
 
             if (pane is not null)
             {
-                switch (await WaitForWakeTargetAsync(pane, cancellationToken))
+                var state = await Panes.PaneStateAsync(pane, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                switch (state)
                 {
                     case TmuxPaneState.Alive:
                         return null;
                     case null:
                         return Canceled(cancellationToken) ?? $"error: child failed: no input prompt in the {_request.Runner} pane";
-                    case var state:
+                    default:
                         // The user may have typed /exit without closing the pane.
                         await ClosePaneAsync(pane, state.Value);
                         Room.SetClosed(AgentId, true);
@@ -220,35 +222,44 @@ public partial class Repl
             return null;
         }
 
-        // Wait before consuming unread chat or attaching the wake's stop channel to a user-typed turn.
-        private async Task<TmuxPaneState?> WaitForWakeTargetAsync(TmuxInteractivePane pane, CancellationToken cancellationToken)
+        // Gate serializes runs, not hooks. Check for a typed turn and attach the stop channel in the same
+        // critical section, after all pane checks and before consuming any unread chat.
+        private async Task<string?> ReserveRunAsync(InteractiveRun run, InteractivePaste kind, CancellationToken cancellationToken)
         {
             var time = _repl._interactiveTime;
             var deadline = time.GetUtcNow() + InteractiveStartTimeout;
             string? told = null;
             while (time.GetUtcNow() < deadline)
             {
-                var state = await Panes.PaneStateAsync(pane, cancellationToken);
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!IsAgy || state != TmuxPaneState.Alive)
+                if (kind == InteractivePaste.Wake && await EnsureOpenAsync(cancellationToken) is { } error)
                 {
-                    return state;
+                    return error;
                 }
 
-                var screen = await Panes.CaptureAsync(pane, cancellationToken);
+                var pane = Pane ?? throw new InvalidOperationException("The interactive child has no pane.");
+                // On launch or resume, Agy's -i has already submitted the prompt and its hook awaits our reply.
+                var submitting = _agySubmission is not null;
+                var screen = submitting ? null : await Panes.CaptureAsync(pane, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (AgyDialogScreen.CanPaste(screen))
+                var ready = submitting || (IsAgy ? AgyDialogScreen.CanPaste(screen) : ClaudeDialogScreen.Parse(screen) is null);
+                lock (_lock)
                 {
-                    lock (_lock)
+                    if (_released)
                     {
-                        if (!_typedTurn)
-                        {
-                            return state;
-                        }
+                        return "error: child failed: its session has ended";
+                    }
+
+                    if (ready && !_typedTurn)
+                    {
+                        _run = run;
+                        _pending = kind;
+
+                        return null;
                     }
                 }
 
-                var status = AgyDialogScreen.HasFooter(screen) ? DialogLeft : "waiting for Antigravity CLI's input prompt in its pane";
+                var status = ready ? $"waiting for the turn in the {_request.Runner} pane to finish"
+                    : !IsAgy || AgyDialogScreen.HasFooter(screen) ? DialogLeft : "waiting for Antigravity CLI's input prompt in its pane";
                 if (status != told)
                 {
                     _repl.ChildStatus(Scope.Child.SessionId, status);
@@ -258,7 +269,7 @@ public partial class Repl
                 await Task.Delay(InteractivePoll, time, cancellationToken);
             }
 
-            return null;
+            return $"error: child failed: no input prompt in the {_request.Runner} pane";
         }
 
         private async Task<InteractiveStart> WaitForStartAsync(TmuxInteractivePane pane, TaskCompletionSource started, CancellationToken cancellationToken)
@@ -417,6 +428,8 @@ public partial class Repl
                 if (Pane == pane)
                 {
                     Pane = null;
+                    // A runner that exited during a typed turn won't send a Stop.
+                    _typedTurn = false;
                 }
             }
 
@@ -424,25 +437,37 @@ public partial class Repl
             _repl.LogViewerFailures(await Panes.CloseInteractiveAsync(pane, kill: state != TmuxPaneState.Gone, closing.Token));
         }
 
-        public async Task<string> RunAsync(string text, InteractivePaste kind, CancellationToken cancellationToken, long? operatorMentionId = null)
+        public async Task<string> RunAsync(string text, CancellationToken cancellationToken, long? messageId = null, long? operatorMentionId = null)
         {
-            TmuxInteractivePane pane;
+            var kind = messageId is null ? InteractivePaste.Task : InteractivePaste.Wake;
             var run = new InteractiveRun();
-            lock (_lock)
-            {
-                pane = Pane ?? throw new InvalidOperationException("The interactive child has no pane.");
-                _run = run;
-                _pending = kind;
-            }
-
-            _idleTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             InteractiveStop? pendingReply = null;
             try
             {
+                if (await ReserveRunAsync(run, kind, cancellationToken) is { } error)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (messageId is not null)
+                    {
+                        _repl.LogChat("reopenFailed", AgentId, messageId, error);
+                    }
+
+                    return error;
+                }
+
+                var pane = Pane!; // Gate holds the reserved pane through this run.
+                _idleTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
                 var wake = kind == InteractivePaste.Wake ? Room.TakeWakeDeliveryBlock(AgentId, operatorMentionId) : null;
                 if (wake is not null)
                 {
                     text += "\n\n" + wake;
+                }
+                else if (kind == InteractivePaste.Wake && _agySubmission is null)
+                {
+                    // A typed turn handled the mention while we waited. Only a resumed Agy -i has already submitted it.
+                    Scope.Outcome = "completed";
+
+                    return string.Empty;
                 }
 
                 Commit(new UserExchangeUnit(new ChatMessage(ChatRole.User, text)));
@@ -453,12 +478,6 @@ public partial class Repl
                 }
                 else
                 {
-                    // Agy wakes already waited for a positively identified idle prompt before taking chat delivery.
-                    if (!IsAgy)
-                    {
-                        await WaitWhileClaudeDialogAsync(pane, cancellationToken);
-                    }
-
                     var pasted = text.StartsWith('!') || text.StartsWith('/') ? " " + text : text;
                     if (await Panes.PasteAsync(pane, Buffer, pasted, cancellationToken) is { } failure)
                     {
@@ -527,6 +546,8 @@ public partial class Repl
                     run.Stops.Writer.TryComplete();
                 }
 
+                // A cancellation after Agy starts but before delivery must also unblock its PreInvocation.
+                Interlocked.Exchange(ref _agySubmission, null)?.TrySetCanceled(cancellationToken);
                 pendingReply?.Reply.TrySetResult(null);
 
                 // A Stop can arrive during shutdown. Don't leave its hook waiting for a reply.
@@ -617,23 +638,6 @@ public partial class Repl
 
                 return InteractiveStop.Canceled;
             }
-        }
-
-        private async Task WaitWhileClaudeDialogAsync(TmuxInteractivePane pane, CancellationToken cancellationToken)
-        {
-            var told = false;
-            while (ClaudeDialogScreen.Parse(await Panes.CaptureAsync(pane, cancellationToken)) is not null)
-            {
-                if (!told)
-                {
-                    told = true;
-                    _repl.ChildStatus(Scope.Child.SessionId, DialogLeft);
-                }
-
-                await Task.Delay(InteractivePoll, _repl._interactiveTime, cancellationToken);
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
         }
 
         private string? Canceled(CancellationToken cancellationToken)

@@ -446,9 +446,9 @@ public sealed class ActivityIndicatorAndColorTests : IDisposable
         using (terminal.BeginActivity())
         await using (terminal.BeginMidTurnInput(input => submitted.TrySetResult(input)))
         {
-            // While idle before composing, dashes appear.
+            // The listener enables paste before the first key. Dashes still appear while idle.
             clock.Advance(TimeSpan.FromSeconds(2));
-            Assert.Equal("\r\u001b[90m-\u001b[0m\u001b[K\r\u001b[90m--\u001b[0m\u001b[K", stdout.ToString());
+            Assert.Equal("\u001b[?2004h\u001b[>4;1m\r\u001b[90m-\u001b[0m\u001b[K\r\u001b[90m--\u001b[0m\u001b[K", stdout.ToString());
 
             // Release keys so mid-turn compose opens, clears dashes, styles `steer> ` orange, and submits.
             var beforeCompose = stdout.ToString().Length;

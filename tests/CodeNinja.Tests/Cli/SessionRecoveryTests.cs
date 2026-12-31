@@ -108,7 +108,16 @@ public sealed class SessionRecoveryTests : IDisposable
         Assert.Equal(original, File.ReadAllBytes(path));
         var copy = Assert.Single(SessionFiles.All(folder), p => p != path);
         var id = SessionFiles.IdOf(copy);
-        Assert.Contains($"codeninja {flag} --resume {id}", result.Stdout);
+        if (trusted)
+        {
+            Assert.Contains("add --trust-project only after reviewing", result.Stdout);
+            Assert.EndsWith($"Resume with: codeninja --resume {id}\n", result.Stdout);
+        }
+        else
+        {
+            Assert.EndsWith($"Resume with: codeninja --restricted --resume {id}\n", result.Stdout);
+            Assert.DoesNotContain("--trust-project", result.Stdout);
+        }
         Assert.False(File.Exists(Path.ChangeExtension(copy, ".usage")));
         Assert.DoesNotContain("childSpawned", File.ReadAllText(copy));
         var (store, loaded) = SessionStore.Open(copy);

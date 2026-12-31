@@ -151,9 +151,9 @@ public sealed class DecisionRunner : IDecisionRunner
         {
             built = point.BuildRequest(input);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            fallbackReason = DecisionFallbackReasons.FilterError;
+            fallbackReason = ex is DecisionRequestException ? DecisionFallbackReasons.InvalidRequest : DecisionFallbackReasons.FilterError;
 
             return false;
         }

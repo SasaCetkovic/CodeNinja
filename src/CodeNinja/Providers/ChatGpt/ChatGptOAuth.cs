@@ -238,25 +238,43 @@ public sealed class ChatGptOAuth
         ArgumentNullException.ThrowIfNull(time);
         ArgumentNullException.ThrowIfNull(delay);
 
-        var deadline = time.GetUtcNow() + timeout;
-        while (true)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (timeout <= TimeSpan.Zero)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (await PollDeviceCodeAsync(deviceCode, cancellationToken) is { } authorization)
-            {
-                return authorization;
-            }
-
-            var remaining = deadline - time.GetUtcNow();
-
-            if (remaining <= TimeSpan.Zero)
-            {
-                throw new ChatGptDeviceCodeTimeoutException(timeout);
-            }
-
-            await delay(deviceCode.Interval < remaining ? deviceCode.Interval : remaining, cancellationToken);
+            throw new ChatGptDeviceCodeTimeoutException(timeout);
         }
+
+        // The timer also bounds a poll in flight. Check the clock independently in case the timer callback runs late.
+        var deadline = time.GetUtcNow() + timeout;
+        using var expiry = new CancellationTokenSource(timeout, time);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expiry.Token);
+        try
+        {
+            while (time.GetUtcNow() < deadline)
+            {
+                var authorization = await PollDeviceCodeAsync(deviceCode, wait.Token);
+                wait.Token.ThrowIfCancellationRequested();
+                var remaining = deadline - time.GetUtcNow();
+                if (remaining <= TimeSpan.Zero)
+                {
+                    break;
+                }
+
+                if (authorization is not null)
+                {
+                    return authorization;
+                }
+
+                await delay(deviceCode.Interval < remaining ? deviceCode.Interval : remaining, wait.Token);
+            }
+        }
+        catch (OperationCanceledException) when (expiry.IsCancellationRequested)
+        {
+            // Report the same device timeout whether the timer interrupted the poll or the delay.
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        throw new ChatGptDeviceCodeTimeoutException(timeout);
     }
 
     public async Task<ChatGptTokenResponse> RefreshAsync(string refreshToken, CancellationToken cancellationToken)

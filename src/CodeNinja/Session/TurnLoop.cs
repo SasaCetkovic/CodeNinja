@@ -415,7 +415,7 @@ public class TurnLoop
 
     private void CommitIfAnyResult(Round round)
     {
-        if (round.Calls.Count > 0 && round.Calls.Any(c => round.Results.ContainsKey(c.CallId)))
+        if (!round.Committed && round.Calls.Any(c => round.Results.ContainsKey(c.CallId)))
         {
             CommitRound(round);
         }
@@ -492,6 +492,8 @@ public class TurnLoop
         }
 
         _session.CommitAssistantExchange(assistantMessage, functionResults);
+        // If a callback fails, the catch path must not save the same tool calls a second time.
+        round.Committed = true;
         commitSteers?.Invoke();
         _session.Archive?.IndexCommitted();
 
@@ -579,6 +581,7 @@ public class TurnLoop
         public readonly Stopwatch ReasoningStopwatch = new();
         public readonly Dictionary<string, FunctionResultContent> Results = new(StringComparer.Ordinal);
         public readonly StringBuilder Text = new();
+        public bool Committed;
         public bool HasReasoning;
         public bool HasUpdates;
         public string? MessageId;

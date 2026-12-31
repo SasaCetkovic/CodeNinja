@@ -79,7 +79,7 @@ At `Implement in edit mode?`, press Enter to accept (keeping later prompts in ed
 
 File suggestions load in the background. Discovery has a two-second deadline; filtering a large file list can finish later.
 
-While a turn runs, start typing to steer at the next tool boundary (`steer>`) or press `Tab` to queue a follow-up (`queue>`). Match the number in `[#1] steer queued` or `[#2] follow-up queued` to its `delivered` notice. Delivery means the message entered the transcript or a local command was dispatched, not that the work succeeded.
+While a turn runs, start typing to steer at the next tool boundary (`steer>`) or press `Tab` to queue a follow-up (`queue>`). With bracketed paste, you can paste multiple lines directly into `steer>` and edit them before pressing Enter. If a queued command switches sessions mid-paste, the whole draft is discarded. Match the number in `[#1] steer queued` or `[#2] follow-up queued` to its `delivered` notice. Delivery means the message entered the transcript or a local command was dispatched, not that the work succeeded.
 
 Press `Ctrl+R` on an empty line to recall undelivered messages, or to edit [unsent drafts](docs/interactive-input.md) after a failed or cancelled turn or a paused or impossible goal. Interrupted edits return at successive prompts, oldest first.
 
@@ -195,7 +195,7 @@ Most changes need a restart. `context.warnPercent` applies live; `handoff.testCo
 
 ## Model profiles
 
-A [profile](docs/model-profiles.md) pairs a model with a provider. Use `/profile` to see your options, `/profile <name>` to switch, or `/config defaultProfile "Kimi K3.1 Pro"` to set a default.
+A [profile](docs/model-profiles.md) pairs a model with a provider. Use `/profile` to check the current profile. Type `/profile ` with a trailing space for suggestions, `/profile <name>` to switch, or `/config defaultProfile "Kimi K3.1 Pro"` to set a default.
 
 CodeNinja loads built-in providers on every start but copies the starter profiles only when creating your user file. To adopt a new profile, copy it from `codeninja profiles defaults`. OpenAI and OpenRouter come with provider settings only; add your own profiles to use them.
 
@@ -211,7 +211,7 @@ codeninja providers defaults  # built-in endpoints and authentication
 
 ### Providers
 
-Provider names are case-sensitive. Overriding one redirects every profile that uses it. The default protocol is `chat-completions`. CodeNinja appends `/chat/completions` if the endpoint doesn't already include it.
+Provider names are case-sensitive. Overriding one redirects every profile that uses it. The default protocol is `chat-completions`. CodeNinja appends the protocol path (such as `/chat/completions`) if it's missing, keeping any query parameters at the end.
 
 #### Custom providers
 
@@ -235,7 +235,7 @@ To use Moonshot's international API instead of the built-in China endpoint, add 
 
 #### The `responses` protocol
 
-Set `"protocol": "responses"` for OpenAI's `/responses` API. Use an API key or `"auth": "chatgpt"` for subscription access. Never send subscription credentials to an untrusted endpoint.
+Set `"protocol": "responses"` for OpenAI's `/responses` API. Use an API key or `"auth": "chatgpt"` for subscription access.
 
 #### The `anthropic` protocol
 
@@ -282,7 +282,7 @@ CodeNinja picks one shell at startup: `zsh` on macOS, `powershell` on Windows, `
 
 [Zsh](docs/shell-timeouts.md#zsh-command-behavior) inherits CodeNinja's `PATH` and exported variables but skips user startup files. A pipeline reports its rightmost failure, even when the last command succeeds. Quote globs meant for tools like `git` and `rg`. On macOS, update any `Bash` hook matchers and tool lists to use `Zsh`, or keep Bash with `{"tools":{"shell":"bash"}}`.
 
-Ask and plan mode check `tools.<shell>.readOnlyPrefixes` (for example, `tools.zsh.readOnlyPrefixes`). Per-call timeouts are positive numbers in milliseconds, rounded up to whole milliseconds (default `120000`) and capped by `tools.<shell>.timeout` in seconds (default `600`). `Ctrl+C` cancels a running command ([shell timeouts](docs/shell-timeouts.md)). Other tools like MCP use `tools.timeoutSeconds` (default `120` s), and `tools.maxIterations` caps tool rounds per turn.
+Ask and plan mode check `tools.<shell>.readOnlyPrefixes` (for example, `tools.zsh.readOnlyPrefixes`). Per-call timeouts are positive numbers in milliseconds, rounded up to whole milliseconds (default `120000`) and capped by `tools.<shell>.timeout` in seconds (default `600`). `Ctrl+C` cancels a running command, allowing up to a second for process exit and output cleanup ([shell timeouts](docs/shell-timeouts.md)). Other tools like MCP use `tools.timeoutSeconds` (default `120` s), and `tools.maxIterations` caps tool rounds per turn (default unlimited). For both settings, `0` inherits the lower layer and negative values restore the default.
 
 ### Sensitive files
 
@@ -291,6 +291,8 @@ Searches include ignored files by default (`search.respectIgnore: true` honors i
 Add patterns via `{"search": {"sensitiveFiles": ["*.secret", "config/credentials/**"]}}`. Names match anywhere; patterns with `/` match paths relative to the project root. Lists combine across settings layers. This filter also excludes matching files from [undo checkpoints](docs/undo.md), but explicit `Read` and shell commands can still open them.
 
 ### Tool output truncation
+
+`Grep` applies both `glob` and `type` when you supply both. Its `count` mode counts matching lines per file, except that a multiline search with a pattern that can span lines counts individual matches.
 
 Results over `tools.maxResultChars` (default `10,000`) return an excerpt and a path in the [session folder](#logging); shell and `Grep` cap at one million characters on disk. `Grep` counts context separators across batches but doesn't insert one before a binary-file notice. `Read` with `full: true` skips truncation up to `tools.read.maxFullChars` (default `100,000`), so use `offset` and `limit` for bigger files.
 
@@ -412,7 +414,7 @@ Start CodeNinja inside [Herdr](docs/herdr.md#interactive-claude-and-agy) or tmux
 }
 ```
 
-This changes how selected runners launch, not which runner is selected. Each child joins session chat. You can type in its pane or mention it in chat. After `idleMinutes` of inactivity (default 30), the pane closes; a mention reopens the same conversation while the parent session is live. Ctrl+C during startup or a chat wake cancels the run. Both runners default to print mode, which is also used for one-shot runs, on Windows, or when neither pane backend is available. If both are available, Herdr takes precedence.
+This changes how selected runners launch, not which runner is selected. Each child joins session chat. You can type in its pane or mention it in chat. If a manually typed turn is running, a chat wake waits for it to finish. After `idleMinutes` of inactivity (default 30), the pane closes; a mention reopens the same conversation while the parent session is live. Ctrl+C during startup or a chat wake cancels the run. Both runners default to print mode, which is also used for one-shot runs, on Windows, or when neither pane backend is available. If both are available, Herdr takes precedence.
 
 For Agy (tested with 1.6.4), CodeNinja puts its relay hooks in a private, temporary `--add-dir` folder. It doesn't modify or disable your user or project hooks. CodeNinja reads the final answer from Agy's turn transcript, preferring the full log. Answer workspace trust in the pane or configure [Jev startup decisions](docs/jev.md#agydialog). Mid-run questions and approvals are yours to answer. Chat wakes wait for the pane to return to its input prompt.
 

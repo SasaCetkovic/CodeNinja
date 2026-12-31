@@ -79,6 +79,9 @@ public interface ITerminal : ITurnTerminal
     {
     }
 
+    // Protocol clients consume typed notifications instead of rendered summaries and diffs.
+    bool RendersToolActivity => true;
+
     // Tool activity must stay out of the transcript and one-shot stdout.
     void WriteToolActivity(string lines);
 

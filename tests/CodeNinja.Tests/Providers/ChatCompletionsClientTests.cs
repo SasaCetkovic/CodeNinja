@@ -542,6 +542,9 @@ public class ChatCompletionsClientTests
     [InlineData("https://api.moonshot.cn/v1/chat/completions/", null, "https://api.moonshot.cn/v1/chat/completions")]
     // A profile without an endpoint posts to the transport's base address, keeping its path.
     [InlineData(null, "http://localhost:5000/v1", "http://localhost:5000/v1/chat/completions")]
+    [InlineData(null, "https://gw.example/v1/?api-version=1", "https://gw.example/v1/chat/completions?api-version=1")]
+    [InlineData("v1/?api-version=1", "https://gw.example/base/", "https://gw.example/base/v1/chat/completions?api-version=1")]
+    [InlineData("chat/completions?api-version=1", "https://gw.example/base/", "https://gw.example/base/chat/completions?api-version=1")]
     public async Task Request_Url_IsTheEndpointPlusChatCompletions_UnlessItAlreadyEndsSo(string? endpoint, string? baseAddress,
         string expected)
     {

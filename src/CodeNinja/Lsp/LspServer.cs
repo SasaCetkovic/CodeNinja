@@ -222,8 +222,8 @@ public sealed class LspServer : IAsyncDisposable
         try
         {
             var current = await SnapshotAsync(Definition, _projectRoot, _workspaceRoot, cancellationToken);
-            var opened = _open.Keys.ToHashSet(ProjectPaths.Comparer);
-            foreach (var path in opened.Order(StringComparer.Ordinal))
+            // Sync may close documents. Only paths still open afterwards suppress watched-file events.
+            foreach (var path in _open.Keys.Order(StringComparer.Ordinal).ToArray())
             {
                 await SyncOpenDocumentAsync(path, cancellationToken);
             }
@@ -231,7 +231,7 @@ public sealed class LspServer : IAsyncDisposable
             var changes = new List<LspFileEvent>();
             foreach (var (path, stamp) in current.OrderBy(f => f.Key, StringComparer.Ordinal))
             {
-                if (opened.Contains(path))
+                if (_open.ContainsKey(path))
                 {
                     continue;
                 }
@@ -248,7 +248,7 @@ public sealed class LspServer : IAsyncDisposable
 
             foreach (var path in _snapshot.Keys.Order(StringComparer.Ordinal))
             {
-                if (!opened.Contains(path) && !current.ContainsKey(path))
+                if (!_open.ContainsKey(path) && !current.ContainsKey(path))
                 {
                     changes.Add(new LspFileEvent(LspUri.FromPath(path), _Deleted));
                 }
@@ -713,15 +713,25 @@ public sealed class LspServer : IAsyncDisposable
 
     private sealed record Launch(string FileName, IReadOnlyList<string> Arguments);
 
-    private readonly record struct FileStamp(long Length, long LastWriteTicks)
+    private readonly record struct FileStamp(long Length, long LastWriteTicks, string? LinkTarget)
     {
         public static FileStamp? Of(string path)
         {
             try
             {
                 var info = new FileInfo(path);
+                if (!info.Exists) return null;
 
-                return info.Exists ? new FileStamp(info.Length, info.LastWriteTimeUtc.Ticks) : null;
+                // Keep the opened URI, but track edits to the target and retargeting to a file with the same size and timestamp.
+                string? linkTarget = null;
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0 && info.ResolveLinkTarget(returnFinalTarget: true) is FileInfo target)
+                {
+                    if (!target.Exists) return null;
+                    info = target;
+                    linkTarget = target.FullName;
+                }
+
+                return new FileStamp(info.Length, info.LastWriteTimeUtc.Ticks, linkTarget);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {

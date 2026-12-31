@@ -70,46 +70,49 @@ public static class UnifiedDiff
 
     private static List<Op> Script(TextLines before, TextLines after)
     {
-        // Shared IDs let Myers compare integers. Span lookups avoid allocating duplicate lines.
-        var ids = new Dictionary<string, int>(StringComparer.Ordinal).GetAlternateLookup<ReadOnlySpan<char>>();
-        var a = Ids(ids, before);
-        var b = Ids(ids, after);
-
         var prefix = 0;
-        while (prefix < a.Length && prefix < b.Length && a[prefix] == b[prefix])
+        while (prefix < before.Count && prefix < after.Count && before[prefix].SequenceEqual(after[prefix]))
         {
             prefix++;
         }
 
-        var suffix = 0;
-        while (suffix < a.Length - prefix && suffix < b.Length - prefix &&
-               a[a.Length - 1 - suffix] == b[b.Length - 1 - suffix])
+        int aEnd = before.Count, bEnd = after.Count;
+        while (aEnd > prefix && bEnd > prefix && before[aEnd - 1].SequenceEqual(after[bEnd - 1]))
         {
-            suffix++;
+            aEnd--;
+            bEnd--;
         }
 
-        var ops = new List<Op>(a.Length + b.Length);
+        var ops = new List<Op>(before.Count + after.Count);
         for (var i = 0; i < prefix; i++)
         {
             ops.Add(new Op(Kind.Equal, i, i));
         }
 
-        int aEnd = a.Length - suffix, bEnd = b.Length - suffix;
-        var middle = new MyersSearch(a, prefix, aEnd, b, prefix, bEnd).Run(_MaxEditDistance);
-        ops.AddRange(middle ?? Replacement(prefix, aEnd, bEnd));
+        // A one-sided edit has only one script. Otherwise the line-count difference bounds the distance from below.
+        List<Op>? middle = null;
+        if (aEnd > prefix && bEnd > prefix && Math.Abs(aEnd - bEnd) <= _MaxEditDistance)
+        {
+            // Shared IDs let Myers compare integers. Span lookups avoid allocating duplicate lines.
+            var ids = new Dictionary<string, int>(StringComparer.Ordinal).GetAlternateLookup<ReadOnlySpan<char>>();
+            var a = Ids(ids, before, prefix, aEnd);
+            var b = Ids(ids, after, prefix, bEnd);
+            middle = new MyersSearch(a, prefix, aEnd, b, prefix, bEnd).Run(_MaxEditDistance);
+        }
 
-        for (var i = 0; i < suffix; i++)
+        ops.AddRange(middle ?? Replacement(prefix, aEnd, bEnd));
+        for (var i = 0; i < before.Count - aEnd; i++)
         {
             ops.Add(new Op(Kind.Equal, aEnd + i, bEnd + i));
         }
 
-        return GroupChanges(ops);
+        return middle is null ? ops : GroupChanges(ops);
     }
 
-    private static int[] Ids(Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> ids, TextLines text)
+    private static int[] Ids(Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> ids, TextLines text, int start, int end)
     {
-        var lineIds = new int[text.Count];
-        for (var i = 0; i < lineIds.Length; i++)
+        var lineIds = new int[end];
+        for (var i = start; i < end; i++)
         {
             lineIds[i] = Id(ids, text[i]);
         }
@@ -130,7 +133,7 @@ public static class UnifiedDiff
 
     private static List<Op> Replacement(int start, int aEnd, int bEnd)
     {
-        var ops = new List<Op>();
+        var ops = new List<Op>(aEnd + bEnd - 2 * start);
         for (var i = start; i < aEnd; i++)
         {
             ops.Add(new Op(Kind.Delete, i, -1));

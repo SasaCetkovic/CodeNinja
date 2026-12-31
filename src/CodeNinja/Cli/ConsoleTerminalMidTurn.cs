@@ -25,8 +25,13 @@ public partial class ConsoleTerminal
             {
                 RunMidTurnInputLoop(onInput, withdraw, stop.Token);
             }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException)
+            {
+                // The terminal went away.
+            }
             finally
             {
+                SwitchPasteOff();
                 done.TrySetResult();
             }
         })
@@ -34,109 +39,27 @@ public partial class ConsoleTerminal
             IsBackground = true,
             Name = "CodeNinja.MidTurnInput"
         };
-        thread.Start();
+        try
+        {
+            // A paste may be the very first input. Leave Ctrl+C with the running turn.
+            SwitchPasteOn();
+            thread.Start();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException)
+        {
+            SwitchPasteOff();
+            stop.Dispose();
+
+            return NoOpMidTurnInputScope.Instance;
+        }
 
         return new MidTurnInputScope(stop, done.Task);
     }
 
     private void RunMidTurnInputLoop(Action<MidTurnInput> onInput, Func<MidTurnInput?>? withdraw, CancellationToken stop)
     {
-        while (!stop.IsCancellationRequested)
-        {
-            bool available;
-            try
-            {
-                available = _keyAvailable!();
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or IOException)
-            {
-                return;
-            }
-
-            if (!available)
-            {
-                if (stop.WaitHandle.WaitOne(_MidTurnPollMs))
-                {
-                    return;
-                }
-
-                continue;
-            }
-
-            ConsoleKeyInfo firstKey;
-            try
-            {
-                firstKey = (_readKey ?? (() => Console.ReadKey(intercept: true)))();
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or IOException)
-            {
-                return;
-            }
-
-            if (LineEditor.IsRecallKey(firstKey) && withdraw != null)
-            {
-                if (withdraw() is { } recalled)
-                {
-                    ComposeMidTurnLine(recalled.Kind, recalled.Text, onInput, withdraw, stop);
-                }
-                else
-                {
-                    WriteToolActivity("No pending input to recall.\n");
-                }
-            }
-            else if (TryStartMidTurnCompose(firstKey, out var kind, out var initialText))
-            {
-                ComposeMidTurnLine(kind, initialText, onInput, withdraw, stop);
-            }
-        }
-    }
-
-    // Accidental presses of Enter or a navigation key shouldn't interrupt streaming output.
-    private static bool TryStartMidTurnCompose(ConsoleKeyInfo key, out MidTurnInputKind kind, out string initialText)
-    {
-        if (key.Key == ConsoleKey.Tab || key.KeyChar == '\t')
-        {
-            kind = MidTurnInputKind.FollowUp;
-            initialText = string.Empty;
-
-            return true;
-        }
-
-        if (LineEditor.IsTyped(key))
-        {
-            kind = MidTurnInputKind.Steer;
-            initialText = key.KeyChar.ToString();
-
-            return true;
-        }
-
-        kind = default;
-        initialText = string.Empty;
-
-        return false;
-    }
-
-    private void ComposeMidTurnLine(MidTurnInputKind initialKind, string initialText, Action<MidTurnInput> onInput,
-        Func<MidTurnInput?>? withdraw, CancellationToken stop)
-    {
-        var currentKind = initialKind;
-        static string PromptFor(MidTurnInputKind kind) => kind == MidTurnInputKind.Steer ? _SteerPrompt : _QueuePrompt;
-
-        lock (_writeLock)
-        {
-            _composingMidTurn = true;
-            _activity?.BeforeOutputLocked();
-            if (!_atLineStart)
-            {
-                _out.WriteLine();
-                _atLineStart = true;
-                _currentLine = string.Empty;
-            }
-
-            var prompt = PromptFor(currentKind);
-            _out.Write(UseColor ? TerminalStyle.StylePrompt(prompt) : prompt);
-            _out.Flush();
-        }
+        var currentKind = MidTurnInputKind.Steer;
+        string Prompt() => currentKind == MidTurnInputKind.Steer ? _SteerPrompt : _QueuePrompt;
 
         var editor = new LineEditor(
             _readKey ?? (() => Console.ReadKey(intercept: true)),
@@ -149,11 +72,12 @@ public partial class ConsoleTerminal
             {
                 currentKind = currentKind == MidTurnInputKind.Steer ? MidTurnInputKind.FollowUp : MidTurnInputKind.Steer;
 
-                return PromptFor(currentKind);
+                return Prompt();
             },
             stylePrompt: UseColor ? TerminalStyle.StylePrompt : null,
             height: _isRealConsole ? EditorHeight : null)
         {
+            PreemptPaste = true,
             RecallInput = withdraw is null ? null : () =>
             {
                 if (withdraw() is not { } recalled)
@@ -163,43 +87,87 @@ public partial class ConsoleTerminal
 
                 currentKind = recalled.Kind;
 
-                return (recalled.Text, PromptFor(currentKind));
+                return (recalled.Text, Prompt());
             }
         };
 
-        LineEditorResult result;
+        FinishInterruptedPaste(editor);
+        while (!stop.IsCancellationRequested)
+        {
+            if (!editor.TryReadMidTurnKey(out var firstKey, out var paste))
+            {
+                stop.WaitHandle.WaitOne(_MidTurnPollMs);
+                continue;
+            }
+
+            var initialText = string.Empty;
+            if (LineEditor.IsRecallKey(firstKey) && withdraw != null)
+            {
+                if (withdraw() is not { } recalled)
+                {
+                    WriteToolActivity("No pending input to recall.\n");
+                    continue;
+                }
+
+                currentKind = recalled.Kind;
+                initialText = recalled.Text;
+            }
+            else if (firstKey.Key == ConsoleKey.Tab || firstKey.KeyChar == '\t')
+            {
+                currentKind = MidTurnInputKind.FollowUp;
+            }
+            else if (paste || LineEditor.IsTyped(firstKey))
+            {
+                currentKind = MidTurnInputKind.Steer;
+                initialText = paste ? string.Empty : firstKey.KeyChar.ToString();
+            }
+            else
+            {
+                // An idle Esc, Enter or navigation key shouldn't interrupt streaming output.
+                continue;
+            }
+
+            var result = ReadMidTurnLine(editor, Prompt(), initialText, paste, stop);
+            CompleteMidTurnLine(result, currentKind, onInput);
+        }
+    }
+
+    private LineEditorResult ReadMidTurnLine(
+        LineEditor editor,
+        string prompt,
+        string initialText,
+        bool paste,
+        CancellationToken stop)
+    {
+        lock (_writeLock)
+        {
+            _composingMidTurn = true;
+            _activity?.BeforeOutputLocked();
+            if (!_atLineStart)
+            {
+                _out.WriteLine();
+                _atLineStart = true;
+                _currentLine = string.Empty;
+            }
+
+            _out.Write(UseColor ? TerminalStyle.StylePrompt(prompt) : prompt);
+            _out.Flush();
+        }
+
         try
         {
-            // Keep Console.TreatControlCAsInput untouched (false) so Ctrl+C still cancels the active turn immediately.
-            SwitchPasteOn();
-            result = editor.ReadLine(
-                PromptFor(currentKind),
+            return editor.ReadLine(
+                prompt,
                 initialText,
                 initialText.Length,
                 preempt: () => stop.IsCancellationRequested,
                 escapeCancels: true,
                 tabRotates: true,
-                clearOnSubmit: true);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException)
-        {
-            result = new LineEditorResult(LineEditorOutcome.Canceled, null);
+                clearOnSubmit: true,
+                startInPaste: paste);
         }
         finally
         {
-            if (_pasteModeOn)
-            {
-                try
-                {
-                    WriteEditorOutput(_PasteModeOff);
-                }
-                catch (IOException)
-                {
-                }
-
-                _pasteModeOn = false;
-            }
-
             lock (_writeLock)
             {
                 _composingMidTurn = false;
@@ -209,11 +177,21 @@ public partial class ConsoleTerminal
                 _activity?.ResetQuietTimerLocked();
             }
         }
+    }
 
-        if (result.Outcome == LineEditorOutcome.Preempted && !string.IsNullOrEmpty(result.Line))
+    private void CompleteMidTurnLine(LineEditorResult result, MidTurnInputKind currentKind, Action<MidTurnInput> onInput)
+    {
+        if (result.Outcome == LineEditorOutcome.Preempted)
         {
             // Only a prompt can resume this edit. Never enqueue it for delivery, even after a successful turn.
-            _promptDrafts.AddLast((result.Line, result.Cursor));
+            if (result.UnfinishedPaste != null)
+            {
+                _unfinishedPaste = result;
+            }
+            else if (!string.IsNullOrEmpty(result.Line))
+            {
+                _promptDrafts.AddLast((result.Line, result.Cursor));
+            }
 
             return;
         }

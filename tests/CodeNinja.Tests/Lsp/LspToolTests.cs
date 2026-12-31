@@ -188,6 +188,40 @@ public sealed class LspToolTests : IDisposable
         Assert.Single(_fake.Events("start"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StalledDocumentWrite_CancellationOrDeadlineRetiresTheServerAndTheNextCallWorks(bool cancel)
+    {
+        _fake.Write("large.go", new string('x', 4 * 1024 * 1024));
+        _fake.SetOptions(new() { ["stallLargeFrame"] = true });
+        await using var manager = _fake.Manager(timeout: cancel ? 30 : 2);
+        var tool = Tool(manager);
+        var server = await manager.GetServerAsync(manager.ServerFor("large.go")!, _fake.PathOf("large.go"), CancellationToken.None);
+        int pid = server.ProcessId;
+        using var cts = new CancellationTokenSource();
+        var invocation = InvokeAsync(tool, Args("documentSymbol", "large.go"), cts.Token);
+        await LspTestWait.ForAsync(() => _fake.Events("stalled-body").Length == 1);
+        var bound = TimeSpan.FromSeconds(5);
+        if (cancel)
+        {
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => invocation.WaitAsync(bound));
+        }
+        else
+        {
+            Assert.Equal("error: the Go language server did not answer within 2 s", await invocation.WaitAsync(bound));
+        }
+
+        Assert.True(server.HasExited);
+        Results(new() { ["textDocument/hover"] = new { contents = "fresh" } });
+        Assert.Equal("fresh", await InvokeAsync(tool, Args("hover", "main.go", 6, "Greet")).WaitAsync(bound));
+        Assert.False(ProcessRunning(pid));
+        Assert.Equal(2, _fake.Events("start").Length);
+        var opened = Assert.Single(_fake.Received("textDocument/didOpen"));
+        Assert.Equal(_fake.Uri("main.go"), opened.GetProperty("params").GetProperty("textDocument").GetProperty("uri").GetString());
+    }
+
     [Fact]
     public async Task Loading_TheRequestWaitsForTheProgressToEndAndTheQuietPeriod()
     {
@@ -270,12 +304,50 @@ public sealed class LspToolTests : IDisposable
         Assert.Equal("go", opened[1].GetProperty("languageId").GetString());
         Assert.Equal(Main + "\n// edited\n", opened[1].GetProperty("text").GetString());
 
-        // A deleted open document is closed, and nothing else is sent for it; an unchanged disk sends nothing.
+        // Deleting an open document closes the editor buffer and invalidates the watched file, exactly once.
         File.Delete(_fake.PathOf("greet.go"));
-        await InvokeAsync(tool, Args("hover", "main.go", 6, "Greet"));
+        Assert.Equal("x", await InvokeAsync(tool, Args("hover", "main.go", 6, "Greet")));
         Assert.Equal(_fake.Uri("greet.go"), Assert.Single(_fake.Received("textDocument/didClose")).GetProperty("params").GetProperty("textDocument").GetProperty("uri").GetString());
-        Assert.Single(_fake.Received("workspace/didChangeWatchedFiles"));
+        var deletion = Assert.Single(_fake.Received("workspace/didChangeWatchedFiles").Skip(1));
+        var file = Assert.Single(deletion.GetProperty("params").GetProperty("changes").EnumerateArray());
+        Assert.Equal(_fake.Uri("greet.go"), file.GetProperty("uri").GetString());
+        Assert.Equal(3, file.GetProperty("type").GetInt32());
+
+        Assert.Equal("x", await InvokeAsync(tool, Args("hover", "main.go", 6, "Greet")));
+        Assert.Single(_fake.Received("textDocument/didClose"));
+        Assert.Equal(2, _fake.Received("workspace/didChangeWatchedFiles").Length);
         Assert.Single(_fake.Received("textDocument/didChange"));
+    }
+
+    [SymlinkFact]
+    public async Task OpenFileLink_TracksTheFinalTargetAndKeepsTheOpenedUri()
+    {
+        var target = _fake.Write("first.txt", "package main\n");
+        var link = _fake.PathOf("source.go");
+        File.CreateSymbolicLink(_fake.PathOf("via.txt"), target);
+        File.CreateSymbolicLink(link, _fake.PathOf("via.txt"));
+        Results(new() { ["textDocument/hover"] = new { contents = "x" } });
+        await using var manager = _fake.Manager();
+        var tool = Tool(manager);
+        Assert.Equal("x", await InvokeAsync(tool, Args("hover", "source.go", 1, "main")));
+
+        const string edited = "package main\nvar A = 1\n";
+        const string replaced = "package main\nvar B = 2\n";
+        _fake.Write("first.txt", edited);
+        Assert.Equal("x", await InvokeAsync(tool, Args("hover", "main.go", 6, "Greet")));
+        var other = _fake.Write("second.txt", replaced);
+        File.SetLastWriteTimeUtc(other, File.GetLastWriteTimeUtc(target));
+        File.Delete(_fake.PathOf("via.txt"));
+        File.CreateSymbolicLink(_fake.PathOf("via.txt"), other);
+        Assert.Equal("x", await InvokeAsync(tool, Args("hover", "source.go", 1, "main")));
+
+        var updates = _fake.Received("textDocument/didChange").Select(m => m.GetProperty("params")).ToArray();
+        Assert.Equal([edited, replaced], updates.Select(p => p.GetProperty("contentChanges")[0].GetProperty("text").GetString()));
+        Assert.All(updates, p => Assert.Equal(_fake.Uri("source.go"), p.GetProperty("textDocument").GetProperty("uri").GetString()));
+        File.Delete(other);
+        Assert.Equal("x", await InvokeAsync(tool, Args("hover", "main.go", 6, "Greet")));
+        var closed = Assert.Single(_fake.Received("textDocument/didClose"));
+        Assert.Equal(_fake.Uri("source.go"), closed.GetProperty("params").GetProperty("textDocument").GetProperty("uri").GetString());
     }
 
     private Dictionary<string, object?> ParseArgs(string json)

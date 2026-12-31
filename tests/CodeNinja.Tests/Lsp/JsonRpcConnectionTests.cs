@@ -190,6 +190,74 @@ public sealed class JsonRpcConnectionTests : IAsyncDisposable
         Assert.False(notice.TryGetProperty("id", out _));
     }
 
+    private sealed class StalledBodyStream : MemoryStream
+    {
+        public TaskCompletionSource Blocked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Attempts { get; private set; }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Write(buffer.Span);
+            if (++Attempts != 2) return ValueTask.CompletedTask;
+
+            Blocked.TrySetResult();
+            return new ValueTask(Release.Task); // Simulate a body write that ignores cancellation.
+        }
+    }
+
+    [Fact]
+    public async Task StalledBody_CancelingTheWriterDoesNotLetAQueuedFrameUseTheBrokenStream()
+    {
+        using var output = new StalledBodyStream();
+        await using var rpc = new JsonRpcConnection(Stream.Null, output, (_, _) => default, (_, _) => { });
+        using var cancel = new CancellationTokenSource();
+        var bound = TimeSpan.FromSeconds(5);
+        try
+        {
+            var stalled = rpc.RequestAsync("first", null, cancel.Token);
+            await output.Blocked.Task.WaitAsync(bound);
+            var queued = rpc.NotifyAsync("second", null, CancellationToken.None);
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stalled.WaitAsync(bound));
+            await Assert.ThrowsAsync<JsonRpcClosedException>(() => queued.WaitAsync(bound));
+            Assert.True(rpc.IsClosed);
+            Assert.Equal(2, output.Attempts);
+        }
+        finally
+        {
+            output.Release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task CancelingAQueuedWriterLeavesTheCurrentFrameAndTheNextOneIntact()
+    {
+        using var output = new StalledBodyStream();
+        await using var rpc = new JsonRpcConnection(Stream.Null, output, (_, _) => default, (_, _) => { });
+        using var cancel = new CancellationTokenSource();
+        var bound = TimeSpan.FromSeconds(5);
+        var first = rpc.NotifyAsync("first", null, CancellationToken.None);
+        try
+        {
+            await output.Blocked.Task.WaitAsync(bound);
+            var queued = rpc.NotifyAsync("second", null, cancel.Token);
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued.WaitAsync(bound));
+            Assert.False(rpc.IsClosed);
+        }
+        finally
+        {
+            output.Release.TrySetResult();
+        }
+
+        await first.WaitAsync(bound);
+        await rpc.NotifyAsync("third", null, CancellationToken.None).WaitAsync(bound);
+        string Body(string name) => $$"""{"jsonrpc":"2.0","method":"{{name}}"}""";
+        string Message(string name) => $"Content-Length: {Body(name).Length}\r\n\r\n{Body(name)}";
+        Assert.Equal(Message("first") + Message("third"), Encoding.ASCII.GetString(output.ToArray()));
+    }
+
     [Fact]
     public async Task TheStreamEnding_FailsPendingAndLaterRequests()
     {

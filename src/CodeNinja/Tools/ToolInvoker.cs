@@ -24,6 +24,17 @@ public sealed class ToolInvoker
     // tool result with a PostToolUse denial appended can identify these facts on replay.
     internal const string ResolvedMcpAlias = "cn.resolvedMcpAlias";
     internal const string PostToolUseBlocked = "cn.postToolUseBlocked";
+    internal const string ResultBodyLength = "cn.resultBodyLength";
+
+    // Record the first boundary, even when chat or steering follows hook context. Tool text
+    // itself can contain context markers, so the editor must never guess where it ended.
+    private static void MarkResultBody(FunctionCallContent? call, int length)
+    {
+        if (call is not null)
+        {
+            (call.AdditionalProperties ??= new AdditionalPropertiesDictionary()).TryAdd(ResultBodyLength, JsonValues.FromNumber(length));
+        }
+    }
 
     // A tool's schema never changes, so each function's is built once, for every invoker.
     private static readonly ConditionalWeakTable<AIFunction, JsonSchema> _schemas = new();
@@ -162,7 +173,10 @@ public sealed class ToolInvoker
     /// <summary>Handlers can run concurrently and receive the arguments after any hook rewrites.</summary>
     public event Action<ToolCallStarted>? CallStarted;
 
-    /// <summary>Subscribing enables file reads for diffs. Handlers must tolerate concurrent calls and cancellations.</summary>
+    // A protocol observer may need the result but not the before/after text used for console diffs.
+    internal bool CaptureFileChanges { get; set; } = true;
+
+    /// <summary>Handlers must tolerate concurrent calls and cancellations. File changes are optional.</summary>
     public event Action<ToolCallCompleted>? CallCompleted;
 
     public async ValueTask<object?> InvokeAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
@@ -230,6 +244,7 @@ public sealed class ToolInvoker
         }
 
         var text = ResultToString(result);
+        MarkResultBody(context.CallContent, text.Length);
 
         return text.Length == 0 ? suffix.Text : text.EndsWith('\n') ? text + suffix.Text : text + "\n" + suffix.Text;
     }
@@ -383,18 +398,21 @@ public sealed class ToolInvoker
     }
 
     // A child's tool hooks must use the same session and agent identity as its SubagentStop hook.
-    private HookContext ToolHookContext(string toolName, AIFunctionArguments arguments)
+    private HookContext ToolHookContext(PipelineCall call, string? output = null)
     {
         return new HookContext(
             AgentIdentity?.SessionId ?? _sessionId,
             AgentIdentity?.TranscriptPath ?? Path.Combine(_sessionFolder, _sessionId + ".jsonl"),
             Gate?.ProjectRoot ?? Directory.GetCurrentDirectory(),
             Gate?.Mode.ToPermissionMode(),
-            toolName,
-            MeaiJson.ArgumentsToElement(arguments),
+            call.Function.Name,
+            ToolResponse: output,
             AgentId: AgentIdentity?.AgentId,
             AgentTranscriptPath: AgentIdentity?.AgentTranscriptPath,
-            AgentType: AgentIdentity?.AgentType);
+            AgentType: AgentIdentity?.AgentType)
+        {
+            DeferredToolInput = call.Input
+        };
     }
 
     private async ValueTask<object?> InvokeCoreAsync(FunctionInvocationContext context, CallReport? report, CancellationToken cancellationToken)
@@ -503,10 +521,16 @@ public sealed class ToolInvoker
         }
 
         var composed = ComposeResult(output, call.PreToolUse, postResult);
-        if (SuccessfulOutput is { } capture && output.Succeeded && postResult?.IsBlocked != true && call.Context.CallContent is { } content)
+        if (output.Succeeded && postResult?.IsBlocked != true && call.Context.CallContent is { } content)
         {
-            var body = ReferenceEquals(output.Text, composed) ? output.Text : output.Text.TrimEnd('\r', '\n');
-            capture(content.CallId, call.Function.Name, body, call.Arguments);
+            var body = output.Text;
+            if (!ReferenceEquals(body, composed))
+            {
+                if (!output.Preserved) body = body.TrimEnd('\r', '\n');
+                MarkResultBody(content, body.Length);
+            }
+
+            SuccessfulOutput?.Invoke(content.CallId, call.Function.Name, body, call.Arguments);
         }
 
         return composed;
@@ -528,7 +552,7 @@ public sealed class ToolInvoker
 
     private string? CheckArguments(PipelineCall call)
     {
-        var schemaError = Validate(call.Function, call.Arguments);
+        var schemaError = Validate(call.Function, call.Arguments, call.Input);
 
         if (schemaError != null)
         {
@@ -554,7 +578,7 @@ public sealed class ToolInvoker
             return null;
         }
 
-        var preContext = ToolHookContext(call.Function.Name, call.Arguments);
+        var preContext = ToolHookContext(call);
 
         var preResult = await HookRunner.RunHooksAsync("PreToolUse", preContext, call.CancellationToken);
         call.PreToolUse = preResult;
@@ -593,7 +617,7 @@ public sealed class ToolInvoker
         Raise(CallStarted, new ToolCallStarted(call.Context, call.Function, call.Arguments));
 
         // Deleting a symbolic link removes the link, not the text a read would follow it to.
-        if (CallCompleted != null && EditTarget(call.Function, call.Arguments) is { } target && !(call.Function.Name == DeleteTool.Name && IsLink(target)))
+        if (CaptureFileChanges && CallCompleted != null && EditTarget(call.Function, call.Arguments) is { } target && !(call.Function.Name == DeleteTool.Name && IsLink(target)))
         {
             var before = await _displayReads.ReadTextAsync(target, missingIsNull: true, call.CancellationToken);
 
@@ -666,7 +690,7 @@ public sealed class ToolInvoker
 
         try
         {
-            var postContext = ToolHookContext(call.Function.Name, call.Arguments) with { ToolResponse = output };
+            var postContext = ToolHookContext(call, output);
 
             return await HookRunner.RunHooksAsync("PostToolUse", postContext, call.CancellationToken);
         }
@@ -740,7 +764,16 @@ public sealed class ToolInvoker
         var arguments = new AIFunctionArguments();
         foreach (var property in updatedInput.EnumerateObject())
         {
-            arguments[property.Name] = ConvertJsonElement(property.Value);
+            // Keep the CLR values observers expect, but never round integers or decimals through double.
+            var value = property.Value;
+            arguments[property.Name] = value.ValueKind switch
+            {
+                JsonValueKind.String => value.GetString(),
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                JsonValueKind.Null => null,
+                _ => value
+            };
         }
 
         return arguments;
@@ -848,7 +881,7 @@ public sealed class ToolInvoker
         return MeaiJson.ResultToString(result);
     }
 
-    private string? Validate(AIFunction function, AIFunctionArguments arguments)
+    private static string? Validate(AIFunction function, AIFunctionArguments arguments, Lazy<JsonElement>? input = null)
     {
         var schemaElement = function.JsonSchema;
 
@@ -863,7 +896,7 @@ public sealed class ToolInvoker
         JsonElement instance;
         try
         {
-            instance = MeaiJson.ArgumentsToElement(arguments);
+            instance = input?.Value ?? MeaiJson.ArgumentsToElement(arguments);
         }
         catch (NotSupportedException)
         {
@@ -1152,19 +1185,6 @@ public sealed class ToolInvoker
         });
     }
 
-    private static object? ConvertJsonElement(JsonElement element)
-    {
-        return element.ValueKind switch
-        {
-            JsonValueKind.String => element.GetString(),
-            JsonValueKind.Number => element.TryGetInt32(out var i) ? i : element.TryGetInt64(out var l) ? l : element.GetDouble(),
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Null => null,
-            _ => element.Clone()
-        };
-    }
-
     private readonly record struct SchemaNode(EvaluationResults Node, string Path, string Location);
 
     private sealed class CallReport
@@ -1187,6 +1207,7 @@ public sealed class ToolInvoker
             CancellationToken = cancellationToken;
             Function = context.Function;
             Arguments = context.Arguments ?? new AIFunctionArguments();
+            Input = Snapshot(Arguments);
             if (report != null)
             {
                 report.Arguments = Arguments;
@@ -1203,11 +1224,16 @@ public sealed class ToolInvoker
 
         public AIFunctionArguments Arguments { get; private set; }
 
+        public Lazy<JsonElement> Input { get; private set; }
+
         public MergedHookResult? PreToolUse { get; set; }
+
+        private static Lazy<JsonElement> Snapshot(AIFunctionArguments arguments) => new(() => MeaiJson.ArgumentsToElement(arguments));
 
         public void ReplaceArguments(AIFunctionArguments arguments)
         {
             Arguments = arguments;
+            Input = Snapshot(arguments);
             Context.Arguments = arguments;
             if (Report != null)
             {

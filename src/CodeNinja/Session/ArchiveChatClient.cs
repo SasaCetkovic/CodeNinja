@@ -95,11 +95,10 @@ internal sealed class ArchiveChatClient(IChatClient inner, ContextArchive archiv
             return false;
         }
 
-        // Do not turn generic parameter, model or account errors into another billable request.
+        // An index in messages[] or input[] alone can name any field, not necessarily a projected result.
         var reason = error.Message;
         return reason.Contains("tool_result", StringComparison.OrdinalIgnoreCase) || reason.Contains("tool result", StringComparison.OrdinalIgnoreCase) ||
             reason.Contains("function_call_output", StringComparison.OrdinalIgnoreCase) || reason.Contains("tool_call_id", StringComparison.OrdinalIgnoreCase) ||
-            reason.Contains("messages[", StringComparison.OrdinalIgnoreCase) || reason.Contains("input[", StringComparison.OrdinalIgnoreCase) ||
             reason.Contains("projection", StringComparison.OrdinalIgnoreCase) || reason.Contains("[archived ", StringComparison.OrdinalIgnoreCase) ||
             reason.Contains("archived result", StringComparison.OrdinalIgnoreCase);
     }

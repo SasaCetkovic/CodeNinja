@@ -4,6 +4,7 @@ using CodeNinja.Config;
 using CodeNinja.Exceptions;
 using CodeNinja.Providers;
 using CodeNinja.Providers.ChatGpt;
+using CodeNinja.Session;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -489,6 +490,51 @@ public sealed class ResponsesClientTests
     }
 
     // ---- Reasoning replay (AD-3) ----
+
+    [Theory]
+    [InlineData("other", "gpt-fixture", null, false)]
+    [InlineData("other", "OTHER", null, true)]
+    [InlineData("other", "different", "other", true)]
+    [InlineData("other", "gpt-fixture", "different", false)]
+    [InlineData(null, "different", "gpt-fixture", true)]
+    [InlineData(null, "gpt-fixture", "other", false)]
+    public async Task Replay_AndSessionStrippingMatchTheWireModelAcrossOverrides(string? sourceOverride, string targetModel, string? targetOverride, bool sent)
+    {
+        static Profile WithOverride(Profile profile, string? model) => model is null ? profile : profile with
+        {
+            Extras = new() { ["model"] = JsonSerializer.SerializeToElement(model, TestJson.Options) }
+        };
+
+        var source = WithOverride(ChatGptProfile(), sourceOverride);
+        var target = WithOverride(ChatGptProfile() with { Model = targetModel }, targetOverride);
+        using var first = Client(ResponsesHandler.Streams(ResponsesFixtures.Read("tool-loop-3")), source);
+        var assistant = Assert.Single((await first.GetResponseAsync(Go)).Messages);
+        var stripped = ReasoningStripper.Strip(assistant, ProtocolClientSupport.OriginFor(target));
+        Assert.Equal(sent, stripped.Contents.OfType<TextReasoningContent>().Any(r => r.ProtectedData != null));
+
+        var handler = ResponsesHandler.Streams(ResponsesFixtures.Read("answer"));
+        using var second = Client(handler, target);
+        await second.GetResponseAsync([.. Go, assistant]);
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(targetOverride ?? targetModel, request.Json().GetProperty("model").GetString());
+        Assert.Equal(sent ? 2 : 0, request.Input("reasoning").Count);
+    }
+
+    [Fact]
+    public async Task Replay_EmitsOpaqueObjectsUnwrapped_AndSkipsInvalidItems()
+    {
+        const string item = """{"type":"reasoning","encrypted_content":"fixture","unknown":{"values":[true,null,0.123456789012345678901,"é<>"]}}""";
+        var assistant = Assistant("chatgpt|gpt-fixture|responses",
+            new TextReasoningContent("") { ProtectedData = "malformed" },
+            new TextReasoningContent("") { ProtectedData = "[42,null," + item + ",[]]" });
+        var handler = ResponsesHandler.Streams(ResponsesFixtures.Read("answer"));
+        using var client = Client(handler);
+        await client.GetResponseAsync([assistant]);
+
+        var replay = Assert.Single(Assert.Single(handler.Requests).Input());
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(item), replay));
+    }
 
     [Fact]
     public async Task Replay_OwnOrigin_SendsEachStoredReasoningItemUnchanged_BeforeTheMessagesOtherItems()

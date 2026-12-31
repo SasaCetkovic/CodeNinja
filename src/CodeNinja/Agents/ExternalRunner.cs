@@ -453,29 +453,32 @@ public static class ExternalRunner
 
         public int Read(string line)
         {
-            JsonElement root;
+            JsonDocument document;
             try
             {
-                using var document = JsonDocument.Parse(line);
-                root = document.RootElement.Clone();
+                document = JsonDocument.Parse(line);
             }
             catch (JsonException)
             {
                 return 0;
             }
 
-            if (root.ValueKind != JsonValueKind.Object)
+            using (document)
             {
-                return 0;
-            }
+                var root = document.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    return 0;
+                }
 
-            return runner switch
-            {
-                Claude => ReadClaude(root),
-                Codex => ReadCodex(root),
-                Opencode => ReadOpencode(root),
-                _ => ReadAgy(root)
-            };
+                return runner switch
+                {
+                    Claude => ReadClaude(root),
+                    Codex => ReadCodex(root),
+                    Opencode => ReadOpencode(root),
+                    _ => ReadAgy(root)
+                };
+            }
         }
 
         private int ReadCodex(JsonElement root)

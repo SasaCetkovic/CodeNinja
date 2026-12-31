@@ -1,7 +1,10 @@
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
+using CodeNinja.Cli;
 using CodeNinja.Config;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace CodeNinja.Tests.Cli;
@@ -120,6 +123,44 @@ public sealed class CommandLineJsonLinesTests : IDisposable
 
     private FunctionCallContent ReadCall() =>
         new("call_1", "Read", new Dictionary<string, object?> { ["file_path"] = NotesPath });
+
+    private sealed class RedirectedStreams(TextWriter console, Stream pipe) : IStandardStreams
+    {
+        public TextReader In => TextReader.Null;
+        public TextWriter Out => console;
+        public TextWriter Error => Console.Error;
+        public bool IsInputRedirected => false;
+        public bool IsOutputRedirected => true;
+        public Stream OpenStandardInput() => throw new NotSupportedException();
+        public Stream OpenStandardOutput() => pipe;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RedirectedJsonlUsesBomlessUtf8RegardlessOfConsoleEncoding(bool resume)
+    {
+        if (resume) Assert.Equal(0, (await RunAsync(["-p", "first"], (_, _) => Answer("ok"))).ExitCode);
+        const string answer = "café 日本語";
+        using var encoded = new MemoryStream();
+        using var legacy = new StreamWriter(encoded, Encoding.Latin1);
+        using var pipe = new MemoryStream();
+        var run = await ProgramHarness.RunAsync([.. resume ? ["--resume"] : Array.Empty<string>(), "-p", "hello", "--output-format", "jsonl"],
+            clientFactory: _ => new ScriptedClient((_, _) => Answer(answer)), stateHome: _stateHome,
+            configureServices: services => services.AddSingleton<IStandardStreams>(new RedirectedStreams(legacy, pipe)));
+
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        Assert.Empty(run.Stdout);
+        Assert.Empty(encoded.ToArray());
+        Assert.False(pipe.CanWrite);
+        var bytes = pipe.ToArray();
+        Assert.False(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble));
+        var events = Events(new UTF8Encoding(false, true).GetString(bytes));
+        Assert.Equal("assistant", events[^2].GetProperty("type").GetString());
+        Assert.Equal(answer, events[^2].GetProperty("text").GetString());
+        Assert.Equal("result", events[^1].GetProperty("type").GetString());
+        Assert.Equal(answer, events[^1].GetProperty("text").GetString());
+    }
 
     [Fact]
     public async Task HappyPathWithATool_StreamsEveryEventInOrder_Exit0()

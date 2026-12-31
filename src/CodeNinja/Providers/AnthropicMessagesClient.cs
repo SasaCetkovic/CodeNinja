@@ -340,11 +340,8 @@ public sealed partial class AnthropicMessagesClient : ProtocolChatClient
     private static Uri ResolveRequestUri(Profile profile)
     {
         var endpoint = ProtocolClientSupport.EffectiveEndpoint(profile);
-        var trimmed = (string.IsNullOrWhiteSpace(endpoint) ? DefaultEndpoint : endpoint.Trim()).TrimEnd('/');
 
-        return trimmed.EndsWith(_MessagesPath, StringComparison.OrdinalIgnoreCase)
-            ? new Uri(trimmed, UriKind.RelativeOrAbsolute)
-            : new Uri(trimmed + _MessagesPath, UriKind.RelativeOrAbsolute);
+        return ProtocolClientSupport.RequestUri(string.IsNullOrWhiteSpace(endpoint) ? DefaultEndpoint : endpoint, _MessagesPath);
     }
 
     private sealed class StreamState(string? secret) : ProtocolStreamState(secret)
