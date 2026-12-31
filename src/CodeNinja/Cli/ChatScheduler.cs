@@ -4,13 +4,13 @@ namespace CodeNinja.Cli;
 
 /// <summary>Mentions must never interrupt a run. Each agent can have at most one run and one pending wakeup.</summary>
 /// <remarks>
-///     Lock order: this class may call the chat's <see cref="SessionChat.HasUnread" /> under its lock, so nothing may call
+///     Lock order: this class may check unread mentions under its lock, so nothing may call
 ///     into the scheduler while it holds the chat's lock. Events are raised outside the lock.
 /// </remarks>
 internal sealed class ChatScheduler
 {
     private readonly Func<string, long, bool> _hasPostedAfter;
-    private readonly Func<string, bool> _hasUnread;
+    private readonly Func<string, long, bool> _hasUnreadMention;
     private readonly CancellationToken _lifetime;
     private readonly Lock _lock = new();
     private readonly int _maxWakeRuns;
@@ -24,9 +24,9 @@ internal sealed class ChatScheduler
     private int _windowRuns;
     private long _window;
 
-    public ChatScheduler(Func<string, bool> hasUnread, int maxWakeRuns, CancellationToken lifetime, Func<string, long, bool>? hasPostedAfter = null)
+    public ChatScheduler(Func<string, long, bool> hasUnreadMention, int maxWakeRuns, CancellationToken lifetime, Func<string, long, bool>? hasPostedAfter = null)
     {
-        _hasUnread = hasUnread ?? throw new ArgumentNullException(nameof(hasUnread));
+        _hasUnreadMention = hasUnreadMention ?? throw new ArgumentNullException(nameof(hasUnreadMention));
         _hasPostedAfter = hasPostedAfter ?? ((_, _) => false);
         _maxWakeRuns = maxWakeRuns;
         _lifetime = lifetime;
@@ -60,7 +60,7 @@ internal sealed class ChatScheduler
             {
                 var root = _slots[SessionChat.MainAgent];
 
-                return _rootWakes && !_closed && root is { Pending: true, Running: false } && _hasUnread(root.Agent);
+                return _rootWakes && !_closed && root is { Pending: true, Running: false } && _hasUnreadMention(root.Agent, root.MentionId);
             }
         }
     }
@@ -203,12 +203,18 @@ internal sealed class ChatScheduler
                     continue;
                 }
 
-                slot.Pending = true;
-                slot.MentionId = message.Id;
-                slot.MentionSender = message.Sender;
+                // Posts raise events outside the chat lock. A late callback for an older, already
+                // delivered mention must not replace a newer trigger that is still unread.
+                if (!slot.Pending || message.Id > slot.MentionId)
+                {
+                    slot.Pending = true;
+                    slot.MentionId = message.Id;
+                    slot.MentionSender = message.Sender;
+                }
+
                 if (message.Sender == SessionChat.OperatorSender)
                 {
-                    slot.OperatorMentionId = message.Id;
+                    slot.OperatorMentionId = Math.Max(slot.OperatorMentionId, message.Id);
                 }
 
                 if (!slot.Running)
@@ -294,7 +300,7 @@ internal sealed class ChatScheduler
             if (_rootWakes && !_closed && root is { Pending: true, Running: false })
             {
                 root.Pending = false;
-                if (_hasUnread(root.Agent) && WithinBudget(root, notices))
+                if (_hasUnreadMention(root.Agent, root.MentionId) && WithinBudget(root, notices))
                 {
                     root.Running = true;
                     _windowRuns++;
@@ -460,7 +466,7 @@ internal sealed class ChatScheduler
         if (slot.WakeRun is null)
         {
             // The root: the REPL takes it at its prompt; a one-shot run never wakes it.
-            slot.Pending &= _rootWakes && _hasUnread(slot.Agent);
+            slot.Pending &= _rootWakes && _hasUnreadMention(slot.Agent, slot.MentionId);
 
             return;
         }
@@ -469,7 +475,7 @@ internal sealed class ChatScheduler
         if (_childWakePauses != 0) return;
 
         var operatorMentionId = slot.OperatorMentionId;
-        var hasUnread = _hasUnread(slot.Agent);
+        var hasUnread = _hasUnreadMention(slot.Agent, slot.MentionId);
         var needsOperatorReply = operatorMentionId > 0 && !_hasPostedAfter(slot.Agent, operatorMentionId);
         slot.Pending = false;
         slot.OperatorMentionId = 0;

@@ -15,8 +15,11 @@ internal sealed class ChatRoom
     public ChatRoom(SessionChat chat, int maxWakeRuns, CancellationToken lifetime)
     {
         Chat = chat ?? throw new ArgumentNullException(nameof(chat));
-        Scheduler = new ChatScheduler(agent => agent == SessionChat.MainAgent ? chat.HasUnreadMainMention() : chat.HasUnread(agent),
-            maxWakeRuns, lifetime, chat.HasPostedAfter);
+        Scheduler = new ChatScheduler(
+            (agent, id) => agent == SessionChat.MainAgent ? chat.HasUnreadMainMention() : chat.UnreadMention(agent, id) is not null,
+            maxWakeRuns,
+            lifetime,
+            chat.HasPostedAfter);
         chat.MessageAdded += Scheduler.OnMessage;
     }
 

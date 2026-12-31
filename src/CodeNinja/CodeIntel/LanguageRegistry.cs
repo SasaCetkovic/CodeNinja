@@ -16,9 +16,9 @@ public sealed class LanguageRegistry
                 or "class_declaration" or "interface_declaration" or "record_declaration" or "struct_declaration"
                 or "extension_declaration" or "extension_body", CanPruneCSharp));
         Register("Go", "go", [".go"], static () => Grammars.Go.GoGrammar.Language);
-        Register("Python", "python", [".py"], static () => Grammars.Python.PythonGrammar.Language);
+        Register("Python", "python", [".py", ".pyi"], static () => Grammars.Python.PythonGrammar.Language);
         Register("Rust", "rust", [".rs"], static () => Grammars.Rust.RustGrammar.Language);
-        Register("TypeScript", "typescript", [".ts"], static () => Grammars.TypeScript.TypeScriptGrammar.Language, supplement: true);
+        Register("TypeScript", "typescript", [".ts", ".mts", ".cts"], static () => Grammars.TypeScript.TypeScriptGrammar.Language, supplement: true);
         Register("TypeScript TSX", "tsx", [".tsx"], static () => Grammars.Tsx.TsxGrammar.Language, supplement: true);
         Register("JavaScript", "javascript", [".js", ".jsx", ".mjs", ".cjs"], static () => Grammars.JavaScript.JavaScriptGrammar.Language);
         Register("Bash", "bash", [".sh", ".bash", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases"], static () => Grammars.Bash.BashGrammar.Language);

@@ -443,12 +443,7 @@ public static class ExternalRunner
                 return null;
             }
 
-            if (_lastTextMessage is null)
-            {
-                return Failed($"{runner} reported no answer", null);
-            }
-
-            return new ExternalRunResult(Succeeded: true, string.Concat(_messageTexts[_lastTextMessage].Select(part => part.Value)), SessionId);
+            return Answer(_lastTextMessage is null ? null : string.Concat(_messageTexts[_lastTextMessage].Select(part => part.Value)));
         }
 
         public int Read(string line)
@@ -492,9 +487,7 @@ public static class ExternalRunner
                 case "item.completed":
                     return ReadCodexItem(root);
                 case "turn.completed":
-                    Result = _lastMessage is null
-                        ? Failed($"{runner} reported no answer", null)
-                        : new ExternalRunResult(Succeeded: true, _lastMessage, SessionId);
+                    Result = Answer(_lastMessage);
 
                     return 0;
                 case "turn.failed":
@@ -582,10 +575,8 @@ public static class ExternalRunner
                 parts.Add(new KeyValuePair<string, string>(id, text));
             }
 
-            if (text.Length > 0)
-            {
-                _lastTextMessage = message;
-            }
+            // An empty final message must not promote an earlier progress report to the answer.
+            _lastTextMessage = message;
         }
 
         private static string OpencodeError(JsonElement root)
@@ -640,7 +631,7 @@ public static class ExternalRunner
             var subtype = StringProperty(root, "subtype");
             Result = isError || subtype is not (null or "success")
                 ? Failed(text, isError && subtype is null or "success" ? "error" : subtype)
-                : new ExternalRunResult(Succeeded: true, text, SessionId);
+                : Answer(text);
         }
 
         private int ReadAgy(JsonElement root)
@@ -695,7 +686,14 @@ public static class ExternalRunner
 
             var text = StringProperty(result, "response") ?? string.Empty;
             var status = StringProperty(result, "status");
-            Result = status == "SUCCESS" ? new ExternalRunResult(Succeeded: true, text, SessionId) : Failed(text, status);
+            Result = status == "SUCCESS" ? Answer(text) : Failed(text, status);
+        }
+
+        private ExternalRunResult Answer(string? text)
+        {
+            return string.IsNullOrWhiteSpace(text)
+                ? new ExternalRunResult(Succeeded: false, $"{runner} reported no answer", SessionId)
+                : new ExternalRunResult(Succeeded: true, text, SessionId);
         }
 
         private ExternalRunResult Failed(string text, string? status)

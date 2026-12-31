@@ -125,6 +125,21 @@ public sealed class JsonRpcConnectionTests : IAsyncDisposable
         Assert.Equal("content modified", error.Message);
     }
 
+    [Theory]
+    [InlineData("null")]
+    [InlineData("\"unavailable\"")]
+    public async Task NonNumericErrorCode_FailsOnlyTheMatchingRequest(string code)
+    {
+        var request = _connection.RequestAsync("a", null, CancellationToken.None);
+        var id = (await ReceiveAsync()).GetProperty("id").GetInt64();
+        await SendAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"error":{"code":{{{code}}},"message":"not ready"}}""");
+
+        var error = await Assert.ThrowsAsync<JsonRpcException>(() => request.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(JsonRpcException.InternalError, error.Code);
+        Assert.Equal("not ready", error.Message);
+        Assert.False(_connection.IsClosed);
+    }
+
     [Fact]
     public async Task PeerRequests_AreAnsweredWithTheirOwnId()
     {

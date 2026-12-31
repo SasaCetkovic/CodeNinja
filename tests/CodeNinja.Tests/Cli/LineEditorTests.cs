@@ -653,6 +653,34 @@ public sealed class LineEditorTests : IDisposable
     }
 
     [Fact]
+    public void ShortPaneKeepsThePromptAndSelectedSuggestionVisible()
+    {
+        var keys = new Queue<ConsoleKeyInfo>([.. Type("/"), Down, Down, Tab, Enter]);
+        var output = new List<string>();
+        var editor = new LineEditor(keys.Dequeue, output.Add, () => 80, Suggestions(), height: () => 3);
+
+        Assert.Equal("/ask ", editor.ReadLine("> ").Line);
+        Assert.Equal(2, Rows(output[0]).Length);
+        var scrolled = Rows(output[2]);
+        Assert.Equal(2, scrolled.Length);
+        Assert.StartsWith("/effort", scrolled[0]);
+        Assert.StartsWith("/ask", scrolled[1]);
+        Assert.Contains("\u001b[7m/ask", output[2]);
+        Assert.Contains("\u001b[2A", output[2]);
+    }
+
+    [Fact]
+    public void OneRowPaneDoesNotAcceptInvisibleSuggestions()
+    {
+        var keys = new Queue<ConsoleKeyInfo>([.. Type("/he"), Enter, Enter]);
+        var output = new List<string>();
+        var editor = new LineEditor(keys.Dequeue, output.Add, () => 80, Suggestions(), height: () => 1);
+
+        Assert.Equal("/he", editor.ReadLine("> ").Line);
+        Assert.Empty(Rows(output[0]));
+    }
+
+    [Fact]
     public void TallDraftScrollsWithCursorAndSubmitsAllRowsFromTheFirstRow()
     {
         var keys = new Queue<ConsoleKeyInfo>([Home, Enter]);

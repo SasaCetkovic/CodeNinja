@@ -225,6 +225,30 @@ public sealed class VerifyInputsTests
         Assert.Contains("Main.sln", capture.Files.Keys);
     }
 
+    [Fact]
+    public async Task LegacySolutionRejectsProjectEnabledOnlyForAnotherDebugPlatform()
+    {
+        using var repo = new TestCheckout();
+        repo.Put("Main.sln", """
+            Microsoft Visual Studio Solution File, Format Version 12.00
+            Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "App", "src\App\App.csproj", "{3E890024-7DCD-4E9D-9E9B-93DBCE916ABA}"
+            EndProject
+            Global
+                GlobalSection(SolutionConfigurationPlatforms) = preSolution
+                    Debug|Any CPU = Debug|Any CPU
+                    Debug|x64 = Debug|x64
+                EndGlobalSection
+                GlobalSection(ProjectConfigurationPlatforms) = postSolution
+                    {3E890024-7DCD-4E9D-9E9B-93DBCE916ABA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+                    {3E890024-7DCD-4E9D-9E9B-93DBCE916ABA}.Debug|x64.ActiveCfg = Debug|Any CPU
+                    {3E890024-7DCD-4E9D-9E9B-93DBCE916ABA}.Debug|x64.Build.0 = Debug|Any CPU
+                EndGlobalSection
+            EndGlobal
+            """);
+        var failure = await Assert.ThrowsAsync<IOException>(() => VerifyManifest.CaptureAsync(repo.Root, "Main.sln", new SensitiveFiles(repo.Root), default));
+        Assert.Contains("Debug must build every solution project", failure.Message);
+    }
+
     [Theory]
     [InlineData("<Project><PropertyGroup><BaseOutputPath>elsewhere</BaseOutputPath></PropertyGroup></Project>")]
     [InlineData("<Project><Import Project=\"../outside.props\" /></Project>")]

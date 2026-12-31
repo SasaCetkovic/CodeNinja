@@ -304,7 +304,9 @@ public sealed class JsonRpcConnection : IAsyncDisposable
 
     private static JsonRpcException ErrorOf(JsonElement error)
     {
-        var code = error.TryGetProperty("code", out var c) && c.TryGetInt32(out var value) ? value : JsonRpcException.InternalError;
+        var code = error.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt32(out var value)
+            ? value
+            : JsonRpcException.InternalError;
         var message = error.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() ?? "" : "";
 
         return new JsonRpcException(code, message);

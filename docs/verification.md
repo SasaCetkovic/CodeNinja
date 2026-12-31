@@ -36,7 +36,9 @@ Limits: 64 waiters per room, eight callers per group, 120 seconds in the queue, 
 
 ## .NET solutions
 
-Use a regular checkout-relative `.sln` or `.slnx` without links, with `/` for nested paths and `dotnet` on `PATH`. Verify supports SDK-style C# projects with a single modern .NET target per project and standard Debug outputs. Builds are non-incremental, with warnings treated as errors and build servers disabled. Tests require one single-target xUnit project using VSTest (`Microsoft.NET.Test.Sdk` and `xunit.runner.visualstudio`). They run with `--no-build --no-restore` and require fresh, matching TRX evidence.
+Use a regular checkout-relative `.sln` or `.slnx` without links, with `/` for nested paths and `dotnet` on `PATH`. Verify supports SDK-style C# projects with a single modern .NET target per project and standard Debug outputs. In a `.sln`, enable every project for `Debug|Any CPU`; enabling it only for `Debug|x64` doesn't count. Builds are non-incremental, with warnings treated as errors and build servers disabled.
+
+Tests require one single-target project with direct references to `Microsoft.NET.Test.Sdk`, `xunit` and `xunit.runner.visualstudio`. They run with `--no-build --no-restore` and require fresh TRX results for that project's Debug DLL. The DLL name defaults to the project name; you can override it with one unconditional, literal `AssemblyName` in the `.csproj`.
 
 ```text
 Verify {"action":"test","filters":["FullyQualifiedName~ChatSchedulerTests","FullyQualifiedName~VerifyLaneTests"]}

@@ -6,9 +6,9 @@ CodeNinja uses [TreeSitter.Managed 1.0.0](https://github.com/sensboston/TreeSitt
 | --- | --- | --- |
 | C# | `.cs` / `c-sharp` | `e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71` |
 | Go | `.go` / `go` | `2346a3ab1bb3857b48b29d779a1ef9799a248cd7` |
-| Python | `.py` / `python` | `26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64` |
+| Python | `.py`, `.pyi` / `python` | `26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64` |
 | Rust | `.rs` / `rust` | `77a3747266f4d621d0757825e6b11edcbf991ca5` |
-| TypeScript | `.ts` / `typescript`; `.tsx` / `tsx` | `75b3874edb2dc714fb1fd77a32013d0f8699989f` |
+| TypeScript | `.ts`, `.mts`, `.cts` / `typescript`; `.tsx` / `tsx` | `75b3874edb2dc714fb1fd77a32013d0f8699989f` |
 | JavaScript | `.js`, `.jsx`, `.mjs`, `.cjs` / `javascript` | `58404d8cf191d69f2674a8fd507bd5776f46cb11` |
 | Bash | `.sh`, `.bash`, `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.bash_aliases` / `bash` | `a06c2e4415e9bc0346c6b86d401879ffb44058f7` |
 | C | `.c`, `.h` / `c` | `b780e47fc780ddc8da13afa35a3f4ed5c157823d` |

@@ -99,6 +99,41 @@ public sealed class SkillHintPointTests : IDisposable
         Assert.False(diagnostics.Single().FallbackUsed);
     }
 
+    [Fact]
+    public void EscapedPrompt_KeepsTheStateStructuredAndAllSkillNamesIntact()
+    {
+        var skills = LongNamedSkills(35);
+        var prompt = "Explain " + string.Concat(Enumerable.Repeat("\"a\"", 3000));
+        var request = new SkillHintPoint().BuildRequest(new SkillHintInput(prompt, skills));
+
+        // The serialized excess exceeds the original prompt's raw byte count, but a shorter prefix still fits.
+        var state = DecisionLimits.Enforce(request).State;
+        Assert.True(state.IsObject);
+        using var doc = JsonDocument.Parse(state.ToWireText());
+        string shortened = doc.RootElement.GetProperty("request").GetString()!;
+        Assert.StartsWith("Explain ", shortened);
+        Assert.EndsWith(SkillHintPoint.Ellipsis, shortened);
+        Assert.Equal(skills.Select(s => s.Name), doc.RootElement.GetProperty("skills").EnumerateArray().Select(s => s.GetProperty("name").GetString()));
+    }
+
+    [Fact]
+    public async Task SkillNamesAloneExceedBudget_FallsBackWithoutSendingAPartialCatalog()
+    {
+        var skills = LongNamedSkills(64);
+        var client = RecordingDecisionEngine.Answering(Result(skills[0].Name, 0.9, 0.9));
+        var (decisions, diagnostics) = Runner(client);
+
+        var decision = await decisions.RunAsync(new SkillHintPoint(), new SkillHintInput("merge these PDFs", skills), CancellationToken.None);
+
+        Assert.Empty(client.Requests);
+        Assert.Null(decision.Value);
+        Assert.Equal(DecisionFallbackReasons.InvalidRequest, diagnostics.Single().FallbackReason);
+    }
+
+    private static SkillMetadata[] LongNamedSkills(int length) => Enumerable.Range(0, DecisionLimits.MaxChoiceOptions)
+        .Select(i => new SkillMetadata($"skill-{i:D3}".PadRight(length, 'x'), "Description", $"/skills/{i}/SKILL.md"))
+        .ToArray();
+
     /// <summary>The wire text: fields named in backticks, and a choice whose options carry null descriptions (the state has them).</summary>
     [Fact]
     public void BuildRequest_NamesFieldsInBackticks_AndSendsNullOptionDescriptions()

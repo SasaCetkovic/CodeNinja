@@ -255,6 +255,26 @@ public sealed class ResponsesClientTests
     }
 
     [Theory]
+    [InlineData("""{"type":"response.output_text.delta","item_id":"msg_a","output_index":0,"delta":""}""")]
+    [InlineData("""{"type":"response.output_text.delta","delta":""}""")]
+    [InlineData("""{"type":"response.output_text.delta","item_id":"msg_a","output_index":0,"delta":"answer"}""")]
+    public async Task Stream_FinishedMessageSuppliesTextOnceWhenDeltasAreEmpty(string delta)
+    {
+        var stream = ResponsesFixtures.Events(
+            ResponsesFixtures.Created,
+            delta,
+            """{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_a","type":"message","content":[{"type":"output_text","text":"answer"}]}}""",
+            ResponsesFixtures.Completed());
+        using var handler = ResponsesHandler.Streams(stream);
+        using var client = new RepairChatClient(Client(handler), 2, NullLogger<RepairChatClient>.Instance);
+
+        var response = await client.GetResponseAsync(Go);
+
+        Assert.Equal("answer", response.Text);
+        Assert.Single(handler.Requests);
+    }
+
+    [Theory]
     [InlineData("incomplete", "length", "The answer starts but is cut")]
     [InlineData("content_filter", "content_filter", "")]
     [InlineData("other_reason", null, "")]

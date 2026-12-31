@@ -499,6 +499,21 @@ public sealed class ToolInvokerTests : IDisposable
         Assert.Equal(again, File.ReadAllText(second));
     }
 
+    [Theory]
+    [InlineData(1, "🐦🐦", "")]
+    [InlineData(4, "abc🐦xyz", "abc")]
+    [InlineData(5, "abc🐦xyz", "abc🐦")]
+    public async Task HeadTruncation_KeepsWholeSurrogatePairsAndReportsActualLength(int max, string body, string expected)
+    {
+        var tool = Tool("Big", (_, _) => Task.FromResult(body));
+        var invoker = CreateInvoker(maxResultChars: max);
+
+        var result = Assert.IsType<string>(await invoker.InvokeAsync(Context(tool, "unicode"), CancellationToken.None));
+
+        Assert.StartsWith($"{expected}\n[output truncated: showing {expected.Length} of {body.Length} characters;", result);
+        Assert.Equal(body, File.ReadAllText(Path.Combine(SpillFolder, "unicode.txt")));
+    }
+
     [Fact]
     public async Task HeadAndTailTruncation_KeepsLeadingAndTrailingSlicesWithExitCode_AndPreservesErrorPrefix()
     {

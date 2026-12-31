@@ -48,6 +48,21 @@ public sealed class IsolationTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task JsonlWithoutPromptOrPipe_FailsBeforeProjectSettingsOrDocker(bool isolated)
+    {
+        // The local project has invalid settings. A nonexistent mount keeps this offline even if validation regresses.
+        if (isolated) Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", Path.Combine(_root, "missing"));
+        string[] command = isolated ? ["isolated", "--model", "m", "--proxy-port", "1"] : [];
+        var result = await ProgramHarness.RunAsync([.. command, "--output-format", "jsonl"]);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(result.Stdout);
+        Assert.Contains("--output-format jsonl needs a one-shot prompt", result.Stderr);
+    }
+
+    [Theory]
     [InlineData("/")]
     [InlineData("/home")]
     [InlineData("/home/operator")]

@@ -9,31 +9,24 @@ internal sealed partial class VerifyDotnet
 {
     private static readonly XNamespace _trx = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
 
-    // This adapter deliberately does not evaluate arbitrary MSBuild properties or infer an expected
-    // test count from however many log files happened to appear. Both supported solutions have one
-    // test project, one literal TFM and direct references to xUnit and its VSTest adapter.
     private async Task<string> TestAssemblyAsync(CancellationToken cancellationToken)
     {
-        string? assembly = null;
-        foreach (var project in await VerifyManifest.ProjectsAsync(root, solution, cancellationToken))
-        {
-            var xml = await ReadXmlAsync(new FileInfo(project), 1 << 20, cancellationToken);
-            var packages = xml.Descendants("PackageReference").Select(e => (string?)e.Attribute("Include")).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (!packages.Contains("Microsoft.NET.Test.Sdk") && !packages.Contains("xunit") && !packages.Contains("xunit.runner.visualstudio") &&
-                !xml.Descendants("IsTestProject").Any(e => !string.Equals(e.Value, "false", StringComparison.OrdinalIgnoreCase)))
-            {
-                continue;
-            }
+        var assemblies = await VerifyManifest.ProjectsAsync(root, solution, cancellationToken, TestAssembly);
+        return assemblies is [var assembly] ? assembly : throw UnsupportedTests();
+    }
 
-            var frameworks = xml.Descendants("TargetFramework").Select(e => e.Value.Trim()).ToArray();
-            if (assembly is not null || !packages.Contains("Microsoft.NET.Test.Sdk") || !packages.Contains("xunit") || !packages.Contains("xunit.runner.visualstudio") ||
-                frameworks is not [var framework] || xml.Descendants("TargetFrameworks").Any() || xml.Descendants("AssemblyName").Any())
-            {
-                throw UnsupportedTests();
-            }
-            assembly = Path.Combine(Path.GetDirectoryName(project)!, "bin", "Debug", framework, Path.GetFileNameWithoutExtension(project) + ".dll");
-        }
-        return assembly ?? throw UnsupportedTests();
+    // VerifyLayout already requires one literal framework and validates any AssemblyName override.
+    private static string? TestAssembly(VerifyProject project, XElement xml)
+    {
+        var ns = xml.Name.Namespace;
+        var packages = xml.Descendants(ns + "PackageReference").Select(e => (string?)e.Attribute("Include")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var sdk = packages.Contains("Microsoft.NET.Test.Sdk");
+        var xunit = packages.Contains("xunit");
+        var adapter = packages.Contains("xunit.runner.visualstudio");
+        if (sdk && xunit && adapter) return project.DebugAssembly;
+        if (sdk || xunit || adapter || xml.Descendants(ns + "IsTestProject").Any(e => !string.Equals(e.Value, "false", StringComparison.OrdinalIgnoreCase)))
+            throw UnsupportedTests();
+        return null;
     }
 
     private static InvalidDataException UnsupportedTests() => new("Verify requires one single-target xUnit project using Microsoft.NET.Test.Sdk and xunit.runner.visualstudio");

@@ -158,6 +158,23 @@ public sealed class VerifyDotnetTests : IDisposable
     }).TestAsync(filter, default);
 
     [Theory]
+    [InlineData("")]
+    [InlineData(" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\"")]
+    public async Task Test_BindsTrxToTheDeclaredDebugAssembly(string xmlns)
+    {
+        var project = _Project.Replace("<Project Sdk=", $"<Project{xmlns} Sdk=")
+            .Replace("</PropertyGroup>", "<AssemblyName>Custom.Tests</AssemblyName></PropertyGroup>");
+        File.WriteAllText(Path.Combine(_root, "Sample.Tests.csproj"), project);
+        const string filter = "FullyQualifiedName~Sample";
+
+        var matching = await TestWithResultsAsync(Trx.Replace("Sample.Tests.dll", "Custom.Tests.dll"), filter);
+        Assert.True(matching.Passed, matching.Output);
+        var stale = await TestWithResultsAsync(Trx, filter);
+        Assert.False(stale.Passed);
+        Assert.Contains("unexpected test assembly", stale.Output);
+    }
+
+    [Theory]
     [InlineData("FullyQualifiedName=Sample.NoSuchTest")]
     [InlineData("FullyQualifiedName=Sample.B")] // Only the skipped method matches.
     [InlineData("FullyQualifiedName=Sample")]

@@ -93,9 +93,10 @@ public sealed class GrepOutputCapTests : IDisposable
 
         var args = new AIFunctionArguments
         {
-            ["pattern"] = "needle", ["output_mode"] = "content", ["path"] = folder, ["-C"] = context, ["respectIgnore"] = true
+            ["pattern"] = "needle", ["output_mode"] = "content", ["path"] = folder, ["-C"] = context, ["respectIgnore"] = false
         };
         var direct = await GrepAsync(args);
+        args["respectIgnore"] = true;
         Assert.Equal(size - 1, direct.Length); // The final LF is counted but not displayed.
         args["glob"] = "*.txt";
         Assert.Equal(direct, await GrepAsync(args)); // No later hits, so no cap marker.
@@ -152,9 +153,10 @@ public sealed class GrepOutputCapTests : IDisposable
         File.WriteAllText(Path.Combine(folder, "500\n.txt"), "needle\n");
         var args = new AIFunctionArguments
         {
-            ["pattern"] = "needle", ["output_mode"] = "content", ["path"] = folder, ["-C"] = 1, ["respectIgnore"] = true
+            ["pattern"] = "needle", ["output_mode"] = "content", ["path"] = folder, ["-C"] = 1, ["respectIgnore"] = false
         };
         var direct = await GrepAsync(args);
+        args["respectIgnore"] = true;
         Assert.Contains("\n--\n", direct);
         args["glob"] = "*.txt";
         Assert.Equal(direct, await GrepAsync(args));

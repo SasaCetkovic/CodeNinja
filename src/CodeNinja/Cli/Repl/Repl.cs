@@ -604,10 +604,13 @@ public partial class Repl : IAsyncDisposable
                     delivery = new FollowUpDelivery(this, followUp);
                     StartChatWindow();
                 }
+                else if (await TryRunWakeBeforePromptAsync(cancellationToken))
+                {
+                    // A main wake can queue follow-ups too. Check them before the next wake or prompt.
+                    continue;
+                }
                 else
                 {
-                    // A wake run can interrupt the prompt, so drain pending runs before drawing it.
-                    await RunWakeRunsBeforePromptAsync(cancellationToken);
                     ShowMcpWarnings();
                     line = ReadPromptLine(out var preempted);
                     if (preempted)

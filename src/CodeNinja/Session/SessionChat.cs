@@ -49,8 +49,9 @@ public sealed record ChatDelivery(IReadOnlyList<SessionChatMessage> Messages, in
 ///     Publish posts only after the file is flushed so a failed write cannot leave a message visible in memory.
 /// </summary>
 /// <remarks>
-///     Raise <see cref="MessageAdded" /> and <see cref="QuestionResolved" /> outside the lock so handlers can call
-///     back into the chat. Handlers must not hold locks that callers hold when entering the chat.
+///     Write cursors under the lock, but raise <see cref="CursorWriteFailed" />, <see cref="MessageAdded" /> and
+///     <see cref="QuestionResolved" /> after releasing it so handlers can call back into the chat.
+///     Handlers must not hold locks that callers hold when entering the chat.
 /// </remarks>
 public sealed partial class SessionChat : IDisposable
 {
@@ -323,6 +324,7 @@ public sealed partial class SessionChat : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(sender);
         ArgumentNullException.ThrowIfNull(text);
         SessionChatMessage message;
+        string? cursorError;
         ChatIssuePreview? outstandingIssues = null;
         lock (_lock)
         {
@@ -408,10 +410,7 @@ public sealed partial class SessionChat : IDisposable
             }
 
             AddCommittedMessage(message);
-            if (skipMainDelivery)
-            {
-                SkipDeliveryLocked(MainAgent, message.Id);
-            }
+            cursorError = skipMainDelivery ? SkipDeliveryLocked(MainAgent, message.Id) : null;
 
             if (integration is not null && _unresolvedIssues.Count > 0)
             {
@@ -419,6 +418,7 @@ public sealed partial class SessionChat : IDisposable
             }
         }
 
+        ReportCursorError(cursorError);
         MessageAdded?.Invoke(message);
 
         return new ChatPostResult(message, null) { OutstandingIssues = outstandingIssues };
@@ -579,13 +579,14 @@ public sealed partial class SessionChat : IDisposable
 
     public void SkipDelivery(string agent, long messageId)
     {
+        string? cursorError;
         lock (_lock)
         {
-            if (!_closed)
-            {
-                SkipDeliveryLocked(agent, messageId);
-            }
+            if (_closed) return;
+            cursorError = SkipDeliveryLocked(agent, messageId);
         }
+
+        ReportCursorError(cursorError);
     }
 
     public static string ResolutionLabel(string source)
@@ -643,6 +644,8 @@ public sealed partial class SessionChat : IDisposable
 
     public ChatDelivery? TakeUnread(string agent, bool startOfTurn = false)
     {
+        ChatDelivery delivery;
+        string? cursorError = null;
         lock (_lock)
         {
             if (_closed)
@@ -665,7 +668,7 @@ public sealed partial class SessionChat : IDisposable
             }
             else
             {
-                Advance(agent, taken[^1].Id, taken);
+                cursorError = Advance(agent, taken[^1].Id, taken);
             }
 
             ChatIssuePreview? issues = null;
@@ -675,13 +678,18 @@ public sealed partial class SessionChat : IDisposable
                 _lastIssueReminderId = _lastIssueUpdateId;
             }
 
-            return new ChatDelivery(taken, remaining) { OpenRequestIds = main ? RequestPreview() : [], Issues = issues };
+            delivery = new ChatDelivery(taken, remaining) { OpenRequestIds = main ? RequestPreview() : [], Issues = issues };
         }
+
+        ReportCursorError(cursorError);
+        return delivery;
     }
 
     /// <summary>A filtered read or a page missing the first unread entry must not advance the cursor.</summary>
     public ChatDelivery? Read(string agent, long afterId, int limit, bool requestsOnly = false)
     {
+        ChatDelivery delivery;
+        string? cursorError = null;
         lock (_lock)
         {
             if (_closed)
@@ -696,11 +704,14 @@ public sealed partial class SessionChat : IDisposable
             if (!requestsOnly && returned.Count > 0)
             {
                 var includesFirst = FirstUnread(agent) is { } firstUnread && returned.Exists(m => m.Id == firstUnread.Id);
-                Advance(agent, includesFirst ? returned[^1].Id : 0, returned);
+                cursorError = Advance(agent, includesFirst ? returned[^1].Id : 0, returned);
             }
 
-            return new ChatDelivery(returned, source.Count - start - count) { OpenRequestIds = requestsOnly ? [] : RequestPreview() };
+            delivery = new ChatDelivery(returned, source.Count - start - count) { OpenRequestIds = requestsOnly ? [] : RequestPreview() };
         }
+
+        ReportCursorError(cursorError);
+        return delivery;
     }
 
     public void Close()
@@ -830,7 +841,7 @@ public sealed partial class SessionChat : IDisposable
                && !(_skipped.TryGetValue(agent, out var skipped) && skipped.Contains(entry.Id));
     }
 
-    private void SkipDeliveryLocked(string agent, long messageId)
+    private string? SkipDeliveryLocked(string agent, long messageId)
     {
         if (!_skipped.TryGetValue(agent, out var skipped))
         {
@@ -841,8 +852,10 @@ public sealed partial class SessionChat : IDisposable
         var cursor = _cursors.GetValueOrDefault(agent);
         if (messageId > cursor && !_messages.Exists(m => m.Id > cursor && m.Id <= messageId && Deliverable(m, agent)))
         {
-            Advance(agent, messageId);
+            return Advance(agent, messageId);
         }
+
+        return null;
     }
 
     // Enumerate only under _lock; callers copy just the page they need before releasing it.
@@ -868,7 +881,8 @@ public sealed partial class SessionChat : IDisposable
 
     private SessionChatMessage? FirstUnread(string agent) => Unread(agent).FirstOrDefault();
 
-    private void Advance(string agent, long id, List<SessionChatMessage>? delivered = null)
+    // Return any write error to the caller for notification after releasing _lock.
+    private string? Advance(string agent, long id, List<SessionChatMessage>? delivered = null)
     {
         // A page may acknowledge an answer behind the cursor, even when it cannot advance the cursor.
         var acknowledged = false;
@@ -888,10 +902,10 @@ public sealed partial class SessionChat : IDisposable
         }
         else if (!acknowledged)
         {
-            return;
+            return null;
         }
 
-        if (agent == MainAgent) SaveMainCursor();
+        return agent == MainAgent ? SaveMainCursor() : null;
     }
 
     private void HoldOpenQuestions(string agent, long cursor, long id)
@@ -964,11 +978,11 @@ public sealed partial class SessionChat : IDisposable
     }
 
     /// <summary>Only main's cursor needs to survive a session resume.</summary>
-    private void SaveMainCursor()
+    private string? SaveMainCursor()
     {
         if (!_headerWritten || _file is null)
         {
-            return;
+            return null;
         }
 
         try
@@ -976,11 +990,17 @@ public sealed partial class SessionChat : IDisposable
             using var lines = new MemoryStream();
             WriteLine(lines, MainCursor(DateTime.UtcNow));
             WriteAll(_file, lines);
+            return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ObjectDisposedException)
         {
-            CursorWriteFailed?.Invoke(DisplayText.OneLine(ex.Message));
+            return DisplayText.OneLine(ex.Message);
         }
+    }
+
+    private void ReportCursorError(string? error)
+    {
+        if (error is not null) CursorWriteFailed?.Invoke(error);
     }
 
     // Lifecycle events use the same flush/rollback boundary as posts, without allocating a message ID.

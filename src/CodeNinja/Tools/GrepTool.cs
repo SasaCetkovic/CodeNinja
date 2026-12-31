@@ -157,8 +157,8 @@ public sealed class GrepTool
         var respectIgnore = ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault;
 
         // Leave the common type-only project search to rg. Explicit files bypass filters and explicitly
-        // named directories can bypass ancestor ignores, so apply the filters through a listing there.
-        var filteredScope = (glob is not null || type is not null) && !string.IsNullOrWhiteSpace(ToolArgs.GetString(args, "path"));
+        // named directories can bypass ancestor ignores, even when ignore rules are the only filter.
+        var filteredScope = (respectIgnore || glob is not null || type is not null) && !string.IsNullOrWhiteSpace(ToolArgs.GetString(args, "path"));
         var listFiles = (glob is not null && (type is not null || respectIgnore)) ||
                         (filteredScope && (File.Exists(argv[^1]) || (respectIgnore && Directory.Exists(argv[^1]))));
         var result = listFiles

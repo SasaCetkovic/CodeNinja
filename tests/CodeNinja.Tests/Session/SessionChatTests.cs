@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using CodeNinja.Session;
 
@@ -187,6 +188,29 @@ public sealed class SessionChatTests : IDisposable
         var delivery = restored.TakeUnread("main")!;
         Assert.Equal(["Port?", "Use 8080"], delivery.Messages.Select(m => m.Text));
         Assert.Null(restored.TakeUnread("main"));
+    }
+
+    [Fact]
+    public void CursorWriteFailed_RunsOutsideTheLock_AfterAdvancingTheInMemoryCursor()
+    {
+        using var chat = New();
+        var message = chat.Post("operator", "hello", null).Message!;
+
+        // Break only the cursor write. A same-thread call back into the chat alone would pass even under its reentrant lock.
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var gate = Assert.IsType<Lock>(typeof(SessionChat).GetField("_lock", fields)!.GetValue(chat));
+        Assert.IsType<FileStream>(typeof(SessionChat).GetField("_file", fields)!.GetValue(chat)).Dispose();
+        var failures = new List<string>();
+        chat.CursorWriteFailed += reason =>
+        {
+            Assert.False(gate.IsHeldByCurrentThread);
+            Assert.False(chat.HasUnread("main"));
+            failures.Add(reason);
+        };
+
+        Assert.Equal(message, Assert.Single(chat.TakeUnread("main")!.Messages));
+        Assert.Null(chat.TakeUnread("main"));
+        Assert.NotEmpty(Assert.Single(failures));
     }
 
     [Fact]

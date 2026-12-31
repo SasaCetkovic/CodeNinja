@@ -468,25 +468,22 @@ public partial class Repl
         }
     }
 
-    private async Task RunWakeRunsBeforePromptAsync(CancellationToken cancellationToken)
+    private async Task<bool> TryRunWakeBeforePromptAsync(CancellationToken cancellationToken)
     {
-        while (!cancellationToken.IsCancellationRequested)
+        var scheduler = _chat.Room.Scheduler;
+        if (scheduler.ChildWakeRunning)
         {
-            var scheduler = _chat.Room.Scheduler;
-            if (scheduler.ChildWakeRunning)
-            {
-                await WaitForChildWakeRunsAsync();
-
-                continue;
-            }
-
-            if (!scheduler.TryTakeRootWake(out var messageId, out var sender))
-            {
-                return;
-            }
-
-            await RunRootWakeAsync(messageId, sender, cancellationToken);
+            await WaitForChildWakeRunsAsync();
+            return true;
         }
+
+        if (!scheduler.TryTakeRootWake(out var messageId, out var sender))
+        {
+            return false;
+        }
+
+        await RunRootWakeAsync(messageId, sender, cancellationToken);
+        return true;
     }
 
     // While waiting, the first Ctrl+C must cancel child runs rather than exit the REPL.

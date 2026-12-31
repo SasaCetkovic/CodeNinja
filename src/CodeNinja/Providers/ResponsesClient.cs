@@ -403,9 +403,13 @@ public sealed class ResponsesClient : ProtocolChatClient
                     return null;
 
                 case "response.output_text.delta":
-                    MarkTextDelta(root);
-
-                    return TextOf(Text(root, "delta"));
+                    // An empty delta emits nothing and must not suppress the finished item's text.
+                    var text = TextOf(Text(root, "delta"));
+                    if (text is not null)
+                    {
+                        MarkTextDelta(root);
+                    }
+                    return text;
 
                 case "response.reasoning_summary_text.delta":
                 case "response.reasoning_text.delta":
@@ -610,23 +614,20 @@ public sealed class ResponsesClient : ProtocolChatClient
                 return;
             }
 
-            var cached = usage.TryGetProperty("input_tokens_details", out var inputDetails) && inputDetails.ValueKind == JsonValueKind.Object
-                ? Number(inputDetails, "cached_tokens")
-                : null;
-
-            ReadBilling(usage, inputDetails);
-            var reasoning = usage.TryGetProperty("output_tokens_details", out var outputDetails) && outputDetails.ValueKind == JsonValueKind.Object
-                ? Number(outputDetails, "reasoning_tokens")
-                : null;
-
-            Usage = new UsageDetails
+            // Counters are cumulative. A terminal event may include only a subset of the earlier fields.
+            Usage ??= new UsageDetails();
+            Usage.InputTokenCount = Number(usage, "input_tokens") ?? Usage.InputTokenCount;
+            Usage.OutputTokenCount = Number(usage, "output_tokens") ?? Usage.OutputTokenCount;
+            Usage.TotalTokenCount = Number(usage, "total_tokens") ?? Usage.TotalTokenCount;
+            if (usage.TryGetProperty("input_tokens_details", out var inputDetails) && inputDetails.ValueKind == JsonValueKind.Object)
             {
-                InputTokenCount = Number(usage, "input_tokens"),
-                OutputTokenCount = Number(usage, "output_tokens"),
-                TotalTokenCount = Number(usage, "total_tokens"),
-                CachedInputTokenCount = cached,
-                ReasoningTokenCount = reasoning
-            };
+                Usage.CachedInputTokenCount = Number(inputDetails, "cached_tokens") ?? Usage.CachedInputTokenCount;
+            }
+            if (usage.TryGetProperty("output_tokens_details", out var outputDetails) && outputDetails.ValueKind == JsonValueKind.Object)
+            {
+                Usage.ReasoningTokenCount = Number(outputDetails, "reasoning_tokens") ?? Usage.ReasoningTokenCount;
+            }
+            ReadBilling(usage, inputDetails);
         }
 
         private string DescribeError(JsonElement? error)

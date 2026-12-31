@@ -2,7 +2,9 @@
 
 You can steer the main agent or queue follow-ups while it runs in the interactive console, with no setup. One-shot runs (`-p`), redirected input, and plain terminals without the line editor do not support mid-turn input or drafts.
 
-At the main prompt, type `/` for command suggestions or `@` for project files. The line editor accepts printable characters reported as Ctrl+Alt or Ctrl+Alt+Shift, including AltGr characters and `/` inside psmux on Windows. The same rule applies in `steer>` and `queue>`.
+At the main prompt, type `/` for command suggestions or `@` for project files. The menu fits below the prompt and scrolls to keep the selection visible. If there’s no room even for one suggestion, Enter submits what you typed.
+
+The line editor accepts printable characters reported as Ctrl+Alt or Ctrl+Alt+Shift, including AltGr characters and `/` inside psmux on Windows. The same rule applies in `steer>` and `queue>`.
 
 File discovery runs in the background with a two-second deadline. If discovery finishes in time, filtering the list for sensitive paths can finish later. Keep typing to see results as they become available. Starting a new prompt or closing the session cancels both steps.
 
@@ -33,7 +35,7 @@ The main terminal shows a second notice for each delivered message, including in
 [#1] follow-up delivered: run the tests
 ```
 
-A **steer** goes to the main agent when its next tool finishes, or right after a successful response if no more tools run. Steers are plain instructions, not slash commands or `UserPromptSubmit` events. A **follow-up** waits for the current turn to succeed, then runs in submission order like a normal prompt or slash command, including hooks.
+A **steer** goes to the main agent when its next tool finishes, or right after a successful response if no more tools run. Steers are plain instructions, not slash commands or `UserPromptSubmit` events. A **follow-up** waits for the current turn to succeed, then runs in submission order like a normal prompt or slash command, including hooks. Follow-ups queued while a chat mention wakes the main agent also run after a successful wake, before the next prompt.
 
 **Delivered** means the steer or prompt has entered the transcript, or a built-in slash command has been dispatched locally. It doesn’t mean the turn or command succeeded. Recalled messages, prompts blocked by hooks, unknown commands and messages left unsent by cancellation get no delivery notice. Once delivered, a message cannot be recalled or recovered as a draft, and Ctrl+C cannot undo it or a tool’s effects.
 

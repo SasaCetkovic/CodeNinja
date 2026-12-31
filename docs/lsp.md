@@ -122,7 +122,8 @@ Before each request, CodeNinja syncs disk edits in the workspace for the server'
 
 - Unlisted config files and unopened ignored files (like `.gitignore` entries) aren't synced.
 - Deleting a watched file that's open sends both a document close and a watched-file deletion.
-- Detection uses file size and modification time, so an edit that leaves both unchanged can be missed. For an explicitly opened file symlink, CodeNinja tracks the final target's path, size, and modification time but keeps the link's URI.
+- CodeNinja rereads `file_path` on every call. If it can't read the file, the call fails rather than using stale text. For other files, sync can miss edits that preserve both size and modification time.
+- For an explicitly opened file symlink, CodeNinja tracks the final target's path, size, and modification time but keeps the link's URI.
 - Reloading the project after a manifest file changes depends on the server.
 
 ## Errors
@@ -135,5 +136,6 @@ Failures return a single `error:` line:
 | `... does not exist; fix lsp.servers.<id> in settings` | Fix the path in `lsp.servers.<id>`. |
 | `... did not answer within 60 s` / `... is still loading the project (...)` | Raise `lsp.timeout` (especially for large projects on first load). A server that's still indexing normally stays running, so retrying often works. |
 | `... could not start: ...` / `... failed to start: ...` / `... exited: ...` | Check the message or quoted stderr; the next call starts a fresh server. |
+| `... failed <method>: ...` | The server returned an error for this request. A missing or nonnumeric JSON-RPC error code doesn't suppress the server's message. |
 | `... does not support <operation>` | The server doesn't advertise that operation at initialization. |
 | `language server limit (8) reached...` / `... is stopping; retry shortly` | Retry after another request or server shutdown finishes. |

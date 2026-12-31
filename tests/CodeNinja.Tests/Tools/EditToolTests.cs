@@ -102,6 +102,21 @@ public sealed class EditToolTests : IDisposable
         await AssertErrorLeavesFileUnchanged(file, Args(file, oldString, newString, replaceAll));
     }
 
+    [Fact]
+    public async Task Edit_OverlappingMatchesAreNotUnique_ReplaceAllCountsOnlyActualReplacements()
+    {
+        const string pair = "step\nstep\n";
+        string file = CreateFile(pair + "step\n");
+
+        var error = await AssertErrorLeavesFileUnchanged(file, Args(file, pair, "done\n"));
+        Assert.Contains("overlapping", error);
+        Assert.Contains("replace_all", error);
+
+        var result = await Edit(Args(file, pair, "done\n", replaceAll: true));
+        Assert.Contains("(1 replacement)", result);
+        Assert.Equal("done\nstep\n", File.ReadAllText(file));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

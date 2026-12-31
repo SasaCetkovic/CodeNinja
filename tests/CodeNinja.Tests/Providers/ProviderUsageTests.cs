@@ -95,6 +95,50 @@ public sealed class ProviderUsageTests
         Assert.Equal(0.002m, call.ReportedCostUsd);
     }
 
+    [Theory]
+    [InlineData("response.completed")]
+    [InlineData("response.failed")]
+    [InlineData("error")]
+    public async Task ResponsesUsage_MergesCumulativeFieldsEvenOnAnError(string terminal)
+    {
+        const string lastUsage = """{"output_tokens":100,"input_tokens_details":{"cache_write_tokens":100}}""";
+        var last = terminal switch
+        {
+            "response.completed" => ResponsesFixtures.Completed(lastUsage),
+            "response.failed" => """{"type":"response.failed","response":{"error":{"message":"failed"},"usage":""" + lastUsage + "}}",
+            _ => """{"type":"error","message":"failed","usage":""" + lastUsage + "}"
+        };
+        var sse = ResponsesFixtures.Events(
+            """{"type":"response.created","response":{"usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":800}}}}""",
+            """{"type":"response.in_progress","response":{"usage":{"output_tokens":50,"output_tokens_details":{"reasoning_tokens":25}}}}""",
+            last);
+        using var handler = ResponsesHandler.Streams(sse);
+        using var http = new HttpClient(handler);
+        var calls = new List<ProviderCallRecord>();
+        var profile = Priced with { Protocol = "responses" };
+        using var client = new ProviderDiagnosticsChatClient(new ResponsesClient(http, profile), NullLogger<ProviderDiagnosticsChatClient>.Instance, calls.Add);
+        var response = client.GetResponseAsync([new ChatMessage(ChatRole.User, "fixture")]);
+        if (terminal == "response.completed")
+        {
+            var usage = (await response).Usage;
+            Assert.Equal(1000, usage?.InputTokenCount);
+            Assert.Equal(100, usage?.OutputTokenCount);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<TurnFailureException>(() => response);
+        }
+
+        var call = Assert.Single(calls);
+        Assert.Equal(terminal == "response.completed" ? "ok" : "error", call.Outcome);
+        Assert.Equal(1000, call.InputTokens);
+        Assert.Equal(800, call.CachedInputTokens);
+        Assert.Equal(100, call.CacheWriteTokens);
+        Assert.Equal(100, call.OutputTokens);
+        Assert.Equal(25, call.ReasoningTokens);
+        Assert.Equal(0.0019m, new UsageLedger("s").Record(profile, call).CostUsd);
+    }
+
     [Fact]
     public async Task FailedResponsesEventRetainsExplicitUsdAndUsageWithoutCommittingAResponse()
     {

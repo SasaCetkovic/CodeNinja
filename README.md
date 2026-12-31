@@ -77,7 +77,7 @@ At `Implement in edit mode?`, press Enter to accept (keeping later prompts in ed
 | Ctrl+C | Cancel the current turn or clear the line; at an empty prompt, exit with status `1`. |
 | Ctrl+D (empty line) or `/exit` | End the session and print the resume command if saved. |
 
-File suggestions load in the background. Discovery has a two-second deadline; filtering a large file list can finish later.
+Suggestions fit below the prompt. In a one-row pane, Enter submits the typed text without accepting a hidden suggestion. File suggestions load in the background. Discovery has a two-second deadline; filtering a large file list can finish later.
 
 While a turn runs, start typing to steer at the next tool boundary (`steer>`) or press `Tab` to queue a follow-up (`queue>`). With bracketed paste, you can paste multiple lines directly into `steer>` and edit them before pressing Enter. If a queued command switches sessions mid-paste, the whole draft is discarded. Match the number in `[#1] steer queued` or `[#2] follow-up queued` to its `delivered` notice. Delivery means the message entered the transcript or a local command was dispatched, not that the work succeeded.
 
@@ -93,7 +93,7 @@ codeninja --mode edit -p "Fix the failing parser test and rerun it"
 codeninja -p "Explain the last commit" --output-format jsonl | jq -c .type
 ```
 
-Stdout holds only the answer; progress and errors go to stderr. Use `--output-format jsonl` for [JSON Lines](docs/jsonl-output.md) events. Exit codes are `0` for success, `1` for failure or cancellation, and `2` for usage, settings, or prerequisite errors (a blocked tool call alone doesn't fail the run).
+Stdout holds only the answer; progress and errors go to stderr. Use `--output-format jsonl` for [JSON Lines](docs/jsonl-output.md) events. Without a prompt or redirected stdin, JSONL mode exits `2` before creating a worktree or starting Docker. Exit codes are `0` for success, `1` for failure or cancellation, and `2` for usage, settings, or prerequisite errors (a blocked tool call alone doesn't fail the run).
 
 ### Editors (ACP)
 
@@ -101,7 +101,7 @@ Run `codeninja acp --restricted` from your exact workspace with a configured use
 
 ## Sessions
 
-Reopen a session with `codeninja --resume <id>` or `/resume <id>` (type `/resume ` to list recent sessions here). Interactive resume keeps your previous mode unless you pass `--mode`; `--profile` switches models. Trusted and restricted histories are separate and keyed by physical directory, so resume at the same trust level with valid grants for any added directories.
+Reopen a session with `codeninja --resume <id>` or `/resume <id>` (type `/resume ` to list recent sessions here). Bare `--resume` opens the latest session. Interactive resume keeps your previous mode unless you pass `--mode`; `--profile` switches models. Explicitly blank IDs or profile names exit `2` rather than selecting a default. Trusted and restricted histories are separate and keyed by physical directory, so resume at the same trust level with valid grants for any added directories.
 
 **Moved or renamed the project?** From the new root, run `codeninja --resume <old-id> --moved-from /absolute/old/project` once at the original trust level. This [copies the conversation](docs/session-recovery.md#resume-after-moving-a-project) into a new session in ask mode. It leaves the original intact and doesn't transfer trust, goals, chat or undo history. Use `--resume <new-id>` next time.
 
@@ -142,7 +142,7 @@ In a trusted project, grant each extra folder first (`codeninja trust grant ../s
 
 ### Session usage
 
-`/usage` reports tokens, cache hits, and estimated API cost across main and child agents without calling a model (restored on resume; reset by `/clear` and `/handoff`). Add profile `pricing` for estimates; a provider's `usage.cost_usd` takes precedence, and missing rates, subscriptions, or external runners can leave totals incomplete. See [pricing](docs/model-profiles.md#session-usage-and-api-pricing) and [JSONL usage](docs/jsonl-output.md).
+`/usage` reports tokens, cache hits, and estimated API cost across main and child agents without calling a model (restored on resume; reset by `/clear` and `/handoff`). Chat Completions and Responses keep the last reported value of each cumulative counter, including on failed streams. Add profile `pricing` for estimates; a provider's `usage.cost_usd` takes precedence, and missing rates, subscriptions, or external runners can leave totals incomplete. See [pricing](docs/model-profiles.md#session-usage-and-api-pricing) and [JSONL usage](docs/jsonl-output.md).
 
 ### Handoff
 
@@ -290,6 +290,8 @@ Ask and plan mode check `tools.<shell>.readOnlyPrefixes` (for example, `tools.zs
 
 In edit mode, agents with `Verify` and shell access can share a build. Snapshot builds with artifacts reuse the room's last successful build when source, toolchain and artifact fingerprints match. Set `reuse: false` in a command recipe to disable this. Tests run serially and are never cached. Snapshot results identify the inputs tested and whether they still matched the checkout at the last check.
 
+For legacy `.sln` files, enable every project in `Debug|Any CPU`. The [xUnit adapter](docs/verification.md#net-solutions) checks test results against the project's Debug DLL, including a literal `AssemblyName` override.
+
 When a `verify` build failure notice mentions an agent, it notifies that agent automatically. Main doesn't need to repeat the mention.
 
 ### Sensitive files
@@ -300,21 +302,21 @@ Add patterns via `{"search": {"sensitiveFiles": ["*.secret", "config/credentials
 
 ### Tool output truncation
 
-`Grep` applies both `glob` and `type` when you supply both. Its `count` mode counts matching lines per file, except that a multiline search with a pattern that can span lines counts individual matches.
+`Grep` honors `respectIgnore: true` even for an explicit file or directory. It applies both `glob` and `type` when you supply both. Its `count` mode counts matching lines per file, except that a multiline search with a pattern that can span lines counts individual matches.
 
-Results over `tools.maxResultChars` (default `10,000`) return an excerpt and a path in the [session folder](#logging); shell and `Grep` cap at one million characters on disk. `Grep` counts context separators across batches but doesn't insert one before a binary-file notice. `Read` with `full: true` skips truncation up to `tools.read.maxFullChars` (default `100,000`), so use `offset` and `limit` for bigger files.
+Results over `tools.maxResultChars` (default `10,000` UTF-16 code units) return an excerpt and a path in the [session folder](#logging). Excerpts stop short of splitting a surrogate pair and report the actual length shown. Shell and `Grep` cap at one million characters on disk. `Grep` counts context separators across batches but doesn't insert one before a binary-file notice. `Read` with `full: true` skips truncation up to `tools.read.maxFullChars` (default `100,000`), so use `offset` and `limit` for bigger files.
 
 ### Symbols and syntax feedback
 
 `Symbols` outlines files and directories or finds definitions by exact name. `Search` matches the same names as well as file text. After a successful `Edit` or `Write`, CodeNinja reports syntax errors it finds on disk, without reverting the change. These checks use [Tree-sitter](docs/tree-sitter-grammars.md), not a compiler or language server.
 
-The portable .NET tool and Native AOT builds bundle the same managed grammars: Bash, C (`.h` included), C++, C#, CSS, Go, HTML, JavaScript/JSX, JSON, Python, Razor, Rust, Swift, TOML and TypeScript/TSX. Structural outlines include HTML IDs and plain headings, CSS selectors and keyframes, top-level JSON keys, and TOML tables and keys. [Swift and Razor support is partial](docs/tree-sitter-grammars.md#queries-and-caveats); valid code can trigger syntax warnings. `Search` also matches text in unsupported files.
+The portable .NET tool and Native AOT builds bundle the same managed grammars: Bash, C (`.h` included), C++, C#, CSS, Go, HTML, JavaScript/JSX, JSON, Python (including `.pyi`), Razor, Rust, Swift, TOML and TypeScript/TSX (including `.mts` and `.cts`). Structural outlines include HTML IDs and plain headings, CSS selectors and keyframes, top-level JSON keys, and TOML tables and keys. [Swift and Razor support is partial](docs/tree-sitter-grammars.md#queries-and-caveats); valid code can trigger syntax warnings. `Search` also matches text in unsupported files.
 
 ### LSP
 
 Install a [language server](docs/lsp.md) for definitions, references, and call hierarchies. CodeNinja has defaults for C#, Go, Python, Rust, and JS/TS. [Register other servers](docs/lsp.md#custom-servers) under `lsp.servers` by mapping file extensions to language IDs and specifying a command, arguments, and optional workspace root markers. [settings.default.jsonc](settings.default.jsonc) has 15 commented examples, including `clangd` and `sourcekit-lsp`.
 
-Servers start on first use. A session shares up to eight processes across workspaces, retiring the least recently used idle server when it needs another slot. Raise `lsp.timeout` (default `60` s) if a large project times out loading. For C# startup problems check `csharp-ls --diagnose` first. CodeNinja handles unescaped file names in C# call hierarchy results, but `csharp-ls` 0.22.0 doesn't report outgoing calls.
+Servers start on first use. CodeNinja rereads the requested file on every call, even if its size and modification time didn't change. A session shares up to eight processes across workspaces, retiring the least recently used idle server when it needs another slot. Raise `lsp.timeout` (default `60` s) if a large project times out loading. For C# startup problems check `csharp-ls --diagnose` first. CodeNinja handles unescaped file names in C# call hierarchy results, but `csharp-ls` 0.22.0 doesn't report outgoing calls.
 
 ### Adding and removing MCP servers
 
@@ -392,7 +394,7 @@ A CodeNinja child can call `RequestInput`. CodeNinja first tries to answer from 
 
 ### External runners: `claude`, `agy`, `codex` and `opencode`
 
-Install and sign into the CLI on `PATH`, then set e.g. `runner: agy` on an agent type to use its models, tools, and credentials. **In edit mode, external runners bypass approval prompts.** Ask and plan modes request the CLI's read-only or plan mode. CodeNinja's hooks and write checks don't run inside external CLIs, forks and edit-mode `writeScope` are rejected, and only `claude` accepts a type's `tools` list.
+Install and sign into the CLI on `PATH`, then set e.g. `runner: agy` on an agent type to use its models, tools, and credentials. Print runs must return a nonblank final answer; an empty result counts as a failure even after a successful exit. **In edit mode, external runners bypass approval prompts.** Ask and plan modes request the CLI's read-only or plan mode. CodeNinja's hooks and write checks don't run inside external CLIs, forks and edit-mode `writeScope` are rejected, and only `claude` accepts a type's `tools` list.
 
 #### Harness profiles
 
@@ -428,7 +430,7 @@ Both runners default to print mode, also used for one-shot runs, Windows, or una
 
 ## Session chat
 
-Main and CodeNinja children share `ChatPost` and `ChatRead`. Set `mentions` to notify idle agents. Running agents receive messages with their next tool result or prompt. In interactive sessions, mentioning `main` while it waits on a child can trigger a tool-free side reply. These attempts and wake runs share `chat.maxWakeRuns` (default `10`) per prompt or operator post. When the budget runs out, ordinary delivery continues. One-shot runs never wake main or start these side replies.
+Main and CodeNinja children share `ChatPost` and `ChatRead`. Set `mentions` to notify idle agents. Running agents receive messages with their next tool result or prompt. Once a child reads a peer's mention, unrelated unread posts won't trigger a second run. Follow-ups queued during a successful main wake run before the next prompt. In interactive sessions, mentioning `main` while it waits on a child can trigger a tool-free side reply. These attempts and wake runs share `chat.maxWakeRuns` (default `10`) per prompt or operator post. When the budget runs out, ordinary delivery continues. One-shot runs never wake main or start these side replies.
 
 A `ChatPost` activity line shows the attempted call. Look for `posted message #â€¦` to confirm that the chat stored it. `[no message]` marks a file action, not a post. Rejected calls show an error.
 
@@ -439,7 +441,7 @@ A `ChatPost` activity line shows the attempted call. Look for `posted message #â
 - **Track findings:** use `ChatPost {"issue_action":"open","text":"Parser drops a trailing empty field; it misreads CSV rows ending in a comma."}`. The stored message ID is the issue ID. `ChatRead {"issues":"open"}` lists unresolved issues, including assigned and ready. Main assigns and closes; an assignee marks work ready with checks run or remaining gaps. See the [issue workflow](docs/architecture.md#session-chat-issues).
 - **Record the result:** main can post `ChatPost {"integration":"passed","text":"Build clean; 230/230 tests passed"}`. Other results are `failed`, `partial` and `not_run`. Check open issues first: a passing check or integration report doesn't close them.
 
-Native `Edit`, `Write` and `Delete` reject overlapping writes to the same target in the same CodeNinja process. If a peer changed a file, reread it in a separate round before `Write` or `Delete`, or use an exact-match `Edit`. You don't need a claim for this check, and releasing a claim won't unblock an active write. Shell commands, external runners and manual editors don't participate.
+Native `Edit`, `Write` and `Delete` reject overlapping writes to the same target in the same CodeNinja process. If a peer changed a file, reread it in a separate round before `Write` or `Delete`, or use an exact-match `Edit`. `Edit` rejects ambiguous matches, even overlapping ones like `aa` in `aaa`. With `replace_all: true`, it replaces non-overlapping matches left to right. You don't need a claim for this check, and releasing a claim won't unblock an active write. Shell commands, external runners and manual editors don't participate.
 
 The [chat log](docs/architecture.md#session-chat-records) also records each child run. For a new `Agent` call, `review_of` or `replaces` can name a prior agent (`agent-1` or `@agent-1`) without resuming or stopping it. Keep `.codeninja/chats/<sessionId>.jsonl` out of version control.
 
@@ -469,7 +471,7 @@ To display the active profile name in the sidebar, publish model, reasoning effo
 
 ## Jev decisions
 
-Jev is an optional TypeSafe service that ranks search results and picks sub-agent models. It's off by default and can only be [enabled in your user settings](docs/jev.md#turning-jev-on-and-off). Review [what CodeNinja sends to TypeSafe](docs/jev.md) first, since payloads can include prompts, code snippets, paths, tool inputs, and questions.
+Jev is an optional TypeSafe service that ranks search results, picks sub-agent models and suggests skills. [Skill hints](docs/jev.md#skillhint) shorten descriptions and prompts to fit the request limit without cutting off skill names. It's off by default and can only be [enabled in your user settings](docs/jev.md#turning-jev-on-and-off). Review [what CodeNinja sends to TypeSafe](docs/jev.md) first, since payloads can include prompts, code snippets, paths, tool inputs, and questions.
 
 ## Logging
 

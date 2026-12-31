@@ -153,9 +153,11 @@ public class LanguageRegistryTests
     [InlineData("CSS", "css", ".css")]
     [InlineData("HTML", "html", ".html .htm")]
     [InlineData("JSON", "json", ".json")]
+    [InlineData("Python", "python", ".py .pyi")]
     [InlineData("Razor", "razor", ".razor .cshtml")]
     [InlineData("Swift", "swift", ".swift")]
     [InlineData("TOML", "toml", ".toml")]
+    [InlineData("TypeScript", "typescript", ".ts .mts .cts")]
     public void ExtensionsRouteCaseInsensitivelyToTheSameGrammar(string name, string grammar, string extensions)
     {
         var definition = Assert.Single(LanguageRegistry.Default.Definitions, d => d.GrammarName == grammar);

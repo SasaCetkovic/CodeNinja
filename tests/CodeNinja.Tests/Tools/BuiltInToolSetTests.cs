@@ -58,6 +58,31 @@ public sealed class BuiltInToolSetTests
         Assert.Equal(expected, Assert.Single(tools, t => t.Name is "Bash" or "Zsh" or "PowerShell").Name);
     }
 
+    [Theory]
+    [InlineData("generated")]
+    [InlineData("generated/code.cs")]
+    public async Task Grep_RespectsIgnoreSettingForExplicitPathsWithoutGlobOrType(string scope)
+    {
+        string root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-grep-ignore-").FullName);
+        try
+        {
+            File.WriteAllText(Path.Combine(root, ".ignore"), "generated/\n");
+            string file = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "generated")).FullName, "code.cs");
+            File.WriteAllText(file, "class Needle {}\n");
+            var tools = BuiltInTools.Create(root, new Settings(Search: new SearchSettings(RespectIgnore: true)));
+            var grep = Assert.IsType<ToolFunction>(tools.Single(t => t.Name == GrepTool.Name));
+            var args = new AIFunctionArguments { ["pattern"] = "Needle", ["path"] = scope };
+
+            Assert.Equal("No matches found", await grep.InvokeAsync(args));
+            args["respectIgnore"] = false;
+            Assert.Equal(file, await grep.InvokeAsync(args));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task Read_TakesItsFullReadLimitFromToolsReadMaxFullChars()
     {

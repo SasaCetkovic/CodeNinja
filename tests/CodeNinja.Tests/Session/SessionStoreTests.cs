@@ -125,6 +125,24 @@ public sealed class SessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void FailedHeaderSerialization_DoesNotLeaveASessionAndCanRetry()
+    {
+        var id = Guid.CreateVersion7().ToString();
+        var fail = true;
+        // Force a failure after CreateNew has succeeded, without depending on disk quotas.
+        using var store = SessionStore.Create(_folder, id, () => new SessionHeader(id, "/repo", "p", fail ? null! : Hashes));
+        Assert.Throws<NullReferenceException>(() => store.Initialize());
+        Assert.False(store.IsCreated);
+        Assert.False(File.Exists(store.FilePath));
+        Assert.Null(SessionStore.FindLatest(_folder, null));
+
+        fail = false;
+        store.Initialize();
+        Assert.True(store.IsCreated);
+        Assert.Equal(store.FilePath, SessionStore.FindLatest(_folder, null));
+    }
+
+    [Fact]
     public void AppendUnit_ValueWithoutMetadata_ThrowsNotSupportedException_WithoutCorruptingTheFile()
     {
         var assistant = new ChatMessage(ChatRole.Assistant,
@@ -135,6 +153,10 @@ public sealed class SessionStoreTests : IDisposable
         string path;
         using (var store = NewStore())
         {
+            Assert.Throws<NotSupportedException>(() => store.AppendUnit(new AssistantExchangeUnit(assistant, [])));
+            Assert.False(store.IsCreated);
+            Assert.False(File.Exists(store.FilePath));
+
             store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
             Assert.Throws<NotSupportedException>(() => store.AppendUnit(new AssistantExchangeUnit(assistant, [])));
             store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "next")));
@@ -216,6 +238,7 @@ public sealed class SessionStoreTests : IDisposable
 
     [Theory]
     [InlineData("partial-line")]
+    [InlineData("malformed-before-blanks")]
     [InlineData("unanswered-call")]
     public void Open_TornTail_IsDroppedAndFileTruncated_AndAppendingContinues(string tail)
     {
@@ -228,10 +251,13 @@ public sealed class SessionStoreTests : IDisposable
         long goodLength = new FileInfo(path).Length;
         string Envelope(ChatMessage m) => "{\"t\":\"msg\",\"ts\":\"2026-09-29T00:00:00Z\",\"msg\":" +
             JsonSerializer.Serialize(m, new JsonSerializerOptions(AIJsonUtilities.DefaultOptions) { WriteIndented = false }) + "}\n";
-        File.AppendAllText(path, tail == "partial-line"
-            ? "{\"t\":\"msg\",\"ts\":\"2026-"
-            : Envelope(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("c1", "Read"), new FunctionCallContent("c2", "Read")]))
-              + Envelope(ToolResult("c1")));
+        File.AppendAllText(path, tail switch
+        {
+            "partial-line" => "{\"t\":\"msg\",\"ts\":\"2026-",
+            "malformed-before-blanks" => "{\"t\":\"msg\",\n \t\r\n\n  ",
+            _ => Envelope(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("c1", "Read"), new FunctionCallContent("c2", "Read")]))
+                 + Envelope(ToolResult("c1"))
+        });
 
         var (opened, loaded) = SessionStore.Open(path);
         using (opened)

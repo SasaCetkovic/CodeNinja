@@ -338,6 +338,17 @@ public sealed class SearchToolTests : IDisposable
     }
 
     [Fact]
+    public async Task Search_FindsSymbolsInPythonStubsAndTypeScriptModules()
+    {
+        Write("api.pyi", "def load_api() -> str: ...\n");
+        Write("common.cts", "type ApiOptions = string;\n");
+        Write("module.mts", "export interface ApiClient {}\n");
+
+        var result = await SearchAsync("^(load_api|ApiOptions|ApiClient)$");
+        Assert.Equal([P("api.pyi") + ":1:function load_api", P("common.cts") + ":1:type ApiOptions", P("module.mts") + ":1:interface ApiClient"], result.Split('\n'));
+    }
+
+    [Fact]
     public async Task Search_Utf8SymbolNames_MapToTheCorrectSourceLines()
     {
         Write("names.json", "{\n  \"Café\": 1,\n  \"skip\": 2,\n  \"東京😀\": 3\n}\n");

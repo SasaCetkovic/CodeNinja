@@ -1216,8 +1216,8 @@ public sealed partial class ToolInvoker
             }
         }
 
-        var kept = output[..max];
-        var shown = max.ToString(CultureInfo.InvariantCulture);
+        var kept = output[..(char.IsHighSurrogate(output[max - 1]) ? max - 1 : max)];
+        var shown = kept.Length.ToString(CultureInfo.InvariantCulture);
 
         return spillPath is not null
             ? $"{kept}\n[output truncated: showing {shown} of {total} characters; full output saved to {spillPath}]"

@@ -225,7 +225,7 @@ public sealed class LspServer : IAsyncDisposable
             // Sync may close documents. Only paths still open afterwards suppress watched-file events.
             foreach (var path in _open.Keys.Order(StringComparer.Ordinal).ToArray())
             {
-                await SyncOpenDocumentAsync(path, cancellationToken);
+                await SyncOpenDocumentAsync(path, ProjectPaths.Comparer.Equals(path, targetPath), cancellationToken);
             }
 
             var changes = new List<LspFileEvent>();
@@ -520,7 +520,7 @@ public sealed class LspServer : IAsyncDisposable
         changed.TrySetResult();
     }
 
-    private async Task SyncOpenDocumentAsync(string path, CancellationToken cancellationToken)
+    private async Task SyncOpenDocumentAsync(string path, bool isTarget, CancellationToken cancellationToken)
     {
         var document = _open[path];
         var stamp = FileStamp.Of(path);
@@ -533,7 +533,8 @@ public sealed class LspServer : IAsyncDisposable
             return;
         }
 
-        if (stamp == document.Stamp)
+        // A same-size edit can preserve the timestamp. Verify the requested document's text even then.
+        if (!isTarget && stamp == document.Stamp)
         {
             return;
         }
@@ -541,11 +542,11 @@ public sealed class LspServer : IAsyncDisposable
         string text;
         try
         {
-            text = await File.ReadAllTextAsync(path, cancellationToken);
+            text = await ReadDocumentAsync(path, cancellationToken);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (LspException) when (!isTarget)
         {
-            // Unreadable for now (being written, say); the next sync tries again.
+            // A different document may be mid-write. Retry it on the next sync.
             return;
         }
 
@@ -563,19 +564,22 @@ public sealed class LspServer : IAsyncDisposable
         document.Stamp = stamp.Value;
     }
 
-    private async Task OpenAsync(string path, CancellationToken cancellationToken)
+    private static async Task<string> ReadDocumentAsync(string path, CancellationToken cancellationToken)
     {
-        var stamp = FileStamp.Of(path);
-        string text;
         try
         {
-            text = await File.ReadAllTextAsync(path, cancellationToken);
+            return await File.ReadAllTextAsync(path, cancellationToken);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             throw new LspException($"cannot read {path}: {DisplayText.OneLine(ex.Message)}");
         }
+    }
 
+    private async Task OpenAsync(string path, CancellationToken cancellationToken)
+    {
+        var stamp = FileStamp.Of(path);
+        var text = await ReadDocumentAsync(path, cancellationToken);
         var document = new OpenDocument(LspUri.FromPath(path), text, stamp ?? default);
         var open = new LspDidOpenParams(new LspTextDocumentItem(
             document.Uri,

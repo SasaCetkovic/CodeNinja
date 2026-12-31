@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Text;
+using System.Xml.Linq;
 
 namespace CodeNinja.Cli;
 
@@ -32,20 +33,22 @@ internal sealed record VerifyManifest(string Id, IReadOnlyDictionary<string, str
             var observed = new HashSet<string>(StringComparer.Ordinal);
             foreach (var project in projects)
             {
-                var output = VerifyInputs.Join(VerifyInputs.Parent(project.Path), $"bin/Debug/{project.Framework}");
+                var output = project.DebugOutput;
                 if (observed.Add(output)) await scan.WalkAsync(output, artifactRoot: true);
-                if (!scan.HasNonemptyFile(VerifyInputs.Join(output, project.Assembly + ".dll")))
+                if (!scan.HasNonemptyFile(project.DebugAssembly))
                     throw new IOException($"Missing expected Debug assembly for {project.Path}.");
             }
             return scan.Manifest().Id;
         });
 
-    internal static Task<IReadOnlyList<string>> ProjectsAsync(string root, string solution, CancellationToken cancellationToken) =>
+    internal static Task<IReadOnlyList<string>> ProjectsAsync(string root, string solution, CancellationToken cancellationToken, Func<VerifyProject, XElement, string?>? selectPath = null) =>
         VerifyInputs.ObserveAsync<IReadOnlyList<string>>(root, new SensitiveFiles(root), outputs: false, cancellationToken, async scan =>
         {
-            var projects = await VerifyLayout.ReadAsync(scan, solution);
+            var layout = new VerifyLayout(scan);
+            var projects = await layout.ReadAsync(solution);
             scan.CheckOutputTrees(projects);
-            return projects.Select(p => scan.Full(p.Path)).ToArray();
+            // Select test outputs from the same project XML that established the build layout.
+            return projects.Select(p => selectPath == null ? p.Path : selectPath(p, layout.Definition(p))).OfType<string>().Select(scan.Full).ToArray();
         });
 }
 

@@ -5,7 +5,11 @@ using System.Xml.Linq;
 
 namespace CodeNinja.Cli;
 
-internal sealed record VerifyProject(string Path, string Framework, string Assembly);
+internal sealed record VerifyProject(string Path, string Framework, string Assembly)
+{
+    internal string DebugOutput => VerifyInputs.Join(VerifyInputs.Parent(Path), $"bin/Debug/{Framework}");
+    internal string DebugAssembly => VerifyInputs.Join(DebugOutput, Assembly + ".dll");
+}
 
 internal sealed class VerifyLayout(VerifyInputs scan)
 {
@@ -34,18 +38,21 @@ internal sealed class VerifyLayout(VerifyInputs scan)
     private readonly HashSet<string> _readingProjects = new(StringComparer.Ordinal);
     private readonly HashSet<string> _readingImports = new(StringComparer.Ordinal);
 
-    internal static async Task<IReadOnlyList<VerifyProject>> ReadAsync(VerifyInputs scan, string? solution)
+    internal static Task<IReadOnlyList<VerifyProject>> ReadAsync(VerifyInputs scan, string? solution) => new VerifyLayout(scan).ReadAsync(solution);
+
+    internal XElement Definition(VerifyProject project) => _documents[project.Path].Root!;
+
+    internal async Task<IReadOnlyList<VerifyProject>> ReadAsync(string? solution)
     {
-        var layout = new VerifyLayout(scan);
-        solution = (solution ?? layout.FindSolution()).Replace(Path.DirectorySeparatorChar, '/');
+        solution = (solution ?? FindSolution()).Replace(Path.DirectorySeparatorChar, '/');
         if (!IsSolution(solution) || !WorkingTreeSnapshots.SafeRelative(solution)) throw Unsupported("expect a checkout-relative .sln or .slnx file");
-        layout.RejectExternalAncestorFiles();
-        await layout.ReadAncestorsAsync(VerifyInputs.Parent(solution));
-        var entries = await layout.SolutionProjectsAsync(solution);
+        RejectExternalAncestorFiles();
+        await ReadAncestorsAsync(VerifyInputs.Parent(solution));
+        var entries = await SolutionProjectsAsync(solution);
         if (entries.Length == 0) throw Unsupported("the solution has no SDK C# projects");
         foreach (var project in entries)
-            await layout.ReadProjectAsync(Resolve(VerifyInputs.Parent(solution), project));
-        return layout._projects.Values.OrderBy(project => project.Path, StringComparer.Ordinal).ToArray();
+            await ReadProjectAsync(Resolve(VerifyInputs.Parent(solution), project));
+        return _projects.Values.OrderBy(project => project.Path, StringComparer.Ordinal).ToArray();
     }
 
     private static bool IsSolution(string path) => Path.GetExtension(path).ToLowerInvariant() is ".sln" or ".slnx";
@@ -95,7 +102,8 @@ internal sealed class VerifyLayout(VerifyInputs scan)
             else if (line.Split(" = ", 2) is [var key, var value] && key.IndexOf(".Debug|", StringComparison.OrdinalIgnoreCase) is var i && i > 0)
             {
                 if (!value.Equals("Debug|Any CPU", StringComparison.OrdinalIgnoreCase)) throw Unsupported(".sln Debug must target Debug|Any CPU");
-                if (key.EndsWith(".Build.0", StringComparison.OrdinalIgnoreCase)) debugBuilds.Add(key[..i]);
+                // A project may be enabled for x64 but unchecked for the default Any CPU build.
+                if (key.AsSpan(i).Equals(".Debug|Any CPU.Build.0", StringComparison.OrdinalIgnoreCase)) debugBuilds.Add(key[..i]);
             }
         }
         if (!debugBuilds.SetEquals(projects.Keys)) throw Unsupported(".sln Debug must build every solution project");

@@ -268,11 +268,12 @@ public sealed partial class SessionStore : IDisposable
     public void AppendUnit(ExchangeUnit unit)
     {
         ArgumentNullException.ThrowIfNull(unit);
+        var messages = unit.Messages.Select(NormalizeForPersistence).ToArray();
         EnsureCreated();
         var buffer = new MemoryStream();
-        foreach (var message in unit.Messages)
+        foreach (var message in messages)
         {
-            WriteMessageLine(buffer, NormalizeForPersistence(message), _messageType);
+            WriteMessageLine(buffer, message, _messageType);
         }
 
         Append(buffer);
@@ -660,8 +661,12 @@ public sealed partial class SessionStore : IDisposable
         }
         catch
         {
-            stream.Dispose();
-            if (forPublication)
+            // CreateNew succeeded. Don't leave a broken header as the latest session or block a retry.
+            try
+            {
+                stream.Dispose();
+            }
+            finally
             {
                 AtomicFile.TryDelete(FilePath);
             }
@@ -898,12 +903,18 @@ public sealed partial class SessionStore : IDisposable
 
         public void ReadLines(CancellationToken cancellationToken = default)
         {
-            var lines = SplitLines(bytes);
-            var lastContent = lines.FindLastIndex(l => !IsBlank(bytes, l.Start, l.Length));
-            for (var i = 0; i < lines.Count; i++)
+            // Tail recovery needs the last nonblank byte, not an array of every line boundary.
+            var lastContent = bytes.AsSpan().LastIndexOfAnyExcept(" \t\r\n"u8);
+            var lineNumber = 0;
+            for (var start = 0; start < bytes.Length;)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var line = lines[i];
+                lineNumber++;
+                var newline = Array.IndexOf(bytes, (byte)'\n', start);
+                var line = newline < 0
+                    ? new LineBounds(start, bytes.Length - start, bytes.Length, Terminated: false)
+                    : new LineBounds(start, newline - start, newline + 1, Terminated: true);
+                start = line.End;
                 if (IsBlank(bytes, line.Start, line.Length))
                 {
                     if (_pendingAssistant == null)
@@ -914,7 +925,7 @@ public sealed partial class SessionStore : IDisposable
                     continue;
                 }
 
-                if (!ReadLine(line, i + 1, isTail: i == lastContent))
+                if (!ReadLine(line, lineNumber, isTail: line.End > lastContent))
                 {
                     break;
                 }
@@ -935,109 +946,71 @@ public sealed partial class SessionStore : IDisposable
             };
         }
 
-        private static List<LineBounds> SplitLines(byte[] file)
-        {
-            var lines = new List<LineBounds>();
-            var start = 0;
-            while (start < file.Length)
-            {
-                var newline = Array.IndexOf(file, (byte)'\n', start);
-                if (newline < 0)
-                {
-                    lines.Add(new LineBounds(start, file.Length - start, file.Length, Terminated: false));
-
-                    break;
-                }
-
-                lines.Add(new LineBounds(start, newline - start, newline + 1, Terminated: true));
-                start = newline + 1;
-            }
-
-            return lines;
-        }
-
         private bool ReadLine(LineBounds line, int lineNumber, bool isTail)
         {
+            // A line without its '\n' was never completely written.
+            if (!line.Terminated) return false;
+
+            var json = bytes.AsMemory(line.Start, line.Length);
+            JsonDocument? document = null;
             LineShape shape;
             try
             {
-                // A line without its '\n' was never completely written.
-                if (!line.Terminated && isTail)
-                {
-                    return false;
-                }
-
                 if (validateCopy)
                 {
-                    // A second kind, role, call ID or grant key makes the source ambiguous.
-                    using var unique = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length), new JsonDocumentOptions { AllowDuplicateProperties = false });
+                    // Reject duplicate keys at any depth. Reuse this parse instead of scanning the line again.
+                    document = JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false });
+                    var root = document.RootElement;
+                    var type = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("t"u8, out var t) && t.ValueKind == JsonValueKind.String
+                        ? t.GetString() : null;
+                    shape = new LineShape(type, 0, -1);
                 }
-
-                shape = Scan(bytes.AsSpan(line.Start, line.Length));
+                else
+                {
+                    // Ordinary resume avoids a document allocation for message lines.
+                    shape = Scan(json.Span);
+                    if (shape.Type is "header" or "event") document = JsonDocument.Parse(json);
+                }
             }
             catch (Exception ex) when (ex is JsonException || validateCopy && ex is InvalidOperationException)
             {
-                if (isTail)
-                {
-                    return false;
-                }
-
+                document?.Dispose();
+                if (isTail) return false;
                 throw new SessionCorruptException(path, lineNumber, "unparseable JSON");
             }
 
+            using (document)
+            {
+                ApplyLine(line, lineNumber, shape, document?.RootElement ?? default);
+            }
+            return true;
+        }
+
+        private void ApplyLine(LineBounds line, int lineNumber, LineShape shape, JsonElement root)
+        {
             if (_header == null)
             {
-                ReadHeaderLine(line, lineNumber, shape.Type);
-
-                return true;
+                if (shape.Type != "header") throw new SessionCorruptException(path, lineNumber, "missing header");
+                _header = ReadHeader(path, lineNumber, root);
+                _profileName = _header.Profile;
+                _prefix = _header.Prefix;
+                GoodEnd = line.End;
+                return;
             }
 
             switch (shape.Type)
             {
                 case "event":
-                    ReadEventLine(line, lineNumber);
-
+                    if (_pendingAssistant != null) throw new SessionCorruptException(path, lineNumber, "event inside an incomplete unit");
+                    ReadEvent(lineNumber, root);
+                    GoodEnd = line.End;
                     break;
-
                 case "msg":
-                    ReadMessageLine(line, lineNumber, shape);
-
+                    ReadMessageLine(line, lineNumber, ReadMessage(line, lineNumber, shape, root));
                     break;
-
                 default:
                     throw new SessionCorruptException(path, lineNumber, $"unknown line type '{DisplayText.Safe(shape.Type ?? string.Empty)}'");
             }
-
-            return true;
-        }
-
-        private void ReadHeaderLine(LineBounds line, int lineNumber, string? type)
-        {
-            if (type != "header")
-            {
-                throw new SessionCorruptException(path, lineNumber, "missing header");
-            }
-
-            using var doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length));
-            _header = ReadHeader(path, lineNumber, doc.RootElement);
-            _profileName = _header.Profile;
-            _prefix = _header.Prefix;
-            GoodEnd = line.End;
-        }
-
-        private void ReadEventLine(LineBounds line, int lineNumber)
-        {
-            if (_pendingAssistant != null)
-            {
-                throw new SessionCorruptException(path, lineNumber, "event inside an incomplete unit");
-            }
-
-            using (var doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length)))
-            {
-                ReadEvent(lineNumber, doc.RootElement);
-            }
-
-            GoodEnd = line.End;
         }
 
         /// <summary>Ignore unknown event kinds so sessions written by later versions can still resume.</summary>
@@ -1179,9 +1152,8 @@ public sealed partial class SessionStore : IDisposable
             }
         }
 
-        private void ReadMessageLine(LineBounds line, int lineNumber, LineShape shape)
+        private void ReadMessageLine(LineBounds line, int lineNumber, ChatMessage message)
         {
-            var message = ReadMessage(line, lineNumber, shape);
             if (validateCopy)
             {
                 ValidateCopyMessage(message, lineNumber);
@@ -1205,10 +1177,15 @@ public sealed partial class SessionStore : IDisposable
             }
         }
 
-        private ChatMessage ReadMessage(LineBounds line, int lineNumber, LineShape shape)
+        private ChatMessage ReadMessage(LineBounds line, int lineNumber, LineShape shape, JsonElement root)
         {
             try
             {
+                if (validateCopy)
+                {
+                    return root.GetProperty("msg"u8).Deserialize(_messageType) ?? throw new JsonException("null message");
+                }
+
                 if (shape.MessageLength < 0)
                 {
                     throw new KeyNotFoundException();
@@ -1285,5 +1262,5 @@ public sealed partial class SessionStore : IDisposable
         }
     }
 
-    private readonly record struct LineBounds(int Start, int Length, long End, bool Terminated);
+    private readonly record struct LineBounds(int Start, int Length, int End, bool Terminated);
 }

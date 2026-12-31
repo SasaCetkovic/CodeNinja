@@ -17,7 +17,7 @@ public sealed class ChatSchedulerTests
     private long _ids;
 
     private ChatScheduler New(int maxWakeRuns = 10, CancellationToken lifetime = default) =>
-        new(agent => _unread.GetValueOrDefault(agent), maxWakeRuns, lifetime, (agent, afterId) => _lastPosted.GetValueOrDefault(agent) > afterId);
+        new((agent, _) => _unread.GetValueOrDefault(agent), maxWakeRuns, lifetime, (agent, afterId) => _lastPosted.GetValueOrDefault(agent) > afterId);
 
     private SessionChatMessage Message(string sender, params string[] mentions)
     {
@@ -122,9 +122,10 @@ public sealed class ChatSchedulerTests
 
         // Three mentions during its Agent run coalesce into one wakeup.
         scheduler.OnMessage(Message("main", "agent-1"));
-        scheduler.OnMessage(Message("agent-2", "agent-1"));
+        var delayed = Message("agent-2", "agent-1");
         var last = Message("main", "agent-1");
         scheduler.OnMessage(last);
+        scheduler.OnMessage(delayed);
         Assert.Empty(child.Runs);
 
         scheduler.EndRun("agent-1");

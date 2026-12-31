@@ -188,6 +188,17 @@ public sealed class CommandLineOneShotTests : IDisposable
         Assert.DoesNotContain("Thinking about searching", stdout);
     }
 
+    [Fact]
+    public async Task OneShot_JsonlAcceptsAPipedPromptWithoutThePromptFlag()
+    {
+        var run = await RunAsync(["--output-format", "jsonl"], _ => Answer("ok"), stdin: "hello\n");
+
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        using var last = JsonDocument.Parse(run.Stdout.TrimEnd().Split('\n')[^1]);
+        Assert.Equal("result", last.RootElement.GetProperty("type").GetString());
+        Assert.Equal("ok", last.RootElement.GetProperty("text").GetString());
+    }
+
     [Session.PlatformFact(Session.Needs.Unprivileged)]
     public async Task OneShot_RepoWithUnreadableFileAndDirectory_StartsAndExits0()
     {
@@ -250,6 +261,27 @@ public sealed class CommandLineOneShotTests : IDisposable
         Assert.False(File.Exists(file));
         Assert.StartsWith("tool call blocked", WriteResultOfLatestSession());
         Assert.Equal(["edit", "ask"], SessionFiles.Events(path, "mode").Select(e => e.GetProperty("mode").GetString()));
+    }
+
+    [Theory]
+    [InlineData("--profile", "")]
+    [InlineData("--profile", "   ")]
+    [InlineData("--resume", "")]
+    [InlineData("--resume", "   ")]
+    public async Task OneShot_ExplicitBlankProfileOrSessionId_DoesNotUseDefaultProfileOrLatestSession(string option, string value)
+    {
+        var first = await RunAsync(["-p", "first"], _ => Answer("ok"));
+        Assert.True(first.ExitCode == 0, first.Stderr);
+        var path = SessionFiles.Single(SessionFolder);
+        var before = File.ReadAllText(path);
+
+        var result = await RunAsync([option, value, "-p", "second"], _ => Answer("unexpected"));
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(result.Stdout);
+        Assert.Contains(option, result.Stderr);
+        Assert.Equal(path, SessionFiles.Single(SessionFolder));
+        Assert.Equal(before, File.ReadAllText(path));
     }
 
     // Each fails before any request: an empty prompt (flag or stdin), an unknown option, mode or profile, an unknown

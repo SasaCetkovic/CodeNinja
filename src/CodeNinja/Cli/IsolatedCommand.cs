@@ -56,6 +56,12 @@ internal static class IsolatedCommand
                 return 2;
             }
 
+            // docker exec -i can make terminal input look like a pipe when stdout is redirected.
+            if (output == "jsonl" && !SessionCommand.CheckJsonlPrompt(text, streams))
+            {
+                return 2;
+            }
+
             var preset = args.GetValue(harness);
             if (preset is not null && !HarnessSettings.IsPreset(preset))
             {

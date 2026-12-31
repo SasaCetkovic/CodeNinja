@@ -100,7 +100,9 @@ Jev sees the delegated task, agent type, parent profile name, `agents.routing.po
 
 Runs on root user prompts (interactive, one-shot, or accepted plan) after `UserPromptSubmit` hooks allow them; skips slash commands, `Stop` continuations, child turns, and empty skill catalogs.
 
-Jev sees your prompt and up to 255 skill names and descriptions. If a skill clearly fits, CodeNinja appends a `<cn-context kind="skill-hint">` note suggesting the model activate it with the `Skill` tool. Otherwise, or on fallback, nothing is added.
+Jev sees your prompt and up to 255 skill names and descriptions. To fit the request limit, CodeNinja shortens descriptions first, then the prompt, accounting for JSON escaping. If the names leave no room for a prompt excerpt, CodeNinja skips the call rather than sending a partial catalog.
+
+If a skill clearly fits, CodeNinja appends a `<cn-context kind="skill-hint">` note suggesting the model activate it with the `Skill` tool. Otherwise, or on fallback, nothing is added.
 
 ### `hook.askBrake`
 

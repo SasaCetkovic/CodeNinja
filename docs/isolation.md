@@ -26,7 +26,7 @@ The [ACP editor adapter](acp.md) is local only. Neither `isolated acp` nor `acp 
    codeninja isolated --proxy-port 8080 --model local-coder --trust-project --mode edit
    ```
 
-Put `isolated` first. `--proxy-port` (1–65535) and `--model` (1–256 ASCII letters, digits, or `._:/-`) are required. Omit `-p`/`--prompt` to start the REPL on a terminal or read a one-shot prompt from a pipe; one-shot runs support text and JSONL output. The REPL banner and `/context` show status like `Project trust: restricted | Mode: ask | Isolation: docker`.
+Put `isolated` first. `--proxy-port` (1–65535) and `--model` (1–256 ASCII letters, digits, or `._:/-`) are required. Omit `-p`/`--prompt` to start the REPL on a terminal or read a one-shot prompt from a pipe. With [JSONL output](jsonl-output.md), the launcher requires `-p` or redirected stdin and exits `2` before starting Docker if neither is present. The REPL banner and `/context` show status like `Project trust: restricted | Mode: ask | Isolation: docker`.
 
 The worker also accepts `--harness` ([preset rules](model-profiles.md#harness-presets)). On a reviewed project, `codeninja isolated --proxy-port 8080 --model local-coder --trust-project --harness minimal --mode edit` exposes only `Bash` and omits the repo map (drop `--mode edit` for `ask`). `minimal` rejects `plan` mode, Zsh, PowerShell, restricted startup, and unverified or local execution, and doesn't disable trusted project hooks or replace the container boundary.
 

@@ -69,6 +69,15 @@ internal sealed partial class SessionCommand(
         return true;
     }
 
+    // Check for a prompt source before creating a worktree or starting Docker, without consuming piped input.
+    internal static bool CheckJsonlPrompt(string? prompt, IStandardStreams io)
+    {
+        if (prompt != null || io.IsInputRedirected) return true;
+
+        io.Error.WriteLine("--output-format jsonl needs a one-shot prompt: pass --prompt or pipe it on stdin.");
+        return false;
+    }
+
     public async Task<int> RunAsync(CliRequest request, CancellationToken actionToken)
     {
         using var session = CancellationTokenSource.CreateLinkedTokenSource(actionToken);
@@ -121,13 +130,6 @@ internal sealed partial class SessionCommand(
             }
 
             prompt = stdinContent.TrimEnd('\r', '\n');
-        }
-
-        // Reject invalid JSONL requests before writing anything to stdout.
-        if (request.OutputFormat == OutputFormat.Jsonl && prompt == null)
-        {
-            await streams.Error.WriteLineAsync("--output-format jsonl needs a one-shot prompt: pass --prompt or pipe it on stdin.", cancellationToken);
-            return 2;
         }
 
         if (prompt != null)

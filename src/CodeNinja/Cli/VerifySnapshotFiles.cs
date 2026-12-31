@@ -95,8 +95,7 @@ internal sealed partial class VerifySnapshotFiles(string root, VerifyToolSetting
             if (pass != Pass.Artifacts) return;
             foreach (var project in projects)
             {
-                var assembly = VerifyInputs.Join(VerifyInputs.Parent(project.Path), $"bin/Debug/{project.Framework}/{project.Assembly}.dll");
-                if (!scan.HasNonemptyFile(assembly)) throw new IOException($"Missing expected Debug assembly for {project.Path}.");
+                if (!scan.HasNonemptyFile(project.DebugAssembly)) throw new IOException($"Missing expected Debug assembly for {project.Path}.");
             }
         }
 

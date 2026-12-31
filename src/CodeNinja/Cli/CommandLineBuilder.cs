@@ -167,6 +167,11 @@ internal sealed partial class CommandLineBuilder
             return 2;
         }
 
+        if (arguments.OutputFormat == OutputFormat.Jsonl && !SessionCommand.CheckJsonlPrompt(arguments.Prompt, _streams))
+        {
+            return 2;
+        }
+
         var projectRoot = await _projectRoots.ResolveProjectRootAsync(null, cancellationToken);
         try
         {
@@ -720,8 +725,21 @@ internal sealed partial class CommandLineBuilder
         public bool TryRead(ParseResult parseResult, [NotNullWhen(true)] out SessionArguments? arguments, [NotNullWhen(false)] out string? error)
         {
             arguments = null;
-            var resume = parseResult.GetResult(ResumeOption) != null;
-            var resumeId = resume ? parseResult.GetValue(ResumeOption) : null;
+            var profileName = parseResult.GetValue(ProfileOption);
+            if (parseResult.GetResult(ProfileOption) != null && string.IsNullOrWhiteSpace(profileName))
+            {
+                error = "--profile requires a nonblank profile name.";
+                return false;
+            }
+
+            // Only a bare --resume selects the latest session, not an empty argument from a shell variable.
+            var resume = parseResult.GetResult(ResumeOption);
+            var resumeId = parseResult.GetValue(ResumeOption);
+            if (resume is { Tokens.Count: > 0 } && string.IsNullOrWhiteSpace(resumeId))
+            {
+                error = "--resume needs a nonblank session ID. Omit the ID to resume the latest session.";
+                return false;
+            }
 
             if (!TryReadPrompt(parseResult, out var prompt, out error)
                 || !TryReadMode(parseResult, out var mode, out error)
@@ -754,10 +772,10 @@ internal sealed partial class CommandLineBuilder
             }
 
             arguments = new SessionArguments(
-                parseResult.GetValue(ProfileOption),
+                profileName,
                 effort,
                 harness,
-                resume,
+                resume != null,
                 resumeId,
                 prompt,
                 mode,

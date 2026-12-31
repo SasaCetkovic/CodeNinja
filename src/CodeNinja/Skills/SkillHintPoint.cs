@@ -69,26 +69,20 @@ public sealed class SkillHintPoint : DecisionPoint<SkillHintInput, string?>
             new NoulQuestion(_FitsQuestionId, _FitsInstructions, _FitsTrue, _FitsFalse)
         ];
 
-        var questionBytes = questions.Max(DecisionLimits.QuestionBytes);
-        var request = CutPrompt(input.Prompt);
+        var stateBudget = DecisionLimits.MaxStateAndQuestionBytes - questions.Max(DecisionLimits.QuestionBytes);
+        var request = CutPrompt(DecisionText.Collapse(input.Prompt), _MaxPromptBytes);
 
         // Trim individual fields so the state stays valid JSON within the byte limit.
         var state = BuildState(request, candidates, _MaxDescriptionChars);
-        for (var cap = _MaxDescriptionChars / 2;
-             cap >= 0 && state.Utf8ByteCount() + questionBytes > DecisionLimits.MaxStateAndQuestionBytes;
-             cap = cap == 0 ? -1 : cap / 2)
+        for (var cap = _MaxDescriptionChars / 2; cap >= 0 && state.Utf8ByteCount() > stateBudget; cap = cap == 0 ? -1 : cap / 2)
         {
             state = BuildState(request, candidates, cap);
         }
 
-        var over = state.Utf8ByteCount() + questionBytes - DecisionLimits.MaxStateAndQuestionBytes;
-        for (var promptBudget = Encoding.UTF8.GetByteCount(request) - over;
-             over > 0 && promptBudget >= 0;
-             promptBudget -= over)
+        var excess = state.Utf8ByteCount() - stateBudget;
+        if (excess > 0)
         {
-            request = CutPrompt(input.Prompt, promptBudget);
-            state = BuildState(request, candidates, 0);
-            over = state.Utf8ByteCount() + questionBytes - DecisionLimits.MaxStateAndQuestionBytes;
+            state = BuildState(FitPrompt(request, excess), candidates, 0);
         }
 
         return new DecisionRequest(state, questions);
@@ -128,10 +122,33 @@ public sealed class SkillHintPoint : DecisionPoint<SkillHintInput, string?>
         return new DecisionInterpretation<string?>(choice, Math.Min(choiceConfidence, 2 * p - 1));
     }
 
-    private static string CutPrompt(string? prompt, int maxBytes = _MaxPromptBytes)
+    private static string FitPrompt(string request, int excess)
     {
-        var collapsed = DecisionText.Collapse(prompt);
+        // Escaping can make the excess larger than the entire unquoted prompt. Measure just the
+        // quoted field as we search, rather than serializing all the skill descriptions again.
+        var budget = Encoding.UTF8.GetByteCount(JsonText.Quote(request)) - excess;
+        int lo = 1, hi = Encoding.UTF8.GetByteCount(request) - 1;
+        string? best = null;
+        while (lo <= hi)
+        {
+            var mid = lo + (hi - lo) / 2;
+            var prefix = CutPrompt(request, mid);
+            if (DecisionText.FitsUtf8(JsonText.Quote(prefix), budget))
+            {
+                best = prefix;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
 
+        return best is null or Ellipsis ? throw new DecisionRequestException("The skill catalog leaves no room for the request.") : best;
+    }
+
+    private static string CutPrompt(string collapsed, int maxBytes)
+    {
         if (DecisionText.FitsUtf8(collapsed, maxBytes))
         {
             return collapsed;

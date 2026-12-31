@@ -319,6 +319,29 @@ public sealed class LspToolTests : IDisposable
         Assert.Single(_fake.Received("textDocument/didChange"));
     }
 
+    [Fact]
+    public async Task OpenTarget_SameSizeAndTimestampEditIsSyncedOnceBeforeTheNextRequest()
+    {
+        Results(new() { ["textDocument/hover"] = new { contents = "x" } });
+        await using var manager = _fake.Manager();
+        var tool = Tool(manager);
+        var path = _fake.PathOf("greet.go");
+        var stamp = File.GetLastWriteTimeUtc(path);
+        Assert.Equal("x", await InvokeAsync(tool, Args("hover", "greet.go", 4, "Greet")));
+
+        var edited = Greet.Replace("Greet", "Hello", StringComparison.Ordinal);
+        _fake.Write("greet.go", edited);
+        File.SetLastWriteTimeUtc(path, stamp);
+        Assert.Equal("x", await InvokeAsync(tool, Args("hover", "greet.go", 4, "Hello")));
+        var change = Assert.Single(_fake.Received("textDocument/didChange")).GetProperty("params");
+        Assert.Equal(2, change.GetProperty("textDocument").GetProperty("version").GetInt32());
+        Assert.Equal(edited, change.GetProperty("contentChanges")[0].GetProperty("text").GetString());
+
+        Assert.Equal("x", await InvokeAsync(tool, Args("hover", "greet.go", 4, "Hello")));
+        Assert.Single(_fake.Received("textDocument/didChange"));
+        Assert.Empty(_fake.Received("workspace/didChangeWatchedFiles"));
+    }
+
     [SymlinkFact]
     public async Task OpenFileLink_TracksTheFinalTargetAndKeepsTheOpenedUri()
     {

@@ -11,7 +11,7 @@ codeninja profiles defaults              # print shipped profiles JSON
 codeninja providers defaults             # print shipped providers JSON
 ```
 
-Pick a profile with `--profile <name>`, `defaultProfile`, or `/profile` in the REPL (case-insensitive). Otherwise CodeNinja walks `profiles` and uses the first `main` entry whose `${VAR}` env vars or ChatGPT sign-in exist locally, without hitting the network. An explicit `--profile` or `defaultProfile` never falls back: missing credentials (or no usable profiles at all) exit with code 2.
+Pick a profile with `--profile <name>`, `defaultProfile`, or `/profile` in the REPL (case-insensitive). Otherwise CodeNinja walks `profiles` and uses the first `main` entry whose `${VAR}` env vars or ChatGPT sign-in exist locally, without hitting the network. An explicit `--profile` or `defaultProfile` never falls back. CodeNinja exits `2` if the selected profile lacks credentials or no profile is usable. Omit `--profile` for default or automatic selection; an empty or whitespace-only name also exits `2`.
 
 ## Harness presets
 

@@ -66,21 +66,26 @@ public static class EditTool
             return $"error: {filePath} is not valid UTF-8 text";
         }
 
-        var count = CountOccurrences(text, oldString);
-        if (count == 0)
+        var first = text.IndexOf(oldString, StringComparison.Ordinal);
+        if (first < 0)
         {
             return NotFoundError(filePath, text, oldString);
         }
 
-        if (count > 1 && !replaceAll)
+        // Uniqueness includes overlapping matches. Replace and its reported count consume whole matches.
+        var ambiguous = !replaceAll && text.IndexOf(oldString, first + 1, StringComparison.Ordinal) >= 0;
+        var end = first + oldString.Length;
+        var count = replaceAll || ambiguous ? 1 + text.AsSpan(end).Count(oldString.AsSpan()) : 1;
+        if (ambiguous)
         {
-            return $"error: old_string found {count.ToString(CultureInfo.InvariantCulture)} times in {filePath}; " +
+            var matches = count == 1 ? "at overlapping positions" : $"{count.ToString(CultureInfo.InvariantCulture)} times";
+            return $"error: old_string found {matches} in {filePath}; " +
                    "set replace_all to true or include more surrounding context to make it unique";
         }
 
         var updated = replaceAll
             ? text.Replace(oldString, newString, StringComparison.Ordinal)
-            : ReplaceFirst(text, oldString, newString);
+            : string.Concat(text.AsSpan(0, first), newString, text.AsSpan(end));
 
         var body = _utf8Strict.GetBytes(updated);
         var output = hasBom ? [.. _bom, .. body] : body;
@@ -140,25 +145,5 @@ public static class EditTool
         return crlfHint
             ? $"error: old_string not found in {filePath} (the file uses CRLF line endings; use \\r\\n line breaks in old_string)"
             : $"error: old_string not found in {filePath}";
-    }
-
-    private static int CountOccurrences(string text, string value)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += value.Length;
-        }
-
-        return count;
-    }
-
-    private static string ReplaceFirst(string text, string oldString, string newString)
-    {
-        var index = text.IndexOf(oldString, StringComparison.Ordinal);
-
-        return string.Concat(text.AsSpan(0, index), newString, text.AsSpan(index + oldString.Length));
     }
 }

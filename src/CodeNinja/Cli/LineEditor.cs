@@ -583,7 +583,6 @@ public sealed partial class LineEditor
         if (List is { } list)
         {
             Highlight = (Highlight + step + list.Items.Count) % list.Items.Count;
-            ScrollToHighlight();
             Render();
 
             return KeyEffect.Handled;
@@ -903,27 +902,28 @@ public sealed partial class LineEditor
 
         List = list;
         Highlight = Math.Min(Highlight, list.Items.Count - 1);
-        ScrollToHighlight();
     }
 
-    private void ScrollToHighlight()
+    private int RenderSuggestions(StringBuilder output, int width, int availableRows)
     {
-        if (List is not { } list)
+        if (List is not { } list || availableRows == 0)
         {
-            return;
+            // In a one-row pane Enter must submit the line, not accept an invisible suggestion.
+            List = null;
+            return 0;
         }
 
-        if (Highlight < Top)
+        var rows = Math.Min(availableRows, Math.Min(MaxRows, list.Items.Count));
+        // Keep the selection visible, then backfill the list if the pane grew.
+        Top = Math.Clamp(Top, Highlight - rows + 1, Highlight);
+        Top = Math.Clamp(Top, 0, list.Items.Count - rows);
+        var itemWidth = list.Items.Skip(Top).Take(rows).Max(s => DisplayWidth.Of(SuggestionText(s.Item)));
+        for (var i = Top; i < Top + rows; i++)
         {
-            Top = Highlight;
+            output.Append("\r\n").Append(Row(list.Items[i], itemWidth, width, i == Highlight)).Append(_ClearLineEnd);
         }
 
-        if (Highlight >= Top + MaxRows)
-        {
-            Top = Highlight - MaxRows + 1;
-        }
-
-        Top = Math.Clamp(Top, 0, Math.Max(0, list.Items.Count - MaxRows));
+        return rows;
     }
 
     private void Finish(string end)
@@ -999,7 +999,7 @@ public sealed partial class LineEditor
         var before = Text.AsSpan(0, Cursor);
         var active = before.Count('\n');
         var cursor = Math.Min(before.Length - before.LastIndexOf('\n') - 1, lines[active].Length);
-        var height = lines.Length == 1 ? 1 : Math.Max(1, _height?.Invoke() ?? 24);
+        var height = lines.Length == 1 && List is null ? 1 : Math.Max(1, _height?.Invoke() ?? 24);
         var count = Math.Min(height, lines.Length);
         var output = new StringBuilder(InputOrigin);
         if (active != _firstLine + _cursorRow)
@@ -1035,16 +1035,7 @@ public sealed partial class LineEditor
         }
 
         var rows = count - 1 - _cursorRow;
-        if (List is { } list)
-        {
-            var items = list.Items.Skip(Top).Take(MaxRows).ToArray();
-            var itemWidth = items.Max(s => DisplayWidth.Of(SuggestionText(s.Item)));
-            for (var i = Top; i < Top + items.Length; i++)
-            {
-                output.Append("\r\n").Append(Row(list.Items[i], itemWidth, width - 1, i == Highlight)).Append(_ClearLineEnd);
-                rows++;
-            }
-        }
+        rows += RenderSuggestions(output, width - 1, height - count);
 
         output.Append(_ClearScreenEnd);
         if (rows > 0)

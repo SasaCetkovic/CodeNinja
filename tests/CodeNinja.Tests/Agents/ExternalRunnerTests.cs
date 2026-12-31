@@ -332,6 +332,33 @@ public sealed class ExternalRunnerTests : IDisposable
         Assert.DoesNotContain("\n", result.Text);
     }
 
+    [Theory]
+    [InlineData("claude", """{"type":"result","session_id":"s1","subtype":"success"}""")]
+    [InlineData("agy", """{"event":"result","result":{"conversation_id":"s1","status":"SUCCESS","response":" \n"}}""")]
+    [InlineData("codex", """
+        {"type":"thread.started","thread_id":"s1"}
+        {"type":"item.completed","item":{"type":"agent_message","text":""}}
+        {"type":"turn.completed"}
+        """)]
+    [InlineData("opencode", """
+        {"type":"text","sessionID":"s1","part":{"id":"a","messageID":"m1","text":"draft"}}
+        {"type":"text","sessionID":"s1","part":{"id":"a","messageID":"m1","text":""}}
+        """)]
+    [InlineData("opencode", """
+        {"type":"text","sessionID":"s1","part":{"id":"a","messageID":"m1","text":"draft"}}
+        {"type":"text","sessionID":"s1","part":{"id":"b","messageID":"m2","text":""}}
+        """)]
+    public void SuccessfulCompletion_WithoutFinalText_FailsAndKeepsTheSession(string runner, string events)
+    {
+        var parser = new ExternalRunner.StreamParser(runner);
+        foreach (var line in events.Split('\n'))
+        {
+            parser.Read(line);
+        }
+
+        Assert.Equal(new ExternalRunResult(false, $"{runner} reported no answer", "s1"), parser.Finish(0));
+    }
+
     [Fact]
     public async Task Opencode_ConcatenatesTheLastMessagesTextParts_AndAPartReportedAgainReplacesItsText()
     {

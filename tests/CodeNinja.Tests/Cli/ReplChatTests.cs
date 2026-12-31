@@ -260,6 +260,33 @@ public sealed class ReplChatTests : IDisposable
         Assert.Equal(canPost, delivery.Contains("Answer with ChatPost", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task DeliveredMentionAndUnrelatedUnreadPostDoNotSpendAChildWake()
+    {
+        using var chat = new SessionChat(Chats, "test", new SessionChatLimits(1000, 100, 1));
+        var room = new ChatRoom(chat, 1, CancellationToken.None);
+        var wakes = new List<long>();
+        chat.AddMember("agent-1", "reviewer");
+        room.Scheduler.AddChild("agent-1", (id, _) =>
+        {
+            wakes.Add(id);
+            return Task.CompletedTask;
+        });
+
+        room.Post("main", "check this", ["agent-1"]);
+        room.Post("main", "ordinary update", null);
+        Assert.Contains("check this", room.TakeDeliveryBlock("agent-1"));
+        room.Scheduler.EndRun("agent-1");
+        await room.Scheduler.WaitForChildWakesAsync().WaitAsync(Wait);
+        Assert.Empty(wakes);
+        Assert.Contains("ordinary update", room.TakeDeliveryBlock("agent-1"));
+
+        // The next explicit mention still has the window's one wake slot.
+        room.Post("main", "another question", ["agent-1"]);
+        await room.Scheduler.WaitForChildWakesAsync().WaitAsync(Wait);
+        Assert.Equal([3L], wakes);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1793,6 +1820,29 @@ public sealed class ReplChatTests : IDisposable
         Assert.False(File.Exists(target));
         var folder = Assert.Single(Directory.GetDirectories(Sessions, "*.undo"));
         Assert.All(Directory.GetFiles(folder), file => Assert.DoesNotContain("private-", File.ReadAllText(file)));
+    }
+
+    [Fact]
+    public async Task FollowUpQueuedDuringMainWakeRunsBeforeTheNextPrompt()
+    {
+        using var terminal = new WakeBarrierTerminal(new StringReader("spawn\n/exit\n"), _stdout, _stderr);
+        var parent = WakingParent(terminal, Call("ChatPost", new { text = "report back", mentions = new[] { "agent-1" } }, "ping"), Text("answered"));
+        var child = new Handler(async (number, _, token) =>
+        {
+            if (number != 2) return Text("ready");
+            terminal.Woken.TrySetResult();
+            await terminal.Waiting.Task.WaitAsync(Wait, token);
+            // The original turn's listener has stopped. The next one runs during main's wake.
+            terminal.FollowUp = "next task";
+            return Call("ChatPost", new { text = "done", mentions = new[] { "main" } }, "reply");
+        });
+
+        await using var repl = await CreateAsync([parent, child], terminal);
+        Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        Assert.Equal(5, parent.Requests.Length);
+        Assert.EndsWith(Repl.WakePrompt, LastUser(parent.Requests[3]));
+        Assert.EndsWith("next task", LastUser(parent.Requests[4]));
+        Assert.Contains("[#1] follow-up delivered: next task", _stderr.ToString());
     }
 
     [Fact]
