@@ -29,8 +29,15 @@ public sealed partial class ReplSubagentTests
         Assert.Equal("string", schema.GetProperty("review_of").GetProperty("type").GetString());
         Assert.Equal("string", schema.GetProperty("replaces").GetProperty("type").GetString());
         Assert.Equal("PRIVATE ANSWER", Result(parent.Requests[3]));
-        Assert.EndsWith("The session chat has no messages yet.", Result(parent.Requests[4]));
-        Assert.DoesNotContain("<cn-context kind=\"chat\">", Assert.Single(Messages(reviewer.Requests[0], "user")).GetProperty("content").GetString());
+        Assert.Equal("Agents: main (you, running), agent-1 (idle): inspect repository, agent-2 (idle): review agent-1, agent-3 (idle): second opinion\n" +
+            "The session chat has no messages yet.", Result(parent.Requests[4]));
+        var task = Assert.Single(Messages(reviewer.Requests[0], "user")).GetProperty("content").GetString()!;
+        var chat = Assert.Single(task.Split("<cn-context kind=\"chat\">\n", StringSplitOptions.None).Skip(1));
+        Assert.Equal([
+            SessionChat.Preamble("agent-3"),
+            "Agents: main (running), agent-1 (idle): inspect repository, agent-2 (idle): review agent-1, agent-3 (you, running): second opinion",
+            "You are agent-3. The session chat holds 0 earlier messages."
+        ], chat.Split("\n</cn-context>", 2)[0].Split('\n'));
         Assert.DoesNotContain("PRIVATE", File.ReadAllText(ChatPath));
 
         var events = Lifecycle();

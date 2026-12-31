@@ -212,7 +212,11 @@ public static partial class Handoff
         return char.IsWhiteSpace(c) || c is ';' or '&' or '|' or '(' or ')' or '{' or '}';
     }
 
-    private static HandoffCommand Command(string command, string result, Func<string, string?> readSpill)
+    // A Verify test request may stop at admission or build. Only an attempted test has a T receipt.
+    [GeneratedRegex(@"^(?:passed|error: (?:failed|inconclusive)) T[0-9]+\b", RegexOptions.CultureInvariant)]
+    private static partial Regex TestReceipt();
+
+    private static HandoffCommand Command(string command, string result, Func<string, string?> readSpill, bool shell = true)
     {
         var text = result;
         if (TruncationMarker().Matches(result) is { Count: > 0 } markers)
@@ -236,7 +240,7 @@ public static partial class Handoff
             }
         }
 
-        if (ExitCodeLine().Matches(text) is { Count: > 0 } exits)
+        if (shell && ExitCodeLine().Matches(text) is { Count: > 0 } exits)
         {
             var exit = exits[^1];
 
@@ -597,6 +601,14 @@ public static partial class Handoff
             {
                 case var name when Shells.IsTool(name):
                     AddShellCall(ToolArgs.GetString(arguments, "command"), result);
+
+                    break;
+                case "Verify":
+                    var action = ToolArgs.GetString(arguments, "action");
+                    var label = action is "build" or "test" ? "Verify " + action : "Verify";
+                    var verification = Command(label, result, readSpill, shell: false);
+                    Commands.Add(verification);
+                    if (action == "test" && TestReceipt().IsMatch(verification.Outcome)) LatestTest = verification;
 
                     break;
                 case WriteTool.Name or EditTool.Name when Succeeded(result):

@@ -76,6 +76,12 @@ With `herdr.panes` on, opt into either interactive runner in CodeNinja settings.
 
 Restart CodeNinja in a trusted project in Herdr. The settings change how an [external runner](../README.md#interactive-claude-and-agy-children) launches, not which agent is selected. Install and sign in to the corresponding CLI first. When CodeNinja delegates to it, you can type in its pane, answer approval dialogs or mention the agent in chat. An idle pane closes after `idleMinutes`; mentioning the child can reopen its conversation while the parent session is live.
 
+Check the launch status before asking Agy to post. `print · final answer only` means it returns its review to the parent without joining chat. Ask main to relay any finding with attribution. `interactive · chat joined` appears only after registration. The child receives the live roster even in an empty chat. For an independent review, give it the decision and relevant files, then ask for the strongest counterexample and a test that would distinguish the alternatives.
+
+Interactive children can report a defect once with `codeninja-chat post --issue open -- '…'` or look up a finding with `codeninja-chat read --issue-id 12`. These are private relay commands, **not shell commands**. Agy's intentional denial contains `[codeninja-chat ok]` or `[codeninja-chat error]`; `posted message #…` means stored, not necessarily read. Claude keeps its own hook response format. Final answers don't go to chat automatically, except that CodeNinja posts the answer to an operator-triggered wake if the child hasn't posted since the mention.
+
+Only explicit mentions can wake an idle child, subject to `chat.maxWakeRuns`. If you leave edit mode after launching an interactive editor, or remove one of its additional directories, CodeNinja refuses the wake rather than reusing broader permissions. Start a fresh ask-mode reviewer instead. This check doesn't revoke a running CLI's access or change what you can type in its pane.
+
 CodeNinja uses Herdr's local Unix socket to send input and close interactive panes. It checks the pane and terminal identities first. The runner replaces the pane's shell through a private, temporary launcher. Multiline input relies on the CLI enabling bracketed paste. If the pane can't be verified, CodeNinja won't send the prompt or retry an uncertain submission. Fix the pane or socket issue and start a new child. One-shot runs and sessions with no supported pane backend use print mode.
 
 ### Output viewer cleanup

@@ -76,6 +76,13 @@ public sealed class ModeGate
 
     internal bool Restricted { get; init; }
     internal IReadOnlySet<string>? HarnessTools { get; init; }
+    internal bool VerifyEnabled { get; init; }
+    internal string? ShellTool { get; init; }
+
+    // Exposure is stable for the run; Check also enforces the current (possibly reduced) wake mode.
+    internal bool HasVerifyAccess => VerifyEnabled && !Restricted && ShellTool is { } shell && Shells.IsTool(shell) &&
+        (HarnessTools is null || HarnessTools.Contains(VerifyToolSettings.ToolName) && HarnessTools.Contains(shell)) &&
+        (_allowedTools is null || _allowedTools.Contains(VerifyToolSettings.ToolName) && _allowedTools.Contains(shell));
 
     private bool AllowsRestrictedFile(AIFunction function, AIFunctionArguments arguments)
     {
@@ -154,6 +161,15 @@ public sealed class ModeGate
         }
 
         var mode = _mode;
+        if (function.Name == VerifyToolSettings.ToolName)
+        {
+            if (mode != AgentMode.Edit)
+            {
+                return $"tool call blocked: not available in {mode.ToWire()} mode";
+            }
+            return HasVerifyAccess ? null : "tool call blocked: Verify requires live verification and access to the selected shell";
+        }
+
         var access = ToolFunction.GetAccess(function);
 
         if (access == ToolAccess.Read)

@@ -29,7 +29,7 @@ Set each shell's cap **in whole seconds** in [settings](../README.md#settings). 
 
 A command gets the smaller of its `timeout` (or the 120,000 ms default) and the active shell's cap, up to a hard ceiling of 4,294,967,294 ms. Raising a cap does not increase the default. In this example Bash is active and capped at 30 s even without an override. Switching to Zsh gives a 90 s cap and PowerShell keeps its 600 s cap.
 
-`tools.timeoutSeconds` (default `120`) applies to other tool calls, including [MCP](mcp.md) requests. In layered settings, `0` inherits the lower layer and a negative value resets the timeout to 120 seconds. It does **not** shorten a running shell command, though it caps how long a queued command can wait for an earlier write or command in the same batch before starting. Hook, MCP connection, and [LSP](lsp.md) timeouts are separate.
+`tools.timeoutSeconds` (default `120`) applies to other tool calls, including [MCP](mcp.md) requests. In layered settings, `0` inherits the lower layer and a negative value resets the timeout to 120 seconds. It does **not** shorten a running shell command. It normally caps the wait behind earlier writes or commands in the same batch; a call queued behind [Verify](verification.md) can wait within Verify's finite remaining budget and cleanup allowance. Verify has its own queue and process deadlines; the shell timeout settings don't control it. Hook, MCP connection, and [LSP](lsp.md) timeouts are separate.
 
 ## Zsh command behavior
 

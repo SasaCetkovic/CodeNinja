@@ -79,6 +79,17 @@ internal sealed class ChatClaims
         }
     }
 
+    internal IReadOnlyDictionary<string, string> Snapshot()
+    {
+        lock (_owners) return new Dictionary<string, string>(_owners, ProjectPaths.Comparer);
+    }
+
+    public string? Owner(string projectRelativePath)
+    {
+        if (Normalize(projectRelativePath) is not { Length: > 0 } file) return null;
+        lock (_owners) return _owners.GetValueOrDefault(file);
+    }
+
     // Without an explicit offset, leave room for the messages even when paths are very long.
     public string Summary(int? offset = null, int limit = ChatTools.DefaultReadLimit)
     {

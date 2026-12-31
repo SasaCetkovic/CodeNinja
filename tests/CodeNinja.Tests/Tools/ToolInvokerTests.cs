@@ -98,6 +98,130 @@ public sealed class ToolInvokerTests : IDisposable
             Task.FromResult(new HookProcessOutput(0, JsonSerializer.Serialize(stdout(command), TestJson.Options), string.Empty, false, TimeSpan.Zero))
     };
 
+    [Theory]
+    [InlineData("allowed", true)]
+    [InlineData("denied", false)]
+    [InlineData("hook error", false)]
+    [InlineData("execution exception", false)]
+    [InlineData("substituted", false)]
+    public async Task AfterPolicy_SettlesOnceForTheActualPostHookOutcome(string scenario, bool allowed)
+    {
+        List<bool> decisions = [];
+        var registered = false;
+        var postSawPendingCallback = false;
+        var hookCouldRegister = false;
+        var tool = new ToolFunction("Probe", "probe", EmptyObjectSchema, ToolAccess.Read, async (_, _) =>
+        {
+            await Task.Yield();
+            registered = ToolInvoker.AfterPolicy(decisions.Add);
+            if (scenario == "execution exception") throw new InvalidOperationException("handler failed");
+            return "error: ordinary failed build";
+        }, invocationCompleted: (_, _) =>
+        {
+            if (scenario == "substituted") throw new InvalidOperationException("replacement result");
+        });
+        var hooks = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) =>
+            {
+                postSawPendingCallback = decisions.Count == 0;
+                hookCouldRegister = ToolInvoker.AfterPolicy(_ => { });
+                return scenario switch
+                {
+                    "denied" => Task.FromResult(new HookProcessOutput(2, "", "denied by post hook", false, TimeSpan.Zero)),
+                    "hook error" => throw new InvalidOperationException("executor error"),
+                    _ => Task.FromResult(new HookProcessOutput(0, """{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"still allowed"}}""", "", false, TimeSpan.Zero))
+                };
+            }
+        };
+        var invoker = HookedInvoker(new HookSettings(PostToolUse: [new("Probe", [new(Command: "post")])]), hooks);
+
+        var result = Assert.IsType<string>(await invoker.InvokeAsync(Context(tool, "c1"), CancellationToken.None));
+
+        Assert.True(registered);
+        Assert.Equal(allowed, Assert.Single(decisions));
+        Assert.False(hookCouldRegister);
+        Assert.Equal(scenario != "execution exception", postSawPendingCallback);
+        if (allowed) Assert.Contains("still allowed", result);
+        if (scenario == "substituted") Assert.Equal("error: replacement result", result);
+    }
+
+    [Fact]
+    public async Task AfterPolicy_ConcurrentInvocationsWithSameIdDoNotShareDecisions()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        List<bool> first = [];
+        List<bool> second = [];
+        var allowed = Tool("Allowed", async (_, _) =>
+        {
+            Assert.True(ToolInvoker.AfterPolicy(first.Add));
+            entered.TrySetResult();
+            await release.Task;
+            return "ok";
+        });
+        var denied = Tool("Denied", (_, _) =>
+        {
+            Assert.True(ToolInvoker.AfterPolicy(second.Add));
+            return Task.FromResult("ok");
+        });
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(2, "", "denied", false, TimeSpan.Zero))
+        };
+        var invoker = HookedInvoker(new HookSettings(PostToolUse: [new("Denied", [new(Command: "post")])]), mock);
+        var pending = invoker.InvokeAsync(Context(allowed, "shared-id"), CancellationToken.None).AsTask();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await invoker.InvokeAsync(Context(denied, "shared-id"), CancellationToken.None);
+            Assert.Empty(first);
+            Assert.Equal([false], second);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        Assert.Equal("ok", await pending.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal([true], first);
+        Assert.Equal([false], second);
+    }
+
+    [Fact]
+    public async Task AfterPolicy_CanceledCallDropsItsRegistrationScopeBeforeLateHandlerReturns()
+    {
+        Assert.False(ToolInvoker.AfterPolicy(_ => { }));
+        using var cts = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateRegistration = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        List<bool> decisions = [];
+        var tool = Tool("Abandoned", async (_, _) =>
+        {
+            Assert.True(ToolInvoker.AfterPolicy(decisions.Add));
+            entered.TrySetResult();
+            await release.Task;
+            lateRegistration.TrySetResult(ToolInvoker.AfterPolicy(decisions.Add));
+            return "ok";
+        });
+        var call = CreateInvoker().InvokeAsync(Context(tool, "same"), cts.Token).AsTask();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            cts.Cancel();
+            Assert.Equal("error: canceled", await call.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal([false], decisions);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        Assert.False(await lateRegistration.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal([false], decisions);
+    }
+
     [Fact]
     public async Task Ficc_InvalidArgs_Throwing_AndTimeout_AllBecomeErrorResults_TurnCompletes()
     {

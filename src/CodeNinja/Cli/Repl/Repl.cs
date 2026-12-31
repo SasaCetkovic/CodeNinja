@@ -183,7 +183,14 @@ public partial class Repl : IAsyncDisposable
                 _toolSettings.Bash?.ReadOnlyPrefixes,
                 powerShellReadOnlyPrefixes: _toolSettings.PowerShell?.ReadOnlyPrefixes,
                 zshReadOnlyPrefixes: _toolSettings.Zsh?.ReadOnlyPrefixes,
-                additionalDirectories: initialDirs) { Mode = options.InitialMode, Restricted = _settings.Restricted, HarnessTools = _harness.ToolNames };
+                additionalDirectories: initialDirs)
+            {
+                Mode = options.InitialMode,
+                Restricted = _settings.Restricted,
+                HarnessTools = _harness.ToolNames,
+                VerifyEnabled = _harness.VerifyEnabled,
+                ShellTool = _shellTool
+            };
 
             Mode = options.InitialMode;
             var sensitiveFiles = SensitiveFiles.FromSettings(_projectRoot, _settings);
@@ -225,7 +232,8 @@ public partial class Repl : IAsyncDisposable
     private HookRunner HookRunner { get; set; } = null!;
 
     // Keep requests separate from Gate.Mode so a turn in progress retains its original permissions.
-    private AgentMode Mode { get; set; }
+    private volatile AgentMode _selectedMode;
+    private AgentMode Mode { get => _selectedMode; set => _selectedMode = value; }
 
     private ModeGate Gate { get; }
 
@@ -432,6 +440,10 @@ public partial class Repl : IAsyncDisposable
 
         var candidates = builtInTools.Append(skillTool).Concat(RootChatTools())
             .Concat(McpTools.Create(_mcpConnections, _settings.Mcp?.Exposure)).Append(RootRequestInputTool());
+        if (_harness.VerifyEnabled)
+        {
+            candidates = candidates.Append(VerifyTools.Create(SessionChat.MainAgent, () => _chat?.Room));
+        }
         if (ArchiveEnabled)
         {
             candidates = candidates.Append(ContextTool.Create(() => Session.Archive!, _toolSettings.EffectiveMaxResultChars));
@@ -539,6 +551,7 @@ public partial class Repl : IAsyncDisposable
     {
         try
         {
+            if (_chat is { } state) CloseChat(state);
             _provider?.Dispose();
         }
         finally
@@ -1437,6 +1450,7 @@ public partial class Repl : IAsyncDisposable
         toolInvoker.SetLoopLimit(profile.LoopLimit, profileName);
         toolInvoker.ResultSuffixWithSteers = RootToolResultSuffix;
         toolInvoker.ObserveWrite = ObserveTurnWrite;
+        toolInvoker.Mutations = () => _chat?.MainMutations;
         toolInvoker.CaptureFileChanges = _terminal.RendersToolActivity;
         if (_terminal.RendersToolActivity)
         {

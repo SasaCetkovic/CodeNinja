@@ -34,6 +34,8 @@ Automatic restore is narrower than preview:
 
 Before writing, CodeNinja re-verifies the workspace, permissions and target files. Under the project lock, it checks files one at a time, closes each handle before replacement, and rechecks identity and bytes immediately before each change or rollback. Unrelated later edits stay put, and new files are removed only if they still match. Restore blocks if another restore, an active lock, or an unresolved journal is present, or if any target changed (even rewriting identical bytes can change file identity), became ignored, or has a checkpoint gap. Parent directories must stay intact and unlinked. Even replacing a deleted file's parent with an empty directory of the same name blocks restore. Rewind doesn't restore directory structure, timestamps, ACLs, ownership, extended attributes, or hard-link relationships, and can leave newly created empty directories behind.
 
+File restore waits briefly for active native `Edit`, `Write` and `Delete` calls in the same CodeNinja process, then reports a busy workspace if they haven't stopped. It excludes new native mutations while applying the restore and invalidates their saved read baselines. This doesn't stop a shell command, a [live Verify](verification.md) run, or an external writer.
+
 **Stop other writers first.** Unix locks are advisory. Like the rest of the [local security model](security.md#migration-and-limits), these checks assume a stable filesystem and private, trusted state, not OS isolation or an atomic multi-file transaction. A process ignoring locks or writing concurrently can still interfere. External services, commands outside the workspace, additional directories, and unrecorded side effects can't be undone.
 
 ## Storage, recovery and cleanup

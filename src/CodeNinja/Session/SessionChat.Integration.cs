@@ -38,7 +38,7 @@ public sealed partial class SessionChat
     // The event shares the post's append and id. Only the post participates in delivery.
     private bool LoadIntegration(JsonElement root)
     {
-        if (_messages.Count == 0 || _messages[^1] is not { IsQuestion: false, AgentReply: false } message ||
+        if (_messages.Count == 0 || _messages[^1] is not { IsQuestion: false, AgentReply: false, Issue: null } message ||
             message.Id == _lastLoadedIntegrationId || root.GetProperty("id").GetInt64() != message.Id ||
             root.GetProperty("sessionId").GetString() != SessionId || ReadTime(root) != message.Timestamp ||
             string.IsNullOrWhiteSpace(message.Text) || root.GetProperty("summary").GetString() != message.Text ||

@@ -5,6 +5,7 @@ using CodeNinja.Config;
 using CodeNinja.Decisions;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
+using CodeNinja.Session;
 using CodeNinja.Tests.Search;
 using CodeNinja.Tests.Session;
 using CodeNinja.Tools;
@@ -27,12 +28,11 @@ public sealed class ReplInteractiveAgyTests : IDisposable
     private string Project => Path.Combine(_root, "project");
     private string Sessions => Path.Combine(_root, "sessions");
     private string ChildFile => Assert.Single(Directory.GetFiles(Sessions, "*.1.jsonl"));
-    private string Transcript => Path.Combine(_root, _conversation, ".system_generated", "logs", "transcript_full.jsonl");
+    private string TranscriptFor(string conversation) => Path.Combine(_root, conversation, ".system_generated", "logs", "transcript_full.jsonl");
 
     public ReplInteractiveAgyTests()
     {
         Directory.CreateDirectory(Project);
-        Directory.CreateDirectory(Path.GetDirectoryName(Transcript)!);
         _tmux.Screen = _ => "? for shortcuts   plan · Gemini Neon · xhigh";
         _tmux.OnCommand = (args, _, opened) =>
         {
@@ -52,7 +52,11 @@ public sealed class ReplInteractiveAgyTests : IDisposable
         bool defaultRunner = false,
         IHookProcessExecutor? stop = null,
         IDecisionEngine? engine = null,
-        ConsoleTerminal? interactiveTerminal = null)
+        ConsoleTerminal? interactiveTerminal = null,
+        AgentMode mode = AgentMode.Ask,
+        IReadOnlyList<string>? directories = null,
+        int? maxWakeRuns = null,
+        int? maxDeliveryMessages = null)
     {
         var settings = new Settings(
             DefaultProfile: "parent",
@@ -60,6 +64,7 @@ public sealed class ReplInteractiveAgyTests : IDisposable
             Jev: new JevSettings(ApiKey: "", Enabled: engine is not null),
             Hooks: stop is null ? null : new HookSettings(SubagentStop: [new("*", [new(Command: "stop")])], MaxStopContinuations: 1),
             Tmux: new TmuxSettings(true),
+            Chat: new ChatSettings(MaxWakeRuns: maxWakeRuns, MaxDeliveryMessages: maxDeliveryMessages),
             Agents: new AgentsSettings(
                 Runners: defaultRunner ? new Dictionary<string, string> { ["*"] = "agy" } : null,
                 Agy: new AgyRunnerSettings(Interactive: true, IdleMinutes: 1)));
@@ -72,7 +77,8 @@ public sealed class ReplInteractiveAgyTests : IDisposable
             SessionFolder = Sessions, ProfileName = "parent", UserHomeOverride = Directory.CreateDirectory(Path.Combine(_root, "home")).FullName,
             XdgConfigHomeOverride = Path.Combine(_root, "config"), InteractiveTime = time,
             ResolveExecutable = name => name switch { "tmux" => Path.Combine(_root, "tmux"), "agy" => printRunner ?? AgyPath, _ => null },
-            HookExecutor = stop, DecisionEngine = engine,
+            HookExecutor = stop, DecisionEngine = engine, InitialMode = mode,
+            AdditionalDirectories = directories, AdditionalDirectoryTrusted = _ => true,
             TmuxRunner = _tmux,
             TmuxEnvironment = name => name switch { "TMUX" => "/tmp/tmux-1/default,1,0", "TMUX_PANE" => "%0", _ => null }
         });
@@ -106,12 +112,53 @@ public sealed class ReplInteractiveAgyTests : IDisposable
         Assert.NotNull(reply);
         var denial = JsonElement.Parse(reply);
         Assert.Equal("deny", denial.GetProperty("decision").GetString());
+        Assert.StartsWith("[codeninja-chat ok]", denial.GetProperty("reason").GetString());
         Assert.Contains("agent-1 (you, running): ask agy", denial.GetProperty("reason").GetString());
+        var log = SessionFiles.Lines(Path.ChangeExtension(SessionFiles.Single(Sessions), "log.jsonl"));
+        Assert.Contains(log, line => line.TryGetProperty("detail", out var detail) && detail.GetString() == "interactive · chat joined");
         Assert.Equal("answer", ToolResult(parent.Requests[1], "spawn"));
         Assert.Equal([TaskText, "answer"], SessionFiles.Transcript(ChildFile).Select(m => m.Text));
         Assert.False(_tmux.IsOpen(agy.Pane));
         Assert.False(Directory.Exists(agy.Folder));
         Assert.False(Directory.Exists(Path.GetDirectoryName(agy.Socket)));
+    }
+
+    [PlatformFact(Needs.Unix)]
+    public async Task EmptyChat_ShowsPeersAndOnlyACommittedRootPostReachesMainAndSibling()
+    {
+        var review = Call("Agent", new { description = "review cache", prompt = "inspect key", model = "agy" }, "review");
+        var parent = new ScriptedProvider(Agent(), review, Text("done"));
+        await using (var repl = await CreateAsync(parent))
+        {
+            var running = repl.RunAsync();
+            var first = await StartAsync();
+            await StopAsync(first, "first answer");
+            var second = await StartAsync(conversation: Guid.NewGuid().ToString("D"));
+            Assert.Contains("agent-1 (idle): ask agy", second.Context);
+            Assert.DoesNotContain("ChatRead returns them", second.Context);
+            Assert.DoesNotContain(second.Split, arg => arg.Contains("agent-1 (idle)"));
+            Assert.Equal("{}", await PreInvocationAsync(second, second.Prompt, 1, invocationNum: 1));
+            var nested = new { toolCall = new { name = "run_command", args = new { CommandLine = "codeninja-chat post nested" } } };
+            Assert.Null(await HookAsync(second, "PreToolUse", nested, nested: true));
+            Assert.StartsWith("[codeninja-chat error] error:", await ChatAsync(second, "post 'use `Config`'"));
+            Assert.StartsWith("[codeninja-chat error] error:", await ChatAsync(second, "post --mention agent-999 bogus"));
+            Assert.StartsWith("[codeninja-chat error] error:", await ChatAsync(second, "post --issue close --issue-id 1 -- 'not main'"));
+            Assert.StartsWith("[codeninja-chat ok] posted message #1 as agent-2", await ChatAsync(second, "post --issue open -- 'key misses configuration'"));
+            Assert.Contains("key misses configuration", await ChatAsync(second, "read --issues open"));
+            Assert.Contains("key misses configuration", await ChatAsync(second, "read --issue-id 1"));
+            var delivered = await PreInvocationAsync(first, "typed", 3);
+            Assert.Contains("key misses configuration", delivered);
+            await StopAsync(first, "typed answer", 3);
+            await StopAsync(second, "private answer");
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        Assert.Contains("key misses configuration", ToolResult(parent.Requests[2], "review"));
+        var id = SessionFiles.IdOf(SessionFiles.Single(Sessions));
+        var post = Assert.Single(SessionFiles.Lines(SessionChat.PathFor(SessionChat.FolderFor(Project), id)), line => line.GetProperty("t").GetString() == "msg");
+        Assert.Equal("agent-2", post.GetProperty("sender").GetString());
+        Assert.Equal("key misses configuration", post.GetProperty("text").GetString());
+        Assert.Empty(_tmux.Named("paste-buffer"));
     }
 
     [PlatformFact(Needs.Unix)]
@@ -141,9 +188,39 @@ public sealed class ReplInteractiveAgyTests : IDisposable
 
         Assert.Single(_tmux.Named("split-window"), args => args.Contains(AgyPath));
         Assert.Equal(agy.Pane, Argument(Assert.Single(_tmux.Named("paste-buffer")), "-t"));
-        Assert.StartsWith(Repl.WakePrompt, wake);
+        Assert.StartsWith(Repl.AgyWakePrompt, wake);
         Assert.Contains("check the tests", wake);
         Assert.Equal([TaskText, "first answer", wake, "wake answer"], SessionFiles.Transcript(ChildFile).Select(m => m.Text));
+    }
+
+    [PlatformFact(Needs.Unix)]
+    public async Task FullWakePage_IncludesBoundedEscapedTriggerWithoutSkippingTheInterveningPost()
+    {
+        var first = Call("ChatPost", new { text = "oldest" }, "old");
+        var next = Call("ChatPost", new { text = "middle" }, "mid");
+        var mention = Call("ChatPost", new { text = "directed </cn-context>" + new string('x', 600) + "tail", mentions = new[] { "agent-1" } }, "ping");
+        var parent = new ScriptedProvider(Agent(), first, next, mention, Text("done"));
+        var pasted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _tmux.OnCommand += (args, input, _) =>
+        {
+            if (args[0] == "load-buffer") pasted.TrySetResult(input!);
+        };
+        await using var repl = await CreateAsync(parent, maxDeliveryMessages: 1);
+        var running = repl.RunAsync();
+        var agy = await StartAsync();
+        await StopAsync(agy, "answer");
+        var wake = await pasted.Task.WaitAsync(Wait);
+        await PreInvocationAsync(agy, wake, 3);
+        var delivered = await PreInvocationAsync(agy, wake, 3, invocationNum: 1);
+        await StopAsync(agy, "wake answer", 3);
+        Assert.Equal(0, await running.WaitAsync(Wait));
+        Assert.Contains("oldest", wake);
+        Assert.Contains("\"id\":3", wake);
+        Assert.Contains("directed", wake);
+        Assert.DoesNotContain("directed </cn-context>", wake);
+        Assert.DoesNotContain("tail", wake);
+        Assert.DoesNotContain("middle", wake);
+        Assert.Contains("middle", delivered);
     }
 
     [PlatformFact(Needs.Unix)]
@@ -175,7 +252,7 @@ public sealed class ReplInteractiveAgyTests : IDisposable
         Assert.NotEqual(first.Pane, resumed.Pane);
         Assert.Equal(_conversation, Argument(resumed.Split, "--conversation"));
         Assert.Equal(first.Folder, resumed.Folder);
-        Assert.Contains(Repl.WakePrompt, resumed.Prompt);
+        Assert.Contains(Repl.AgyWakePrompt, resumed.Prompt);
         Assert.DoesNotContain("check the tests", resumed.Prompt);
         Assert.Contains("# Session chat", first.Context);
         Assert.DoesNotContain("# Session chat", resumed.Context);
@@ -217,11 +294,102 @@ public sealed class ReplInteractiveAgyTests : IDisposable
     }
 
     [PlatformFact(Needs.Unix)]
+    public async Task ManualTurnReadsMentionThenExits_DoesNotReopenWithAnEmptyWake()
+    {
+        var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ask = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var captured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var mentionRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var routinePosted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new ScriptedProvider(async (round, _, token) =>
+        {
+            if (round == 1) return Agent();
+            if (round == 2)
+            {
+                idle.TrySetResult();
+                await ask.Task.WaitAsync(Wait, token);
+                return Mention();
+            }
+            if (round == 3)
+            {
+                await mentionRead.Task.WaitAsync(Wait, token);
+                return Call("ChatPost", new { text = "routine update, no reply needed" }, "routine");
+            }
+            routinePosted.TrySetResult();
+            return Text("done");
+        });
+        await using var repl = await CreateAsync(parent);
+        var running = repl.RunAsync();
+        var agy = await StartAsync();
+        await StopAsync(agy, "first answer");
+        await idle.Task.WaitAsync(Wait);
+        Assert.Equal("{}", await PreInvocationAsync(agy, "manual", 3));
+        _tmux.Screen = _ =>
+        {
+            captured.TrySetResult();
+            return "? for shortcuts   plan · Gemini Neon · xhigh";
+        };
+        ask.TrySetResult();
+        await captured.Task.WaitAsync(Wait);
+        Assert.Contains("check the tests", await PreInvocationAsync(agy, "manual", 3, invocationNum: 1));
+        mentionRead.TrySetResult();
+        await routinePosted.Task.WaitAsync(Wait);
+        _tmux.Exit(agy.Pane); // No Stop; only the unmentioned update is still unread when the pane goes away.
+        Assert.Equal(0, await running.WaitAsync(Wait));
+        Assert.Contains("posted message", ToolResult(parent.Requests[3], "routine"));
+        Assert.Single(_tmux.Named("split-window"), args => args.Contains(AgyPath));
+        Assert.Empty(_tmux.Named("paste-buffer"));
+    }
+
+    [PlatformFact(Needs.Unix)]
+    public Task NarrowedMode_LeavesMentionUnread() => RefusedWakeAsync(removeDirectory: false);
+
+    [PlatformFact(Needs.Unix)]
+    public Task RemovedAdditionalDirectory_LeavesMentionUnread() => RefusedWakeAsync(removeDirectory: true);
+
+    private async Task RefusedWakeAsync(bool removeDirectory)
+    {
+        var directory = ProjectTrust.Canonical(Directory.CreateDirectory(Path.Combine(_root, "extra")).FullName);
+        var command = removeDirectory ? "/add-dir remove " + directory : "/ask";
+        using var errors = new StringWriter();
+        var terminal = new ConsoleTerminal(new StringReader($"delegate it\n{command}\nask again\n"), TextWriter.Null, errors, onExit: _ => { }, width: 200);
+        var posted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new ScriptedProvider(async (round, _, token) =>
+        {
+            if (round == 1) return Agent();
+            if (round == 2) return Text("delegated");
+            if (round == 3) return Mention();
+            posted.TrySetResult();
+            await finish.Task.WaitAsync(Wait, token);
+            return Text("done");
+        });
+        await using (var repl = await CreateAsync(parent, interactiveTerminal: terminal, mode: removeDirectory ? AgentMode.Ask : AgentMode.Edit,
+                         directories: removeDirectory ? [directory] : null))
+        {
+            var running = repl.RunAsync();
+            var agy = await StartAsync();
+            await StopAsync(agy, "first answer");
+            await posted.Task.WaitAsync(Wait);
+            var delivered = await PreInvocationAsync(agy, "manual", 3);
+            await StopAsync(agy, "manual answer", 3);
+            finish.TrySetResult();
+            Assert.Equal(0, await running.WaitAsync(Wait));
+            Assert.Contains("check the tests", delivered);
+        }
+
+        Assert.Contains("chat wake blocked", errors.ToString());
+        Assert.Contains(removeDirectory ? "an additional directory was removed" : "the child still has edit access", errors.ToString());
+        Assert.Single(_tmux.Named("split-window"), args => args.Contains(AgyPath));
+        Assert.Empty(_tmux.Named("paste-buffer"));
+    }
+
+    [PlatformFact(Needs.Unix)]
     public async Task FailedReopen_PreservesUnreadChatForTheNextMention()
     {
         var retry = Call("ChatPost", new { text = "try again", mentions = new[] { "agent-1" } }, "retry");
         var parent = new ScriptedProvider(Agent(), Mention(), retry, Text("done"));
-        await using var repl = await CreateAsync(parent);
+        await using var repl = await CreateAsync(parent, maxWakeRuns: 1);
         var running = repl.RunAsync();
         var agy = await StartAsync();
         var attempts = 0;
@@ -367,7 +535,7 @@ public sealed class ReplInteractiveAgyTests : IDisposable
         await using var repl = await CreateAsync(parent);
         var running = repl.RunAsync();
         var agy = await StartAsync(3);
-        File.WriteAllText(Transcript, """
+        File.WriteAllText(agy.Transcript, """
             {"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"stale"}
             {"step_index":3,"source":"MODEL","type":"RUN_COMMAND","status":"DONE","content":"tool"}
             {"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"ERROR","content":"partial"}
@@ -406,11 +574,13 @@ public sealed class ReplInteractiveAgyTests : IDisposable
         Assert.Equal("printed", ToolResult(parent.Requests[1], "spawn"));
         Assert.DoesNotContain(_tmux.Named("split-window"), args => args.Contains(runner));
         var log = SessionFiles.Lines(Path.ChangeExtension(SessionFiles.Single(Sessions), "log.jsonl"));
+        Assert.Contains(log, line => line.TryGetProperty("detail", out var detail) && detail.GetString() == "print · final answer only (this is a one-shot run)");
+        Assert.DoesNotContain(log, line => line.TryGetProperty("event", out var name) && name.GetString() == "agyRelay");
         Assert.Contains(log, line => line.GetProperty("kind").GetString() == "startup-note" &&
             line.GetProperty("message").GetString() is { } message && message.Contains("agents.agy.interactive") && message.Contains("one-shot"));
     }
 
-    private sealed record Agy(string[] Split, string Pane, string Socket, string Token)
+    private sealed record Agy(string[] Split, string Pane, string Socket, string Token, string Conversation, string Transcript)
     {
         public string Context { get; init; } = "";
         public string Folder => Argument(Split, "--add-dir");
@@ -423,14 +593,17 @@ public sealed class ReplInteractiveAgyTests : IDisposable
         return args[Array.IndexOf(args, name) + 1];
     }
 
-    private async Task<Agy> StartAsync(int step = 1)
+    private async Task<Agy> StartAsync(int step = 1, string? conversation = null)
     {
         var (split, pane) = await _opened.Reader.ReadAsync().AsTask().WaitAsync(Wait);
         string path = Path.Combine(Argument(split, "--add-dir"), ".agents", "hooks.json");
         var hooks = JsonElement.Parse(File.ReadAllText(path)).EnumerateObject().First().Value;
         string command = hooks.GetProperty("PreInvocation")[0].GetProperty("command").GetString()!;
         string[] words = [.. BashReadOnlyCheck.Tokenize(command)!];
-        var agy = new Agy(split, pane, Argument(words, "--socket"), Argument(words, "--token"));
+        conversation ??= _conversation;
+        var transcript = TranscriptFor(conversation);
+        Directory.CreateDirectory(Path.GetDirectoryName(transcript)!);
+        var agy = new Agy(split, pane, Argument(words, "--socket"), Argument(words, "--token"), conversation, transcript);
         var response = await PreInvocationAsync(agy, agy.Prompt, step);
         var context = JsonElement.Parse(response!).GetProperty("injectSteps")[0].GetProperty("systemMessage").GetProperty("systemMessage").GetString();
         return agy with { Context = context! };
@@ -441,16 +614,24 @@ public sealed class ReplInteractiveAgyTests : IDisposable
 
     private Task<string?> StopAsync(Agy agy, string answer, int step = 1)
     {
-        File.AppendAllText(Transcript, TestJson.Serialize(new { step_index = step, source = "MODEL", type = "PLANNER_RESPONSE", status = "DONE", content = answer }) + "\n");
+        File.AppendAllText(agy.Transcript, TestJson.Serialize(new { step_index = step, source = "MODEL", type = "PLANNER_RESPONSE", status = "DONE", content = answer }) + "\n");
         return HookAsync(agy, "Stop", new { terminationReason = "NO_TOOL_CALL" });
+    }
+
+    private async Task<string> ChatAsync(Agy agy, string arguments)
+    {
+        var response = await HookAsync(agy, "PreToolUse", new { toolCall = new { name = "run_command", args = new { CommandLine = "codeninja-chat " + arguments } } });
+        var denial = JsonElement.Parse(response!);
+        Assert.Equal("deny", denial.GetProperty("decision").GetString());
+        return denial.GetProperty("reason").GetString()!;
     }
 
     private Task<string?> HookAsync(Agy agy, string name, object fields, bool nested = false)
     {
         var hook = new Dictionary<string, object>
         {
-            ["hookEventName"] = name, ["conversationId"] = _conversation,
-            ["rootConversationId"] = nested ? Guid.NewGuid().ToString("D") : _conversation, ["transcriptPath"] = Transcript
+            ["hookEventName"] = name, ["conversationId"] = agy.Conversation,
+            ["rootConversationId"] = nested ? Guid.NewGuid().ToString("D") : agy.Conversation, ["transcriptPath"] = agy.Transcript
         };
         foreach (var field in TestJson.ToElement(fields).EnumerateObject()) hook[field.Name] = field.Value;
         return InteractiveRelayCommand.ExchangeAsync(agy.Socket, agy.Token, TestJson.Serialize(hook), CancellationToken.None).WaitAsync(Wait);

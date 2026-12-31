@@ -8,11 +8,17 @@ namespace CodeNinja.Tools;
 /// <summary>FICC runs calls concurrently, but writes and shell commands can depend on earlier calls in the batch.</summary>
 public sealed class WriteSequencer
 {
-    private readonly ConditionalWeakTable<FunctionCallContent, TaskCompletionSource> _done = new();
+    private readonly ConditionalWeakTable<FunctionCallContent, Slot> _slots = new();
     private readonly SemaphoreSlim _fallback = new(1, 1);
+    private readonly TimeProvider _clock;
 
-    public WriteSequencer(TimeSpan? defaultTimeout = null)
+    public WriteSequencer(TimeSpan? defaultTimeout = null) : this(defaultTimeout, TimeProvider.System)
     {
+    }
+
+    internal WriteSequencer(TimeSpan? defaultTimeout, TimeProvider clock)
+    {
+        _clock = clock;
         if (IsInvalidTimeout(defaultTimeout))
         {
             throw new ArgumentOutOfRangeException(nameof(defaultTimeout), defaultTimeout.Value, "Timeout must not be negative.");
@@ -49,17 +55,25 @@ public sealed class WriteSequencer
         }
 
         // Claim this call's slot before waiting, so a later call finds it even if it asks first.
-        var mine = Done(batch[k]);
-        var release = new Releaser(() => mine.TrySetResult());
+        var mine = GetSlot(batch[k]);
+        var ownBudget = (context.Function as ToolFunction)?.SequencingBudget;
+        var release = new Releaser(() => mine.Done.TrySetResult());
         try
         {
             var tools = context.Options?.Tools;
             for (var j = 0; j < k; j++)
             {
-                if (IsSequenced(batch[j], tools))
+                if (FindSequencedFunction(batch[j], tools) is { } predecessor)
                 {
-                    await WaitForAsync(batch[j], j, waitTimeout, cancellationToken);
+                    await WaitForAsync(batch[j], j, predecessor, waitTimeout, cancellationToken);
                 }
+            }
+
+            // Queueing behind earlier slots is bounded by the waits above. Start this slot's
+            // allowance at the first arrival in batch order, whether by its owner or a waiter.
+            if (ownBudget is { } budget)
+            {
+                mine.Budget(_clock, budget);
             }
         }
         catch
@@ -88,27 +102,57 @@ public sealed class WriteSequencer
         return new Releaser(() => _fallback.Release());
     }
 
-    private async Task WaitForAsync(FunctionCallContent call, int index, TimeSpan timeout, CancellationToken cancellationToken)
+    private async Task WaitForAsync(
+        FunctionCallContent call,
+        int index,
+        AIFunction predecessor,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
     {
+        var slot = GetSlot(call);
+        var budget = predecessor is ToolFunction { SequencingBudget: { } limit } ? slot.Budget(_clock, limit) : null;
+        var remaining = budget?.Remaining(_clock) ?? timeout;
         try
         {
-            await Done(call).Task.WaitAsync(timeout, cancellationToken);
+            await slot.Done.Task.WaitAsync(remaining, _clock, cancellationToken);
         }
         catch (TimeoutException ex)
         {
+            if (budget != null)
+            {
+                throw new BudgetTimeoutException(
+                    $"timed out waiting for preceding {call.Name} (batch index {index}) to complete within its {budget.Limit.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s sequencing budget", ex);
+            }
+
             var callDetail = !string.IsNullOrEmpty(call.CallId)
                 ? $"call '{call.Name}' ({call.CallId}) at index {index}"
                 : $"call '{call.Name}' at index {index}";
-
             throw new TimeoutException(
-                $"Timed out waiting after {timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s for preceding {callDetail} to complete.",
-                ex);
+                $"Timed out waiting after {timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s for preceding {callDetail} to complete.", ex);
         }
     }
 
-    private TaskCompletionSource Done(FunctionCallContent call)
+    private Slot GetSlot(FunctionCallContent call) => _slots.GetValue(call, static _ => new Slot());
+
+    internal sealed class BudgetTimeoutException(string message, Exception innerException) : TimeoutException(message, innerException);
+
+    private sealed class Slot
     {
-        return _done.GetValue(call, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        private BudgetWindow? _budget;
+
+        public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public BudgetWindow Budget(TimeProvider clock, TimeSpan limit) =>
+            LazyInitializer.EnsureInitialized(ref _budget, () => new BudgetWindow(limit, clock.GetTimestamp()));
+    }
+
+    private sealed record BudgetWindow(TimeSpan Limit, long Start)
+    {
+        public TimeSpan Remaining(TimeProvider clock)
+        {
+            var elapsed = clock.GetElapsedTime(Start);
+            return elapsed >= Limit ? TimeSpan.Zero : Limit - elapsed;
+        }
     }
 
     // Every caller must agree which slots to await, including reads mixed with writes
@@ -125,22 +169,22 @@ public sealed class WriteSequencer
     }
 
     // Unresolved names (e.g. InvalidToolCall from AdditionalTools) never claim a slot, so waiting would time out.
-    private static bool IsSequenced(FunctionCallContent call, IList<AITool>? tools)
+    private static AIFunction? FindSequencedFunction(FunctionCallContent call, IList<AITool>? tools)
     {
         if (tools == null)
         {
-            return false;
+            return null;
         }
 
         foreach (var tool in tools)
         {
             if (tool is AIFunction function && string.Equals(function.Name, call.Name, StringComparison.Ordinal))
             {
-                return Access(function, call) != ToolAccess.Read;
+                return Access(function, call) != ToolAccess.Read ? function : null;
             }
         }
 
-        return false;
+        return null;
     }
 
     // Batch order must match FICC's function call indices, which exclude informational calls.

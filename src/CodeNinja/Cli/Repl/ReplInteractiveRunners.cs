@@ -25,7 +25,11 @@ public partial class Repl
     private bool _interactiveRelayStopped;
 
     private bool _interactiveAgy;
+    private string? _agyPrintReason;
     private readonly AgyDialogPoint _agyDialogPoint = new();
+
+    internal const string AgyWakePrompt = "You were mentioned in session chat. Within your task and permissions, answer directed questions publicly " +
+                                          "using run_command with codeninja-chat post. Your private answer is not a chat post.";
 
     private IInteractivePanes? InteractivePanes => (IInteractivePanes?)_herdrPanes ?? _tmuxPanes;
 
@@ -35,6 +39,7 @@ public partial class Repl
         var blocker = InteractiveRunnerBlocker(interactiveRepl, enabled, InteractivePanes is not null, OperatingSystem.IsWindows());
         _interactiveClaude = Enabled(ExternalRunner.Claude, _settings.Agents?.Claude);
         _interactiveAgy = Enabled(ExternalRunner.Agy, _settings.Agents?.Agy);
+        _agyPrintReason = _settings.Agents?.Agy?.EffectiveInteractive == true ? blocker : null;
 
         bool Enabled(string runner, InteractiveRunnerSettings? settings)
         {
@@ -108,7 +113,14 @@ public partial class Repl
 
             _logger.AgentRunnerStarted(child.Runner, executable, mode.ToWire(), child.Model, child.Effort);
             var agent = scope.Spawn.Agent;
-            var label = new ChildRunLabel(call.Description, call.Prompt, $"started: {DisplayText.Safe(call.Description)} ({child.Started})", child.Label, scope.SpawnCallId);
+            var starting = $"started: {DisplayText.Safe(call.Description)} ({child.Started})";
+            if (child.Runner == ExternalRunner.Agy)
+            {
+                starting += " · interactive · joining chat";
+                LogChat("agyChannel", agent, null, "interactive · joining chat");
+            }
+
+            var label = new ChildRunLabel(call.Description, call.Prompt, starting, child.Label, scope.SpawnCallId);
 
             return await RunChildScopeAsync(scope, label, async () =>
             {
@@ -131,6 +143,12 @@ public partial class Repl
                     (member, messageId, operatorMentionId, token) => RunInteractiveWakeAsync(started, messageId, operatorMentionId, token),
                     () => ReleaseInteractiveChild(started));
                 interactive.Joined(live.EarlierMessages);
+                if (child.Runner == ExternalRunner.Agy)
+                {
+                    const string channel = "interactive · chat joined";
+                    ChildStatus(scope.Child.SessionId, channel);
+                    LogChat("agyChannel", agent, null, channel);
+                }
 
                 return await interactive.RunAsync(call.Prompt, cancellationToken);
             }, null, cancellationToken, feedPane: false);
@@ -175,16 +193,20 @@ public partial class Repl
     internal static string InteractiveChatPromptBlock(string agent, bool agy = false)
     {
         var tool = agy ? "run_command" : "Bash";
-        var result = agy
-            ? "The tool denial is intentional: its reason is the command's result. "
-            : "Their result comes back with the prefix `PreToolUse:Bash hook error:`; that prefix is normal, and the text after it is the command's result. ";
+        var guidance = agy
+            ? "Form your own view from the evidence. Share a risk, missing check, conflicting assumption or simpler fix as soon as it could change someone's work. " +
+              "Give evidence, consequence and next action; mention whoever needs to act. Answer directed questions in chat, even if it's 'no blocker found' with what you checked. " +
+              "Skip greetings, status, agreement and repeated findings. Your final task answer goes to the parent separately.\n" +
+              "The denial is intentional: [codeninja-chat ok] means success. If you see 'posted message #…', don't resend. [codeninja-chat error] explains what to fix.\n" +
+              "Example: codeninja-chat post --mention agent-2 -- 'The key omits configuration. Release could get Debug output. Include configuration and test both.'\n"
+            : "The normal prefix `PreToolUse:Bash hook error:` precedes the command's result.\n";
 
         return "# Session chat\n\n" +
-               $"You are {agent}, a sub-agent of CodeNinja, and a member of its session chat, which the agents of this session share: " +
-               $"main (the agent that started you), agent-<n> (the other sub-agents) and operator (the human). Use the {tool} tool for these " +
-               "commands, one command per call and nothing else in that call (no ;, |, &&, redirection or $(...)):\n" +
+               $"You are {agent}, a CodeNinja sub-agent sharing chat with main (your parent), agent-<n> (peers) and operator (the human). " +
+               $"Use {tool}, one command per call. CodeNinja intercepts these commands without running a shell, even in plan mode and read-only work.\n" +
+               guidance + "Use plain quoted text without backticks or $(...), even inside quotes. No chaining, pipes or redirection.\n" +
                $"- `codeninja-chat post [--mention <agent>]... [--request | --resolves <id>] [--] <text>` posts <text> as {agent}. " +
-               "Each --mention names an agent to notify (main or agent-<n>), which wakes it when it is idle. Mention main for questions, not routine updates. " +
+               "Each --mention names an agent to notify (main or agent-<n>) and may wake it when idle. Mention main for questions, not routine updates. " +
                "Use --request to open a nonblocking request for main (automatically mentioned). Close your own request by posting the outcome " +
                "with `--resolves <id>` or `--resolves=<id>` using its message ID. Quote the text and put -- before it if it starts with --.\n" +
                "- `codeninja-chat read [--after <id>] [--limit <n>] [--requests-only | --claims-offset <n>]` lists agents and messages after <id> " +
@@ -193,8 +215,11 @@ public partial class Repl
                "Neither filter marks messages read.\n" +
                "- `codeninja-chat claim <path>` claims one project-relative file for coordination only; it grants no permissions. " +
                "Only its owner can `codeninja-chat release <path>` or `codeninja-chat transfer <path> <agent>`.\n" +
-               "All are allowed in every mode, plan mode and read-only work included: they run no program, and CodeNinja answers them " +
-               "itself. " + result + "New chat messages also reach you with your tool results and prompts. ChatPost and ChatRead mean " +
+               "- Report a new actionable defect once with `codeninja-chat post --issue open -- 'evidence and impact'` instead of a duplicate broadcast. " +
+               "Use `codeninja-chat read --issues open` (or `all`) or `codeninja-chat read --issue-id 12` for the opening ID. Within your task, take unassigned work with " +
+               "`codeninja-chat post --issue assign --issue-id 12 --assignee self -- 'scope'`; wait for the receipt. Report your fix and checks or gaps with " +
+               "`codeninja-chat post --issue ready --issue-id 12 -- 'evidence'`. Only main closes issues. Assignment grants no permissions and only explicit mentions can wake.\n" +
+               "New chat messages also reach you with your tool results and prompts. ChatPost and ChatRead mean " +
                "`codeninja-chat post` and `codeninja-chat read`; after_id, requests_only=true and claims_offset mean `--after`, `--requests-only` and `--claims-offset`.";
     }
 
@@ -271,11 +296,16 @@ public partial class Repl
         try
         {
             scope.ResetRun();
+            if (interactive.SkipWake(messageId, operatorMentionId) is not null)
+            {
+                return;
+            }
+
             using var logContext = SessionLogContext.Bound(_sessionFolder, scope.Child.SessionId);
             using var logScope = _logger.BeginScope(logContext);
             var label = new ChildRunLabel(
                 interactive.Description,
-                WakePrompt,
+                interactive.WakeText,
                 string.Create(CultureInfo.InvariantCulture, $"woken by chat message #{messageId} ({interactive.Started})"),
                 interactive.JsonLabel,
                 ParentCallId: null,
@@ -283,7 +313,7 @@ public partial class Repl
 
             await RunChildScopeAsync(scope, label, async () =>
             {
-                var answer = await interactive.RunAsync(WakePrompt, cancellationToken, messageId, operatorMentionId);
+                var answer = await interactive.RunAsync(interactive.WakeText, cancellationToken, messageId, operatorMentionId);
                 if (operatorMentionId is { } replyTo && scope.Outcome == "completed" && !interactive.Room.Chat.HasPostedAfter(interactive.AgentId, replyTo))
                 {
                     PostFallbackChildReply(interactive.Room, interactive.AgentId, replyTo, answer);

@@ -70,6 +70,28 @@ public sealed class AgyHooksTests : IDisposable
     }
 
     [Fact]
+    public void RelayInstructions_LeadWithReviewAdviceAndExplainTheReceiptBeforeTheFlags()
+    {
+        var prompt = Repl.InteractiveChatPromptBlock("agent-7", agy: true);
+        var flags = prompt.IndexOf("[--mention", StringComparison.Ordinal);
+        Assert.True(flags > 0);
+        var intro = prompt[..flags];
+        Assert.Contains("run_command", intro);
+        Assert.Contains("without running a shell", intro);
+        Assert.Contains("Answer directed questions in chat", intro);
+        Assert.Contains("[codeninja-chat ok]", intro);
+        Assert.Contains("[codeninja-chat error]", intro);
+        Assert.Contains("codeninja-chat post --mention agent-2", intro);
+        Assert.Contains("--issue open", prompt);
+        Assert.Contains("--issue assign --issue-id 12 --assignee self", prompt);
+        Assert.Contains("--issue ready", prompt);
+        Assert.Contains("read --issues open", prompt);
+        Assert.Contains("read --issue-id 12", prompt);
+        Assert.DoesNotContain("Agents: main", prompt);
+        Assert.DoesNotContain("run_command", Repl.InteractiveChatPromptBlock("agent-7"));
+    }
+
+    [Fact]
     public void Command_OnlyReadsRunCommandStringArguments()
     {
         Assert.Equal("ls", AgyHooks.Command(JsonElement.Parse("""{"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}""")));

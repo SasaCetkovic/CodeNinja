@@ -38,12 +38,12 @@ public static class ReadTool
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxFullChars);
 
         // The description stays the same whatever the setting, so changing it leaves the tools prefix unchanged.
-        return new ToolFunction(
+        return ToolFunction.NativeFile(
             Name,
             _Description,
             _Schema,
             ToolAccess.Read,
-            (args, cancellationToken) => ExecuteAsync(args, maxFullChars, grepHint, cancellationToken),
+            (args, call, token) => ExecuteAsync(args, maxFullChars, grepHint, call, token),
             keepWholeOutput: IsFull);
     }
 
@@ -53,7 +53,12 @@ public static class ReadTool
         return ToolArgs.GetBool(args, "full") == true;
     }
 
-    private static async Task<string> ExecuteAsync(AIFunctionArguments args, int maxFullChars, bool grepHint, CancellationToken cancellationToken)
+    private static async Task<string> ExecuteAsync(
+        AIFunctionArguments args,
+        int maxFullChars,
+        bool grepHint,
+        NativeFileCall? call,
+        CancellationToken cancellationToken)
     {
         if (!ToolArgs.TryGetAbsoluteFilePath(args, out var filePath, out var error))
         {
@@ -62,6 +67,8 @@ public static class ReadTool
 
         if (ToolArgs.ExistingFileError(filePath) is { } failure)
         {
+            // File.Exists can also fail on inaccessible files. The observer separately checks metadata.
+            if (call != null) call.Missing = !Directory.Exists(filePath);
             return failure;
         }
 
@@ -79,6 +86,7 @@ public static class ReadTool
             lines.Add(line);
         }
 
+        if (call != null) call.CompleteRead = lines.IsWhole;
         return lines.ToResult(grepHint);
     }
 
@@ -131,6 +139,9 @@ public static class ReadTool
         private int _emitted;
         private int _lineNumber;
         private bool _overflowed;
+        private bool _cut;
+
+        public bool IsWhole => offset == 1 && !_cut && _emitted == _lineNumber;
 
         public void Add(string line)
         {
@@ -147,6 +158,7 @@ public static class ReadTool
             }
 
             var text = maxLineLength is { } maxLength ? CutLine(line, maxLength) : line;
+            _cut |= !ReferenceEquals(text, line);
             var number = _lineNumber.ToString(CultureInfo.InvariantCulture).PadLeft(6);
             if (maxChars is { } max && (long)_text.Length + number.Length + text.Length + 2 > max)
             {

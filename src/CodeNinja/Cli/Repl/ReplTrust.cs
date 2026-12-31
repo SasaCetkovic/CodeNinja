@@ -26,10 +26,12 @@ public partial class Repl
 
     private PrefixParts SessionPrefix(Profile profile, RepoMapSnapshot snapshot, SkillCatalog skills, IReadOnlyList<AITool>? tools = null)
     {
-        var discovery = (tools ?? Tools).Any(t => t.Name == McpTools.DiscoverName);
+        var available = tools ?? Tools;
+        var discovery = available.Any(t => t.Name == McpTools.DiscoverName);
+        var verify = _harness.VerifyEnabled && available.Any(t => t.Name == VerifyToolSettings.ToolName);
         var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skills.Text,
             prompts: _prompts, shellTool: _shellTool, restricted: _settings.Restricted, toolNames: _harness.ToolNames,
-            mcpDiscovery: discovery);
+            mcpDiscovery: discovery, verify: verify);
         return !discovery && _settings.Mcp?.Exposure == McpSettings.Discovery ? PromptAssembler.WithoutMcpHint(parts) : parts;
     }
 

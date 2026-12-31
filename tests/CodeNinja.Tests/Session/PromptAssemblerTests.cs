@@ -242,6 +242,66 @@ public class PromptAssemblerTests
             PromptAssembler.ResolveVariant(profile, mcpDiscovery: true));
     }
 
+    [Theory]
+    [MemberData(nameof(ShippedNames))]
+    public void LiveVerify_AdaptsOnlyShippedGuidance_AndCanBeRemovedFromForks(string variant)
+    {
+        var profile = new Profile(Model: "m", PromptVariant: variant);
+        var off = PromptAssembler.ResolveVariant(profile, shellTool: "Zsh", mcpDiscovery: true);
+        var on = PromptAssembler.ResolveVariant(profile, shellTool: "Zsh", mcpDiscovery: true, verify: true);
+        Assert.DoesNotContain("`Verify`", off);
+        Assert.Contains("In edit mode, use `Verify`", on);
+        Assert.Contains("Put multiple filters in one call", on);
+        Assert.DoesNotContain("run commands only with `Zsh`", on);
+        if (variant != "descriptive")
+        {
+            Assert.Contains("tool list (`Verify`, ", on);
+        }
+        if (off.Contains("run commands only with `Zsh`", StringComparison.Ordinal))
+        {
+            Assert.Contains("use `Zsh` for other commands", on);
+        }
+
+        var inherited = PromptAssembler.BuildPrefixParts(Path.GetTempPath(), profile, "", shellTool: "Zsh", mcpDiscovery: true, verify: true);
+        var baseline = inherited with { Variant = off, VerifyHintApplied = false };
+        Assert.Equal(on, inherited.Variant);
+        Assert.Equal(baseline, PromptAssembler.WithoutVerifyHint(inherited, "Zsh"));
+        Assert.Equal(PromptAssembler.WithoutMcpHint(baseline), PromptAssembler.WithoutVerifyHint(PromptAssembler.WithoutMcpHint(inherited), "Zsh"));
+        var authored = inherited with { VerifyHintApplied = false };
+        Assert.Same(authored, PromptAssembler.WithoutVerifyHint(authored, "Zsh"));
+    }
+
+    [Fact]
+    public void VerifyHintsRequireExposureAndShell_AndAreNeverInjectedIntoOverrides()
+    {
+        var profile = new Profile(Model: "m", PromptVariant: "default");
+        var names = new HashSet<string> { "Read", "Bash", "Verify" };
+        var on = PromptAssembler.ResolveVariant(profile, toolNames: names, verify: true);
+        var off = PromptAssembler.ResolveVariant(profile, toolNames: names);
+        Assert.Contains("tool list (`Verify`, `Bash`, `Read`)", on);
+        Assert.Equal(PromptAssembler.ResolveVariant(profile, toolNames: new HashSet<string> { "Read", "Bash" }), off);
+        Assert.DoesNotContain("`Verify`", PromptAssembler.ResolveVariant(profile, toolNames: new HashSet<string> { "Read", "Verify" }, verify: true));
+
+        var folder = Directory.CreateTempSubdirectory("verify-prompt-");
+        try
+        {
+            var restricted = PromptAssembler.BuildPrefixParts(folder.FullName, profile, "", restricted: true, verify: true);
+            Assert.DoesNotContain("`Verify`", restricted.Variant);
+
+            var library = new PromptLibrary(folder.FullName, null);
+            var path = library.EnsureUserCopy("default");
+            Assert.Equal(on, PromptAssembler.ResolveVariant(profile, library, toolNames: names, verify: true));
+            const string authored = "Team override: run commands only with `Bash`; use `Verify` when appropriate.";
+            File.WriteAllText(path, authored);
+            Assert.Equal(authored, PromptAssembler.ResolveVariant(profile, library, toolNames: names, verify: true));
+            Assert.Equal(authored, PromptAssembler.ResolveVariant(profile, library, toolNames: new HashSet<string> { "Read", "Bash" }));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
     private static readonly HashSet<string> KnownToolNames =
         ["Bash", "Read", "Grep", "Glob", "Search", "Symbols", "LSP", "Write", "Edit", "Delete", "Skill", "Agent", "ChatPost", "ChatRead", "RequestInput"];
 

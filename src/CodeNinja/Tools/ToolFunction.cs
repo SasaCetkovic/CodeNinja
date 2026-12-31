@@ -55,12 +55,44 @@ public sealed class ToolFunction : AIFunction
         AdditionalProperties = properties;
     }
 
+    internal delegate Task<string> NativeHandler(AIFunctionArguments arguments, NativeFileCall? call, CancellationToken cancellationToken);
+
+    internal NativeHandler? FileHandler { get; private init; }
+
+    internal static ToolFunction NativeFile(
+        string name,
+        string description,
+        string schema,
+        ToolAccess access,
+        NativeHandler handler,
+        IReadOnlyList<string>? pathArgs = null,
+        Func<AIFunctionArguments, bool>? keepWholeOutput = null) =>
+        new(name, description, schema, access, (args, token) => handler(args, null, token), pathArgs, keepWholeOutput: keepWholeOutput)
+        {
+            FileHandler = handler
+        };
+
     public override string Name { get; }
 
     // Private dispatch data for the two MCP discovery tools; never part of a provider schema.
     internal McpCatalog? Catalog { get; init; }
 
     public bool ManagesOwnTimeout { get; }
+
+    // Override only the wait behind this batch slot; include the tool's cleanup and policy allowance.
+    internal TimeSpan? SequencingBudget
+    {
+        get;
+        init
+        {
+            if (value is { } budget && (budget < TimeSpan.Zero || budget.TotalMilliseconds > uint.MaxValue - 1))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "A sequencing budget must be a finite timer interval.");
+            }
+
+            field = value;
+        }
+    }
 
     /// <summary>Transcript markers can depend on exact output, including trailing whitespace.</summary>
     public bool PreserveSuccessfulResult { get; }

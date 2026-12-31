@@ -12,7 +12,13 @@ public sealed record ProcessRunOptions(
     ReadOnlyMemory<byte>? StandardInput = null,
     Func<string, ValueTask>? OnStdoutLine = null,
     Func<string, ValueTask>? OnStderrLine = null,
-    bool KillWhenCapped = false);
+    bool KillWhenCapped = false)
+{
+    // Chunk readers call this on either pipe, even after capture stops. Only signal activity here; never block.
+    internal Action? OnOutputActivity { get; init; }
+    internal int TailChars { get; init; }
+    internal bool ReportCancellation { get; init; }
+}
 
 public sealed record ProcessRunResult(
     int? ExitCode,
@@ -20,7 +26,12 @@ public sealed record ProcessRunResult(
     string StandardError,
     bool TimedOut,
     bool StdoutCapped,
-    bool StderrCapped);
+    bool StderrCapped)
+{
+    internal bool Canceled { get; init; }
+    internal bool CleanupIncomplete { get; init; }
+    internal string? StartFailure { get; init; }
+}
 
 public static class ProcessRunner
 {
@@ -36,7 +47,16 @@ public static class ProcessRunner
         ArgumentNullException.ThrowIfNull(startInfo);
         options ??= new ProcessRunOptions();
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaxCapturedChars);
-        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentOutOfRangeException.ThrowIfNegative(options.TailChars);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.TailChars, options.MaxCapturedChars);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            if (options.ReportCancellation)
+            {
+                return new ProcessRunResult(null, "", "", false, false, false) { Canceled = true };
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+        }
 
         startInfo.UseShellExecute = false;
         startInfo.RedirectStandardInput = true;
@@ -53,62 +73,99 @@ public static class ProcessRunner
         }
 
         using var process = new Process { StartInfo = startInfo };
-        process.Start();
+        try
+        {
+            process.Start();
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (options.ReportCancellation)
+        {
+            // Identify launch failure here, not by exception type after the process has started.
+            return new ProcessRunResult(null, "", "", false, false, false) { StartFailure = ex.Message };
+        }
 
         // DrainAsync owns disposal because pipe operations can outlive this call.
         var abandon = new CancellationTokenSource();
-        var run = new Run(process);
-        var stdout = new Capture(options.MaxCapturedChars);
-        var stderr = options.MergeOutput ? stdout : new Capture(options.MaxCapturedChars);
+        var run = new Run(process, options.OnOutputActivity);
+        var stdout = new Capture(options.MaxCapturedChars, options.TailChars);
+        var stderr = options.MergeOutput ? stdout : new Capture(options.MaxCapturedChars, options.TailChars);
         var pending = Task.WhenAll(
             run.PumpAsync(process.StandardOutput, stdout, options.OnStdoutLine, options.KillWhenCapped, abandon.Token),
             run.PumpAsync(process.StandardError, stderr, options.OnStderrLine, killWhenCapped: false, abandon.Token),
             WriteInputAsync(process, options.StandardInput, abandon.Token));
 
-        // Request termination inside Cancel(); Kill itself does not wait for the process to exit.
-        // Callbacks run in reverse order: link the wait last so it sees cancellation before the kill looks like an exit.
-        using var cancelRegistration = cancellationToken.Register(static state => KillTree((Process)state!), process);
+        // Keep synchronous termination on Cancel() for existing callers. Callers needing a cleanup receipt
+        // instead issue a single tracked kill below, outside the canceling thread.
+        using var cancelRegistration = options.ReportCancellation ? default : cancellationToken.Register(static state => KillTree((Process)state!), process);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
 
-        var timedOut = false;
+        var interrupted = false;
+        var reaped = true;
         try
         {
             await process.WaitForExitAsync(timeoutCts.Token);
         }
         catch (OperationCanceledException)
         {
-            KillTree(process);
-            // A child can close both pipes before exiting. Reap it within the same bounded drain grace.
-            await DrainAsync(Task.WhenAll(pending, process.WaitForExitAsync(abandon.Token)), abandon);
-            cancellationToken.ThrowIfCancellationRequested();
-            timedOut = true;
+            interrupted = true;
+            if (options.ReportCancellation)
+            {
+                reaped = await KillAndReapAsync(process);
+            }
+            else
+            {
+                KillTree(process);
+                pending = Task.WhenAll(pending, process.WaitForExitAsync(abandon.Token));
+            }
         }
 
-        if (!timedOut)
+        var drained = await DrainAsync(pending, abandon);
+        if (interrupted && !options.ReportCancellation)
         {
-            await DrainAsync(pending, abandon);
+            cancellationToken.ThrowIfCancellationRequested();
         }
 
         run.CallbackFailure?.Throw();
-
+        var canceled = options.ReportCancellation && cancellationToken.IsCancellationRequested;
         return new ProcessRunResult(
-            timedOut ? null : process.ExitCode,
+            interrupted || canceled ? null : process.ExitCode,
             stdout.Text(),
             options.MergeOutput ? string.Empty : stderr.Text(),
-            timedOut,
+            interrupted && !canceled,
             stdout.Capped,
-            stderr.Capped);
+            stderr.Capped)
+        {
+            Canceled = canceled,
+            CleanupIncomplete = !reaped || !drained
+        };
     }
 
-    private static void KillTree(Process process)
+    private static async Task<bool> KillAndReapAsync(Process process)
+    {
+        // The parent can close both pipes before exiting. A drained pipe is not evidence of exit.
+        using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            var killed = await Task.Run(() => KillTree(process), grace.Token).WaitAsync(grace.Token);
+            await process.WaitForExitAsync(grace.Token);
+            return killed;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static bool KillTree(Process process)
     {
         try
         {
             process.Kill(true);
+            return true;
         }
         catch (Exception)
         {
-            // Already exited (or exiting), never started, or a descendant could not be killed: nothing more to do.
+            // An exit race or a descendant we could not terminate. Don't certify cleanup in either case.
+            return false;
         }
     }
 
@@ -140,7 +197,7 @@ public static class ProcessRunner
         }
     }
 
-    private static async Task DrainAsync(Task pending, CancellationTokenSource abandon)
+    private static async Task<bool> DrainAsync(Task pending, CancellationTokenSource abandon)
     {
         try
         {
@@ -158,7 +215,7 @@ public static class ProcessRunner
                 abandon,
                 TaskContinuationOptions.ExecuteSynchronously);
 
-            return;
+            return false;
         }
         catch (Exception)
         {
@@ -166,9 +223,10 @@ public static class ProcessRunner
         }
 
         abandon.Dispose();
+        return pending.IsCompletedSuccessfully;
     }
 
-    private sealed class Run(Process process)
+    private sealed class Run(Process process, Action? onOutputActivity)
     {
         public ExceptionDispatchInfo? CallbackFailure { get; private set; }
 
@@ -232,6 +290,7 @@ public static class ProcessRunner
 
         private void Keep(Capture capture, ReadOnlySpan<char> text, bool isLine, bool killWhenCapped)
         {
+            onOutputActivity?.Invoke();
             if (capture.Append(text, isLine) && killWhenCapped)
             {
                 KillTree(process);
@@ -239,7 +298,7 @@ public static class ProcessRunner
         }
     }
 
-    private sealed class Capture(int max)
+    private sealed class Capture(int max, int tail)
     {
         private readonly Lock _lock = new();
         private readonly StringBuilder _text = new();
@@ -253,12 +312,17 @@ public static class ProcessRunner
                 var wasCapped = Capped;
                 var length = text.Length + (isLine ? 1 : 0);
                 var room = Math.Max(max - _text.Length, 0);
-                if (length <= room)
+                if (length <= room || tail > 0)
                 {
                     _text.Append(text);
                     if (isLine)
                     {
                         _text.Append('\n');
+                    }
+                    if (_text.Length > max)
+                    {
+                        _text.Remove(max - tail, _text.Length - max);
+                        Capped = true;
                     }
                 }
                 else

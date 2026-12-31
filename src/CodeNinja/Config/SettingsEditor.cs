@@ -131,7 +131,7 @@ public sealed partial class SettingsEditor
         {
             "defaultProfile" => written => CheckKnownProfile(target, key, written),
             "effort" => written => CheckEffort(target, written.Effort!),
-            _ => HarnessCheck(target, key)
+            _ => VerifyCheck(target, key) ?? HarnessCheck(target, key)
         };
         Write("set", key.Name, path, text, check);
 
@@ -156,9 +156,42 @@ public sealed partial class SettingsEditor
             }
         });
 
-        Write("unset", key.Name, path, text, HarnessCheck(target, key));
+        Write("unset", key.Name, path, text, VerifyCheck(target, key) ?? HarnessCheck(target, key));
 
         return Changed(target, key, path, null);
+    }
+
+    private Action<Settings>? VerifyCheck(SettingsLayer target, SettingsKey key)
+    {
+        if (Restricted || key.Name is not (VerifyToolSettings.ModeKey or VerifyToolSettings.SolutionKey))
+        {
+            return null;
+        }
+
+        return written =>
+        {
+            var layers = LayersWithWrite(target, written);
+            try
+            {
+                Merge(layers.Where(layer => layer.Kind <= target)).Tools?.Verify?.ValidateEffective(PathOf(target), _projectRoot);
+                if (layers[^1].Kind > target)
+                {
+                    Merge(layers).Tools?.Verify?.ValidateEffective(PathOf(target), _projectRoot);
+                }
+            }
+            catch (SettingsValidationException ex)
+            {
+                throw new SettingsEditException($"{ex.Reason}. Set tools.verify.solution before turning tools.verify.mode on.");
+            }
+        };
+    }
+
+    private Layer[] LayersWithWrite(SettingsLayer target, Settings written)
+    {
+        var layers = ReadLayers();
+        layers.RemoveAll(layer => layer.Kind == target);
+        layers.Add(new Layer(target, PathOf(target), written, default));
+        return layers.OrderBy(layer => layer.Kind).ToArray();
     }
 
     private Action<Settings>? HarnessCheck(SettingsLayer target, SettingsKey key)
@@ -170,13 +203,10 @@ public sealed partial class SettingsEditor
 
         return written =>
         {
-            var layers = ReadLayers();
-            layers.RemoveAll(layer => layer.Kind == target);
-            layers.Add(new Layer(target, PathOf(target), written, default));
+            var ordered = LayersWithWrite(target, written);
             try
             {
                 // The edit must work both at its own scope and with this project's overrides.
-                var ordered = layers.OrderBy(layer => layer.Kind).ToArray();
                 var throughTarget = Merge(ordered.Where(layer => layer.Kind <= target));
                 throughTarget.Harness?.ValidateEffective(PathOf(target), throughTarget.Tools);
                 if (ordered[^1].Kind > target)
@@ -674,6 +704,8 @@ public sealed partial class SettingsEditor
             new("tools.powershell.timeout", Live: false, Json(PowerShellToolSettings.DefaultTimeoutSeconds)),
             new("tools.powershell.readOnlyPrefixes", Live: false, Json(PowerShellToolSettings.DefaultReadOnlyPrefixes)),
             new("tools.read.maxFullChars", Live: false, Json(ReadToolSettings.DefaultMaxFullChars)),
+            new(VerifyToolSettings.ModeKey, Live: false, Json(VerifyToolSettings.Off)),
+            new(VerifyToolSettings.SolutionKey, Live: false, _None),
             new("hooks.askDefault", Live: false, Json(hooks.AskDefault)),
             new("hooks.maxStopContinuations", Live: true, Json(hooks.MaxStopContinuations)),
             new("jev.enabled", Live: false, Json(false)),

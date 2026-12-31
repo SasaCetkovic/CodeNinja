@@ -120,7 +120,15 @@ public partial class Repl
             SessionName: ExternalSessionName(childScope.Child.SessionId, call.Description),
             AdditionalDirectories: SnapshotAdditionalDirectories());
 
-        var label = new ChildRunLabel(call.Description, call.Prompt, $"started: {DisplayText.Safe(call.Description)} ({child.Started})", child.Label, childScope.SpawnCallId);
+        var started = $"started: {DisplayText.Safe(call.Description)} ({child.Started})";
+        if (runner == ExternalRunner.Agy)
+        {
+            var channel = "print · final answer only" + (_agyPrintReason is null ? "" : $" ({_agyPrintReason})");
+            LogChat("agyChannel", childScope.Spawn.Agent, null, channel);
+            started += " · " + channel;
+        }
+
+        var label = new ChildRunLabel(call.Description, call.Prompt, started, child.Label, childScope.SpawnCallId);
 
         return await RunChildScopeAsync(childScope, label, () => RunExternalTurnsAsync(request, childScope, child.Label, cancellationToken), null, cancellationToken);
     }

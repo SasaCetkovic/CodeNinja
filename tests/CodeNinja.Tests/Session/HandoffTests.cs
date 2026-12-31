@@ -54,6 +54,26 @@ public sealed class HandoffTests : IDisposable
         Assert.Equal(recovered.OriginalTask, Facts([User(block + "\n" + Handoff.ContinuePrompt)]).OriginalTask);
     }
 
+    [Theory]
+    [InlineData("passed T1")]
+    [InlineData("error: inconclusive T2")]
+    [InlineData("error: failed T3")]
+    public void VerifyTestReceiptIsAuthoritativeEvenWithShellOutputInDiagnostics(string receipt)
+    {
+        var facts = Facts([
+            User("task"),
+            .. Call("Verify", new { action = "test", filters = new[] { "private" }, follow_edits = true }, receipt + "\ndiagnostic\nexit code: 0"),
+            .. Call("Verify", new { action = "build" }, "passed B4"),
+            .. Call("Verify", new { action = "test" }, "error: failed B5"),
+            .. Call("Verify", new { action = "test" }, "error: blocked T6"),
+            .. Call("Verify", new { action = "test" }, "tool call blocked: not available in ask mode")
+        ], testCommands: []);
+
+        Assert.Equal(["Verify test", "Verify build", "Verify test", "Verify test", "Verify test"], facts.Commands.Select(c => c.Command));
+        Assert.Same(facts.Commands[0], facts.LatestTest);
+        Assert.Equal(new HandoffCommand("Verify test", receipt, "diagnostic\nexit code: 0"), facts.LatestTest);
+    }
+
     [Fact]
     public void Facts_ListEveryCommandWithItsOutcome_AndTheLatestTestIsTheLastMatchingCommandThatRan()
     {

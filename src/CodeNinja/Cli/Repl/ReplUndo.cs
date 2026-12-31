@@ -137,6 +137,13 @@ public partial class Repl
                 throw new IOException("Saved additional directory requires separate trust.");
             if (restore)
             {
+                var mutations = _chat.Room.CoordinatedFiles;
+                using var barrier = mutations is null ? null : await mutations.TryRestoreAsync(ct);
+                if (mutations is not null && barrier is null)
+                {
+                    throw new IOException("Workspace busy: a native file change or another restore is still in progress. Try again after it finishes.");
+                }
+
                 await Archive().RestoreAsync(history, preview!, CanRestore, branch ? SwitchAsync : null, ct);
                 _terminal.WriteLine($"Restored verified files to before turn {number}.");
             }

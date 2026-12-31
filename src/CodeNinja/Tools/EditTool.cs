@@ -35,10 +35,10 @@ public static class EditTool
 
     public static ToolFunction Create()
     {
-        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Write, ExecuteAsync, ["file_path"]);
+        return ToolFunction.NativeFile(Name, _Description, _Schema, ToolAccess.Write, ExecuteAsync, ["file_path"]);
     }
 
-    private static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    private static async Task<string> ExecuteAsync(AIFunctionArguments args, NativeFileCall? call, CancellationToken cancellationToken)
     {
         if (!ToolArgs.TryGetAbsoluteFilePath(args, out var filePath, out var error))
         {
@@ -87,7 +87,12 @@ public static class EditTool
 
         // Canceling mid-write could truncate the file. Run off-thread so Ctrl+C or a timeout can
         // release the caller without interrupting a write already in progress.
-        await Task.Run(() => File.WriteAllBytes(filePath, output), cancellationToken);
+        await Task.Run(() =>
+        {
+            if (call != null) call.Attempted = true;
+            File.WriteAllBytes(filePath, output);
+            call?.Written(output);
+        }, cancellationToken);
 
         var noun = count == 1 ? "replacement" : "replacements";
 

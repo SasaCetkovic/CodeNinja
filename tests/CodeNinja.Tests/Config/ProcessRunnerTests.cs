@@ -64,6 +64,47 @@ public sealed class ProcessRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_ReportsChunkActivityAfterCap_AndKeepsBothEndsOfEachPipe()
+    {
+        var activity = 0;
+        var options = new ProcessRunOptions(TimeSpan.FromSeconds(20), 8)
+        {
+            TailChars = 4,
+            OnOutputActivity = () => Interlocked.Increment(ref activity)
+        };
+        var result = await ProcessRunner.RunAsync(Bash("printf out1; head -c 81920 /dev/zero; printf out2; (printf err1; head -c 81920 /dev/zero; printf err2) >&2"), options);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("out1out2", result.StandardOutput);
+        Assert.Equal("err1err2", result.StandardError);
+        Assert.True(result.StdoutCapped && result.StderrCapped);
+        Assert.True(activity >= 40); // At most 4096 characters per chunk. Neither pipe has a newline.
+        Assert.False(result.CleanupIncomplete);
+    }
+
+    [Fact]
+    public async Task Run_OptInCancellation_ReturnsCleanupEvidenceInsteadOfThrowing()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new ProcessRunOptions(TimeSpan.FromSeconds(20))
+        {
+            ReportCancellation = true,
+            OnOutputActivity = () => ready.TrySetResult()
+        };
+        var running = ProcessRunner.RunAsync(Bash("printf ready; exec sleep 30"), options, cts.Token);
+        await ready.Task.WaitAsync(cts.Token);
+        cts.Cancel();
+        var result = await running;
+
+        Assert.True(result.Canceled);
+        Assert.False(result.TimedOut);
+        Assert.Null(result.ExitCode);
+        Assert.False(result.CleanupIncomplete);
+        Assert.Equal("ready", result.StandardOutput);
+    }
+
+    [Fact]
     public async Task Run_KillWhenCapped_StopsTheProcessAtTheCap()
     {
         var watch = Stopwatch.StartNew();
@@ -100,6 +141,7 @@ public sealed class ProcessRunnerTests : IDisposable
         Assert.Equal(0, run.ExitCode);
         Assert.False(run.TimedOut);
         Assert.Equal("done\n", run.StandardOutput);
+        Assert.True(run.CleanupIncomplete);
         Assert.True(elapsed < TimeSpan.FromSeconds(3), $"took {elapsed}");
     }
 

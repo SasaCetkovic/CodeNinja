@@ -39,10 +39,9 @@ public partial class Repl
                 Commit(new UserExchangeUnit(new ChatMessage(ChatRole.User, prompt ?? string.Empty)));
             }
 
-            var join = kind == InteractivePaste.Task && earlier > 0 ? SessionChat.JoinBlock(AgentId, Room.RosterLine(AgentId), earlier) : null;
-            var delivery = Room.TakeDeliveryBlock(AgentId);
-
-            return join is null ? delivery : delivery is null ? join : join + "\n" + delivery;
+            return kind == InteractivePaste.Task
+                ? Room.TakeInitialDeliveryBlock(AgentId, earlier)
+                : Room.TakeDeliveryBlock(AgentId);
         }
 
         private bool RecordToolUse()

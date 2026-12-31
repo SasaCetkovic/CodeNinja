@@ -16,7 +16,8 @@ public partial class Repl
 
     private static readonly TimeSpan _InboxPoll = TimeSpan.FromMilliseconds(200);
 
-    private ChatState _chat = null!;
+    private volatile ChatState _chat = null!;
+    private Task _verificationDrains = Task.CompletedTask;
     private bool _chatPaneOn;
 
     // A child waking at the prompt must wait for the line editor to clear its row before printing.
@@ -101,6 +102,16 @@ public partial class Repl
     private ChatState CreateChatState(SessionChat chat)
     {
         var room = new ChatRoom(chat, ChatLimits.EffectiveMaxWakeRuns, _lifetime.Token) { ToolHints = ChatToolHints };
+        try
+        {
+            ConfigureCoordination(room);
+        }
+        catch
+        {
+            chat.Close();
+            CloseCoordination(room);
+            throw;
+        }
         room.Scheduler.RootWakes = _rootWakes;
         var state = new ChatState(room);
         room.Scheduler.BudgetExhausted += (agent, messageId) => ReportWakeBudget(agent, messageId);
@@ -152,6 +163,7 @@ public partial class Repl
         }
 
         state.Room.Chat.Close();
+        CloseCoordination(state.Room);
         state.StopInbox();
         foreach (var child in idle)
         {
@@ -159,16 +171,40 @@ public partial class Repl
         }
     }
 
+    private void CloseCoordination(ChatRoom room)
+    {
+        room.CoordinatedFiles?.Dispose(); // Outstanding native leases remain reserved until physical completion.
+        if (room.Verification is not { } verification) return;
+
+        verification.Close();
+        // A synchronous commit cannot wait on tool, scheduler or pane callbacks. The next room
+        // uses the same workspace output lane, and REPL disposal joins any drains still pending.
+        var drain = DrainVerificationAsync(verification);
+        _verificationDrains = _verificationDrains.IsCompletedSuccessfully ? drain : Task.WhenAll(_verificationDrains, drain);
+    }
+
+    private async Task DrainVerificationAsync(VerifySession verification)
+    {
+        try
+        {
+            await verification.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            LogChat("verifyDrainFailed", null, null, ex.GetType().Name);
+        }
+    }
+
     private async Task CloseChatAtDisposeAsync()
     {
-        if (_chat is not { } state)
+        if (_chat is { } state)
         {
-            return;
+            state.Room.Verification?.Close();
+            await state.StopMainForksAsync();
+            await state.Room.Scheduler.CloseAsync();
+            CloseChat(state);
         }
-
-        await state.StopMainForksAsync();
-        await state.Room.Scheduler.CloseAsync();
-        CloseChat(state);
+        await _verificationDrains;
     }
 
     private static void DisposeChild(LiveChild child)
@@ -244,17 +280,19 @@ public partial class Repl
         }
 
         scope.ResetRun();
+        BindChildMutations(run.Invoker, run.Room, run.AgentId);
         using var logContext = SessionLogContext.Bound(_sessionFolder, scope.Child.SessionId);
         using var logScope = _logger.BeginScope(logContext);
         var blocks = WakeModeBlocks(run);
-        if (operatorMentionId is { } opId && run.Room.TakeWakeDeliveryBlock(run.AgentId, opId) is { } wakeBlock)
+        if (operatorMentionId is { } opId && run.Room.TakeWakeDeliveryBlock(run.AgentId, opId, run.ChatTools) is { } wakeBlock)
         {
             blocks.Add(wakeBlock);
         }
 
+        var prompt = run.ChatTools.CanPost ? WakePrompt : "You were mentioned in the session chat. Consider these messages within your task and permissions.";
         var label = new ChildRunLabel(
             run.Plan.Call.Description,
-            HarnessWakePrompt,
+            prompt,
             string.Create(CultureInfo.InvariantCulture, $"woken by chat message #{messageId} (profile '{DisplayText.Safe(live.ProfileName)}')"),
             live.ProfileName,
             ParentCallId: null,
@@ -264,7 +302,7 @@ public partial class Repl
         {
             await RunChildScopeAsync(scope, label, async () =>
             {
-                var result = await RunChildLoopAsync(run, HarnessWakePrompt, blocks, cancellationToken);
+                var result = await RunChildLoopAsync(run, prompt, blocks, cancellationToken);
                 var answer = ChildAnswer(scope, result, cancellationToken);
                 if (operatorMentionId is { } replyTo && scope.Outcome == "completed" && !run.Room.Chat.HasPostedAfter(run.AgentId, replyTo))
                 {
@@ -627,8 +665,11 @@ public partial class Repl
             return [.. TextLines(asks, message.Text), .. resolution];
         }
 
+        var issue = message.Issue is { } operation
+            ? string.Create(CultureInfo.InvariantCulture, $" [issue #{operation.IssueId ?? message.Id} {operation.Action}]")
+            : string.Empty;
         var head = string.Create(CultureInfo.InvariantCulture, $"#{message.Id} {message.Timestamp.ToLocalTime():HH:mm:ss} {message.Sender}") +
-                   (message.Mentions.Count > 0 ? " → " + string.Join(' ', message.Mentions.Select(m => "@" + m)) : string.Empty) + ": ";
+                   (message.Mentions.Count > 0 ? " → " + string.Join(' ', message.Mentions.Select(m => "@" + m)) : string.Empty) + issue + ": ";
 
         return TextLines(head, message.Text);
     }
@@ -776,6 +817,8 @@ public partial class Repl
         private CancellationTokenSource? _inboxStop;
 
         public ChatRoom Room { get; } = room;
+
+        public IMutationObserver? MainMutations { get; } = room.CoordinatedFiles?.Bind(SessionChat.MainAgent);
 
         /// <summary>Guards <see cref="Children" />, <see cref="Closed" /> and main side-fork state.</summary>
         public Lock Lock { get; } = new();

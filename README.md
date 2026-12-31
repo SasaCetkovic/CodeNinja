@@ -284,6 +284,10 @@ CodeNinja picks one shell at startup: `zsh` on macOS, `powershell` on Windows, `
 
 Ask and plan mode check `tools.<shell>.readOnlyPrefixes` (for example, `tools.zsh.readOnlyPrefixes`). Per-call timeouts are positive numbers in milliseconds, rounded up to whole milliseconds (default `120000`) and capped by `tools.<shell>.timeout` in seconds (default `600`). `Ctrl+C` cancels a running command, allowing up to a second for process exit and output cleanup ([shell timeouts](docs/shell-timeouts.md)). Other tools like MCP use `tools.timeoutSeconds` (default `120` s), and `tools.maxIterations` caps tool rounds per turn (default unlimited). For both settings, `0` inherits the lower layer and negative values restore the default.
 
+### Coordinated .NET verification
+
+[`Verify`](docs/verification.md) is off by default. In a trusted checkout, set `"tools": {"verify":{"mode":"live","solution":"CodeNinja.slnx"}}` and restart. In edit mode, agents with `Verify` and shell access can request a Debug build, with or without tests. Nearby requests can share one build; tests run serially against its outputs. This checks the live checkout, not a snapshot, and does not run smoke tests or benchmarks.
+
 ### Sensitive files
 
 Searches include ignored files by default (`search.respectIgnore: true` honors ignore rules). `Search`, `Grep`, `Glob`, `Symbols`, and the repository map hide common credential files and the contents of `.git`, `.claude`, `.codeninja`, `.ssh`, and `.aws` directories. `.env*` files are hidden except `.env.example`, `.env.sample`, and `.env.template`. See [the default patterns](settings.default.jsonc).
@@ -414,9 +418,9 @@ Start CodeNinja inside [Herdr](docs/herdr.md#interactive-claude-and-agy) or tmux
 }
 ```
 
-This changes how selected runners launch, not which runner is selected. Each child joins session chat. You can type in its pane or mention it in chat. If a manually typed turn is running, a chat wake waits for it to finish. After `idleMinutes` of inactivity (default 30), the pane closes; a mention reopens the same conversation while the parent session is live. Ctrl+C during startup or a chat wake cancels the run. Both runners default to print mode, which is also used for one-shot runs, on Windows, or when neither pane backend is available. If both are available, Herdr takes precedence.
+This changes how selected runners launch, not which runner is selected. Interactive children join chat and receive a roster even if chat is empty. You can type in the pane or mention the child. After `idleMinutes` of inactivity (default 30), the pane closes; a permitted mention wake can reopen the same conversation while the parent is live. Wakes wait for the input prompt and are refused if the child's original mode or directories are no longer permitted. Ctrl+C cancels startup or a wake.
 
-For Agy (tested with 1.6.4), CodeNinja puts its relay hooks in a private, temporary `--add-dir` folder. It doesn't modify or disable your user or project hooks. CodeNinja reads the final answer from Agy's turn transcript, preferring the full log. Answer workspace trust in the pane or configure [Jev startup decisions](docs/jev.md#agydialog). Mid-run questions and approvals are yours to answer. Chat wakes wait for the pane to return to its input prompt.
+Both runners default to print mode, also used for one-shot runs, Windows, or unavailable pane backends. The answer goes to the parent, not the chat. If both pane backends are available, Herdr takes precedence. Agy's launch status distinguishes `print · final answer only` from `interactive · chat joined`. Interactive Agy (tested with 1.6.4) loads relay hooks in a private `--add-dir` folder without changing your existing hooks. `codeninja-chat` is intercepted, not run as a shell command; `[codeninja-chat ok]` with `posted message #…` confirms a post despite the intentional denial. Answer trust and approvals in the pane or configure [Jev startup decisions](docs/jev.md#agydialog) for startup. See [interactive relay and wake details](docs/herdr.md#interactive-claude-and-agy).
 
 ## Session chat
 
@@ -428,7 +432,10 @@ A `ChatPost` activity line shows the attempted call. Look for `posted message #�
 
 - **Coordinate files:** `ChatPost {"file_action":"claim","path":"README.md"}` atomically claims one project-relative path. Only its owner can `release` it or `transfer` it with `"to":"agent-2"`. `ChatRead` previews up to 10 claims on the first page. Use `ChatRead {"claims_offset":0,"limit":50}` to page through claims by path without marking messages read. Claims are advisory, grant no permissions and expire when the live chat closes.
 - **Track dependencies:** a child can send `ChatPost {"request":true,"text":"Please update README before the architecture test"}`. This mentions main and stays open across reads, resume and handoff. `ChatRead {"requests_only":true}` lists open requests. Main or the requester can close one with `ChatPost {"resolves":12,"text":"README updated"}`. Use `RequestInput` for a blocking decision instead.
-- **Record the result:** main can post `ChatPost {"integration":"passed","text":"Build clean; 230/230 tests passed"}`. Other results are `failed`, `partial` and `not_run`. No result is inferred from silence or a child finishing.
+- **Track findings:** use `ChatPost {"issue_action":"open","text":"Parser drops a trailing empty field; it misreads CSV rows ending in a comma."}`. The stored message ID is the issue ID. `ChatRead {"issues":"open"}` lists unresolved issues, including assigned and ready. Main assigns and closes; an assignee marks work ready with checks run or remaining gaps. See the [issue workflow](docs/architecture.md#session-chat-issues).
+- **Record the result:** main can post `ChatPost {"integration":"passed","text":"Build clean; 230/230 tests passed"}`. Other results are `failed`, `partial` and `not_run`. Check open issues first: a passing check or integration report doesn't close them.
+
+Native `Edit`, `Write` and `Delete` reject overlapping writes to the same target in the same CodeNinja process. If a peer changed a file, reread it in a separate round before `Write` or `Delete`, or use an exact-match `Edit`. You don't need a claim for this check, and releasing a claim won't unblock an active write. Shell commands, external runners and manual editors don't participate.
 
 The [chat log](docs/architecture.md#session-chat-records) also records each child run. For a new `Agent` call, `review_of` or `replaces` can name a prior agent (`agent-1` or `@agent-1`) without resuming or stopping it. Keep `.codeninja/chats/<sessionId>.jsonl` out of version control.
 

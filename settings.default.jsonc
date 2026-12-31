@@ -146,7 +146,7 @@
     }
   ],
 
-  // Tool execution. This section controls limits, not which tools the model sees.
+  // Tool execution and opt-in verification. See harness below for model-facing tool selection.
   "tools": {
     // Ordinary tool output is truncated above this many characters; full output can spill to disk.
     "maxResultChars": 10000,
@@ -181,7 +181,14 @@
       ]
     },
     // Read with full:true fails rather than truncating a selection above this limit.
-    "read": { "maxFullChars": 100000 }
+    "read": { "maxFullChars": 100000 },
+    // Restart required. Set mode to live only for a trusted checkout; prefer project settings.
+    // Verify runs Debug .NET builds and tests in the live checkout in edit mode. Write scopes do not sandbox MSBuild.
+    // Use a regular checkout-relative .sln or .slnx without links (forward slashes for nested paths).
+    "verify": {
+      // "solution": "CodeNinja.slnx",
+      "mode": "off"
+    }
   },
   "search": {
     // Include ignored files by default. Symbol discovery always honors ignore rules.
@@ -206,6 +213,7 @@
     // Changing presets clears the previous preset's override.
     // "repoMapTokens": 512,
     // Only for preset custom. Use distinct, case-sensitive names and at most the selected shell.
+    // Verify requires tools.verify.mode=live and the selected shell in this list. Lean and minimal have no Verify.
     // RequestInput requires Agent; plan mode needs Write. Example for a Bash host:
     // "tools": ["Read", "Grep", "Glob", "Search", "Symbols", "LSP", "Write", "Edit", "Delete", "Skill", "Agent", "ChatPost", "ChatRead", "RequestInput", "Bash"],
     "preset": "standard"
@@ -403,17 +411,17 @@
     "maxWakeRuns": 10
   },
   "tmux": {
-    "enabled": true,
+    "enabled": false,
     // Independent of enabled: show a two-line session and context status pane.
-    "statusPane": true
+    "statusPane": false
   },
   "herdr": {
     // Master switch for interactive sessions inside Herdr. Report status and a resume command.
     "enabled": true,
     // Also publish the model, token counts, context utilization and activity to Herdr.
-    "metadata": true,
+    "metadata": false,
     // Use native Herdr splits for chat, questions, subagent output and opted-in interactive runners (macOS/Linux).
-    "panes": true
+    "panes": false
   },
   // Environment variable to consult for the external editor: EDITOR or VISUAL.
   "editor": { "variable": "EDITOR" },
@@ -434,6 +442,11 @@
       // {
       //   "matcher": "Bash|Zsh|PowerShell",
       //   "hooks": [{ "type": "command", "command": "bash .codeninja/hooks/check-shell.sh", "timeout": 10 }]
+      // },
+      // Shell-name matchers do not cover the opt-in Verify tool. Apply equivalent policy to its own arguments:
+      // {
+      //   "matcher": "^Verify$",
+      //   "hooks": [{ "type": "command", "command": "bash .codeninja/hooks/check-verify.sh", "timeout": 10 }]
       // }
     ],
     "postToolUse": [],

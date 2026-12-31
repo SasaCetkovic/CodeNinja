@@ -78,6 +78,45 @@ public sealed class ModeGateTests : IDisposable
         Assert.Equal(1, asked);
     }
 
+    [Fact]
+    public async Task VerifyRequiresEditMode_IncludingAfterAWakeCeilingChanges()
+    {
+        var verify = Custom(ToolAccess.Exec, name: "Verify");
+        var gate = new ModeGate(_root, editScope: ["nothing/**"])
+        {
+            VerifyEnabled = true,
+            ShellTool = "Bash",
+            Mode = AgentMode.Edit
+        };
+        Assert.True(gate.HasVerifyAccess);
+        Assert.Equal("ran", await InvokeThroughChokePoint(gate, verify, Args()));
+        gate.Mode = AgentMode.Ask;
+        Assert.Contains("ask mode", await InvokeThroughChokePoint(gate, verify, Args()));
+        gate.Mode = AgentMode.Plan;
+        Assert.Contains("plan mode", await InvokeThroughChokePoint(gate, verify, Args()));
+    }
+
+    [Fact]
+    public void VerifyCannotExpandTrustHarnessOrNamedTypePermissions()
+    {
+        var verify = Custom(ToolAccess.Exec, name: "Verify");
+        var disabled = new ModeGate(_root) { Mode = AgentMode.Edit, ShellTool = "Zsh" };
+        var restricted = new ModeGate(_root) { Mode = AgentMode.Edit, ShellTool = "Zsh", VerifyEnabled = true, Restricted = true };
+        var hidden = new ModeGate(_root) { Mode = AgentMode.Edit, ShellTool = "Zsh", VerifyEnabled = true, HarnessTools = new HashSet<string> { "Zsh" } };
+        var shellHidden = new ModeGate(_root) { Mode = AgentMode.Edit, ShellTool = "Zsh", VerifyEnabled = true, HarnessTools = new HashSet<string> { "Read", "Verify" } };
+        var typedVerifyOnly = new ModeGate(_root, allowedTools: ["Bash", "Verify"]) { Mode = AgentMode.Edit, ShellTool = "Zsh", VerifyEnabled = true };
+        var typedShellOnly = new ModeGate(_root, allowedTools: ["Zsh"]) { Mode = AgentMode.Edit, ShellTool = "Zsh", VerifyEnabled = true };
+        var typedBoth = new ModeGate(_root, allowedTools: ["Zsh", "Verify"]) { Mode = AgentMode.Edit, ShellTool = "Zsh", VerifyEnabled = true };
+
+        foreach (var gate in new[] { disabled, restricted, hidden, shellHidden, typedVerifyOnly, typedShellOnly })
+        {
+            Assert.False(gate.HasVerifyAccess);
+            Assert.NotNull(gate.Check(verify, Args()));
+        }
+        Assert.True(typedBoth.HasVerifyAccess);
+        Assert.Null(typedBoth.Check(verify, Args()));
+    }
+
     private ModeGate Gate(AgentMode mode) => new(_root) { Mode = mode };
 
     private static AIFunctionArguments Args(params (string Key, object? Value)[] pairs) =>

@@ -54,7 +54,8 @@ public static class UserSettingsFile
                 PowerShell = new PowerShellToolSettings(
                     PowerShellToolSettings.DefaultTimeoutSeconds,
                     PowerShellToolSettings.DefaultReadOnlyPrefixes),
-                Read = new ReadToolSettings(ReadToolSettings.DefaultMaxFullChars)
+                Read = new ReadToolSettings(ReadToolSettings.DefaultMaxFullChars),
+                Verify = new VerifyToolSettings(Mode: VerifyToolSettings.Off)
             },
             Jev = (defaults.Jev ?? new JevSettings()) with { Enabled = false },
             Mcp = new McpSettings(ConnectTimeout: McpSettings.DefaultConnectTimeout),

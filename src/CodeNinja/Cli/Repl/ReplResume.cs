@@ -115,7 +115,7 @@ public partial class Repl
             ShowUnreviewedHandoffs();
         }
 
-        var banner = $"CodeNinja v{BuildInfo.Version} interactive session started ({DisplayText.Safe(CurrentProfile.Model ?? string.Empty)}). Type /help for commands, Ctrl+C or /exit to quit.";
+        var banner = $"CodeNinja v{BuildInfo.Version} interactive session started ({DisplayText.Safe(CurrentProfile.Name ?? string.Empty)}). Type /help for commands, Ctrl+D or /exit to quit.";
         _terminal.WriteLine(_terminal.UseColor ? TerminalStyle.GrayText(banner) : banner);
         ShowSecurityStatus();
         if (pending is { } details)

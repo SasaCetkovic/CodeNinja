@@ -143,6 +143,45 @@ public sealed class ToolActivityRendererTests
     }
 
     [Fact]
+    public void IssueAttemptsAndReadsShowTheirActionAndFullId()
+    {
+        Assert.Equal("ChatPost [issue open] finding", Line("ChatPost", new Dictionary<string, object?> { ["issue_action"] = "open", ["text"] = "finding" }));
+        Assert.Equal("ChatPost [issue #12 assign] assignee=self investigating", Line("ChatPost", new Dictionary<string, object?>
+        {
+            ["issue_action"] = "assign", ["issue_id"] = 12, ["assignee"] = "self", ["text"] = "investigating\nprivate"
+        }));
+        Assert.Equal("ChatRead issue_id 4294967296", Line("ChatRead", new Dictionary<string, object?> { ["issue_id"] = 4294967296L }));
+        Assert.Equal("ChatRead issues=open after_id 4294967296", Line("ChatRead", new Dictionary<string, object?> { ["issues"] = "open", ["after_id"] = 4294967296L }));
+    }
+
+    [Fact]
+    public void VerifyShowsActionAndReceiptWithoutFiltersOrAppendedContext()
+    {
+        Assert.Equal("Verify build", Line("Verify", new Dictionary<string, object?> { ["action"] = "build" }));
+        _terminal.Activity.Clear();
+        var renderer = Renderer();
+        var call = Call("Verify", new Dictionary<string, object?> { ["filters"] = new[] { "private" }, ["action"] = "test", ["follow_edits"] = true });
+        renderer.Started(Started(call));
+        renderer.Completed(Completed(call, "passed T1\nprivate"));
+        Assert.Equal(["Verify test filters=1 follow_edits=true\n", "  passed T1\n"], _terminal.Activity);
+    }
+
+    [Fact]
+    public void AcpReplaysVerifyAsExecuteWithoutArgumentsOrFailureDetails()
+    {
+        var updates = new List<AcpSessionUpdate>();
+        var terminal = new AcpTerminal(updates.Add);
+        terminal.Bind("s");
+        terminal.Replay([
+            new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("id", "Verify", new Dictionary<string, object?> { ["filters"] = new[] { "private" } })]),
+            new ChatMessage(ChatRole.Tool, [new FunctionResultContent("id", "error: failed T1\nprivate")])
+        ], CancellationToken.None);
+        Assert.Collection(updates,
+            start => Assert.Equal(new AcpToolCall("id", "Verify", "execute"), Assert.IsType<AcpToolCall>(start.Update)),
+            finish => Assert.Equal("Tool blocked, skipped or failed.", Assert.Single(Assert.IsType<AcpToolUpdate>(finish.Update).Content).Content.Text));
+    }
+
+    [Fact]
     public void ChatPostShowsTheReceiptButNotTheChatDeliveryOrHookContextAppendedToIt()
     {
         var renderer = Renderer();

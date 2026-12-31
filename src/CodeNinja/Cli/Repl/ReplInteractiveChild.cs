@@ -68,6 +68,7 @@ public partial class Repl
         public string AgentId { get; }
         private string? ClaudeSessionId { get; }
         private bool IsAgy => _request.Runner == ExternalRunner.Agy;
+        public string WakeText => IsAgy ? AgyWakePrompt : WakePrompt;
         private string DialogLeft => IsAgy ? "answer Antigravity CLI's dialog in its pane" : ClaudeDialogLeft;
         private StartupDialog? Dialog(string? screen) => IsAgy ? AgyDialogScreen.Parse(screen) : ClaudeDialogScreen.Parse(screen);
         public string Description { get; }
@@ -92,6 +93,28 @@ public partial class Repl
             {
                 _earlierMessages = earlierMessages;
             }
+
+            Room.Scheduler.GuardInteractiveWakes(AgentId, WakeBlocker, ReportBlockedWake);
+        }
+
+        // The CLI's grants are fixed at launch. Mode reflects the operator's selection even before the next BeginTurn.
+        private string? WakeBlocker()
+        {
+            if (_request.FullAutonomy && _repl.Mode != AgentMode.Edit)
+            {
+                return "the child still has edit access";
+            }
+
+            var current = _repl.Gate.AdditionalDirectories;
+            return _request.AdditionalDirectories?.Any(path => !current.Contains(path, StringComparer.Ordinal)) == true
+                ? "an additional directory was removed"
+                : null;
+        }
+
+        private void ReportBlockedWake(long messageId, string reason)
+        {
+            _repl.ChildStatus(Scope.Child.SessionId, $"chat wake blocked: {reason}; start a fresh ask-mode reviewer instead");
+            _repl.LogChat("wakeBlocked", AgentId, messageId, reason);
         }
 
         public async Task<string?> StartAsync(bool resume, CancellationToken cancellationToken)
@@ -139,7 +162,7 @@ public partial class Repl
                 }
 
                 // Don't advance the chat cursor or put unread messages in argv. Deliver them through PreInvocation once ready.
-                var request = resume ? _request with { ResumeId = _agyConversation, Prompt = WakePrompt } : _request;
+                var request = resume ? _request with { ResumeId = _agyConversation, Prompt = WakeText } : _request;
                 arguments = ExternalRunner.InteractiveAgyArguments(request, _agyFolder);
             }
             else
@@ -180,7 +203,26 @@ public partial class Repl
             return outcome == InteractiveStart.Canceled ? Canceled(cancellationToken) ?? "error: canceled" : IsAgy ? "error: child failed: agy did not start" : ClaudeDidNotStart;
         }
 
-        private async Task<string?> EnsureOpenAsync(CancellationToken cancellationToken)
+        // A manual turn may have consumed the triggering mention while unrelated posts remain unread.
+        // Check without advancing the cursor, especially before reopening Agy with its automatic -i submission.
+        public string? SkipWake(long messageId, long? operatorMentionId)
+        {
+            if (Room.Chat.UnreadMention(AgentId, messageId) is null && (operatorMentionId is not { } id || Room.Chat.HasPostedAfter(AgentId, id)))
+            {
+                Scope.Outcome = "completed";
+                return string.Empty;
+            }
+
+            if (WakeBlocker() is { } reason)
+            {
+                ReportBlockedWake(messageId, reason);
+                return "error: chat wake blocked: " + reason;
+            }
+
+            return null;
+        }
+
+        private async Task<string?> EnsureOpenAsync(long messageId, long? operatorMentionId, CancellationToken cancellationToken)
         {
             TmuxInteractivePane? pane;
             lock (_lock)
@@ -212,6 +254,12 @@ public partial class Repl
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            if (SkipWake(messageId, operatorMentionId) is { } skipped)
+            {
+                return skipped;
+            }
+
             if (await StartAsync(resume: true, cancellationToken) is { } error)
             {
                 return error;
@@ -224,14 +272,15 @@ public partial class Repl
 
         // Gate serializes runs, not hooks. Check for a typed turn and attach the stop channel in the same
         // critical section, after all pane checks and before consuming any unread chat.
-        private async Task<string?> ReserveRunAsync(InteractiveRun run, InteractivePaste kind, CancellationToken cancellationToken)
+        private async Task<string?> ReserveRunAsync(InteractiveRun run, long? messageId, long? operatorMentionId, CancellationToken cancellationToken)
         {
+            var kind = messageId is null ? InteractivePaste.Task : InteractivePaste.Wake;
             var time = _repl._interactiveTime;
             var deadline = time.GetUtcNow() + InteractiveStartTimeout;
             string? told = null;
             while (time.GetUtcNow() < deadline)
             {
-                if (kind == InteractivePaste.Wake && await EnsureOpenAsync(cancellationToken) is { } error)
+                if (messageId is { } id && await EnsureOpenAsync(id, operatorMentionId, cancellationToken) is { } error)
                 {
                     return error;
                 }
@@ -444,10 +493,10 @@ public partial class Repl
             InteractiveStop? pendingReply = null;
             try
             {
-                if (await ReserveRunAsync(run, kind, cancellationToken) is { } error)
+                if (await ReserveRunAsync(run, messageId, operatorMentionId, cancellationToken) is { } error)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (messageId is not null)
+                    if (messageId is not null && error.Length > 0)
                     {
                         _repl.LogChat("reopenFailed", AgentId, messageId, error);
                     }
@@ -457,17 +506,29 @@ public partial class Repl
 
                 var pane = Pane!; // Gate holds the reserved pane through this run.
                 _idleTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-                var wake = kind == InteractivePaste.Wake ? Room.TakeWakeDeliveryBlock(AgentId, operatorMentionId) : null;
-                if (wake is not null)
+                string? wake = null;
+                if (messageId is { } id)
                 {
-                    text += "\n\n" + wake;
-                }
-                else if (kind == InteractivePaste.Wake && _agySubmission is null)
-                {
-                    // A typed turn handled the mention while we waited. Only a resumed Agy -i has already submitted it.
-                    Scope.Outcome = "completed";
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (SkipWake(id, operatorMentionId) is { } skipped)
+                    {
+                        return skipped;
+                    }
 
-                    return string.Empty;
+                    wake = Room.TakeWakeDeliveryBlock(AgentId, operatorMentionId);
+                    if (wake is null)
+                    {
+                        Scope.Outcome = "completed";
+                        return string.Empty;
+                    }
+
+                    if (IsAgy && Room.Chat.UnreadMention(AgentId, id) is { } trigger)
+                    {
+                        wake = WithAgyWakeExcerpt(wake, trigger);
+                    }
+
+                    text += "\n\n" + wake;
+                    Room.Scheduler.ConfirmInteractiveWake(AgentId);
                 }
 
                 Commit(new UserExchangeUnit(new ChatMessage(ChatRole.User, text)));
@@ -546,8 +607,20 @@ public partial class Repl
                     run.Stops.Writer.TryComplete();
                 }
 
-                // A cancellation after Agy starts but before delivery must also unblock its PreInvocation.
-                Interlocked.Exchange(ref _agySubmission, null)?.TrySetCanceled(cancellationToken);
+                // Agy -i is already at PreInvocation on reopen. If permissions changed or delivery was canceled,
+                // close that new automatic submission before releasing the hook; never touch an existing manual pane.
+                try
+                {
+                    if (_agySubmission is not null && kind == InteractivePaste.Wake && Pane is { } resumed)
+                    {
+                        await ClosePaneAsync(resumed, TmuxPaneState.Alive);
+                        Room.SetClosed(AgentId, true);
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _agySubmission, null)?.TrySetCanceled(cancellationToken);
+                }
                 pendingReply?.Reply.TrySetResult(null);
 
                 // A Stop can arrive during shutdown. Don't leave its hook waiting for a reply.

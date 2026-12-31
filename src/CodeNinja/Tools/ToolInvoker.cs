@@ -18,7 +18,7 @@ internal sealed record SteerBatch(long Order, string[] Inputs, Action Restore, A
 /// <summary>
 ///     A failed or blocked call must return a result to the model without throwing into FICC or terminating the turn.
 /// </summary>
-public sealed class ToolInvoker
+public sealed partial class ToolInvoker
 {
     // Local transcript metadata: neither the provider's McpCall envelope nor an ordinary
     // tool result with a PostToolUse denial appended can identify these facts on replay.
@@ -38,6 +38,7 @@ public sealed class ToolInvoker
 
     // A tool's schema never changes, so each function's is built once, for every invoker.
     private static readonly ConditionalWeakTable<AIFunction, JsonSchema> _schemas = new();
+    private static readonly AsyncLocal<PolicyScope?> _handlerPolicy = new();
     private static readonly EvaluationOptions _listOutput = new() { OutputFormat = Json.Schema.OutputFormat.List };
     private static readonly SearchValues<char> _invalidFileNameChars = SearchValues.Create(Path.GetInvalidFileNameChars());
 
@@ -122,14 +123,20 @@ public sealed class ToolInvoker
     // Preparing the transcript can fail and be retried. Only a successful commit consumes a batch.
     internal (string[] Inputs, Action? Commit) PrepareResultSteers(IEnumerable<string> callIds)
     {
-        if (_resultSteers.IsEmpty)
+        if (_resultSteers.IsEmpty && _pendingReads.IsEmpty)
         {
             return ([], null);
         }
 
+        var reads = new List<KeyValuePair<string, Action>>();
         var batches = new List<KeyValuePair<string, SteerBatch>>();
         foreach (var id in callIds)
         {
+            if (_pendingReads.TryGetValue(id, out var publish))
+            {
+                reads.Add(new(id, publish));
+            }
+
             if (_resultSteers.TryGetValue(id, out var batch))
             {
                 batches.Add(new(id, batch));
@@ -141,6 +148,11 @@ public sealed class ToolInvoker
         var inputs = batches.SelectMany(pair => pair.Value.Inputs).ToArray();
         return (inputs, () =>
         {
+            foreach (var pair in reads)
+            {
+                if (_pendingReads.TryRemove(pair)) pair.Value();
+            }
+
             foreach (var pair in batches)
             {
                 if (_resultSteers.TryRemove(pair))
@@ -153,6 +165,7 @@ public sealed class ToolInvoker
 
     internal void RestoreUncommittedResultSteers()
     {
+        _pendingReads.Clear();
         if (_resultSteers.IsEmpty)
         {
             return;
@@ -179,8 +192,18 @@ public sealed class ToolInvoker
     /// <summary>Handlers must tolerate concurrent calls and cancellations. File changes are optional.</summary>
     public event Action<ToolCallCompleted>? CallCompleted;
 
+    // A handler can attach its own completion without using provider IDs or arguments as keys.
+    internal static bool AfterPolicy(Action<bool> settled)
+    {
+        ArgumentNullException.ThrowIfNull(settled);
+        return _handlerPolicy.Value?.Register(settled) == true;
+    }
+
     public async ValueTask<object?> InvokeAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
     {
+        // If a handler invokes another tool, its scope must not be visible to the nested call's hooks.
+        _handlerPolicy.Value = null;
+        var policy = new PolicyScope();
         var debug = _logger.IsEnabled(LogLevel.Debug);
         var started = debug ? Stopwatch.GetTimestamp() : 0;
         var report = CallStarted != null || CallCompleted != null || debug ? new CallReport() : null;
@@ -188,7 +211,7 @@ public sealed class ToolInvoker
         var finished = false;
         try
         {
-            result = await InvokeCoreAsync(context, report, cancellationToken);
+            result = await InvokeCoreAsync(context, report, policy, cancellationToken);
             if (context.Function is ToolFunction { InvocationCompleted: { } completed })
             {
                 completed(context, result);
@@ -207,6 +230,10 @@ public sealed class ToolInvoker
         catch (Exception ex)
         {
             result = $"error: {DisplayText.OneLine(ex.Message)}";
+        }
+        finally
+        {
+            policy.Settle(finished && policy.Allowed && !cancellationToken.IsCancellationRequested);
         }
 
         result = AppendSuffix(context, result, cancellationToken);
@@ -415,7 +442,7 @@ public sealed class ToolInvoker
         };
     }
 
-    private async ValueTask<object?> InvokeCoreAsync(FunctionInvocationContext context, CallReport? report, CancellationToken cancellationToken)
+    private async ValueTask<object?> InvokeCoreAsync(FunctionInvocationContext context, CallReport? report, PolicyScope policy, CancellationToken cancellationToken)
     {
         IDisposable? turn = null;
         try
@@ -424,8 +451,10 @@ public sealed class ToolInvoker
             // cancellation reports the operation. Always release the slot on a malformed envelope.
             var pending = Sequencer.EnterAsync(context, cancellationToken);
             string? error;
+            IMutationObserver? observer;
             try
             {
+                observer = context.Function is ToolFunction { FileHandler: not null } ? Mutations?.Invoke() : null;
                 error = context.Function is ToolFunction { Name: McpTools.CallName, Catalog: { } catalog }
                     ? ResolveMcpCall(context, catalog) : null;
             }
@@ -434,12 +463,16 @@ public sealed class ToolInvoker
                 turn = await pending;
             }
 
-            var call = new PipelineCall(context, report, cancellationToken);
-            return error == null ? await RunPipelineAsync(call) : StopRepeatedCall(call) ?? error;
+            var call = new PipelineCall(context, report, policy, cancellationToken);
+            return error == null ? await RunPipelineAsync(call, observer) : StopRepeatedCall(call) ?? error;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return "error: canceled";
+        }
+        catch (WriteSequencer.BudgetTimeoutException ex)
+        {
+            return $"error: {DisplayText.OneLine(ex.Message)}";
         }
         catch (TimeoutException)
         {
@@ -485,7 +518,7 @@ public sealed class ToolInvoker
         return null;
     }
 
-    private async Task<string> RunPipelineAsync(PipelineCall call)
+    private async Task<string> RunPipelineAsync(PipelineCall call, IMutationObserver? observer)
     {
         if (StopRepeatedCall(call) is { } stopped)
         {
@@ -502,11 +535,23 @@ public sealed class ToolInvoker
             return blocked;
         }
 
-        await ReportStartedAsync(call);
+        if (BeginFileCall(call, observer) is { } conflict)
+        {
+            return conflict;
+        }
 
-        var output = await RunToolAsync(call);
+        ToolOutput output;
+        try
+        {
+            await ReportStartedAsync(call);
+            output = await RunToolAsync(call);
+        }
+        finally
+        {
+            FinishMutation(call);
+        }
 
-        var postResult = await RunPostToolUseAsync(call, output.Text);
+        var (postResult, postCompleted) = await RunPostToolUseAsync(call, output.Text);
 
         // A post-hook can still reject a plan after the write succeeds.
         ReportPlanWrite(call, output, postResult);
@@ -533,7 +578,15 @@ public sealed class ToolInvoker
             SuccessfulOutput?.Invoke(content.CallId, call.Function.Name, body, call.Arguments);
         }
 
-        return composed;
+        call.Policy.Allowed = postCompleted && postResult?.IsBlocked != true;
+        if (call.Policy.Allowed)
+        {
+            StageRead(call, output);
+        }
+
+        if (call.File?.Warning is not { } warning) return composed;
+        MarkResultBody(call.Context.CallContent, composed.Length);
+        return composed + "\n" + warning;
     }
 
     private string? StopRepeatedCall(PipelineCall call)
@@ -635,7 +688,7 @@ public sealed class ToolInvoker
     private async Task<ToolOutput> RunToolAsync(PipelineCall call)
     {
         var receipt = ObserveWrite is { } observe && EditTarget(call.Function, call.Arguments) is { } path ? observe(path) : null;
-        var output = await InvokeWithTimeoutAsync(call.Function, call.Arguments, call.CancellationToken);
+        var output = await InvokeWithTimeoutAsync(call);
         var succeeded = !output.StartsWith("error:", StringComparison.Ordinal);
         if (succeeded)
         {
@@ -653,7 +706,9 @@ public sealed class ToolInvoker
         if (!preserve && !whole)
         {
             var truncation = call.Function is ToolFunction fn ? fn.Truncation : ToolTruncation.Head;
+            var original = output;
             output = Truncate(output, call.Context.CallContent?.CallId, truncation);
+            call.Truncated = !ReferenceEquals(original, output);
         }
 
         if (syntaxFeedback.Length > 0)
@@ -681,18 +736,18 @@ public sealed class ToolInvoker
         }
     }
 
-    private async Task<MergedHookResult?> RunPostToolUseAsync(PipelineCall call, string output)
+    private async Task<(MergedHookResult? Result, bool Completed)> RunPostToolUseAsync(PipelineCall call, string output)
     {
         if (HookRunner == null)
         {
-            return null;
+            return (null, true);
         }
 
         try
         {
             var postContext = ToolHookContext(call, output);
-
-            return await HookRunner.RunHooksAsync("PostToolUse", postContext, call.CancellationToken);
+            var result = await HookRunner.RunHooksAsync("PostToolUse", postContext, call.CancellationToken);
+            return (result, !result.Results.Any(hook => hook.IsError || hook.TimedOut));
         }
         catch (OperationCanceledException) when (call.CancellationToken.IsCancellationRequested)
         {
@@ -700,8 +755,8 @@ public sealed class ToolInvoker
         }
         catch
         {
-            // Unexpected PostToolUse execution failure does not discard tool output.
-            return null;
+            // Preserve the tool output, but do not authorize a secondary publication.
+            return (null, false);
         }
     }
 
@@ -841,8 +896,28 @@ public sealed class ToolInvoker
         }
     }
 
-    private async Task<string> InvokeWithTimeoutAsync(AIFunction function, AIFunctionArguments arguments, CancellationToken cancellationToken)
+    private async Task<string> InvokeWithTimeoutAsync(PipelineCall call)
     {
+        var previous = _handlerPolicy.Value;
+        _handlerPolicy.Value = call.Policy;
+        try
+        {
+            return await InvokeHandlerAsync(call);
+        }
+        finally
+        {
+            // WaitAsync can abandon an uncooperative handler. Its async descendants may still
+            // hold this scope, but they must not be able to register or retain any callbacks.
+            call.Policy.CloseRegistration();
+            _handlerPolicy.Value = previous;
+        }
+    }
+
+    private async Task<string> InvokeHandlerAsync(PipelineCall call)
+    {
+        var function = call.Function;
+        var arguments = call.Arguments;
+        var cancellationToken = call.CancellationToken;
         // Managed tools own their cancellation cleanup; wait for it before releasing session resources.
         if (function is ToolFunction { ManagesOwnTimeout: true })
         {
@@ -852,7 +927,10 @@ public sealed class ToolInvoker
         using var callCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         callCts.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
 
-        var invocation = function.InvokeAsync(arguments, callCts.Token).AsTask();
+        var invocation = function is ToolFunction { FileHandler: { } handler }
+            ? InvokeNativeAsync(handler, arguments, call.File, callCts.Token)
+            : function.InvokeAsync(arguments, callCts.Token).AsTask();
+        call.Invocation = invocation;
         try
         {
             // WaitAsync also bounds tools that ignore their token.
@@ -1198,12 +1276,50 @@ public sealed class ToolInvoker
         public string? TargetPath;
     }
 
+    private sealed class PolicyScope
+    {
+        private readonly Lock _gate = new();
+        private bool _registrationClosed;
+        private Action<bool>? _settled;
+
+        public bool Allowed { get; set; }
+
+        public bool Register(Action<bool> settled)
+        {
+            lock (_gate)
+            {
+                if (_registrationClosed) return false;
+                _settled += settled;
+                return true;
+            }
+        }
+
+        public void CloseRegistration()
+        {
+            lock (_gate) _registrationClosed = true;
+        }
+
+        public void Settle(bool allowed)
+        {
+            Action<bool>? callbacks;
+            lock (_gate)
+            {
+                _registrationClosed = true;
+                callbacks = _settled;
+                _settled = null;
+            }
+
+            Raise(callbacks, allowed);
+        }
+    }
+
     private sealed class PipelineCall
     {
-        public PipelineCall(FunctionInvocationContext context, CallReport? report, CancellationToken cancellationToken)
+        public PipelineCall(FunctionInvocationContext context, CallReport? report, PolicyScope policy, CancellationToken cancellationToken)
         {
             Context = context;
             Report = report;
+            Policy = policy;
             CancellationToken = cancellationToken;
             Function = context.Function;
             Arguments = context.Arguments ?? new AIFunctionArguments();
@@ -1218,6 +1334,8 @@ public sealed class ToolInvoker
 
         public CallReport? Report { get; }
 
+        public PolicyScope Policy { get; }
+
         public CancellationToken CancellationToken { get; }
 
         public AIFunction Function { get; }
@@ -1227,6 +1345,9 @@ public sealed class ToolInvoker
         public Lazy<JsonElement> Input { get; private set; }
 
         public MergedHookResult? PreToolUse { get; set; }
+        public NativeFileCall? File { get; set; }
+        public Task? Invocation { get; set; }
+        public bool Truncated { get; set; }
 
         private static Lazy<JsonElement> Snapshot(AIFunctionArguments arguments) => new(() => MeaiJson.ArgumentsToElement(arguments));
 

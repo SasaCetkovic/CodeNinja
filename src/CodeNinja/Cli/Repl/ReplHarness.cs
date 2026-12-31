@@ -7,9 +7,9 @@ namespace CodeNinja.Cli;
 
 // Snapshot the allowlist, not the mutable settings array. A null set leaves the existing
 // registry (including its restricted startup policy) and legacy prompt entirely untouched.
-internal sealed record HarnessPolicy(string Preset, int MapTokens, IReadOnlySet<string>? ToolNames)
+internal sealed record HarnessPolicy(string Preset, int MapTokens, IReadOnlySet<string>? ToolNames, bool VerifyEnabled = false)
 {
-    public bool Includes(string name) => ToolNames?.Contains(name) ?? true;
+    public bool Includes(string name) => name == VerifyToolSettings.ToolName ? VerifyEnabled : ToolNames?.Contains(name) ?? true;
 
     public string? ModeError(AgentMode mode) => mode == AgentMode.Plan && !Includes(WriteTool.Name)
         ? $"The {Preset} harness cannot use plan mode without Write. Choose ask or edit, or include Write in harness.tools."
@@ -46,12 +46,18 @@ internal sealed record HarnessPolicy(string Preset, int MapTokens, IReadOnlySet<
             "custom" => config.Tools!,
             _ => null
         };
+        var verifyEnabled = !settings.Restricted && settings.Tools?.Verify?.Mode == VerifyToolSettings.Live &&
+            (preset == "standard" || (preset == "custom" && config.Tools!.Contains(VerifyToolSettings.ToolName, StringComparer.Ordinal)));
+        if (!verifyEnabled)
+        {
+            requested = requested?.Where(name => name != VerifyToolSettings.ToolName);
+        }
         if (settings.Restricted)
         {
             requested = requested?.Where(name => name is ReadTool.Name or WriteTool.Name or EditTool.Name or DeleteTool.Name);
             budget = 0;
         }
-        var policy = new HarnessPolicy(preset, budget, requested?.ToFrozenSet(StringComparer.Ordinal));
+        var policy = new HarnessPolicy(preset, budget, requested?.ToFrozenSet(StringComparer.Ordinal), verifyEnabled);
         if (policy.ToolNames is { Count: 0 })
         {
             throw Invalid("No selected tools are available in restricted startup. Select Read, Edit, Write or Delete.");

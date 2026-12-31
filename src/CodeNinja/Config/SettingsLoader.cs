@@ -109,6 +109,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             ("CLI overrides", cliOverrides?.Lsp)
         ]);
         CheckHarness(current, [(userConfigPath, userSettings), (projectConfigPath, projectSettings), (localConfigPath, localSettings), ("--harness", cliOverrides)]);
+        CheckVerify(current.Tools?.Verify, projectRoot,
+            [(userConfigPath, userSettings), (projectConfigPath, projectSettings), (localConfigPath, localSettings), ("CLI overrides", cliOverrides)]);
         CheckProfileProviders(current, [(userConfigPath, userSettings), (projectConfigPath, projectSettings), (localConfigPath, localSettings)]);
         var mcpPath = Path.Combine(projectRoot, ".mcp.json");
         var projectMcp = ApplyProjectMcpFile(current.Mcp, projectRoot, stderr);
@@ -150,6 +152,16 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             if (path is null) throw;
             throw new SettingsValidationException(path, ex.Key, ex.Reason);
         }
+    }
+
+    private static void CheckVerify(VerifyToolSettings? verify, string projectRoot, IEnumerable<(string Path, Settings? Settings)> layers)
+    {
+        if (verify is null) return;
+
+        var (path, _) = layers.LastOrDefault(layer => verify.Solution is null
+            ? layer.Settings?.Tools?.Verify?.Mode is not null
+            : layer.Settings?.Tools?.Verify?.Solution is not null);
+        verify.ValidateEffective(path ?? "effective settings", projectRoot);
     }
 
     // Validate after merging because a different layer may define the profile's provider.
@@ -617,6 +629,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             }
 
             settings.Harness?.Validate(filePath);
+            settings.Tools?.Verify?.ValidateLayer(filePath);
             settings.Lsp?.ValidateMappings([(filePath, settings.Lsp)]);
             return new SettingsFile(
                 WithUnsetKeysNormalized(settings, document.RootElement),
@@ -744,6 +757,12 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "maxfullchars", PositiveInt("") }
     });
 
+    private static readonly FrozenDictionary<string, Rule> _verifyToolRules = Rules(new()
+    {
+        { "mode", OneOf([VerifyToolSettings.Off, VerifyToolSettings.Live]) },
+        { "solution", _stringValue }
+    });
+
     private static readonly FrozenDictionary<string, Rule> _toolsRules = Rules(new()
     {
         { "maxresultchars", PositiveInt("") },
@@ -762,6 +781,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "zsh", Object(_shellToolRules) },
         { "powershell", Object(_shellToolRules) },
         { "read", Object(_readToolRules) },
+        { "verify", Object(_verifyToolRules) },
         {
             "shell", (f, k, v) =>
             {
@@ -1766,7 +1786,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 MergeShellTool(l.PowerShell, h.PowerShell, (timeout, prefixes) => new PowerShellToolSettings(timeout, prefixes)),
                 h.MaxRepairs ?? l.MaxRepairs,
                 MergeObjects(l.Read, h.Read, (lr, hr) => new ReadToolSettings(hr.MaxFullChars ?? lr.MaxFullChars)),
-                MergeShellTool(l.Zsh, h.Zsh, (timeout, prefixes) => new ZshToolSettings(timeout, prefixes)))),
+                MergeShellTool(l.Zsh, h.Zsh, (timeout, prefixes) => new ZshToolSettings(timeout, prefixes)),
+                MergeObjects(l.Verify, h.Verify, (lv, hv) => new VerifyToolSettings(hv.Mode ?? lv.Mode, hv.Solution ?? lv.Solution)))),
 
             MergeHooksInternal(lower.Hooks, higher.Hooks),
             MergeJev(lower.Jev, higher.Jev),

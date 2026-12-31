@@ -152,7 +152,8 @@ public class UserSettingsFileTests : IDisposable
                 PowerShell = new PowerShellToolSettings(
                     Timeout: PowerShellToolSettings.DefaultTimeoutSeconds,
                     ReadOnlyPrefixes: PowerShellToolSettings.DefaultReadOnlyPrefixes),
-                Read = new ReadToolSettings(MaxFullChars: ReadToolSettings.DefaultMaxFullChars)
+                Read = new ReadToolSettings(MaxFullChars: ReadToolSettings.DefaultMaxFullChars),
+                Verify = new VerifyToolSettings(Mode: VerifyToolSettings.Off)
             },
             Jev = bare.Jev! with { Enabled = false },
             Mcp = new McpSettings(ConnectTimeout: McpSettings.DefaultConnectTimeout),

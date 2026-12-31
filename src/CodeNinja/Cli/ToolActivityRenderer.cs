@@ -222,6 +222,7 @@ public sealed class ToolActivityRenderer
             SearchTool.Name => ToolArgs.GetString(arguments, "query"),
             SkillActivation.Name => ToolArgs.GetString(arguments, "name"),
             "Agent" => ToolArgs.GetString(arguments, "description"),
+            "Verify" => VerifyArgument(arguments),
             ChatTools.PostName => ChatPostArgument(arguments),
             ChatTools.ReadName => ChatReadArgument(arguments),
             RequestInputTool.Name => FirstLine(ToolArgs.GetString(arguments, "question")?.TrimStart()),
@@ -230,12 +231,26 @@ public sealed class ToolActivityRenderer
         };
     }
 
+    private static string VerifyArgument(AIFunctionArguments arguments)
+    {
+        var action = ToolArgs.GetString(arguments, "action");
+        if (action is not ("build" or "test")) return "[invalid action]";
+        if (arguments.TryGetValue("filters", out var value) && ToolArgs.TryGetStringArray(value, out var filters))
+        {
+            action += " filters=" + filters.Length.ToString(CultureInfo.InvariantCulture);
+        }
+
+        return ToolArgs.GetBool(arguments, "follow_edits") == true ? action + " follow_edits=true" : action;
+    }
+
     private static string ChatReadArgument(AIFunctionArguments arguments)
     {
+        if (ToolArgs.GetString(arguments, "issue_id") is { } id) return "issue_id " + id;
         var filter = ToolArgs.GetBool(arguments, "requests_only") == true ? "requests_only=true " : "";
+        if (ToolArgs.GetString(arguments, "issues") is { } issues) filter += $"issues={issues} ";
         return ToolArgs.GetInt(arguments, "claims_offset") is { } offset
             ? filter + "claims_offset " + offset.ToString(CultureInfo.InvariantCulture)
-            : filter + "after_id " + (ToolArgs.GetInt(arguments, "after_id") ?? 0).ToString(CultureInfo.InvariantCulture);
+            : filter + "after_id " + (ToolArgs.GetString(arguments, "after_id") ?? "0");
     }
 
     private static string ChatPostArgument(AIFunctionArguments arguments)
@@ -250,6 +265,13 @@ public sealed class ToolActivityRenderer
         }
 
         var parts = new List<string>();
+        if (ToolArgs.GetString(arguments, "issue_action") is { } actionName)
+        {
+            var id = ToolArgs.GetString(arguments, "issue_id") is { } number ? $" #{number}" : "";
+            parts.Add($"[issue{id} {actionName}]");
+            if (ToolArgs.GetString(arguments, "assignee") is { } assignee) parts.Add("assignee=" + assignee);
+        }
+
         if (ToolArgs.GetString(arguments, "integration") is { } result)
         {
             parts.Add("integration=" + result);
@@ -332,6 +354,7 @@ public sealed class ToolActivityRenderer
         {
             // Show the stored message ID, never the hook context or chat delivery appended to the receipt.
             ToolCallOutcome.Succeeded when call.Function.Name == ChatTools.PostName && !ChatTools.IsFileAction(call.Arguments) => FirstLine(call.Result),
+            ToolCallOutcome.Succeeded when call.Function.Name == "Verify" => FirstLine(call.Result),
             ToolCallOutcome.Failed => FirstLine(call.Result),
             ToolCallOutcome.BlockedByGate => "blocked by mode gate: " + FirstLine((call.Reason ?? call.Result).TrimStart()),
             ToolCallOutcome.BlockedByHook => "blocked by hook: " + FirstLine((call.Reason ?? call.Result).TrimStart()),

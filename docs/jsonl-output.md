@@ -47,6 +47,8 @@ Each stdout line is one compact JSON object terminated by `\n` (internal newline
 - `questionResolved.source`: `fork` (fork of main answered), `default` (fork recommended a default), `none` (no default, invalid verdict, or failed fork; the child decides), or `canceled` (Ctrl+C). One-shot runs have no interactive [question pane](../README.md#the-question-pane), so `operator` never appears and Jev's [`input.escalate`](jev.md#inputescalate) and [`input.reply`](jev.md#inputreply) don't run.
 - `error.message`: turn, provider, or handoff failure reason; blocking `UserPromptSubmit` hook reason; `Turn canceled.`; `Handoff canceled.`; `Exited on Ctrl+C.`; `the run reached context.maxHandoffs (<N>) and cannot hand off again`; `goal impossible` (with `: <reason>` when present); or `goal paused: <why>`.
 
+[Verify](verification.md) uses the normal `toolCall`/`toolResult` pair. Its progress display is not a JSONL event, and a failed, blocked or inconclusive check is a tool outcome, not by itself a failing CLI exit. Session chat issues replay from the separate [chat log](architecture.md#session-chat-issues); there is no issue event type in this stream.
+
 ## Root and sub-agent events
 
 Root events omit `agentId`. Sub-agent `toolCall`, `toolResult`, `usage`, `questionAsked`, and `questionResolved` events carry `agentId` (`<parentId>.<n>`). Key children by full `agentId`, not stderr's `<n>` suffix (`Agent <n>:`), since `<n>` is only unique within one session and can restart after a handoff. Sub-agents never emit `assistant`; their final answer lands in the parent's `Agent` `toolResult`.

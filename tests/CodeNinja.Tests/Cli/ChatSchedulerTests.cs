@@ -233,6 +233,65 @@ public sealed class ChatSchedulerTests
     }
 
     [Fact]
+    public async Task InteractiveGuard_RefusesOnceWithoutSpendingBudgetOrRetryingUntilAnotherMention()
+    {
+        var scheduler = New(maxWakeRuns: 1);
+        var child = AddIdleChild(scheduler);
+        var reports = new List<(long, string)>();
+        string? reason = "grants changed";
+        scheduler.GuardInteractiveWakes("agent-1", () => reason, (id, why) => reports.Add((id, why)));
+        var blocked = Message("main", "agent-1");
+        scheduler.OnMessage(blocked);
+        Assert.Equal([(blocked.Id, "grants changed")], reports);
+        Assert.True(_unread["agent-1"]);
+        Assert.False(scheduler.HasWakeWork);
+
+        reason = null;
+        scheduler.OnMessage(Message("main"));
+        Assert.Empty(child.Runs);
+        var retry = Message("main", "agent-1");
+        scheduler.OnMessage(retry);
+        Assert.True(await child.Started.WaitAsync(Wait));
+        scheduler.ConfirmInteractiveWake("agent-1");
+        child.Release();
+        await scheduler.WaitForChildWakesAsync().WaitAsync(Wait);
+        scheduler.OnMessage(Message("main", "agent-1"));
+        Assert.Equal([retry.Id], child.Runs);
+        Assert.False(scheduler.HasWakeWork);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnsubmittedInteractiveWake_RefundsOnlyItsOwnWindow(bool newWindow)
+    {
+        var scheduler = New(maxWakeRuns: 1);
+        var child = AddIdleChild(scheduler);
+        scheduler.GuardInteractiveWakes("agent-1", () => null, (_, _) => { });
+        var other = AddIdleChild(scheduler, "agent-2");
+        scheduler.OnMessage(Message("main", "agent-1"));
+        Assert.True(await child.Started.WaitAsync(Wait));
+        if (newWindow)
+        {
+            scheduler.OnMessage(Message("operator", "agent-2"));
+            Assert.True(await other.Started.WaitAsync(Wait));
+            other.Release();
+        }
+
+        child.Release(); // pane failed to reopen; no confirmation
+        await scheduler.WaitForChildWakesAsync().WaitAsync(Wait);
+        scheduler.OnMessage(Message("main", "agent-2"));
+        if (!newWindow)
+        {
+            Assert.True(await other.Started.WaitAsync(Wait));
+            other.Release();
+        }
+
+        await scheduler.WaitForChildWakesAsync().WaitAsync(Wait);
+        Assert.Single(other.Runs);
+    }
+
+    [Fact]
     public async Task TheBudget_DropsWakeupsOverItReportingTheFirstDropOnce_UntilANewWindow()
     {
         var scheduler = New(maxWakeRuns: 1);

@@ -21,7 +21,9 @@ public record ToolSettings(
     [property: JsonPropertyName("read")]
     ReadToolSettings? Read = null,
     [property: JsonPropertyName("zsh")]
-    ZshToolSettings? Zsh = null)
+    ZshToolSettings? Zsh = null,
+    [property: JsonPropertyName("verify")]
+    VerifyToolSettings? Verify = null)
 {
     public const int DefaultMaxResultChars = 10000;
 

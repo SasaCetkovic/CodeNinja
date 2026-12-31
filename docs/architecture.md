@@ -68,6 +68,14 @@ Because tool definitions stay fixed across mode switches, the model still sees `
 
 Modes don't sandbox the process. `Read` accepts paths outside the project, and project hooks run as external commands outside `ModeGate`. Ask and plan check shell command prefixes and syntax, but in edit mode the shell can write beyond the file tools' scope.
 
+### Native file coordination
+
+[`MutationRoom`](../src/CodeNinja/Cli/MutationRoom.cs) reserves a target after validation and pre-hooks, before the invoker reads its before-image. The reservation spans the actual built-in `Edit`, `Write` or `Delete`, even if the caller times out first. Different targets can proceed concurrently. Invokers in the same process and checkout share reservations and known revisions, not room identities or claims. Where available, file and canonical path identities detect aliases; unresolved aliases fall back to path checks without attribution.
+
+`Write` and `Delete` reject a known changed revision until the invoker completes a fresh full `Read` in a separate round. Confirmed absence can establish the baseline for recreation. A partial, truncated or blocked read doesn't clear a conflict. `Edit` instead checks the supplied old text. A reservation is not held between calls. Advisory claims can produce a warning, not a denial. Shells, hooks, MCP, external CLIs and other processes bypass these checks; this isn't a filesystem lock or a permissions boundary.
+
+[Verify](verification.md) uses the normal tool policy pipeline. Its room-local queue holds a separate checkout lane for a build and its dependent tests, not a lock on source edits. A native write receipt is at most an attribution hint for a matching observed file; it isn't evidence of what caused an error.
+
 ### Search, language servers and MCP
 
 `Grep` and `Glob` wrap ripgrep, and [`Search`](../src/CodeNinja/Search/SearchEngine.cs) combines ripgrep matches with definitions from the [Tree-sitter](tree-sitter-grammars.md) index used by `Symbols`. Ripgrep searches include ignored files by default, whereas symbol discovery always respects ignore rules. Scoped discovery anchors exclusions at the directory containing the applicable ignore files, resolves listed paths relative to that same directory, and prunes siblings. Because a positive ripgrep glob overrides `--type`, Grep intersects the two file lists when both filters are set. `Search` and `Symbols` index files in bounded parallel batches, then combine definitions in input order. `Search` keeps text hits and other files' definitions if one file fails to parse. When a search passes an explicit list of files to ripgrep, CodeNinja batches the arguments in listing order. On Windows the quoted command, including the executable and terminating NUL, must fit in 32,767 UTF-16 code units. Grep applies the output cap across batches, counting context separators and keeping only complete records when truncated. With context enabled, a new batch starting with a text group needs a `--` separator after earlier hits. A binary-file notice doesn't, so Grep checks the first record before charging the separator.
@@ -99,7 +107,7 @@ Unless you pass `--mode`, an interactive resume restores the last recorded mode 
 
 The CLI exposes [`Agent`](../src/CodeNinja/Cli/Repl/ReplSubagents.cs) as a tool. An in-process child runs its own `Session` and `TurnLoop`, either starting fresh or forking the parent's committed history (excluding the round that called `Agent`, which is still waiting for its result). Profile selection tries an explicit choice, the agent type's default, an `IDecisionRunner` recommendation, and finally the parent's profile if permitted.
 
-A child can't widen the parent's mode or delegate again. Parent and child share a working tree with separate `WriteSequencer` instances, so their edits can overlap. External runners launch another CLI with its own tools and credentials, so CodeNinja rejects conversation forks and restricted edit scopes whose file writes it can't check.
+A child can't widen the parent's mode or delegate again. Parent and child share a working tree. Each has a separate `WriteSequencer`, with [native file coordination](#native-file-coordination) across invokers. External runners launch another CLI with its own tools and credentials, so CodeNinja rejects conversation forks and restricted edit scopes whose file writes it can't check.
 
 The main agent and in-process children share a chat at `.codeninja/chats/<sessionId>.jsonl` under the project root, and interactive Claude and Agy panes can join it. When a child calls [`RequestInput`](../src/CodeNinja/Cli/Repl/ReplQuestions.cs), `Repl` asks the main model using a snapshot of the main conversation, keeping tool definitions intact with execution disabled and adding nothing to the main transcript. If a human decision is needed, CodeNinja can open a tmux or [Herdr](herdr.md) question pane or use a suggested default. The child gets the answer as a tool result, and other agents can read the question and its resolution in chat.
 
@@ -118,9 +126,24 @@ The terminal shows a `ChatPost` call before the chat accepts it. A successful me
 
 [File claims](../src/CodeNinja/Cli/ChatClaims.cs) compare and update one normalized project-relative path at a time in the live room, without filesystem access or symlink resolution. They survive idle periods but not resume, clear or handoff. They don't change mode gates or write scopes. The first message or request page previews at most 10 claims and 1,024 path characters. For a path-sorted claims-only page, pass `claims_offset` (zero-based) and optionally `limit` (default 50, maximum 200). This ignores `after_id`, never advances a cursor and can't be combined with `requests_only`.
 
-[Interactive runners](../src/CodeNinja/Cli/Repl/ReplInteractiveRunners.cs) share the same [pane lifecycle](../src/CodeNinja/Cli/IInteractivePanes.cs) on tmux and [Herdr](herdr.md#interactive-claude-and-agy), and use an owner-only Unix socket relay. Claude Code receives hooks via `--settings`. Agy loads a private `.agents/hooks.json` via `--add-dir`; its first `PreInvocation` identifies the root conversation and waits for chat registration. On `Stop`, CodeNinja reads the current turn's completed model response from the reported transcript. Agy's nested conversations cannot answer on behalf of the child. Wakes reopen a closed pane with `--conversation` for Agy or `--resume` for Claude.
+[Interactive runners](../src/CodeNinja/Cli/Repl/ReplInteractiveRunners.cs) share the same [pane lifecycle](../src/CodeNinja/Cli/IInteractivePanes.cs) on tmux and [Herdr](herdr.md#interactive-claude-and-agy), and use an owner-only Unix socket relay. Print runs do not join chat. Claude Code receives hooks via `--settings`. Agy loads a private `.agents/hooks.json` via `--add-dir`; its first `PreInvocation` identifies the root conversation and waits for chat registration. On `Stop`, CodeNinja reads the completed response from the reported transcript for the parent, not the room. Agy's nested conversations cannot answer on behalf of the child. Only an operator-triggered wake can fall back to posting the final answer when the child hasn't posted since the mention. A mention wake checks permissions before using the existing pane or reopening it with `--conversation` for Agy or `--resume` for Claude.
 
 Interactive Claude and Agy children use `codeninja-chat claim <path>`, `release <path>`, `transfer <path> <agent>`, `post --request`, `post --resolves <id>` (or `--resolves=<id>`), `read --requests-only` and `read --claims-offset <n>` through the same room.
+
+### Session chat issues
+
+```text
+ChatPost {"issue_action":"open","text":"Parser drops a trailing empty field; it misreads CSV rows ending in a comma."}
+ChatPost {"issue_action":"assign","issue_id":12,"assignee":"agent-2","mentions":["agent-2"],"text":"Fix the parser and add a regression test."}
+ChatPost {"issue_action":"ready","issue_id":12,"text":"Fixed; the trailing-field regression test passed."}
+ChatPost {"issue_action":"close","issue_id":12,"text":"Confirmed on the current checkout."}
+```
+
+Use the opening post's stored ID for `issue_id`. Main assigns to itself or a live member, reassigns, unassigns back to `open`, or closes with a disposition. A child can take an unassigned issue with `assignee:"self"` and only its current assignee can mark it ready. Closed issues stay closed. Every transition needs nonblank `text`, must be separate from requests, integration and file actions, and only wakes anyone through explicit `mentions`. Assignment grants neither write access nor a claim. A full chat can refuse an update; wait for its receipt before delegating dependent work.
+
+`ChatRead {"issues":"open"}` includes assigned and ready issues; `"all"` includes closed ones. Page by opening ID with `after_id` and `limit` (default 50, maximum 200), or look up one with `ChatRead {"issue_id":12}` alone. These reads don't acknowledge messages. The interactive relay also accepts `read --issues open`, `read --issue-id 12` and `post --issue <action>` with `--issue-id` and `--assignee` where applicable; it doesn't let a child act as main.
+
+Issue transitions are optional `issue` metadata on a committed `msg`, not a separate record or a second message. Resume and handoff replay those transitions, not the workers: past assignees can be unavailable until main reassigns. Clear and fresh branches don't inherit issue state. Older binaries may drop issue metadata when copying chat history. Main sees unresolved issues independently of the unread cursor; neither a test result nor an integration report closes them.
 
 ## Component boundaries
 

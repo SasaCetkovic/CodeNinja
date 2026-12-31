@@ -220,6 +220,71 @@ public sealed class ReplChatTests : IDisposable
         Assert.Equal("result", events[^1].GetProperty("type").GetString());
     }
 
+    [Theory]
+    [InlineData("Glob", false, false)]
+    [InlineData("Glob, ChatPost", true, false)]
+    [InlineData("Glob, ChatRead", false, true)]
+    public async Task NamedChildChatHintsFollowItsToolGrantsOnJoinDeliveryAndWake(string tools, bool canPost, bool canRead)
+    {
+        var types = Directory.CreateDirectory(Path.Combine(Project, ".agents", "agents")).FullName;
+        File.WriteAllText(Path.Combine(types, "limited.md"), $"---\nname: limited\ndescription: Limited tool grants\ntools: [{tools}]\n---\nInspect the repository.");
+        File.WriteAllText(Path.Combine(Project, "notes.md"), "file content");
+        var parent = new Handler(
+            Call("ChatPost", new { text = "before joining" }, "history"),
+            Call("Agent", new { description = "inspect", prompt = "independent task", subagent_type = "limited" }, "spawn"),
+            Call("ChatPost", new { text = "routine update" }, "routine"),
+            Call("ChatPost", new { text = "follow up", mentions = new[] { "agent-1" } }, "wake"),
+            Text("root done"));
+        var child = new Handler(Text("ready"), Call("Glob", new { pattern = "*.md" }, "glob"), Text("child done"));
+        await using (var repl = await CreateAsync([parent, child], settings: Settings(chat: new ChatSettings(MaxDeliveryMessages: 1))))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        var task = LastUser(child.Requests[0]);
+        Assert.Contains("agent-1 (you, running): inspect", task);
+        Assert.Contains("The session chat holds 1 earlier message", task);
+        Assert.Equal(canPost, task.Contains("Answer with ChatPost", StringComparison.Ordinal));
+        Assert.Equal(canRead, task.Contains("ChatRead returns them", StringComparison.Ordinal));
+
+        var wake = LastUser(child.Requests[1]);
+        Assert.Contains("routine update", wake);
+        Assert.Contains("1 more unread", wake);
+        Assert.Equal(canRead, wake.Contains("call ChatRead with after_id 2", StringComparison.Ordinal));
+        Assert.Equal(canPost, wake.Contains("Answer with ChatPost", StringComparison.Ordinal));
+        Assert.Equal(canPost, wake.EndsWith(Repl.WakePrompt, StringComparison.Ordinal));
+        Assert.Contains("You were mentioned in the session chat.", wake);
+
+        var delivery = ToolResult(child.Requests[2], "glob");
+        Assert.Contains("follow up", delivery);
+        Assert.Equal(canPost, delivery.Contains("Answer with ChatPost", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InteractiveFirstDeliveryWithARacingPostUsesOneBoundedRoster(bool hasEarlierPost)
+    {
+        using var chat = new SessionChat(Chats, "test", new SessionChatLimits(1000, 100, 1));
+        var room = new ChatRoom(chat, 0, CancellationToken.None);
+        var longDescription = new string('x', 500);
+        for (var i = 1; i <= 12; i++) chat.AddMember($"agent-{i}", longDescription);
+        if (hasEarlierPost) Assert.NotNull(chat.Post("main", "older message", mentions: null).Message);
+        var earlier = chat.AddMember("agent-13", "new child");
+        Assert.NotNull(chat.Post("main", "arrived after join", mentions: null).Message);
+
+        var block = room.TakeInitialDeliveryBlock("agent-13", earlier);
+        var roster = Assert.Single(block.Split('\n'), line => line.StartsWith("Agents: ", StringComparison.Ordinal));
+        Assert.Contains("agent-13 (you, idle): new child", roster);
+        Assert.Contains("2 more agents; see ChatRead for the full roster", roster);
+        Assert.DoesNotContain("agent-12 (", roster);
+        Assert.DoesNotContain(longDescription, roster);
+        Assert.Contains(hasEarlierPost ? "1 earlier message; ChatRead returns them" : "0 earlier messages", block);
+        Assert.DoesNotContain("older message", block);
+        Assert.Contains("arrived after join", block);
+        Assert.Null(room.TakeDeliveryBlock("agent-13"));
+    }
+
     private static string PostedThen(TaskCompletionSource posted, string answer)
     {
         posted.TrySetResult();

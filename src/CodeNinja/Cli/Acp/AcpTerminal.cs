@@ -79,6 +79,7 @@ internal sealed partial class AcpTerminal(Action<AcpSessionUpdate> send) : ITerm
             "Write" or "Edit" => "edit",
             "Delete" => "delete",
             "Glob" or "Grep" or "Search" or "Symbols" => "search",
+            "Verify" => "execute",
             _ when Shells.IsTool(name) => "execute",
             _ => "other"
         };

@@ -34,7 +34,8 @@ internal sealed record SessionChatMsgLine(
     [property: JsonPropertyName("agentReply"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AgentReply,
     [property: JsonPropertyName("replyToIds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<long>? ReplyToIds,
     [property: JsonPropertyName("request"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Request,
-    [property: JsonPropertyName("resolves"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? Resolves) : SessionChatLine(Ts);
+    [property: JsonPropertyName("resolves"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? Resolves,
+    [property: JsonPropertyName("issue"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChatIssueOperation? Issue) : SessionChatLine(Ts);
 
 internal sealed record SessionChatQuestionLine(
     string Ts,
@@ -64,7 +65,8 @@ internal sealed record SessionChatRenderedMessage(
     [property: JsonPropertyName("text")] string Text,
     [property: JsonPropertyName("replyToIds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<long>? ReplyToIds,
     [property: JsonPropertyName("request"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Request,
-    [property: JsonPropertyName("resolves"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? Resolves);
+    [property: JsonPropertyName("resolves"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? Resolves,
+    [property: JsonPropertyName("issue"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChatIssueOperation? Issue);
 
 internal sealed record SessionChatRenderedResolution(
     [property: JsonPropertyName("ts")] string Ts,
@@ -89,6 +91,7 @@ internal sealed record SessionChatRenderedQuestion(
 [JsonSerializable(typeof(SessionChatLine))]
 [JsonSerializable(typeof(SessionChatRenderedMessage))]
 [JsonSerializable(typeof(SessionChatRenderedQuestion))]
+[JsonSerializable(typeof(ChatIssueRow))]
 internal sealed partial class SessionJsonContext : JsonSerializerContext
 {
     public static SessionJsonContext Relaxed { get; } = new(JsonText.CreateRelaxedOptions());

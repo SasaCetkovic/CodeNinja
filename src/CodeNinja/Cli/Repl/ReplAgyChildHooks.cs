@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodeNinja.Session;
 using static CodeNinja.Cli.InteractiveRelayProtocol;
 
 namespace CodeNinja.Cli;
@@ -11,6 +12,19 @@ public partial class Repl
         private string? _agyConversation;
         private TaskCompletionSource<string?>? _agySubmission;
         private int? _agyFirstStep;
+
+        // When an older page filled the delivery, quote the trigger without reading past that page.
+        // The regular delivery (including any operator reminder) already uses one MessageJson per line.
+        private static string WithAgyWakeExcerpt(string delivery, SessionChatMessage trigger)
+        {
+            if (delivery.Contains("\n" + SessionChat.MessageJson(trigger) + "\n", StringComparison.Ordinal))
+            {
+                return delivery;
+            }
+
+            var excerpt = trigger with { Text = ChatFork.FitMessage(trigger.Text, 512) };
+            return delivery + "\n<cn-context kind=\"chat\">\nTriggering mention (excerpt; still unread):\n" + SessionChat.MessageJson(excerpt) + "\n</cn-context>";
+        }
 
         private async Task<string?> AnswerAgyAsync(JsonElement hook, CancellationToken cancellationToken)
         {
@@ -42,7 +56,11 @@ public partial class Repl
                     {
                         // Agy skips PostToolUse for denied commands, including chat handled by the relay.
                         RecordToolUse();
-                        return AgyHooks.Decision("deny", InteractiveChatCommand.Run(Room, AgentId, command!));
+                        var result = InteractiveChatCommand.Run(Room, AgentId, command!, out var operation);
+                        var outcome = result.StartsWith("error:", StringComparison.Ordinal) ? "error" : "ok";
+                        _repl.LogChat("agyRelay", AgentId, null, operation + " " + outcome);
+
+                        return AgyHooks.Decision("deny", $"[codeninja-chat {outcome}] {result}");
                     }
 
                     break;

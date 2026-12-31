@@ -13,7 +13,7 @@ public sealed record HarnessSettings(
     internal static IReadOnlySet<string> KnownTools { get; } = new[]
     {
         "Bash", "Zsh", "PowerShell", "Read", "Grep", "Glob", "Search", "Symbols", "LSP", "Write", "Edit", "Delete",
-        "Agent", "Skill", "ChatPost", "ChatRead", "RequestInput"
+        "Agent", "Skill", "ChatPost", "ChatRead", "RequestInput", VerifyToolSettings.ToolName
     }.ToFrozenSet(StringComparer.Ordinal);
 
     internal static bool IsPreset(string value) => value is "standard" or "lean" or "minimal" or "custom";
@@ -34,6 +34,10 @@ public sealed record HarnessSettings(
         if (Tools?.Any(name => Shells.IsTool(name) && name != shell) == true)
         {
             throw new SettingsValidationException(path, "harness.tools", $"Use only the selected shell ({shell}); change tools.shell or omit the other shell");
+        }
+        if (Tools is { } tools && tools.Contains(VerifyToolSettings.ToolName, StringComparer.Ordinal) && !tools.Contains(shell, StringComparer.Ordinal))
+        {
+            throw new SettingsValidationException(path, "harness.tools", $"Verify requires the selected shell ({shell}); include it or omit Verify");
         }
     }
 

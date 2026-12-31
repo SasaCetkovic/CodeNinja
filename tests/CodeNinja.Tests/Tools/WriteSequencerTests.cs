@@ -183,6 +183,100 @@ public sealed class WriteSequencerTests : IDisposable
     }
 
     [Fact]
+    public async Task BudgetedSlot_UsesItsOwnAllowanceAfterEarlierWaits_EvenWhenOwnerArrivesLater()
+    {
+        var clock = new SequencerClock();
+        var sequencer = new WriteSequencer(TimeSpan.FromSeconds(120), clock);
+        var edit = Tool("Edit", ToolAccess.Write);
+        var verify = BudgetedTool();
+        var contexts = BatchContexts(edit, verify, edit);
+
+        using var first = await sequencer.EnterAsync(contexts[0], CancellationToken.None);
+        var last = sequencer.EnterAsync(contexts[2], CancellationToken.None);
+        clock.Advance(TimeSpan.FromSeconds(119));
+        Assert.False(last.IsCompleted);
+        first.Dispose();
+        // Wait until the follower has passed the earlier slot and armed Verify's timer.
+        await clock.BudgetTimerArmed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        using var verification = await sequencer.EnterAsync(contexts[1], CancellationToken.None);
+        clock.Advance(TimeSpan.FromSeconds(121));
+        Assert.False(last.IsCompleted);
+        verification.Dispose();
+        using var follower = await last.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task BudgetedSlot_UsesSharedRemainingTime_AndDoesNotExtendOrdinaryPredecessor()
+    {
+        var clock = new SequencerClock();
+        var sequencer = new WriteSequencer(TimeSpan.FromSeconds(120), clock);
+        var verify = BudgetedTool();
+        var edit = Tool("Edit", ToolAccess.Write);
+        var contexts = BatchContexts(verify, edit, edit);
+
+        using var verification = await sequencer.EnterAsync(contexts[0], CancellationToken.None);
+        clock.Advance(TimeSpan.FromSeconds(121));
+        // Arriving late grants only 29s, not another 150s.
+        var middle = sequencer.EnterAsync(contexts[1], CancellationToken.None);
+        clock.Advance(TimeSpan.FromSeconds(29));
+        await Assert.ThrowsAsync<WriteSequencer.BudgetTimeoutException>(async () =>
+        {
+            using var unexpected = await middle.WaitAsync(TimeSpan.FromSeconds(10));
+        });
+        verification.Dispose();
+
+        // Ordinary dependencies still have the ordinary timeout, even in a batch with Verify.
+        var secondBatch = BatchContexts(verify, edit, edit);
+        using (await sequencer.EnterAsync(secondBatch[0], CancellationToken.None)) { }
+        var last = sequencer.EnterAsync(secondBatch[2], CancellationToken.None);
+        clock.Advance(TimeSpan.FromSeconds(120));
+        var ex = await Assert.ThrowsAsync<TimeoutException>(async () =>
+        {
+            using var unexpected = await last.WaitAsync(TimeSpan.FromSeconds(10));
+        });
+        Assert.Contains("preceding call 'Edit'", ex.Message);
+    }
+
+    private static ToolFunction BudgetedTool() => new("Verify", "verify", IdSchema, ToolAccess.Exec, (_, _) => Task.FromResult("ok"))
+    {
+        SequencingBudget = TimeSpan.FromSeconds(150)
+    };
+
+    private static FunctionInvocationContext[] BatchContexts(params ToolFunction[] functions)
+    {
+        var calls = functions.Select((function, i) => Call($"c{i}", function.Name, "test")).ToArray();
+        var messages = new List<ChatMessage> { new(ChatRole.Assistant, [.. calls]) };
+        var options = new ChatOptions { Tools = [.. functions.Distinct()] };
+        return calls.Select((call, i) => new FunctionInvocationContext
+        {
+            Function = functions[i],
+            Arguments = new AIFunctionArguments(call.Arguments),
+            CallContent = call,
+            Messages = messages,
+            Options = options,
+            FunctionCallIndex = i,
+            FunctionCount = calls.Length
+        }).ToArray();
+    }
+
+    private sealed class SequencerClock : TimeProvider
+    {
+        private readonly ManualTimeProvider _clock = new();
+
+        public TaskCompletionSource BudgetTimerArmed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _clock.GetUtcNow().Ticks;
+        public void Advance(TimeSpan by) => _clock.Advance(by);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = _clock.CreateTimer(callback, state, dueTime, period);
+            if (dueTime == TimeSpan.FromSeconds(150)) BudgetTimerArmed.TrySetResult();
+            return timer;
+        }
+    }
+
+    [Fact]
     public async Task CallsNotInMessages_UseFallbackLock_AndNeverInterleave()
     {
         var write = Tool("Write", ToolAccess.Write);

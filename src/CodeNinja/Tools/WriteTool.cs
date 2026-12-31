@@ -29,10 +29,10 @@ public static class WriteTool
 
     public static ToolFunction Create(bool editHint = true)
     {
-        return new ToolFunction(Name, editHint ? _Description + _EditHint : _Description, _Schema, ToolAccess.Write, ExecuteAsync, ["file_path"]);
+        return ToolFunction.NativeFile(Name, editHint ? _Description + _EditHint : _Description, _Schema, ToolAccess.Write, ExecuteAsync, ["file_path"]);
     }
 
-    private static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    private static async Task<string> ExecuteAsync(AIFunctionArguments args, NativeFileCall? call, CancellationToken cancellationToken)
     {
         if (!ToolArgs.TryGetAbsoluteFilePath(args, out var filePath, out var error))
         {
@@ -56,7 +56,19 @@ public static class WriteTool
 
         // Canceling mid-write could truncate the file. Run off-thread so Ctrl+C or a timeout can
         // release the caller without interrupting a write already in progress.
-        await Task.Run(() => File.WriteAllText(filePath, content, _utf8NoBom), cancellationToken);
+        await Task.Run(() =>
+        {
+            if (call == null)
+            {
+                File.WriteAllText(filePath, content, _utf8NoBom);
+                return;
+            }
+
+            var bytes = _utf8NoBom.GetBytes(content);
+            call.Attempted = true;
+            File.WriteAllBytes(filePath, bytes);
+            call.Written(bytes);
+        }, cancellationToken);
 
         return existed
             ? $"The file {filePath} has been updated successfully."

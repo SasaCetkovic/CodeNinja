@@ -22,6 +22,7 @@ internal sealed class ChatScheduler
     private bool _rootWakes;
     private int _windowQuestions;
     private int _windowRuns;
+    private long _window;
 
     public ChatScheduler(Func<string, bool> hasUnread, int maxWakeRuns, CancellationToken lifetime, Func<string, long, bool>? hasPostedAfter = null)
     {
@@ -96,6 +97,27 @@ internal sealed class ChatScheduler
         AddChild(agent, (messageId, _, token) => wakeRun(messageId, token));
     }
 
+    // Called while the initial run still owns the slot. The check runs under the scheduler lock:
+    // only inspect immutable launch options and permission snapshots, never a pane or room.
+    public void GuardInteractiveWakes(string agent, Func<string?> blocker, Action<long, string> report)
+    {
+        lock (_lock)
+        {
+            var slot = _slots[agent];
+            slot.WakeBlocker = blocker;
+            slot.ReportBlocked = report;
+        }
+    }
+
+    // Reserve capacity while waiting for a pane, but only spend it when submitting (even if the paste is uncertain).
+    public void ConfirmInteractiveWake(string agent)
+    {
+        lock (_lock)
+        {
+            _slots[agent].ReservedWindow = null;
+        }
+    }
+
     public bool IsRunning(string agent)
     {
         lock (_lock)
@@ -163,6 +185,7 @@ internal sealed class ChatScheduler
             // Only a post that was stored gets here, so a rejected operator line never resets the budget.
             if (message.Sender == SessionChat.OperatorSender)
             {
+                _window++;
                 _windowRuns = 0;
                 _dropReported = false;
             }
@@ -202,6 +225,7 @@ internal sealed class ChatScheduler
     {
         lock (_lock)
         {
+            _window++;
             _windowRuns = 0;
             _dropReported = false;
             _windowQuestions = 0;
@@ -449,14 +473,26 @@ internal sealed class ChatScheduler
         var needsOperatorReply = operatorMentionId > 0 && !_hasPostedAfter(slot.Agent, operatorMentionId);
         slot.Pending = false;
         slot.OperatorMentionId = 0;
-        if ((!hasUnread && !needsOperatorReply) || !WithinBudget(slot, notices))
+        if (!hasUnread && !needsOperatorReply)
+        {
+            return;
+        }
+
+        var messageId = !hasUnread ? operatorMentionId : slot.MentionId;
+        if (slot.WakeBlocker?.Invoke() is { } reason)
+        {
+            notices.Add(() => slot.ReportBlocked?.Invoke(messageId, reason));
+            return;
+        }
+
+        if (!WithinBudget(slot, notices))
         {
             return;
         }
 
         slot.Running = true;
+        slot.ReservedWindow = slot.WakeBlocker is null ? null : _window;
         _windowRuns++;
-        var messageId = !hasUnread && needsOperatorReply ? operatorMentionId : slot.MentionId;
         long? replyForOperator = needsOperatorReply ? operatorMentionId : null;
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
         slot.WakeCancellation = cancellation;
@@ -492,6 +528,13 @@ internal sealed class ChatScheduler
         var notices = new List<Action>();
         lock (_lock)
         {
+            // An unsubmitted interactive wake never spends another operator input's budget.
+            if (slot.ReservedWindow == _window)
+            {
+                _windowRuns--;
+            }
+
+            slot.ReservedWindow = null;
             slot.WakeCancellation = null;
             cancellation.Dispose();
             slot.Running = false;
@@ -529,6 +572,10 @@ internal sealed class ChatScheduler
         public string Agent { get; } = agent;
 
         public Func<long, long?, CancellationToken, Task>? WakeRun { get; } = wakeRun;
+
+        public Func<string?>? WakeBlocker { get; set; }
+        public Action<long, string>? ReportBlocked { get; set; }
+        public long? ReservedWindow { get; set; }
 
         public bool Running { get; set; }
 

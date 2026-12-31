@@ -188,9 +188,14 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.Equal(["paste-buffer", "-p", "-d", "-b", Buffer(), "-t", claude.Pane], script.Tmux.Named("paste-buffer").Single());
         Assert.Contains(script.Tmux.To(claude.Pane), a => a.SequenceEqual(["send-keys", "-t", claude.Pane, "Enter"]));
 
-        // The Stop answer is the Agent result; nothing was unread, Bash is allowed, and the hooks add nothing.
+        // The roster is injected only on the task, even with no messages. The Stop answer remains the Agent result.
         Assert.Equal("A", ToolResult(parent.Requests[1], "spawn"));
-        (string, string?)[] replies = [("SessionStart", null), ("UserPromptSubmit", null), ("PreToolUse", null), ("PostToolUse", null), ("Stop", null)];
+        var join = claude.Replies.ToArray()[1].Reply;
+        Assert.Contains("agent-1 (you, running): ask claude", FakeClaude.Context(join));
+        Assert.DoesNotContain("ChatRead returns them", FakeClaude.Context(join));
+        Assert.DoesNotContain("Agents: main", prompt);
+        Assert.DoesNotContain("[codeninja-chat ok]", prompt);
+        (string, string?)[] replies = [("SessionStart", null), ("UserPromptSubmit", join), ("PreToolUse", null), ("PostToolUse", null), ("Stop", null)];
         Assert.Equal(replies, claude.Replies.ToArray());
         (string, string)[] transcript = [("user", "explain the map"), ("assistant", "A")];
         Assert.Equal(transcript, Transcript());
@@ -720,6 +725,12 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
                     Assert.DoesNotContain("ordinary", requests);
                     Assert.StartsWith("posted message #3 as agent-1", await Chat("post --resolves=2 'review complete'"));
                     Assert.Contains("No open requests", await Chat("read --requests-only"));
+                    Assert.StartsWith("posted message #4 as agent-1", await Chat("post --issue open -- 'empty results lost'"));
+                    Assert.Contains("empty results lost", await Chat("read --issues open"));
+                    Assert.StartsWith("posted message #5 as agent-1", await Chat("post --issue assign --issue-id 4 --assignee self -- 'review'"));
+                    Assert.StartsWith("posted message #6 as agent-1", await Chat("post --issue ready --issue-id 4 -- 'reviewed; untested'"));
+                    Assert.Contains("ready", await Chat("read --issue-id 4"));
+                    Assert.StartsWith("error:", await Chat("post --issue close --issue-id 4 -- 'not main'"));
                 }
                 finally
                 {

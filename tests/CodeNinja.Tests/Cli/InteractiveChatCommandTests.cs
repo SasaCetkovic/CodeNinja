@@ -111,6 +111,49 @@ public sealed class InteractiveChatCommandTests : IDisposable
         Assert.Empty(_room.Chat.Messages);
     }
 
+    [Fact]
+    public void RelayIssuesUseTheSameProjectionAndBoundIdentity()
+    {
+        Assert.Contains("Stored issue #1 open", Run("post --issue open -- 'first finding'"));
+        Assert.Contains("Stored issue #2 open", Run("post --issue open -- 'second finding'"));
+        var firstPage = Run("read --issues open --limit 1", "agent-2");
+        Assert.Contains("first finding", firstPage);
+        Assert.Contains("codeninja-chat read --issues open --after 1", firstPage);
+        Assert.DoesNotContain("second finding", firstPage);
+        Assert.Contains("second finding", Run("read --after 1 --issues open", "agent-2"));
+        Assert.Contains("no issue #9223372036854775807", Run("read --issue-id 9223372036854775807"));
+        Assert.Contains("Stored issue #1 assign", Run("post --issue assign --issue-id 1 --assignee self -- 'taking this'", "agent-2"));
+        Assert.Contains("current assignee", Run("post --issue ready --issue-id 1 -- 'not my assignment'"));
+        Assert.Contains("Stored issue #1 ready", Run("post --issue ready --issue-id 1 -- 'fixed; builds not run'", "agent-2"));
+        Assert.Contains("only main", Run("post --issue close --issue-id 1 -- 'must not close'", "agent-2"));
+        Assert.Contains("cannot act as main", Run("post --issue close --issue-id 1 -- 'must not close'", "main"));
+        var row = Assert.Single(Run("read --issue-id 1", "agent-2").Split('\n'));
+        Assert.Contains("\"assignee\":\"agent-2\"", row);
+        Assert.Contains("\"status\":\"ready\"", row);
+        Assert.Contains("fixed; builds not run", row);
+        Assert.Equal([1L, 2L], _room.Chat.TakeUnread("agent-2")!.Messages.Select(message => message.Id));
+        Assert.Equal(4, _room.Chat.LastId);
+    }
+
+    [Theory]
+    [InlineData("post --issue open -- 'the `parser` drops data'", "backticks")]
+    [InlineData("post 'the $(command) output'", "$(")]
+    [InlineData("claim '$(whoami)'", "$(")]
+    [InlineData("release `whoami`", "backticks")]
+    public void SubstitutionSyntaxIsInterceptedAndReceivesAnActionableError(string arguments, string sequence)
+    {
+        var command = "codeninja-chat " + arguments;
+        Assert.True(InteractiveChatCommand.IsChatCommand(command));
+        Assert.Null(InteractiveChatCommand.Parse(command));
+        var error = InteractiveChatCommand.Run(_room, "agent-1", command, out var operation);
+        Assert.Equal("malformed", operation);
+        Assert.StartsWith("error:", error);
+        Assert.Contains(sequence, error);
+        Assert.Contains("Use plain text", error);
+        Assert.Empty(_room.Chat.Messages);
+        Assert.Empty(_room.Claims.Summary());
+    }
+
     [Theory]
     [InlineData("post --request")]
     [InlineData("post --request --request hi")]
@@ -147,8 +190,25 @@ public sealed class InteractiveChatCommandTests : IDisposable
     [InlineData("release a.cs main")]
     [InlineData("transfer a.cs")]
     [InlineData("transfer a.cs main agent-2")]
-    [InlineData("claim '$(whoami)'")]
-    [InlineData("release `whoami`")]
+    [InlineData("post --issue open --request finding")]
+    [InlineData("post --resolves=1 --issue open finding")]
+    [InlineData("post --issue open --issue-id 1 finding")]
+    [InlineData("post --issue open --assignee self finding")]
+    [InlineData("post --issue assign --issue-id 1 finding")]
+    [InlineData("post --issue assign --issue-id 0 --assignee self finding")]
+    [InlineData("post --issue ready --issue-id 9223372036854775808 finding")]
+    [InlineData("post --issue-id 1 found")]
+    [InlineData("read --issues unknown")]
+    [InlineData("read --issues open --issues all")]
+    [InlineData("read --issues open --claims-offset 0")]
+    [InlineData("read --issues all --requests-only")]
+    [InlineData("read --issues open --after -1")]
+    [InlineData("read --issues open --limit 201")]
+    [InlineData("read --issue-id 1 --after 0")]
+    [InlineData("read --issue-id 1 --limit 50")]
+    [InlineData("read --issue-id 1 --issues open")]
+    [InlineData("read --issue-id 1.0")]
+    [InlineData("read --issue-id 9223372036854775808")]
     [InlineData("transfer a.cs main; echo x")]
     public void InvalidCommandsHaveNoEffect(string arguments)
     {

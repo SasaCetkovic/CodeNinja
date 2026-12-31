@@ -262,6 +262,18 @@ public sealed class InteractiveRelayTests : IDisposable
     }
 
     [Theory]
+    [InlineData("codeninja-chat post $(whoami)", "$(")]
+    [InlineData("codeninja-chat post `whoami`", "backticks (`)")]
+    public void ShellSubstitutions_ExplainHowToRetryWithoutPosting(string command, string rejected)
+    {
+        var room = Room();
+        var result = InteractiveChatCommand.Run(room, "agent-1", command);
+        Assert.StartsWith($"error: codeninja-chat does not accept {rejected}", result);
+        Assert.Contains("Use plain text", result);
+        Assert.Empty(room.Chat.Messages);
+    }
+
+    [Theory]
     [InlineData("codeninja-chat post")]
     [InlineData("codeninja-chat post --mention main")]
     [InlineData("codeninja-chat post --mention")]
@@ -271,8 +283,6 @@ public sealed class InteractiveRelayTests : IDisposable
     [InlineData("codeninja-chat post hi | cat")]
     [InlineData("codeninja-chat post hi > out")]
     [InlineData("codeninja-chat post hi & true")]
-    [InlineData("codeninja-chat post $(whoami)")]
-    [InlineData("codeninja-chat post `whoami`")]
     [InlineData("codeninja-chat;echo x")]
     [InlineData("codeninja-chat post 'unclosed")]
     [InlineData("codeninja-chat read --after")]

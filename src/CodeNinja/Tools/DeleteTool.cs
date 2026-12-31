@@ -23,10 +23,10 @@ public static class DeleteTool
 
     public static ToolFunction Create()
     {
-        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Write, ExecuteAsync, ["file_path"]);
+        return ToolFunction.NativeFile(Name, _Description, _Schema, ToolAccess.Write, ExecuteAsync, ["file_path"]);
     }
 
-    private static Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    private static Task<string> ExecuteAsync(AIFunctionArguments args, NativeFileCall? call, CancellationToken cancellationToken)
     {
         if (!ToolArgs.TryGetAbsoluteFilePath(args, out var filePath, out var error))
         {
@@ -45,13 +45,18 @@ public static class DeleteTool
                 return Task.FromResult($"error: {filePath} does not exist");
             case true when info.Attributes.HasFlag(FileAttributes.Directory):
                 // A link to a directory is a directory entry on Windows; Directory.Delete removes only the link.
+                cancellationToken.ThrowIfCancellationRequested();
+                if (call != null) call.Attempted = true;
                 Directory.Delete(filePath);
                 break;
             default:
+                cancellationToken.ThrowIfCancellationRequested();
+                if (call != null) call.Attempted = true;
                 File.Delete(filePath);
                 break;
         }
 
+        if (call != null) call.Deleted = true;
         return Task.FromResult($"Deleted {filePath}");
     }
 }

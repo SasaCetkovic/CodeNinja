@@ -19,7 +19,11 @@ public sealed partial class SessionChat
     private void AddCommittedMessage(SessionChatMessage message)
     {
         _messages.Add(message);
-        if (message.Request)
+        if (message.Issue is { } issue)
+        {
+            ApplyIssue(message, issue);
+        }
+        else if (message.Request)
         {
             _openRequests.Add(message);
         }

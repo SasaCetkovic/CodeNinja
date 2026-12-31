@@ -343,16 +343,28 @@ public partial class Repl
             call.Type?.Tools,
             Gate.PowerShellReadOnlyPrefixes,
             Gate.AdditionalDirectories,
-            Gate.ZshReadOnlyPrefixes) { Mode = mode, HarnessTools = _harness.ToolNames };
+            Gate.ZshReadOnlyPrefixes)
+        {
+            Mode = mode,
+            Restricted = _settings.Restricted,
+            HarnessTools = _harness.ToolNames,
+            VerifyEnabled = _harness.VerifyEnabled,
+            ShellTool = _shellTool
+        };
 
         // Context closes over the root session, never a child's (even on a context fork).
         var tools = McpTools.ForChild(ArchiveEnabled ? Tools.Where(t => t.Name != ContextTool.Name).ToArray() : Tools, call.Type?.Tools);
+        if (!gate.HasVerifyAccess)
+        {
+            tools = tools.Where(t => t.Name != VerifyToolSettings.ToolName).ToArray();
+        }
+        var verify = tools.Any(t => t.Name == VerifyToolSettings.ToolName);
         var discovery = tools.Any(t => t.Name == McpTools.DiscoverName);
         var parts = call.Fork
-            ? parent.Parts
+            ? verify ? parent.Parts : PromptAssembler.WithoutVerifyHint(parent.Parts, _shellTool)
             : parent.Parts with
             {
-                Variant = PromptAssembler.ResolveVariant(resolution.Profile, _prompts, _shellTool, _harness.ToolNames, discovery),
+                Variant = PromptAssembler.ResolveVariant(resolution.Profile, _prompts, _shellTool, _harness.ToolNames, discovery, verify: verify),
                 TypePrompt = call.Type?.Body ?? (_harness.Includes(RequestInputTool.Name) ? _DefaultSubagentPrompt :
                     "You are a fresh sub-agent. Complete the delegated task within the supplied mode and write scope. You cannot delegate further. Return your answer to the parent."),
                 Catalog = parent.Catalog.Text
@@ -451,9 +463,14 @@ public partial class Repl
         var profile = plan.Resolution.Profile;
         var invoker = _toolInvokers.Create(_sessionFolder, child.SessionId, _toolSettings, plan.Gate, childScope.Hooks, childScope.Identity);
 
+        // Native types keep the standard schemas for prefix stability, but the gate can deny those tools.
+        var chatTools = new ChatPromptTools(CanUseChatTool(ChatTools.PostName), CanUseChatTool(ChatTools.ReadName));
+        bool CanUseChatTool(string name) => plan.Tools.OfType<AIFunction>().Any(tool => tool.Name == name && plan.Gate.Check(tool, new AIFunctionArguments()) is null);
+
         invoker.SetLoopLimit(profile.LoopLimit, plan.Resolution.ProfileName);
-        invoker.ResultSuffix = () => room.TakeDeliveryBlock(agent);
+        invoker.ResultSuffix = () => room.TakeDeliveryBlock(agent, tools: chatTools);
         invoker.ObserveWrite = ObserveTurnWrite;
+        BindChildMutations(invoker, room, agent);
 
         var jsonLines = JsonLines;
         if (jsonLines != null)
@@ -478,10 +495,18 @@ public partial class Repl
             return await invoker.InvokeAsync(call, ct);
         };
 
-        return new ChildRun(plan, childScope, invoker, tools, client, agent, room);
+        return new ChildRun(plan, childScope, invoker, tools, client, agent, room, chatTools);
     }
 
-    // The skill, chat and input delegates capture session state. Rebind them without replacing shared MCP handles.
+    private static void BindChildMutations(ToolInvoker invoker, ChatRoom room, string agent)
+    {
+        // Each run has fresh observations. A late write still finishes in the binding that started it.
+        var mutations = room.CoordinatedFiles?.Bind(agent);
+        room.Verification?.RegisterNative(agent);
+        invoker.Mutations = () => mutations;
+    }
+
+    // Rebind session-owned delegates without replacing shared MCP handles.
     private IReadOnlyList<AITool> CreateChildTools(ChildPlan plan, ChildScope childScope, string agent, ChatRoom room)
     {
         var catalog = plan.Parent.Catalog;
@@ -500,6 +525,7 @@ public partial class Repl
             ChatTools.PostName => post,
             ChatTools.ReadName => read,
             RequestInputTool.Name => requestInput,
+            VerifyToolSettings.ToolName when plan.Gate.HasVerifyAccess => VerifyTools.Create(agent, () => room),
             _ => t
         }));
     }
@@ -507,10 +533,8 @@ public partial class Repl
     private async Task<string> RunChildTurnsAsync(ChildRun run, LiveChild live, CancellationToken cancellationToken)
     {
         var blocks = await ChildContextBlocksAsync(run.Plan, cancellationToken);
-        if (live.EarlierMessages > 0)
-        {
-            blocks.Add(SessionChat.JoinBlock(run.AgentId, run.Room.RosterLine(run.AgentId), live.EarlierMessages, ChatToolHints));
-        }
+        var roster = run.Room.RosterLine(run.AgentId, bounded: true, tools: run.ChatTools);
+        blocks.Add(SessionChat.JoinBlock(run.AgentId, roster, live.EarlierMessages, run.ChatTools));
 
         // Routing needs the original text, but the model must not mistake prompt text for context tags.
         var result = await RunChildLoopAsync(run, HookModels.EscapeContextTags(run.Plan.Call.Prompt), blocks, cancellationToken);
@@ -522,7 +546,8 @@ public partial class Repl
     {
         var plan = run.Plan;
         var terminal = new ChildTerminal(this, run.Scope.Child.SessionId, run.Scope.Pane?.View);
-        var loop = new TurnLoop(run.Scope.Child, run.Client.Pipeline, terminal, run.Tools, run.Invoker, chatBlock: () => run.Room.TakeDeliveryBlock(run.AgentId));
+        var loop = new TurnLoop(run.Scope.Child, run.Client.Pipeline, terminal, run.Tools, run.Invoker,
+            chatBlock: () => run.Room.TakeDeliveryBlock(run.AgentId, tools: run.ChatTools));
         var prefix = plan.Parts == plan.Parent.Parts ? plan.Parent.Prefix : PromptAssembler.BuildStablePrefix(plan.Parts);
 
         var result = await loop.RunTurnAsync(prompt, prefix, cancellationToken, blocks);
@@ -785,7 +810,8 @@ public partial class Repl
         IReadOnlyList<AITool> Tools,
         ClientPipeline Client,
         string AgentId,
-        ChatRoom Room);
+        ChatRoom Room,
+        ChatPromptTools ChatTools);
 
     private sealed class ChildTerminal(Repl repl, string childId, ITurnTerminal? view) : ITurnTerminal, IDisposable
     {

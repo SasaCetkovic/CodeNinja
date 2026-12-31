@@ -80,7 +80,7 @@ To cancel a running prompt, send `{"jsonrpc":"2.0","method":"session/cancel","pa
 
 ### Concurrency and errors
 
-One process supports up to 16 open or opening sessions and one active turn per session (a second prompt on a busy session is rejected, never queued). Sessions can run concurrently in the same working tree, so avoid conflicting edits. There is no `session/close`: close the process to release locks. While locked (even before the first prompt), neither the CLI nor another ACP process can attach.
+One process supports up to 16 open or opening sessions and one active turn per session (a second prompt on a busy session is rejected, never queued). Concurrent sessions in the same checkout share [native file reservations](architecture.md#native-file-coordination), not claims, chat or agent identities. Shell commands and other processes can still conflict. Opt-in [Verify](verification.md) uses the normal edit-mode permissions and reports the ACP tool kind `execute`; the usual failed-preview redaction applies. There is no `session/close`: close the process to release locks. While locked (even before the first prompt), neither the CLI nor another ACP process can attach.
 
 `session/load` requires an intact root session with a matching file ID and physical workspace in the same trust partition. Unlike `--resume`, it won't repair an interrupted tail or accept ambiguous tool pairs; use [terminal recovery](session-recovery.md) if needed. Failed validation streams no history. On a fresh connection, run `initialize`, then `session/load` instead of `session/new`, and wait for its response before prompting.
 

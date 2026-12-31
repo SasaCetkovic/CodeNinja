@@ -8,6 +8,10 @@ namespace CodeNinja.Session;
 /// <summary>Tool and prompt order must stay byte-stable for the provider's prefix cache.</summary>
 public static class PromptAssembler
 {
+    private const string _toolListStart = "- Call only tools from your tool list (";
+    private const string _verifyListStart = _toolListStart + "`" + VerifyToolSettings.ToolName + "`, ";
+    private const string _verifyGuidance = "\n\nIn edit mode, use `Verify` for configured builds and tests. Put multiple filters in one call. If blocked, wait for a fix or report the gap; do not poll or run a competing shell build.";
+
     public static IReadOnlyList<AITool> BuildToolsParameter(IEnumerable<AITool> tools)
     {
         ArgumentNullException.ThrowIfNull(tools);
@@ -63,7 +67,8 @@ public static class PromptAssembler
         string shellTool = BashTool.Name,
         bool restricted = false,
         IReadOnlySet<string>? toolNames = null,
-        bool mcpDiscovery = false)
+        bool mcpDiscovery = false,
+        bool verify = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(profile);
@@ -76,7 +81,7 @@ public static class PromptAssembler
             toolNames = new HashSet<string>(StringComparer.Ordinal) { ReadTool.Name, EditTool.Name, WriteTool.Name, DeleteTool.Name };
         }
 
-        var variant = ResolveVariant(profile, prompts, shellTool, toolNames, mcpDiscovery);
+        var variant = ResolveVariant(profile, prompts, shellTool, toolNames, mcpDiscovery, verify && !restricted, out var verifyHintApplied);
         var rootLine = ProjectRootLine(projectRoot, toolNames);
         if (restricted)
         {
@@ -95,7 +100,10 @@ public static class PromptAssembler
             AddFile(sections, Path.Combine(home, ".claude", "CLAUDE.md"));
         }
 
-        return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty, catalogText, ProjectRoot: rootLine);
+        return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty, catalogText, ProjectRoot: rootLine)
+        {
+            VerifyHintApplied = verifyHintApplied
+        };
     }
 
     public static string ResolveVariant(
@@ -103,7 +111,17 @@ public static class PromptAssembler
         PromptLibrary? prompts = null,
         string shellTool = BashTool.Name,
         IReadOnlySet<string>? toolNames = null,
-        bool mcpDiscovery = false)
+        bool mcpDiscovery = false,
+        bool verify = false) => ResolveVariant(profile, prompts, shellTool, toolNames, mcpDiscovery, verify, out _);
+
+    private static string ResolveVariant(
+        Profile profile,
+        PromptLibrary? prompts,
+        string shellTool,
+        IReadOnlySet<string>? toolNames,
+        bool mcpDiscovery,
+        bool verify,
+        out bool verifyHintApplied)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentException.ThrowIfNullOrWhiteSpace(shellTool);
@@ -119,7 +137,46 @@ public static class PromptAssembler
             text = text.Replace("`mcp__<server>__<tool>`", $"`{McpTools.DiscoverName}`, `{McpTools.CallName}`", StringComparison.Ordinal);
         }
 
-        return toolNames is null ? text : AdaptToTools(prompt, text, toolNames);
+        var shipped = PromptVariants.TryGetShipped(prompt.Name, out var original) && original == prompt.Text;
+        if (toolNames is not null)
+        {
+            var hasVerify = toolNames.Contains(VerifyToolSettings.ToolName);
+            verify &= hasVerify && toolNames.Contains(shellTool);
+            var otherTools = hasVerify && shipped
+                ? toolNames.Where(name => name != VerifyToolSettings.ToolName).ToHashSet(StringComparer.Ordinal)
+                : toolNames;
+            text = AdaptToTools(prompt, text, otherTools, shipped);
+        }
+
+        verifyHintApplied = verify && shipped;
+        return verifyHintApplied ? RewriteVerifyRules(text, shellTool, enable: true) + _verifyGuidance : text;
+    }
+
+    // Forks inherit the parent's prompt even when a narrower tool grant hides Verify.
+    internal static PrefixParts WithoutVerifyHint(PrefixParts parts, string shellTool) =>
+        !parts.VerifyHintApplied || !parts.Variant.EndsWith(_verifyGuidance, StringComparison.Ordinal) ? parts : parts with
+        {
+            Variant = RewriteVerifyRules(parts.Variant[..^_verifyGuidance.Length], shellTool, enable: false),
+            VerifyHintApplied = false
+        };
+
+    private static string RewriteVerifyRules(string text, string shellTool, bool enable)
+    {
+        var shellOnly = $"run commands only with `{shellTool}`:";
+        var otherCommands = $"use `{shellTool}` for other commands:";
+        var lines = text.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (lines[i].StartsWith(_toolListStart, StringComparison.Ordinal))
+            {
+                lines[i] = lines[i].Replace(enable ? _toolListStart : _verifyListStart, enable ? _verifyListStart : _toolListStart, StringComparison.Ordinal);
+            }
+            else if (lines[i].StartsWith("- Edit files only with ", StringComparison.Ordinal))
+            {
+                lines[i] = lines[i].Replace(enable ? shellOnly : otherCommands, enable ? otherCommands : shellOnly, StringComparison.Ordinal);
+            }
+        }
+        return string.Join('\n', lines);
     }
 
     // An empty discovery catalog can start with the generic tool list (root or fresh child)
@@ -132,9 +189,8 @@ public static class PromptAssembler
 
     // Shipped rules occupy independent lines, including in an unedited seeded copy. Never silently
     // discard instructions from a custom prompt: reject explicit references to hidden tools instead.
-    private static string AdaptToTools(ResolvedPrompt prompt, string text, IReadOnlySet<string> toolNames)
+    private static string AdaptToTools(ResolvedPrompt prompt, string text, IReadOnlySet<string> toolNames, bool shipped)
     {
-        var shipped = PromptVariants.TryGetShipped(prompt.Name, out var original) && original == prompt.Text;
         var lines = new List<string>();
         foreach (var line in text.Split('\n'))
         {
@@ -167,8 +223,10 @@ public static class PromptAssembler
         for (var i = 1; i < spans.Length - 1; i += 2)
         {
             var name = spans[i];
-            if (!toolNames.Contains(name) && (HarnessSettings.KnownTools.Contains(name) || name.StartsWith("mcp__", StringComparison.Ordinal) ||
-                                             name is McpTools.DiscoverName or McpTools.CallName or InvalidToolCallTool.Name or ContextTool.Name))
+            // Do not reinterpret a user's preexisting references to `Verify` as tool instructions.
+            if (name != VerifyToolSettings.ToolName && !toolNames.Contains(name) &&
+                (HarnessSettings.KnownTools.Contains(name) || name.StartsWith("mcp__", StringComparison.Ordinal) ||
+                 name is McpTools.DiscoverName or McpTools.CallName or InvalidToolCallTool.Name or ContextTool.Name))
             {
                 return name;
             }
@@ -210,4 +268,8 @@ public sealed record PrefixParts(
     string RepoMap = "",
     string Catalog = "",
     string TypePrompt = "",
-    string ProjectRoot = "");
+    string ProjectRoot = "")
+{
+    // Only strip guidance that the assembler injected; an authored look-alike remains untouched.
+    internal bool VerifyHintApplied { get; init; }
+}
