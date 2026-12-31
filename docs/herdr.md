@@ -86,7 +86,7 @@ CodeNinja uses Herdr's local Unix socket to send input and close interactive pan
 
 ### Output viewer cleanup
 
-Each output viewer runs as a separate CodeNinja process in its split. It uses the same local feed format as a tmux viewer and exits when its feed disappears or the parent exits. CodeNinja does not close a viewer by a remembered pane ID. If the shell cannot launch the viewer, you may need to close the empty split yourself.
+Each output viewer runs as a separate CodeNinja process in its split. Before showing the feed, it clears the new split's screen and scrollback so the shell's launch command doesn't remain above the first message. This also happens when chat starts empty. The viewer uses the same local feed format as a tmux viewer and exits when its feed disappears or the parent exits. CodeNinja does not close a viewer by a remembered pane ID. If the shell cannot launch the viewer, you may need to close the empty split yourself.
 
 ## Detach, restart and troubleshooting
 

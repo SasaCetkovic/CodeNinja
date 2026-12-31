@@ -235,6 +235,8 @@ class HerdrLifecycle(unittest.TestCase):
             self.assertEqual(opened[self.pane]["tab_id"], opened[chat]["tab_id"])
             self.wait_for("chat viewer", lambda: self.cli("pane", "process-info", "--pane", chat)["process_info"],
                           lambda info: any("tmux-chat" in p["argv"] for p in info["foreground_processes"]))
+            # Include scrollback: the shell can echo the launcher twice before the viewer takes over.
+            self.wait_for("empty chat before the first post", lambda: self.cli("pane", "read", chat), lambda text: not text.strip())
             self.assertTrue(panes()[self.pane]["focused"])
 
             self.cli("pane", "run", self.pane, "Choose a port.")
@@ -247,6 +249,8 @@ class HerdrLifecycle(unittest.TestCase):
             question, = [pid for pid, text in output.items() if "2. 9090" in text]
             child, = output.keys() - {question}
             self.wait_for("child request", lambda: self.cli("pane", "read", child), lambda text: "RequestInput" in text)
+            for viewer in (chat, child, question):
+                self.assertNotIn("$CN_", self.cli("pane", "read", viewer))
             self.assertTrue(panes()[self.pane]["focused"])
             self.cli("pane", "run", question, "2")
             self.wait_text("Main complete")

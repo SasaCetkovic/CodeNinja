@@ -20,13 +20,8 @@ internal static class TmuxChatCommand
         command.Add(pid);
         command.SetAction(async (parseResult, cancellationToken) =>
         {
-            if (OperatingSystem.IsWindows())
-            {
-                Console.OutputEncoding = new UTF8Encoding(false);
-            }
-
             var parent = parseResult.GetValue(pid);
-            await using var output = streams.OpenStandardOutput();
+            await using var output = TmuxPaneCommand.OpenViewerOutput(streams);
 
             return await RunAsync(
                 parseResult.GetValue(feed)!,

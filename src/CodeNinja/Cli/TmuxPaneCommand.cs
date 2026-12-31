@@ -23,18 +23,31 @@ internal static class TmuxPaneCommand
         command.Add(pid);
         command.SetAction(async (parseResult, cancellationToken) =>
         {
-            if (OperatingSystem.IsWindows())
-            {
-                Console.OutputEncoding = new UTF8Encoding(false);
-            }
-
             var parent = parseResult.GetValue(pid);
-            await using var output = streams.OpenStandardOutput();
+            await using var output = OpenViewerOutput(streams);
 
             return await RunAsync(parseResult.GetValue(feed)!, () => IsRunning(parent), output, streams.Error, PollInterval, cancellationToken, HerdrPanes.IsViewer);
         });
 
         return command;
+    }
+
+    internal static Stream OpenViewerOutput(IStandardStreams streams)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Console.OutputEncoding = new UTF8Encoding(false);
+        }
+
+        // Herdr types the launcher into a fresh shell. Erase its echo and scrollback
+        // before reading input or printing the feed, even when chat starts empty.
+        if (HerdrPanes.IsViewer && !streams.IsOutputRedirected)
+        {
+            streams.Out.Write("\u001b[H\u001b[2J\u001b[3J");
+            streams.Out.Flush();
+        }
+
+        return streams.OpenStandardOutput();
     }
 
     // Watch the parent so the viewer can exit even if CodeNinja crashes.

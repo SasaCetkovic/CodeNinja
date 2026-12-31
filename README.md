@@ -465,7 +465,7 @@ To display the active profile name in the sidebar, publish model, reasoning effo
 }
 ```
 
-`metadata` and `panes` default to `false` and work independently. Native panes use Herdr directly on macOS and Linux, without tmux. `enabled: false` turns off the whole integration. See [Herdr setup, sidebar tokens and troubleshooting](docs/herdr.md).
+`metadata` and `panes` default to `false` and work independently. Native panes use Herdr directly on macOS and Linux, without tmux. Chat, sub-agent output and question viewers clear the shell prompt and launch command from their new panes at startup. `enabled: false` turns off the whole integration. See [Herdr setup, sidebar tokens and troubleshooting](docs/herdr.md).
 
 ## Jev decisions
 
