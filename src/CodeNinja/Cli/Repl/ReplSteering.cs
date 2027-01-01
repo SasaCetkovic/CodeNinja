@@ -111,6 +111,11 @@ public partial class Repl
             {
                 var loop = RootTurnLoop(handOffAfterRound);
                 loop.PromptCommitted = continuation?.Delivered ?? (delivery == null ? null : delivery.Commit);
+                if (_herdrCanResume && start == 0)
+                {
+                    loop.PromptCommitted += ReportHerdrPromptCommitted;
+                }
+
                 result = await loop.RunTurnAsync(nextPrompt, _currentPrefix, cancellationToken, nextBlocks, nextLeading, nextProvenance);
             }
 

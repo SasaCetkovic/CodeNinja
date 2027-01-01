@@ -48,8 +48,8 @@ internal sealed class HerdrProcessRunner(string executable) : IHerdrRunner
 
 internal sealed record HerdrCheck(HerdrReporter? Reporter, string? Note);
 
-// Herdr needs the resume command to reopen the session after a restart.
-internal sealed record HerdrSession(string Id, IReadOnlyList<string> ResumeCommand);
+// A command without an ID starts fresh after /clear, before the next transcript exists.
+internal sealed record HerdrSession(string? Id, IReadOnlyList<string> ResumeCommand);
 
 internal sealed record HerdrReport(HerdrState State, string? Message, HerdrSession? Session, HerdrMetadata? Metadata = null);
 
@@ -190,7 +190,12 @@ internal sealed class HerdrReporter
 
         if (report.Session is { } session)
         {
-            arguments.AddRange(["--agent-session-id", session.Id, "--"]);
+            if (session.Id is { } id)
+            {
+                arguments.AddRange(["--agent-session-id", id]);
+            }
+
+            arguments.Add("--");
             arguments.AddRange(session.ResumeCommand);
         }
 

@@ -90,7 +90,9 @@ Each output viewer runs as a separate CodeNinja process in its split. Before sho
 
 ## Detach, restart and troubleshooting
 
-Detaching leaves CodeNinja running. For a Herdr **server restart**, Herdr 0.9.2 or newer can restore the session once its transcript exists and `codeninja` is on `PATH`. CodeNinja reports `codeninja --resume <sessionId>` and includes `-w <name>` for a named worktree. The command doesn't grant trust. If you only trusted the previous run, you'll need to confirm trust again before opening that trusted transcript. Quitting with `/exit` releases the pane and removes the resume command.
+Detaching leaves CodeNinja running. For a Herdr **server restart**, Herdr 0.9.2 or newer can restore the session once its transcript exists and `codeninja` is on `PATH`. CodeNinja reports `codeninja --resume <sessionId>` when it saves the first prompt, without waiting for a model reply. Restoring an interrupted turn opens the saved conversation without resubmitting the prompt.
+
+After `/clear`, CodeNinja replaces the old resume command with `codeninja` until the new transcript exists. A restart in that interval starts a fresh session with the normal startup defaults. Both commands include `-w <name>` for a named worktree. Neither grants trust. If you only trusted the previous run, you'll need to confirm trust again before opening that trusted transcript. Quitting with `/exit` releases the pane and removes the resume command.
 
 If the agent is missing, check `herdr agent list` and `herdr agent explain <pane-id> --json`. For metadata inspect `herdr pane get <pane-id>`. CodeNinja needs `HERDR_ENV=1`, `HERDR_PANE_ID`, an absolute `HERDR_BIN_PATH` and `HERDR_SOCKET_PATH` from Herdr. Look for `startup-note` and `herdr` entries in the [session diagnostics log](../README.md#logging). A failed report doesn't stop the model turn.
 

@@ -263,14 +263,57 @@ class HerdrLifecycle(unittest.TestCase):
             self.wait_status(None)
             self.wait_for("viewers closed", panes, lambda ps: set(ps) == {self.pane})
 
+    def only_transcript(self):
+        transcripts = [p for p in self.sessions.glob("*/*.jsonl") if p.suffixes == [".jsonl"]]
+        self.assertEqual(len(transcripts), 1, transcripts)
+        return transcripts[0]
+
+    def test_restart_during_first_turn(self):
+        self.configure(responses=[{"delay": 60, "content": "UNFINISHED_REPLY"}])
+        with self.server():
+            self.launch()
+            self.cli("pane", "run", self.pane, "interrupted first prompt")
+            self.wait_for("first request", self.provider.bodies, bool)
+            self.wait_status("working")
+            transcript = self.only_transcript()
+            self.assertIn("interrupted first prompt", transcript.read_text(encoding="utf-8"))
+            time.sleep(1)  # Allow Herdr's debounced session snapshot to reach disk.
+
+        with self.server():
+            self.wait_status("idle")
+            self.wait_text(f"Resumed session {transcript.stem}")
+            self.assertEqual(len(self.provider.bodies()), 1)  # No automatic replay.
+            self.cli("pane", "run", self.pane, "/exit")
+            self.wait_status(None)
+
+    def test_restart_after_clear_before_next_prompt(self):
+        self.configure()
+        with self.server():
+            self.launch()
+            self.turn("first turn", "FIRST_REPLY")
+            previous = self.only_transcript()
+            self.cli("pane", "run", self.pane, "/clear")
+            self.wait_text("Cleared: started session")
+            self.wait_status("idle")
+            self.assertEqual(self.only_transcript(), previous)
+            time.sleep(1)  # Allow Herdr's debounced session snapshot to reach disk.
+
+        with self.server():
+            self.wait_status("idle")
+            self.turn("fresh turn", "SECOND_REPLY")
+            messages = self.provider.bodies()[-1]["messages"]
+            self.assertEqual([m["role"] for m in messages if m["role"] != "system"], ["user"])
+            self.assertIn("fresh turn", messages[-1]["content"])
+            self.assertNotIn("SECOND_REPLY", previous.read_text(encoding="utf-8"))
+            self.cli("pane", "run", self.pane, "/exit")
+            self.wait_status(None)
+
     def test_restart(self):
         self.configure()
         with self.server():
             self.launch()
             self.turn("first turn", "FIRST_REPLY")
-            transcripts = [p for p in self.sessions.glob("*/*.jsonl") if p.suffixes == [".jsonl"]]
-            self.assertEqual(len(transcripts), 1, transcripts)
-            transcript = transcripts[0]
+            transcript = self.only_transcript()
             self.assertIn("FIRST_REPLY", transcript.read_text(encoding="utf-8"))
             time.sleep(1)  # Allow Herdr's debounced session snapshot to reach disk.
 

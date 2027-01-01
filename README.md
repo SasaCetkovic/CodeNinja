@@ -457,7 +457,7 @@ Enter an option number or type your own answer. After `agents.questions.timeoutM
 
 ### Herdr
 
-Run `codeninja` in a [Herdr](https://herdr.dev) pane in a trusted project. CodeNinja reports working, idle and blocked states itself. No plugin is needed. Once the transcript exists, Herdr can restart the session if `codeninja` is on `PATH`.
+Run `codeninja` in a [Herdr](https://herdr.dev) pane in a trusted project. CodeNinja reports working, idle and blocked states itself. No plugin is needed. With `codeninja` on `PATH`, Herdr can restore the session as soon as the first prompt is saved, even before the model replies. A restart after `/clear` opens a fresh session instead of bringing back the cleared conversation.
 
 To display the active profile name in the sidebar, publish model, reasoning effort and usage values with separate [label tokens](docs/herdr.md#sidebar-and-metadata), and open native chat, sub-agent and question panes, add this to your CodeNinja settings and restart the CLI:
 

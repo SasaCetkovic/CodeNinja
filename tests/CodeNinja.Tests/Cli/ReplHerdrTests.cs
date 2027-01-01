@@ -304,23 +304,57 @@ public sealed class ReplHerdrTests : IDisposable
         Assert.Equal(["codeninja", "--resume", id], Resume(report));
     }
 
-    [Fact]
-    public async Task InAWorktree_TheResumeCommandNamesIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClearReplacesTheWorktreeResumeCommandUntilTheNextFirstPromptIsSaved(bool metadata)
     {
         var herdr = new FakeHerdr();
+        var first = new Gate();
+        var fresh = new Gate();
+        var handler = new Handler { OnRequestAsync = (number, token) => (number == 1 ? first : fresh).HoldAsync(token) };
         using var input = new GatedInput();
         using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
-        await using (var repl = await CreateAsync(new Handler(), terminal, herdr, worktree: "feature-x"))
+        await using var repl = await CreateAsync(handler, terminal, herdr, Settings(metadata: metadata), worktree: "feature-x");
+        var running = Task.Run(() => repl.RunAsync());
+        await Until(() => LastState(herdr) == "idle");
+        Assert.Empty(Resume(herdr.Reports[^1]));
+
+        bool Reported(string state, string? id)
         {
-            var running = Task.Run(() => repl.RunAsync());
-            input.Give("hello");
-            await Until(() => herdr.Reports.LastOrDefault() is { } last && FakeHerdr.Value(last, "--agent-session-id") is not null &&
-                              FakeHerdr.Value(last, "--state") == "idle");
-            input.Give(null);
-            Assert.Equal(0, await running.WaitAsync(Wait));
+            var last = herdr.Reports[^1];
+            return FakeHerdr.Value(last, "--state") == state && FakeHerdr.Value(last, "--agent-session-id") == id;
         }
 
-        Assert.Equal(["codeninja", "-w", "feature-x", "--resume", RootId()], Resume(herdr.Reports[^1]));
+        async Task CheckFirstTurnAsync(string prompt, Gate turn, string? previous = null)
+        {
+            input.Give(prompt);
+            await turn.Entered.WaitAsync(Wait);
+            var id = SessionFiles.IdOf(Assert.Single(SessionFiles.All(Sessions), path => path != previous));
+            try
+            {
+                await Until(() => Reported("working", id));
+                Assert.Equal(["codeninja", "-w", "feature-x", "--resume", id], Resume(herdr.Reports[^1]));
+            }
+            finally
+            {
+                turn.Release();
+            }
+
+            await Until(() => Reported("idle", id));
+        }
+
+        await CheckFirstTurnAsync("hello", first);
+        var previous = SessionFiles.Single(Sessions);
+        input.Give("/clear");
+        await Until(() => Reported("idle", null));
+        Assert.Equal(["codeninja", "-w", "feature-x"], Resume(herdr.Reports[^1]));
+        Assert.Equal(previous, SessionFiles.Single(Sessions));
+        Assert.DoesNotContain(herdr.Commands, c => c[1] == "release-agent");
+
+        await CheckFirstTurnAsync("fresh", fresh, previous);
+        input.Give(null);
+        Assert.Equal(0, await running.WaitAsync(Wait));
     }
 
     [Fact]

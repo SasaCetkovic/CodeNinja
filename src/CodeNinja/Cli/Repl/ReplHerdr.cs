@@ -18,6 +18,7 @@ public partial class Repl
     private readonly List<(object Key, string Message)> _herdrQuestions = [];
     private HerdrReporter? _herdr;
     private Session.Session? _herdrSession;
+    private HerdrSession? _herdrResume;
     private long? _herdrEstimatedContext;
     private string? _worktreeName;
 
@@ -176,12 +177,30 @@ public partial class Repl
         return HerdrMetadata.Create(session.SessionId, CurrentProfileName, profile.Model, session.Usage.Report().Total, context, activity, profile.EffectiveEffort);
     }
 
+    private void ReportHerdrPromptCommitted()
+    {
+        lock (_herdrLock)
+        {
+            // The working report can precede the first write. Don't wait for the model to answer.
+            if (_herdrResume?.Id is null)
+            {
+                ReportHerdrState();
+            }
+        }
+    }
+
     private HerdrSession? HerdrResumeTarget(Session.Session session)
     {
-        var id = session.SessionId;
-        if (!_herdrCanResume || !File.Exists(session.Store?.FilePath))
+        if (!_herdrCanResume)
         {
             return null;
+        }
+
+        var id = File.Exists(session.Store?.FilePath) ? session.SessionId : null;
+        // Initially there's no command. After /clear, omitting it would leave Herdr's old --resume in place.
+        if (_herdrResume?.Id == id)
+        {
+            return _herdrResume;
         }
 
         List<string> command = ["codeninja"];
@@ -190,9 +209,13 @@ public partial class Repl
             command.AddRange(["-w", worktree]);
         }
 
-        command.AddRange(["--resume", id]);
+        if (id is not null)
+        {
+            command.AddRange(["--resume", id]);
+        }
 
-        return new HerdrSession(id, command);
+        _herdrResume = new HerdrSession(id, command);
+        return _herdrResume;
     }
 
     private async Task ReleaseHerdrAsync()
