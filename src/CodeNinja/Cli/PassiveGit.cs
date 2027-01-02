@@ -173,6 +173,14 @@ internal sealed class PassiveGit : IDisposable
         return attached ? name[prefix.Length..] : "detached@" + hash[..7];
     }
 
+    internal static ProcessStartInfo StartInView(string root, IReadOnlyDictionary<string, string> environment, params ReadOnlySpan<string> arguments)
+    {
+        var start = Start(root);
+        foreach (var (key, value) in environment) start.Environment[key] = value;
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        return start;
+    }
+
     public async Task<(string Branch, ProcessRunResult Run)> StatusAsync(
         string root,
         IReadOnlyDictionary<string, string> environment,
@@ -181,17 +189,8 @@ internal sealed class PassiveGit : IDisposable
         CancellationToken cancellationToken)
     {
         var branch = await PrepareHeadAsync(root, purpose, options, cancellationToken);
-        var status = Start(root);
-        foreach (var (key, value) in environment)
-        {
-            status.Environment[key] = value;
-        }
-
         var porcelain = purpose != GitStatusPurpose.ChildContext;
-        status.ArgumentList.Add("status");
-        status.ArgumentList.Add("--ignore-submodules=all");
-        status.ArgumentList.Add(porcelain ? "--porcelain" : "--short");
-        status.ArgumentList.Add(porcelain ? "--untracked-files=all" : "--branch");
+        var status = StartInView(root, environment, "status", "--ignore-submodules=all", porcelain ? "--porcelain" : "--short", porcelain ? "--untracked-files=all" : "--branch");
         return (branch, await ProcessRunner.RunAsync(status, options, cancellationToken));
     }
 

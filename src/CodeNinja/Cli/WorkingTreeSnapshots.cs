@@ -21,7 +21,8 @@ public sealed record SnapshotResult(SnapshotStatus Status, string Text)
     }
 }
 
-internal sealed record GitSummary(string Branch, int Changes);
+// Changes includes untracked files. Optional line totals compare tracked text against HEAD, combining staged and unstaged edits.
+internal sealed record GitSummary(string Branch, int Changes, long? Added = null, long? Deleted = null);
 
 public static partial class WorkingTreeSnapshots
 {
@@ -32,10 +33,12 @@ public static partial class WorkingTreeSnapshots
     internal static async Task<ProcessRunResult> StatusAsync(string projectRoot, bool porcelain, ProcessRunOptions options, CancellationToken cancellationToken)
     {
         var purpose = porcelain ? GitStatusPurpose.WorktreeCleanup : GitStatusPurpose.ChildContext;
-        return (await ReadStatusAsync(projectRoot, purpose, options, cancellationToken)).Run;
+        using var view = new PassiveGit();
+        var environment = await PrepareStatusAsync(view, projectRoot, purpose, options, cancellationToken);
+        return (await view.StatusAsync(projectRoot, environment, purpose, options, cancellationToken)).Run;
     }
 
-    internal static async Task<GitSummary?> PaneStatusAsync(string projectRoot, CancellationToken cancellationToken)
+    internal static async Task<GitSummary?> PaneStatusAsync(string projectRoot, CancellationToken cancellationToken, bool includeLines = false)
     {
         // Project discovery stops at a .git directory or file. Don't probe plain directories or climb into a parent repo.
         if (!Path.Exists(Path.Combine(projectRoot, ".git")))
@@ -43,29 +46,61 @@ public static partial class WorkingTreeSnapshots
             return null;
         }
 
+        GitSummary? summary = null;
         try
         {
-            // Share one deadline across discovery, index copy, HEAD probes and status.
+            // Share one deadline and private view across discovery, index copy, HEAD probes, status and optional diff.
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(5));
             var options = new ProcessRunOptions(KillWhenCapped: true);
-            var (branch, run) = await ReadStatusAsync(projectRoot, GitStatusPurpose.StatusPane, options, deadline.Token);
+            using var view = new PassiveGit();
+            var environment = await PrepareStatusAsync(view, projectRoot, GitStatusPurpose.StatusPane, options, deadline.Token);
+            var (branch, run) = await view.StatusAsync(projectRoot, environment, GitStatusPurpose.StatusPane, options, deadline.Token);
             if (run.ExitCode != 0 || run.StdoutCapped || run.StandardError.Length != 0)
             {
                 return null;
             }
 
             // Porcelain v1 quotes embedded newlines. Renames and paths changed in both index and tree each occupy one line.
-            return new GitSummary(branch, run.StandardOutput.AsSpan().Count('\n'));
+            summary = new GitSummary(branch, run.StandardOutput.AsSpan().Count('\n'));
+            if (!includeLines) return summary;
+
+            var diff = PassiveGit.StartInView(projectRoot, environment, "diff", "--numstat", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "HEAD", "--");
+            return WithLineTotals(summary, await ProcessRunner.RunAsync(diff, options, deadline.Token));
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            // Optional display only: even a native filesystem probe failure must not fault the ticker at shutdown.
-            return null;
+            // Optional display only. Preserve the branch and file count if only the diff failed or timed out.
+            return summary;
         }
     }
 
-    private static async Task<(string Branch, ProcessRunResult Run)> ReadStatusAsync(string projectRoot, GitStatusPurpose purpose, ProcessRunOptions options, CancellationToken cancellationToken)
+    private static GitSummary WithLineTotals(GitSummary summary, ProcessRunResult diff)
+    {
+        if (diff.ExitCode != 0 || diff.StdoutCapped || diff.CleanupIncomplete || diff.StandardError.Length != 0) return summary;
+
+        // Without -z, Git quotes tabs and newlines in paths and emits one record even for renames. Binary rows have no counts.
+        long added = 0, deleted = 0;
+        Span<Range> fields = stackalloc Range[3];
+        var text = diff.StandardOutput.AsSpan();
+        foreach (var range in text.Split('\n'))
+        {
+            var row = text[range];
+            if (row.IsEmpty || row.StartsWith("-\t-\t", StringComparison.Ordinal)) continue;
+            if (row.Split(fields, '\t') != 3 || !long.TryParse(row[fields[0]], NumberStyles.None, CultureInfo.InvariantCulture, out var plus) ||
+                !long.TryParse(row[fields[1]], NumberStyles.None, CultureInfo.InvariantCulture, out var minus)) return summary;
+            added = checked(added + plus);
+            deleted = checked(deleted + minus);
+        }
+        return summary with { Added = added, Deleted = deleted };
+    }
+
+    private static async Task<IReadOnlyDictionary<string, string>> PrepareStatusAsync(
+        PassiveGit view,
+        string projectRoot,
+        GitStatusPurpose purpose,
+        ProcessRunOptions options,
+        CancellationToken cancellationToken)
     {
         var pane = purpose == GitStatusPurpose.StatusPane;
         var (status, repository) = await LocateAsync(projectRoot, options.Timeout ?? _gitTimeout, cancellationToken, pinRoot: pane);
@@ -74,7 +109,6 @@ public static partial class WorkingTreeSnapshots
             throw new IOException(status.Status == SnapshotStatus.NotGit ? "not a Git repository" : status.Text);
         }
 
-        using var view = new PassiveGit();
         var environment = view.Prepare(projectRoot, pane ? null : repository.IndexPath, repository.ObjectsPath, repository.Format);
         if (pane)
         {
@@ -87,7 +121,7 @@ public static partial class WorkingTreeSnapshots
             view.CopyExcludes(repository.CommonDirectory);
         }
 
-        return await view.StatusAsync(projectRoot, environment, purpose, options, cancellationToken);
+        return environment;
     }
 
     private static string ObjectStorePath(string sessionFolder)

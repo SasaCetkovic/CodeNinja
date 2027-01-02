@@ -80,7 +80,8 @@ public static class UserSettingsFile
                 ChatSettings.DefaultMaxMessages,
                 ChatSettings.DefaultMaxDeliveryMessages,
                 ChatSettings.DefaultMaxWakeRuns),
-            Herdr = new HerdrSettings(Enabled: true, Metadata: false, Panes: false)
+            // Leave panel unset so enabling panes also enables the installed App chat.
+            Herdr = new HerdrSettings(Enabled: true, Metadata: false, Panes: false, Core: true)
         };
 
         return JsonSerializer.Serialize(settings, SettingsJsonContext.Write.Settings) + "\n";

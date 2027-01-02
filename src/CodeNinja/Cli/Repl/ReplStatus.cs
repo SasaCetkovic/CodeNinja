@@ -59,17 +59,13 @@ public partial class Repl
         Volatile.Write(ref _statusContext, CurrentContextFill());
         Volatile.Write(ref _statusPane, pane);
         RenderStatus();
-        StartStatusTicker();
     }
 
     private void BeginStatusIdle(bool refreshContext = false)
     {
-        if (Volatile.Read(ref _statusPane) is null)
-        {
-            return;
-        }
+        if (_herdrPanel is null && Volatile.Read(ref _statusPane) is null) return;
 
-        if (refreshContext)
+        if (refreshContext && Volatile.Read(ref _statusPane) is not null)
         {
             Volatile.Write(ref _statusContext, CurrentContextFill());
         }
@@ -145,12 +141,21 @@ public partial class Repl
     // The startup estimate may predate the repo map, catalogs and tools loaded in the background.
     private void RefreshStatusEstimate()
     {
-        if (Volatile.Read(ref _statusPane) is null || _promptTokens.Last is not null)
+        if ((_herdrPanel is null && Volatile.Read(ref _statusPane) is null) || _promptTokens.Last is not null) return;
+
+        // The root waits for the loader before it mutates history. Cache the new estimate here,
+        // never from the bridge worker or a provider callback.
+        var context = CurrentContextFill();
+        if (_herdrPanel is not null)
         {
-            return;
+            lock (_herdrLock)
+            {
+                _herdrEstimatedContext = context.Tokens;
+                _herdrPanel.RequestRefresh();
+            }
         }
 
-        Volatile.Write(ref _statusContext, CurrentContextFill());
+        Volatile.Write(ref _statusContext, context);
         RenderStatus();
     }
 
@@ -249,48 +254,84 @@ public partial class Repl
 
     private void StartStatusTicker()
     {
+        var tmux = Volatile.Read(ref _statusPane) is not null;
+        if (!tmux && _herdrPanel is null) return;
+
         var stop = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _statusTickerStop = stop;
         using (ExecutionContext.SuppressFlow())
         {
-            _statusTicker = Task.Run(() => Task.WhenAll(TickStatusAsync(stop.Token), PollStatusGitAsync(stop.Token)), stop.Token);
+            // Herdr advances the clock locally between snapshots. Only tmux needs a tick here.
+            _statusTicker = Task.Run(() => tmux
+                ? Task.WhenAll(TickStatusAsync(stop.Token), PollStatusGitAsync(stop.Token))
+                : PollStatusGitAsync(stop.Token), stop.Token);
         }
     }
 
-    // One reader per open pane. A slow status cannot hold up the clock, the prompt or another render.
-    private async Task PollStatusGitAsync(CancellationToken cancellationToken)
+    // One reader shared by both displays. A slow status cannot hold up the prompt or a render.
+    private Task PollStatusGitAsync(CancellationToken cancellationToken)
     {
-        if (_settings.Restricted)
-        {
-            return;
-        }
+        if (_settings.Restricted) return Task.CompletedTask;
+        return PollStatusGitAsync(
+            Volatile.Read(ref _statusPane) is not null,
+            _herdrPanel,
+            RefreshStatusGitAsync,
+            () => Volatile.Read(ref _statusIdle) && Volatile.Read(ref _statusGitRequested),
+            TimeProvider.System,
+            cancellationToken);
+    }
 
+    private async Task<bool> RefreshStatusGitAsync(bool includeLines, CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _statusIdle)) Volatile.Write(ref _statusGitRequested, false);
+        var git = await WorkingTreeSnapshots.PaneStatusAsync(_projectRoot, cancellationToken, includeLines);
+        if (Interlocked.Exchange(ref _statusGit, git) != git) _herdrPanel?.RequestRefresh();
+        RenderStatus();
+        return git is not null;
+    }
+
+    internal static async Task PollStatusGitAsync(
+        bool tmux,
+        HerdrPanelBridge? panel,
+        Func<bool, CancellationToken, Task<bool>> refresh,
+        Func<bool> requested,
+        TimeProvider time,
+        CancellationToken cancellationToken)
+    {
         while (!cancellationToken.IsCancellationRequested)
         {
-            if (Volatile.Read(ref _statusIdle))
+            var connection = panel?.ObserveConnection();
+            var includeLines = connection?.Connected == true;
+            if (!tmux && !includeLines)
             {
-                Volatile.Write(ref _statusGitRequested, false);
-            }
-
-            var git = await WorkingTreeSnapshots.PaneStatusAsync(_projectRoot, cancellationToken);
-            Volatile.Write(ref _statusGit, git);
-            RenderStatus();
-
-            // Don't retry failed or unavailable Git probes after every command.
-            if (git is null)
-            {
-                await Task.Delay(_GitRefreshInterval, cancellationToken);
+                // No consumer: sleep until the bridge sees a live ping, or exit with its worker.
+                if (connection is null || !await connection.Value.Next.WaitAsync(cancellationToken)) return;
                 continue;
             }
 
-            // Coalesce quick commands. Also pick up edits during long turns and changes made outside CodeNinja.
-            var refreshed = Stopwatch.GetTimestamp();
+            var available = await refresh(includeLines, cancellationToken);
+            await WaitForRefreshAsync(available, connection?.Next);
+        }
+
+        // Coalesce quick commands; retry a failed probe only on the long interval. A new
+        // connection needs a fresh result with line counts even during either wait.
+        async Task WaitForRefreshAsync(bool available, Task<bool>? next)
+        {
+            using var timer = new PeriodicTimer(available ? _GitRefreshCooldown : _GitRefreshInterval, time);
+            var refreshed = time.GetTimestamp();
             do
             {
-                await Task.Delay(_GitRefreshCooldown, cancellationToken);
+                var tick = timer.WaitForNextTickAsync(cancellationToken).AsTask();
+                if (next is not null && await Task.WhenAny(tick, next) == next)
+                {
+                    if (await next || !tmux) return;
+                    // Worker exit: keep the current tmux cooldown, without a panel wake.
+                    panel = null;
+                    next = null;
+                }
+                await tick;
             }
-            while (Stopwatch.GetElapsedTime(refreshed) < _GitRefreshInterval &&
-                   !(Volatile.Read(ref _statusIdle) && Volatile.Read(ref _statusGitRequested)));
+            while (available && time.GetElapsedTime(refreshed) < _GitRefreshInterval && !requested());
         }
     }
 

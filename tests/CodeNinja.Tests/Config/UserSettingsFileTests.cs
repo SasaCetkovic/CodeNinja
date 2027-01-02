@@ -42,7 +42,8 @@ public class UserSettingsFileTests : IDisposable
             Assert.Equal(JsonValueKind.False, tmux.GetProperty("statusPane").ValueKind);
             // Herdr lifecycle reporting is on, metadata and viewer panes are opt-in.
             var herdr = doc.RootElement.GetProperty("herdr");
-            Assert.Equal(["enabled", "metadata", "panes"], herdr.EnumerateObject().Select(p => p.Name));
+            Assert.Equal(["enabled", "metadata", "panes", "core"], herdr.EnumerateObject().Select(p => p.Name));
+            Assert.True(herdr.GetProperty("core").GetBoolean());
             Assert.True(herdr.GetProperty("enabled").GetBoolean());
             Assert.False(herdr.GetProperty("metadata").GetBoolean());
             Assert.False(herdr.GetProperty("panes").GetBoolean());
@@ -172,7 +173,7 @@ public class UserSettingsFileTests : IDisposable
                 MaxMessages: ChatSettings.DefaultMaxMessages,
                 MaxDeliveryMessages: ChatSettings.DefaultMaxDeliveryMessages,
                 MaxWakeRuns: ChatSettings.DefaultMaxWakeRuns),
-            Herdr = new HerdrSettings(Enabled: true, Metadata: false, Panes: false),
+            Herdr = new HerdrSettings(Enabled: true, Metadata: false, Panes: false, Core: true),
             Agents = new AgentsSettings(
                 Routing: new RoutingSettings(Policy: RoutingSettings.DefaultPolicy),
                 Claude: new ClaudeRunnerSettings(Interactive: false, IdleMinutes: ClaudeRunnerSettings.DefaultIdleMinutes),

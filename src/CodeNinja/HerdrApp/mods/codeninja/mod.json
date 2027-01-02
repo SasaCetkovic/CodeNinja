@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "focusable": true,
+  "overlay": { "kind": "dialog", "width": 460, "height": 600 },
+  "palette": [
+    { "title": "CodeNinja panel", "command": "mod.open", "args": { "name": "codeninja" }, "words": "chat questions review findings claims verification sessions" }
+  ]
+}

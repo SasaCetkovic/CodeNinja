@@ -427,7 +427,8 @@ public class SettingsValidationTests
     {
         string json = value ? "true" : "false";
         Assert.Equal(value, LoadFile($$"""{ "herdr": { "enabled": {{json}} } }""").Herdr!.Enabled);
-        Assert.Null(LoadFile("""{ "herdr": {} }""").Herdr!.Enabled);
+        Assert.Equal(new HerdrSettings(Core: value, Panel: value), LoadFile($$"""{ "herdr": { "core": {{json}}, "panel": {{json}} } }""").Herdr);
+        Assert.Equal(new HerdrSettings(), LoadFile("""{ "herdr": {} }""").Herdr);
     }
 
     // editor.variable takes the two variable names exactly as they are spelled.

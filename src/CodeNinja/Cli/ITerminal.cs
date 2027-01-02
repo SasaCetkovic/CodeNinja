@@ -25,6 +25,9 @@ public interface ITerminal : ITurnTerminal
 
     bool IsInteractive => false;
 
+    // Only a live terminal may accept out-of-band controls, never a transcript or protocol stream.
+    internal Action<string>? OscWriter => null;
+
     bool CanReplaceErrorLine => false;
 
     // Tool activity uses stdout interactively and stderr in one-shot mode. Redirection can differ by stream.

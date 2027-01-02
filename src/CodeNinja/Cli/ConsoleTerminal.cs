@@ -46,6 +46,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
 
     // Exit and signal handlers can interrupt a read and must know whether to restore the terminal.
     private volatile bool _pasteModeOn;
+    private volatile bool _terminalLost;
     private bool _reasoningRendered;
 
     // Buffer turn output under _writeLock so it can't overwrite the line the user is composing.
@@ -135,6 +136,9 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     }
 
     public bool IsInteractive => _useLineEditor;
+
+    // Like editor controls, OSC frames must bypass buffered turn output and never become part of a redrawn prompt.
+    Action<string>? ITerminal.OscWriter => _isRealConsole && _useLineEditor && _readKey is null && !_terminalLost ? WriteEditorOutput : null;
 
     public bool CanReplaceErrorLine { get; }
 
@@ -644,7 +648,8 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException)
         {
-            // The terminal went away (stdin closed, hang-up): end of input, as for a plain read.
+            // The terminal went away. End the loop like EOF, but leave the recovery command armed.
+            _terminalLost = true;
             return new PromptRead(null, Preempted: false);
         }
         finally
@@ -804,6 +809,7 @@ public partial class ConsoleTerminal : ITerminal, IDisposable
     // Leave context.Cancel false so the signal still ends the process.
     private void OnTerminatingSignal(PosixSignalContext context)
     {
+        _terminalLost = true;
         SwitchPasteOffAtEnd();
     }
 

@@ -5,7 +5,11 @@ namespace CodeNinja;
 
 public static class Program
 {
-    public static Task<int> Main(string[] args) => RunAsync(args, configureServices: null);
+    public static Task<int> Main(string[] args)
+    {
+        HerdrOsc.CaptureToken();
+        return RunAsync(args, configureServices: null);
+    }
 
     internal static async Task<int> RunAsync(string[] args, Action<IServiceCollection>? configureServices, CancellationToken cancellationToken = default)
     {

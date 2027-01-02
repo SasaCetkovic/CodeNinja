@@ -79,6 +79,7 @@ internal sealed partial class CommandLineBuilder
         rootCommand.Add(BuildAcpCommand());
         rootCommand.Add(BuildTrustCommand());
         rootCommand.Add(BuildSessionCommand());
+        rootCommand.Add(HerdrAppCommand.Create(_streams, _projectRoots));
         rootCommand.Add(BuildProfilesCommand());
         rootCommand.Add(BuildProvidersCommand());
         rootCommand.Add(IsolatedCommand.Create(_streams));

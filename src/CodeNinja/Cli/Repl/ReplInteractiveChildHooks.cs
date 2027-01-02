@@ -7,7 +7,17 @@ public partial class Repl
 {
     private sealed partial class InteractiveChild
     {
-        // RunAsync already committed pasted prompts. Only text typed directly in the pane needs a transcript entry.
+        // Core can wait for a human draft between reserving a wake and actually submitting it.
+        // Until its own prompt hook arrives, neither a tool call nor a Stop belongs to that wake.
+        private InteractiveRun? HookRun => _run is { CorePaste: true } && (_typedTurn || _pending is not null) ? null : _run;
+
+        private bool OwnsCoreTurn(InteractiveRun run)
+        {
+            // _typedTurn alone can't distinguish an idle terminal from an unsent human draft.
+            // SubmitPrompt clears _pending only for the matching automatic submission.
+            lock (_lock) return !_released && _run == run && _pending is null && !_typedTurn && !run.Stops.Reader.TryPeek(out _);
+        }
+
         private string? SubmitPrompt(string? prompt)
         {
             InteractivePaste? kind;
@@ -20,11 +30,29 @@ public partial class Repl
                 }
 
                 kind = _pending;
-                _pending = null;
+                if (_run is { CorePaste: true } run)
+                {
+                    // The TUI may strip surrounding whitespace (including our protective space
+                    // before / or !) and normalize line endings, but never match just a prefix.
+                    var text = run.SubmittedText;
+                    var match = kind is not null && text is not null && prompt?.Trim().ReplaceLineEndings("\n") == text.Trim().ReplaceLineEndings("\n");
+                    if (kind is null || (match && _typedTurn))
+                    {
+                        // Both prompts are already in flight; no reliable way to attribute the Stop.
+                        run.Stops.Writer.TryWrite(InteractiveStop.TurnFailed("a manual turn overlapped the submitted prompt"));
+                    }
+                    if (!match || _typedTurn) kind = null;
+                    else Scope.Child.CommitUserMessage(new ChatMessage(ChatRole.User, text));
+                }
                 earlier = _earlierMessages;
                 if (kind is null)
                 {
                     _typedTurn = true;
+                    Scope.Child.CommitUserMessage(new ChatMessage(ChatRole.User, prompt ?? string.Empty));
+                }
+                else
+                {
+                    _pending = null;
                 }
             }
 
@@ -32,11 +60,6 @@ public partial class Repl
             if (kind == InteractivePaste.Wake)
             {
                 return null;
-            }
-
-            if (kind is null)
-            {
-                Commit(new UserExchangeUnit(new ChatMessage(ChatRole.User, prompt ?? string.Empty)));
             }
 
             return kind == InteractivePaste.Task
@@ -49,12 +72,11 @@ public partial class Repl
             bool running;
             lock (_lock)
             {
-                if (_released || (_run is null && !_typedTurn))
+                running = HookRun is not null;
+                if (_released || (!running && !_typedTurn))
                 {
                     return false;
                 }
-
-                running = _run is not null;
             }
 
             if (running)
@@ -76,7 +98,7 @@ public partial class Repl
                     return null;
                 }
 
-                if (_run is null || !_run.Stops.Writer.TryWrite(stop))
+                if (HookRun is not { } run || !run.Stops.Writer.TryWrite(stop))
                 {
                     // Finish the typed exchange before a waiting wake can append its prompt.
                     Scope.Child.CommitUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, message)));
@@ -103,12 +125,13 @@ public partial class Repl
             bool typed;
             lock (_lock)
             {
+                var run = HookRun;
                 _typedTurn = false;
-                typed = _run is null;
+                typed = run is null;
                 if (!_released)
                 {
                     // Nothing waits for its reply: the turn has ended.
-                    _run?.Stops.Writer.TryWrite(InteractiveStop.TurnFailed(failure));
+                    run?.Stops.Writer.TryWrite(InteractiveStop.TurnFailed(failure));
                 }
             }
 

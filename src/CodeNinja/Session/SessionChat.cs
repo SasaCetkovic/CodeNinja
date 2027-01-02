@@ -412,9 +412,10 @@ public sealed partial class SessionChat : IDisposable
             AddCommittedMessage(message);
             cursorError = skipMainDelivery ? SkipDeliveryLocked(MainAgent, message.Id) : null;
 
-            if (integration is not null && _unresolvedIssues.Count > 0)
+            if (integration is not null)
             {
-                outstandingIssues = IssuePreview();
+                _latestVerification = (integration, message.Text);
+                if (_unresolvedIssues.Count > 0) outstandingIssues = IssuePreview();
             }
         }
 

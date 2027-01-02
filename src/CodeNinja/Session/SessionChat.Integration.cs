@@ -5,6 +5,13 @@ namespace CodeNinja.Session;
 public sealed partial class SessionChat
 {
     private long _lastLoadedIntegrationId;
+    private (string Status, string Text)? _latestVerification;
+
+    // Display only committed reports and public build notices, never raw Verify results.
+    internal (string Status, string Text)? LatestVerification
+    {
+        get { lock (_lock) return _latestVerification; }
+    }
 
     private string? ValidateIntegration(string sender, string? integration)
     {
@@ -48,6 +55,7 @@ public sealed partial class SessionChat
         }
 
         _lastLoadedIntegrationId = message.Id;
+        _latestVerification = (result, message.Text);
         return true;
     }
 }

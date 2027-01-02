@@ -1,10 +1,12 @@
-# Use CodeNinja inside Herdr
+# Use CodeNinja inside Herdr 1 (TUI)
 
-Start `codeninja` in a [Herdr](https://herdr.dev/tui/docs/agents/) pane in a trusted workspace. CodeNinja reports its own state; there is no plugin or `herdr integration install` step. A normal interactive session shows up as `codeninja` in `herdr agent list`.
+Using the Herdr 2 desktop app or `hc`? See [Herdr App and Core](herdr-app.md) for the launcher, live panel, child terminals and session recovery.
+
+Start `codeninja` in a [Herdr 1](https://herdr.dev/tui/docs/agents/) pane in a trusted workspace. CodeNinja reports its own state; there is no plugin or `herdr integration install` step. A normal interactive session shows up as `codeninja` in `herdr agent list`.
 
 ## Settings
 
-These are the defaults. Change the `herdr` section of your [CodeNinja settings](../settings.default.jsonc) and restart CodeNinja to apply changes.
+These are the defaults relevant to Herdr 1. Change the `herdr` section of your [CodeNinja settings](../settings.default.jsonc) and restart CodeNinja to apply changes. The additional `core` and `panel` switches are for [Herdr 2](herdr-app.md) only.
 
 ```json
 {
@@ -105,4 +107,19 @@ dotnet build CodeNinja.slnx -warnaserror
 CODENINJA_CMD="$PWD/src/CodeNinja/bin/Debug/net11.0/CodeNinja" python3 -B tests/e2e/herdr/lifecycle.py -v
 ```
 
-Or run `tests/run-all.sh --herdr` to include these checks in the full suite. The [test script](../tests/e2e/herdr/lifecycle.py) uses a temporary home, workspace and named Herdr server, not your default session. It talks only to a loopback model fixture. It checks state transitions, metadata, native chat and child panes, a `RequestInput` round trip, cleanup and restoration after a server restart. Local Claude and Agy stand-ins exercise the real hook relay, multiline input and chat wakes without external accounts.
+The [Herdr 1 script](../tests/e2e/herdr/lifecycle.py) uses a temporary home, workspace and named Herdr server, not your default session. It checks state transitions, metadata, native panes, a `RequestInput` round trip, cleanup and restoration after a server restart. A loopback model and local Claude and Agy stand-ins exercise the hook relay, multiline input and chat wakes without external accounts.
+
+`tests/run-all.sh --herdr` adds both generations to the full suite. It also needs Node.js 22.15+ for the mod tests. To run just the [Core protocol and panel tests](../tests/e2e/herdr/core.py) and [mod tests](../tests/e2e/herdr/mod.mjs) after building:
+
+```sh
+CODENINJA_CMD="$PWD/src/CodeNinja/bin/Debug/net11.0/CodeNinja" python3 -B tests/e2e/herdr/core.py -v
+node --test tests/e2e/herdr/mod.mjs
+```
+
+These use a stand-in `hc` and a simulated mod host. If `herdr-app` is on `PATH`, the mod tests also run `herdr-app check` on a temporary copy. Neither test needs your running Core or desktop session.
+
+For a separate [real Core check](../tests/e2e/herdr/live_core.py), put `hc` and `rg` on `PATH` and run the following. It starts its own Core with a private socket and temporary home, using a loopback provider and stand-ins for Claude and Agy.
+
+```sh
+CODENINJA_CMD="$PWD/src/CodeNinja/bin/Debug/net11.0/CodeNinja" python3 -B tests/e2e/herdr/live_core.py -v
+```

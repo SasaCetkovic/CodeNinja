@@ -430,9 +430,15 @@
   "herdr": {
     // Master switch for interactive sessions inside Herdr. Report status and a resume command.
     "enabled": true,
-    // Also publish the model, token counts, context utilization and activity to Herdr.
+    // Inside Herdr Core, report OSC 7501 status and OSC 7577 resume information.
+    "core": true,
+    // Publish the model, token counts, context utilization and activity to Herdr 1.
     "metadata": false,
-    // Use native Herdr splits for chat, questions, subagent output and opted-in interactive runners (macOS/Linux).
+    // By default the installed App panel follows panes. Set false to opt out, or true for manual use without panes.
+    // The local panel shares private session data and accepts operator chat and answers.
+    // "panel": true,
+    // Herdr App: keep Chat and status below the terminal, show questions and list children in the sidebar. Agent tabs are optional under Sessions.
+    // Also enables Herdr 1 viewers and opted-in interactive runners (macOS/Linux).
     "panes": false
   },
   // Environment variable to consult for the external editor: EDITOR or VISUAL.

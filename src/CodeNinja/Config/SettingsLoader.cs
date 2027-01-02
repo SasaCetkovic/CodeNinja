@@ -862,7 +862,9 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     {
         { "enabled", _booleanValue },
         { "metadata", _booleanValue },
-        { "panes", _booleanValue }
+        { "panes", _booleanValue },
+        { "core", _booleanValue },
+        { "panel", _booleanValue }
     });
 
     private static readonly FrozenDictionary<string, Rule> _chatRules = Rules(new()
@@ -1870,7 +1872,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
                 h.MaxMessages ?? l.MaxMessages,
                 h.MaxDeliveryMessages ?? l.MaxDeliveryMessages,
                 h.MaxWakeRuns ?? l.MaxWakeRuns)),
-            MergeObjects(lower.Herdr, higher.Herdr, (l, h) => new HerdrSettings(h.Enabled ?? l.Enabled, h.Metadata ?? l.Metadata, h.Panes ?? l.Panes)),
+            MergeObjects(lower.Herdr, higher.Herdr, (l, h) => new HerdrSettings(h.Enabled ?? l.Enabled, h.Metadata ?? l.Metadata, h.Panes ?? l.Panes, h.Core ?? l.Core, h.Panel ?? l.Panel)),
             higher.Effort ?? lower.Effort,
             MergeObjects(lower.Harness, higher.Harness, HarnessSettings.Merge)
         );

@@ -19,6 +19,7 @@ public sealed partial class SessionChat
     private void AddCommittedMessage(SessionChatMessage message)
     {
         _messages.Add(message);
+        if (message.Sender == "verify" && !message.IsQuestion) _latestVerification = ("build notice", message.Text);
         if (message.Issue is { } issue)
         {
             ApplyIssue(message, issue);

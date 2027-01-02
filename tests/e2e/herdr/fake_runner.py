@@ -43,6 +43,11 @@ def claude():
     for turn in ("task", "wake"):
         prompt = read_prompt()
         send("UserPromptSubmit", prompt=prompt)
+        if prompt == "wait for cancellation":
+            # Never report OSC 7501. Record the actual key, not the Core RPC name.
+            (Path.home() / "submitted").touch()
+            (Path.home() / "cancel-key").write_bytes(os.read(0, 1))
+            return
         send("Stop", stop_hook_active=False, last_assistant_message=f"claude {turn}: {prompt}")
 
 

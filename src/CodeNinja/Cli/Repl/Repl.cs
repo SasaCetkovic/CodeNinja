@@ -270,6 +270,9 @@ public partial class Repl : IAsyncDisposable
 
         await ReleaseMcpConnectAsync();
 
+        if (_herdrChatOpening is not null) await _herdrChatOpening;
+        if (_herdrPanel is not null) await _herdrPanel.DisposeAsync();
+
         // Wake runs still need the stores, and interactive panes need the relay until they close.
         await CloseChatAtDisposeAsync();
         await StopInteractiveRelayAsync();
@@ -578,6 +581,8 @@ public partial class Repl : IAsyncDisposable
             await EnsureSessionStartAsync("startup", cancellationToken);
             await OpenStatusPaneAsync(cancellationToken);
             await StartInteractiveChatAsync(cancellationToken);
+            await StartHerdrPanelAsync();
+            StartStatusTicker();
             DecideInteractiveRunners(interactiveRepl: true);
             _midTurnEnabled = true;
 

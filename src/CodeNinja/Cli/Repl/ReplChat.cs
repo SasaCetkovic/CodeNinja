@@ -119,6 +119,7 @@ public partial class Repl
         chat.CursorWriteFailed += reason => LogChat("writeFailed", SessionChat.MainAgent, null, reason);
         chat.MessageAdded += message =>
         {
+            _herdrPanel?.RequestRefresh();
             WriteFeed(state);
             if (message.Mentions.Contains(SessionChat.MainAgent) && room.Scheduler.RootWakes && ChatLimits.EffectiveMaxWakeRuns > 0 &&
                 state.IsDelegatingTo(message.Sender))
@@ -126,7 +127,11 @@ public partial class Repl
                 state.EnqueueMainFork(message, (batch, token) => AnswerInChatAsync(state, batch, token), _lifetime.Token);
             }
         };
-        chat.QuestionResolved += record => WriteFeedResolution(state, record);
+        chat.QuestionResolved += record =>
+        {
+            _herdrPanel?.RequestRefresh();
+            WriteFeedResolution(state, record);
+        };
 
         return state;
     }
@@ -752,11 +757,11 @@ public partial class Repl
     }
 
     // The side fork answers operator posts addressed to main without adding them to the main conversation.
-    private void PostOperatorLine(ChatState state, string line)
+    private string? PostOperatorLine(ChatState state, string line)
     {
         if (string.IsNullOrWhiteSpace(line))
         {
-            return;
+            return "The message text is empty.";
         }
 
         // Leave the budget reset to ChatScheduler.OnMessage so rejected posts don't reset it.
@@ -770,7 +775,7 @@ public partial class Repl
                 state.EnqueueMainFork(message, (batch, token) => AnswerInChatAsync(state, batch, token), _lifetime.Token);
             }
 
-            return;
+            return null;
         }
 
         var error = result.Error ?? "error: the message was not posted";
@@ -780,6 +785,7 @@ public partial class Repl
         }
 
         WriteFeedLine(state, "! not posted: " + StripErrorPrefix(error));
+        return result.WriteFailed ? "Cannot save the chat message." : error;
     }
 
     [GeneratedRegex(@"(?:^|(?<=\s))(@[A-Za-z0-9_-]+)")]
@@ -815,6 +821,9 @@ public partial class Repl
 
         public ChatRoom Room { get; } = room;
 
+        // Agent numbers can repeat after /clear. Never use a transcript id as a Core label.
+        public string HerdrAgentGroup { get; } = Guid.NewGuid().ToString("N");
+
         public IMutationObserver? MainMutations { get; } = room.CoordinatedFiles?.Bind(SessionChat.MainAgent);
 
         /// <summary>Guards <see cref="Children" />, <see cref="Closed" /> and main side-fork state.</summary>
@@ -823,6 +832,9 @@ public partial class Repl
         public List<LiveChild> Children { get; } = [];
 
         public bool Closed { get; set; }
+
+        // Under Lock. A session switch drains wake runs before closing the old chat.
+        public bool Stopping { get; private set; }
 
         /// <summary>Guards the pane and the feed's progress, so lines reach the feed whole and in order.</summary>
         public Lock FeedLock { get; } = new();
@@ -846,7 +858,7 @@ public partial class Repl
         {
             lock (Lock)
             {
-                if (Closed)
+                if (Stopping || Closed)
                 {
                     return;
                 }
@@ -945,11 +957,12 @@ public partial class Repl
 
         public async Task StopMainForksAsync()
         {
-            _mainForks.Writer.TryComplete();
             CancellationTokenSource? stop;
             Task loop;
             lock (Lock)
             {
+                Stopping = true;
+                _mainForks.Writer.TryComplete();
                 stop = _forkStop;
                 _forkStop = null;
                 loop = _forkLoop;

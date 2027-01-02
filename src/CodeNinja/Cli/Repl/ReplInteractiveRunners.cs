@@ -31,7 +31,8 @@ public partial class Repl
     internal const string AgyWakePrompt = "You were mentioned in session chat. Within your task and permissions, answer directed questions publicly " +
                                           "using run_command with codeninja-chat post. Your private answer is not a chat post.";
 
-    private IInteractivePanes? InteractivePanes => (IInteractivePanes?)_herdrPanes ?? _tmuxPanes;
+    private HerdrCorePanes? _herdrCorePanes;
+    internal IInteractivePanes? InteractivePanes => (IInteractivePanes?)_herdrPanes ?? (IInteractivePanes?)_herdrCorePanes ?? _tmuxPanes;
 
     private void DecideInteractiveRunners(bool interactiveRepl)
     {

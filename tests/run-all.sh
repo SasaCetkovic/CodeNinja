@@ -42,7 +42,8 @@ Options:
   --aot       also run the aot step; fails when neither clang nor gcc is on PATH, or on Linux when neither objcopy
               nor llvm-objcopy is
   --docker    also build the e2e image, tagged codeninja-e2e; fails when docker is not on PATH
-  --herdr     run the Debug CLI in isolated Herdr sessions (macOS/Linux, herdr on PATH, no credentials required)
+  --herdr     run the Debug CLI and mod tests in isolation (macOS/Linux, herdr and Node 22.15+ on PATH;
+              herdr-app enables the optional native mod check, no credentials required)
   -h, --help  show this help
 EOF
 }
@@ -143,8 +144,11 @@ begin build "dotnet build CodeNinja.slnx -warnaserror"
 dotnet build CodeNinja.slnx -warnaserror
 
 if [[ $herdr -eq 1 ]]; then
-  begin herdr "python3 -B tests/e2e/herdr/lifecycle.py -v"
-  CODENINJA_CMD="$ROOT/src/CodeNinja/bin/Debug/net11.0/CodeNinja" python3 -B tests/e2e/herdr/lifecycle.py -v
+  begin herdr "Herdr lifecycle, Core protocols, panel and mod"
+  for suite in lifecycle core; do
+    CODENINJA_CMD="$ROOT/src/CodeNinja/bin/Debug/net11.0/CodeNinja" python3 -B "tests/e2e/herdr/$suite.py" -v
+  done
+  node --test tests/e2e/herdr/mod.mjs
 fi
 
 begin test "dotnet test CodeNinja.slnx"

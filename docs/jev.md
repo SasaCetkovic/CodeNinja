@@ -127,23 +127,25 @@ Otherwise, or on fallback, the call proceeds.
 
 ### `claude.dialog`
 
-Answers each distinct startup dialog in an [interactive `claude` child](../README.md#interactive-claude-and-agy-children) (`agents.claude.interactive`) pane before `SessionStart` (such as workspace trust, permissions warnings, or `.mcp.json` approval). Print-mode children and mid-run dialogs are never handled. Claude Code's 5-minute startup timeout includes time spent waiting on Jev or you.
+On tmux or Herdr 1, Jev answers each distinct startup dialog in an [interactive `claude` child](../README.md#interactive-claude-and-agy-children) (`agents.claude.interactive`) pane before `SessionStart` (such as workspace trust, permissions warnings, or `.mcp.json` approval). Print-mode children and mid-run dialogs are never handled. Claude Code's 5-minute startup timeout includes time spent waiting on Jev or you.
 
 Jev sees the dialog screen text, option labels, the child's task description, and its mode (`ask`, `plan`, or `edit`). When Jev is confident, CodeNinja selects the choice in the pane (Claude Code saves answers like folder trust so they don't return). On fallback, CodeNinja leaves the dialog for you and prints `Agent <n>: answer Claude Code's dialog in its pane`.
 
 ### `agy.dialog`
 
-In an [interactive Agy pane](../README.md#interactive-claude-and-agy-children), Jev can answer the Antigravity CLI workspace trust prompt before the first `PreInvocation`. It sees the same inputs as `claude.dialog`. CodeNinja checks the dialog again before sending keys. Agy may remember the answer. Disable `jev.agy.dialog.enabled` to always make that choice yourself. Other prompts are yours to answer; the five-minute startup timeout includes the wait.
+In an [interactive Agy pane](../README.md#interactive-claude-and-agy-children) on tmux or Herdr 1, Jev can answer the Antigravity CLI workspace trust prompt before the first `PreInvocation`. It sees the same inputs as `claude.dialog`. CodeNinja checks the dialog again before sending keys. Agy may remember the answer. Disable `jev.agy.dialog.enabled` to always make that choice yourself. Other prompts are yours to answer; the five-minute startup timeout includes the wait.
+
+In [Herdr Core](herdr-app.md#interactive-claude-and-agy), both Claude and Agy leave startup dialogs to you. CodeNinja skips Jev's dialog decisions because queued keystrokes could arrive after the dialog changes.
 
 ### `input.escalate`
 
-When main's fork answers a sub-agent's [`RequestInput`](../README.md#asking-questions) with `ASK USER:` and a recommended `DEFAULT:` option, Jev decides whether to interrupt you. It runs only in an interactive REPL with tmux or [Herdr](herdr.md) [question panes](../README.md#the-question-pane) and remaining question budget (`agents.questions.maxPerWindow`); otherwise it skips.
+When main's fork answers a sub-agent's [`RequestInput`](../README.md#asking-questions) with `ASK USER:` and a recommended `DEFAULT:` option, Jev decides whether to interrupt you. It runs only in an interactive REPL with a tmux or [Herdr 1](herdr.md) [question pane](../README.md#the-question-pane) or a connected [Herdr App panel](herdr-app.md), and remaining question budget (`agents.questions.maxPerWindow`); otherwise it skips.
 
 Jev sees the sub-agent's task description and mode, the question, its options, and the recommended option. If Jev is confident you'd accept the default (for example, a safe, conventional, or easily reversible choice), CodeNinja uses it without opening a pane or spending a question slot. Otherwise, or on fallback, the pane opens as usual.
 
 ### `input.reply`
 
-In a [question pane](../README.md#the-question-pane), typing an option number answers immediately and cancels any in-flight check. For any other non-blank line, Jev decides whether you're answering or asking main a follow-up. When active and not backed off, the pane footer notes you can ask main.
+In a [question pane](../README.md#the-question-pane) or the connected [Herdr App panel](herdr-app.md#answer-a-question), choosing an option answers immediately and cancels any in-flight check. For any other non-blank reply, Jev decides whether you're answering or asking main a follow-up. When available, the pane footer or the **Needs you** card notes you can ask main. Ordinary Chat messages never answer a question.
 
 Jev sees the question, its options, your trimmed line, and up to 10 prior follow-up exchanges in that pane. CodeNinja drops the oldest exchanges first to stay within the context budget. If the trimmed line exceeds 4,000 UTF-8 bytes or the state still won't fit, it falls back without sending a request.
 

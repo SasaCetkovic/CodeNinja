@@ -17,6 +17,7 @@ public partial class Repl
     private string? _herdrMessage;
     private readonly List<(object Key, string Message)> _herdrQuestions = [];
     private HerdrReporter? _herdr;
+    private HerdrOsc? _herdrOsc;
     private Session.Session? _herdrSession;
     private HerdrSession? _herdrResume;
     private long? _herdrEstimatedContext;
@@ -31,7 +32,7 @@ public partial class Repl
 
     private void StartHerdr()
     {
-        if (_settings.Restricted || _settings.Herdr?.Enabled == false || _herdr is not null)
+        if (_settings.Restricted || _settings.Herdr?.Enabled == false || _herdr is not null || _herdrOsc is not null)
         {
             return;
         }
@@ -42,17 +43,26 @@ public partial class Repl
             _logger.StartupNote(note);
         }
 
-        if (check.Reporter is not { } reporter)
+        // For -w, let Core use the process's original cwd, not the worktree that CodeNinja selected.
+        var osc = _terminal.IsInteractive && _terminal.OscWriter is not null && HerdrCoreTerminalId is not null
+            ? new HerdrOsc(_terminal, _herdrEnvironment, _worktreeName is null ? _projectRoot : null)
+            : null;
+        if (check.Reporter is { } reporter)
+        {
+            reporter.Failed += LogHerdrFailure;
+        }
+        else if (osc is null)
         {
             return;
         }
 
-        reporter.Failed += LogHerdrFailure;
-        _herdrCanResume = _resolveExecutable("codeninja") is not null;
+        _herdrCanResume = (check.Reporter is not null || osc?.CanResume == true) && (_resolveExecutable("codeninja") is not null ||
+            OperatingSystem.IsWindows() && _resolveExecutable("codeninja.exe") is not null);
         lock (_herdrLock)
         {
             _herdrSession = Session;
-            _herdr = reporter;
+            _herdr = check.Reporter;
+            _herdrOsc = osc;
             ReportHerdrState();
         }
     }
@@ -60,10 +70,11 @@ public partial class Repl
     private void ReportHerdr(HerdrState state, string? message = null)
     {
         var session = Session;
-        // Estimate only when the root returns to its prompt, never from a provider or background-load callback.
-        var estimate = state == HerdrState.Idle && HerdrMetadataEnabled && _promptTokens.Last is null ? EstimateHerdrContext() : null;
+        // Refresh the estimate on return to the prompt, never from a provider callback.
+        var estimate = state == HerdrState.Idle && (HerdrMetadataEnabled || _herdrPanel is not null) && _promptTokens.Last is null ? EstimateHerdrContext() : null;
         lock (_herdrLock)
         {
+            if (_herdrState != state) _herdrPanel?.RequestRefresh();
             _herdrState = state;
             _herdrMessage = message;
             if (state == HerdrState.Idle && ReferenceEquals(session, _herdrSession))
@@ -80,6 +91,7 @@ public partial class Repl
         lock (_herdrLock)
         {
             _herdrQuestions.Add((key, question));
+            _herdrPanel?.RequestRefresh();
             ReportHerdrState();
         }
     }
@@ -90,6 +102,7 @@ public partial class Repl
         {
             if (_herdrQuestions.RemoveAll(q => ReferenceEquals(q.Key, key)) > 0)
             {
+                _herdrPanel?.RequestRefresh();
                 ReportHerdrState();
             }
         }
@@ -104,6 +117,7 @@ public partial class Repl
             _herdrQuestions.Clear();
             _herdrSession = Session;
             _herdrEstimatedContext = null;
+            _herdrPanel?.RequestRefresh();
             ReportHerdrState();
         }
     }
@@ -112,6 +126,7 @@ public partial class Repl
 
     private void RefreshHerdrMetadata(UsageLedger? ledger = null)
     {
+        if (ledger is null || ReferenceEquals(ledger, Session.Usage)) _herdrPanel?.RequestRefresh();
         if (!HerdrMetadataEnabled)
         {
             return;
@@ -131,7 +146,7 @@ public partial class Repl
     private void ReportHerdrState()
     {
         // A session switch publishes a new Session before resetting its context and rebinding the integrations.
-        if (_herdr is not { } herdr || _herdrSession is not { } session || !ReferenceEquals(session, Session) || _lifetime.IsCancellationRequested)
+        if ((_herdr is null && _herdrOsc is null) || _herdrSession is not { } session || !ReferenceEquals(session, Session) || _lifetime.IsCancellationRequested)
         {
             return;
         }
@@ -140,7 +155,9 @@ public partial class Repl
         var metadata = HerdrMetadataEnabled ? SnapshotHerdrMetadata(session, state) : null;
         if (ReferenceEquals(session, Session))
         {
-            herdr.Report(new HerdrReport(state, message, HerdrResumeTarget(session), metadata), _lifetime.Token);
+            var target = HerdrResumeTarget(session);
+            _herdrOsc?.Report(state, target);
+            _herdr?.Report(new HerdrReport(state, message, target, metadata), _lifetime.Token);
         }
     }
 
@@ -220,6 +237,12 @@ public partial class Repl
 
     private async Task ReleaseHerdrAsync()
     {
+        lock (_herdrLock)
+        {
+            _herdrOsc?.Release();
+            _herdrOsc = null;
+        }
+
         if (_herdr is not { } herdr)
         {
             return;

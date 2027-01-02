@@ -390,7 +390,7 @@ Types load from project `.agents/agents`, project `.claude/agents`, `~/.agents/a
 
 ### Asking questions
 
-A CodeNinja child can call `RequestInput`. CodeNinja first tries to answer from main's history; if it needs you, an interactive [question pane](#the-question-pane) asks (otherwise the child uses the recommended default or decides itself).
+A CodeNinja child can call `RequestInput`. CodeNinja first tries to answer from main's history. If it needs you, it asks in a [question pane](#the-question-pane) or the connected [Herdr App panel](docs/herdr-app.md#answer-a-question). If neither is available, the child uses the recommended default or decides for itself.
 
 ### External runners: `claude`, `agy`, `codex` and `opencode`
 
@@ -412,7 +412,7 @@ Switching runtimes drops the type's `model` and `effort`. Selecting a harness pr
 
 #### Interactive Claude and Agy children
 
-Start CodeNinja inside [Herdr](docs/herdr.md#interactive-claude-and-agy) or tmux on macOS or Linux. Enable either runner independently to give its children native CLI panes. For tmux, replace the `herdr` line with `"tmux": { "enabled": true },`.
+Start CodeNinja inside [Herdr Core](docs/herdr-app.md#interactive-claude-and-agy), [Herdr 1](docs/herdr.md#interactive-claude-and-agy) or tmux on macOS or Linux. Enable either runner independently. Core starts child terminals, while Herdr 1 and tmux open splits. For tmux, replace the `herdr` line with `"tmux": { "enabled": true },`.
 
 ```json
 {
@@ -424,9 +424,9 @@ Start CodeNinja inside [Herdr](docs/herdr.md#interactive-claude-and-agy) or tmux
 }
 ```
 
-This changes how selected runners launch, not which runner is selected. Interactive children join chat and receive a roster even if chat is empty. You can type in the pane or mention the child. After `idleMinutes` of inactivity (default 30), the pane closes; a permitted mention wake can reopen the same conversation while the parent is live. Wakes wait for the input prompt and are refused if the child's original mode or directories are no longer permitted. Ctrl+C cancels startup or a wake.
+This changes how selected runners launch, not which runner is selected. Interactive children join chat and receive a roster even if chat is empty. You can type in the child's terminal or mention the child. After `idleMinutes` of inactivity (default 30), the terminal closes; a permitted mention wake can reopen the same conversation while the parent is live. Wakes wait for the input prompt and are refused if the child's original mode or directories are no longer permitted. Ctrl+C cancels startup or a wake.
 
-Both runners default to print mode, also used for one-shot runs, Windows, or unavailable pane backends. The answer goes to the parent, not the chat. If both pane backends are available, Herdr takes precedence. Agy's launch status distinguishes `print · final answer only` from `interactive · chat joined`. Interactive Agy (tested with 1.6.4) loads relay hooks in a private `--add-dir` folder without changing your existing hooks. `codeninja-chat` is intercepted, not run as a shell command; `[codeninja-chat ok]` with `posted message #…` confirms a post despite the intentional denial. Answer trust and approvals in the pane or configure [Jev startup decisions](docs/jev.md#agydialog) for startup. See [interactive relay and wake details](docs/herdr.md#interactive-claude-and-agy).
+Both runners default to print mode, also used for one-shot runs, Windows, or unavailable pane backends. The answer goes to the parent, not the chat. For interactive children, CodeNinja prefers Herdr 1 splits, then Core terminals, then tmux. Agy's launch status distinguishes `print · final answer only` from `interactive · chat joined`. Interactive Agy (tested with 1.6.4) loads relay hooks in a private `--add-dir` folder without changing your existing hooks. `codeninja-chat` is intercepted, not run as a shell command; `[codeninja-chat ok]` with `posted message #…` confirms a post despite the intentional denial. Answer trust and approvals in the pane or configure [Jev startup decisions](docs/jev.md#agydialog) for startup. See [interactive relay and wake details](docs/herdr.md#interactive-claude-and-agy).
 
 ## Session chat
 
@@ -457,17 +457,12 @@ Enter an option number or type your own answer. After `agents.questions.timeoutM
 
 ### Herdr
 
-Run `codeninja` in a [Herdr](https://herdr.dev) pane in a trusted project. CodeNinja reports working, idle and blocked states itself. No plugin is needed. With `codeninja` on `PATH`, Herdr can restore the session as soon as the first prompt is saved, even before the model replies. A restart after `/clear` opens a fresh session instead of bringing back the cleared conversation.
+Start `codeninja` in a [Herdr](https://herdr.dev) terminal in a trusted project. CodeNinja reports working, idle and blocked states without a plugin. With `codeninja` on `PATH`, it can also register a resume command as soon as the first prompt is saved. `/clear` retires the previous session's command.
 
-To display the active profile name in the sidebar, publish model, reasoning effort and usage values with separate [label tokens](docs/herdr.md#sidebar-and-metadata), and open native chat, sub-agent and question panes, add this to your CodeNinja settings and restart the CLI:
+- **[Herdr 2 (App and Core)](docs/herdr-app.md):** Run `codeninja integration install herdr-app` once and put `hc` on `PATH`. With `"herdr": { "panes": true }`, Chat and status stay visible below the terminal. Chat shows message numbers, times, senders, mentions and coordination labels. Select text or copy a message without its labels. The single-line status bar shows session time, state, mode, turns, active agents, profile, model, effort, context usage and Git changes for the session's worktree. Use the Agents sidebar for children or enable **Sessions → Show agent tabs**. Questions open alongside Chat. The panel [shares private data and operator controls](docs/herdr-app.md#privacy-and-cleanup) locally. It lists recent sessions for projects with saved trust even after CodeNinja exits. Starting or resuming from **Sessions** opens a new tab. To reuse the current terminal, use `/clear` or `/resume` at the CodeNinja prompt. Esc cancels a confirmation or hides **Sessions**. [Customize the launcher](docs/herdr-app.md#customize-new-sessions) in Herdr's `programs.json`.
+- **[Herdr 1 (TUI)](docs/herdr.md):** Set `"herdr": { "metadata": true, "panes": true }` for [sidebar tokens](docs/herdr.md#sidebar-and-metadata) and native chat, sub-agent and question splits on macOS and Linux. Neither tmux nor the desktop mod is needed.
 
-```json
-{
-  "herdr": { "enabled": true, "metadata": true, "panes": true }
-}
-```
-
-`metadata` and `panes` default to `false` and work independently. Native panes use Herdr directly on macOS and Linux, without tmux. Chat, sub-agent output and question viewers clear the shell prompt and launch command from their new panes at startup. `enabled: false` turns off the whole integration. See [Herdr setup, sidebar tokens and troubleshooting](docs/herdr.md).
+`panes` and `metadata` are off by default. In Herdr App, `panel` follows `panes` unless set explicitly. Use `panel: false` to opt out of the panel and sidebar viewers, or `panel: true` with `panes: false` to open the panel manually. `herdr.core: false` disables Core; `herdr.enabled: false` disables both versions.
 
 ## Jev decisions
 

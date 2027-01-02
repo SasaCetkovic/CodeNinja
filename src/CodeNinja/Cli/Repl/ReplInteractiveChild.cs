@@ -171,19 +171,25 @@ public partial class Repl
                 arguments = ExternalRunner.InteractiveClaudeArguments(_request, ClaudeSessionId!, resume, settings);
             }
 
+            // Core assigns the new terminal its own HC identity and resume token. Strip only
+            // legacy Herdr variables there; other backends must not inherit any parent identity.
+            var core = Panes is HerdrCorePanes;
+            var strip = HerdrSettings.PaneVariables.Where(variable => !core || variable.StartsWith("HERDR_", StringComparison.Ordinal));
             List<string> command =
             [
-                "env", .. HerdrSettings.PaneVariables.SelectMany(variable => new[] { "-u", variable }),
+                core ? "/usr/bin/env" : "env", .. strip.SelectMany(variable => new[] { "-u", variable }),
                 _request.Executable, .. arguments
             ];
 
             var title = $"Agent {ChildLabel(Scope.Child.SessionId)}: {DisplayText.Safe(Description)}";
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _repl._lifetime.Token);
-            var opening = await Panes.OpenInteractiveAsync(new TmuxInteractiveRequest(title, _repl._projectRoot, command), linked.Token);
-            _repl.LogViewerFailures(opening.Failures);
+            var group = core ? _repl.HerdrAgentGroup(Scope) : null;
+            var requestPane = new TmuxInteractiveRequest(title, _repl._projectRoot, command, group is null ? null : $"{group}:{AgentId}");
+            var opening = await Panes.OpenInteractiveAsync(requestPane, linked.Token);
+            _repl.LogInteractiveFailures(opening.Failures);
             if (opening.Pane is not { } pane)
             {
-                var backend = Panes is HerdrPanes ? "Herdr" : "tmux";
+                var backend = Panes switch { HerdrPanes => "Herdr", HerdrCorePanes => "Herdr Core", _ => "tmux" };
                 return Canceled(cancellationToken) ?? $"error: child failed: cannot open a {backend} pane for {_request.Runner}";
             }
 
@@ -247,7 +253,7 @@ public partial class Repl
                         return Canceled(cancellationToken) ?? $"error: child failed: no input prompt in the {_request.Runner} pane";
                     default:
                         // The user may have typed /exit without closing the pane.
-                        await ClosePaneAsync(pane, state.Value);
+                        if (!await ClosePaneAsync(pane, state.Value)) return $"error: child failed: cannot verify {_request.Runner}'s pane";
                         Room.SetClosed(AgentId, true);
 
                         break;
@@ -290,7 +296,9 @@ public partial class Repl
                 var submitting = _agySubmission is not null;
                 var screen = submitting ? null : await Panes.CaptureAsync(pane, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
-                var ready = submitting || (IsAgy ? AgyDialogScreen.CanPaste(screen) : ClaudeDialogScreen.Parse(screen) is null);
+                var ready = submitting || (IsAgy ? AgyDialogScreen.CanPaste(screen)
+                    : Panes is HerdrCorePanes ? screen is not null && !ClaudeDialogScreen.HasFooter(screen)
+                    : ClaudeDialogScreen.Parse(screen) is null);
                 lock (_lock)
                 {
                     if (_released)
@@ -300,6 +308,7 @@ public partial class Repl
 
                     if (ready && !_typedTurn)
                     {
+                        run.CorePaste = Panes is HerdrCorePanes && !submitting;
                         _run = run;
                         _pending = kind;
 
@@ -346,7 +355,10 @@ public partial class Repl
                     {
                         if (asked.Add(dialog.Key))
                         {
-                            await AnswerDialogAsync(pane, dialog, started.Task, cancellationToken);
+                            // Core cannot condition keys on the dialog still being visible. Queued Enter
+                            // can arrive after an operator answered, even if the client disconnected.
+                            if (Panes is HerdrCorePanes) _repl.ChildStatus(Scope.Child.SessionId, DialogLeft);
+                            else await AnswerDialogAsync(pane, dialog, started.Task, cancellationToken);
                         }
                     }
                     else if (!unreadTold && (IsAgy ? AgyDialogScreen.HasFooter(screen) : ClaudeDialogScreen.HasFooter(screen)))
@@ -411,7 +423,7 @@ public partial class Repl
             if (await Panes.SendKeysAsync(pane, dialog.KeysFor(option), cancellationToken) is { } failure)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                _repl.LogViewerFailures([failure]);
+                _repl.LogInteractiveFailures([failure]);
                 _repl.ChildStatus(Scope.Child.SessionId, DialogLeft);
             }
         }
@@ -430,7 +442,7 @@ public partial class Repl
         }
 
         // Sending /exit during a dialog would confirm the highlighted option with Enter.
-        private async Task ExitPaneAsync()
+        private async Task<bool> ExitPaneAsync()
         {
             TmuxInteractivePane? pane;
             lock (_lock)
@@ -440,23 +452,22 @@ public partial class Repl
 
             if (pane is null)
             {
-                return;
+                return true;
             }
 
             using var closing = new CancellationTokenSource();
-            // We cannot recognize all of Agy's mid-run dialogs. Don't send Enter on its behalf.
-            if (IsAgy || ClaudeDialogScreen.Parse(await Panes.CaptureAsync(pane, closing.Token)) is not null)
+            // A Core send can wait behind a human draft. Never queue /exit and Enter there,
+            // or send Enter when we cannot recognize all of Agy's mid-run dialogs.
+            if (Panes is HerdrCorePanes || IsAgy || ClaudeDialogScreen.Parse(await Panes.CaptureAsync(pane, closing.Token)) is not null)
             {
-                await ClosePaneAsync(pane, TmuxPaneState.Alive);
-
-                return;
+                return await ClosePaneAsync(pane, TmuxPaneState.Alive);
             }
 
             var failure = await Panes.TypeAsync(pane, "/exit", closing.Token);
             var state = await Panes.PaneStateAsync(pane, closing.Token);
             if (failure is not null && state != TmuxPaneState.Gone)
             {
-                _repl.LogViewerFailures([failure]);
+                _repl.LogInteractiveFailures([failure]);
             }
 
             var time = _repl._interactiveTime;
@@ -467,11 +478,18 @@ public partial class Repl
                 state = await Panes.PaneStateAsync(pane, closing.Token);
             }
 
-            await ClosePaneAsync(pane, state ?? TmuxPaneState.Alive);
+            return await ClosePaneAsync(pane, state ?? TmuxPaneState.Alive);
         }
 
-        private async Task ClosePaneAsync(TmuxInteractivePane pane, TmuxPaneState state)
+        private async Task<bool> ClosePaneAsync(TmuxInteractivePane pane, TmuxPaneState state)
         {
+            using var closing = new CancellationTokenSource();
+            var failures = await Panes.CloseInteractiveAsync(pane, kill: state != TmuxPaneState.Gone, closing.Token);
+            _repl.LogInteractiveFailures(failures);
+            // A lost Core connection or an operator changing keep/labels is not an observed
+            // exit. Retain the handle so the next mention cannot launch a second copy.
+            if (Panes is HerdrCorePanes && failures.Count != 0) return false;
+
             lock (_lock)
             {
                 if (Pane == pane)
@@ -481,9 +499,19 @@ public partial class Repl
                     _typedTurn = false;
                 }
             }
+            return true;
+        }
 
-            using var closing = new CancellationTokenSource();
-            _repl.LogViewerFailures(await Panes.CloseInteractiveAsync(pane, kill: state != TmuxPaneState.Gone, closing.Token));
+        private Task<TmuxFailure?> PasteAsync(InteractiveRun run, TmuxInteractivePane pane, string text, CancellationToken cancellationToken)
+        {
+            var pasted = text.StartsWith('!') || text.StartsWith('/') ? " " + text : text;
+            if (Panes is not HerdrCorePanes core) return Panes.PasteAsync(pane, Buffer, pasted, cancellationToken);
+            lock (_lock)
+            {
+                if (_typedTurn) return Task.FromResult<TmuxFailure?>(new TmuxFailure("terminal.send", "a manual turn has started"));
+                run.SubmittedText = text;
+            }
+            return core.SendAsync(pane, pasted, () => OwnsCoreTurn(run), cancellationToken);
         }
 
         public async Task<string> RunAsync(string text, CancellationToken cancellationToken, long? messageId = null, long? operatorMentionId = null)
@@ -531,22 +559,19 @@ public partial class Repl
                     Room.Scheduler.ConfirmInteractiveWake(AgentId);
                 }
 
-                Commit(new UserExchangeUnit(new ChatMessage(ChatRole.User, text)));
+                // A Core send can wait behind a human draft. Commit in the matching hook instead,
+                // so a manual exchange completed in the meantime stays together in the transcript.
+                if (!run.CorePaste) Commit(new UserExchangeUnit(new ChatMessage(ChatRole.User, text)));
                 if (Interlocked.Exchange(ref _agySubmission, null) is { } submission)
                 {
                     // -i already submitted the task or wake. Resumed conversations retain their original instructions.
                     submission.TrySetResult(kind == InteractivePaste.Task ? _request.SystemPrompt : wake);
                 }
-                else
+                else if (await PasteAsync(run, pane, text, cancellationToken) is { } failure)
                 {
-                    var pasted = text.StartsWith('!') || text.StartsWith('/') ? " " + text : text;
-                    if (await Panes.PasteAsync(pane, Buffer, pasted, cancellationToken) is { } failure)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        _repl.LogViewerFailures([failure]);
-
-                        return $"error: child failed: cannot paste into {_request.Runner}'s pane: " + DisplayText.OneLine(failure.Error);
-                    }
+                    _repl.LogInteractiveFailures([failure]);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return $"error: child failed: cannot paste into {_request.Runner}'s pane: " + DisplayText.OneLine(failure.Error);
                 }
 
                 var stop = await NextStopAsync(run, pane, cancellationToken);
@@ -613,8 +638,7 @@ public partial class Repl
                 {
                     if (_agySubmission is not null && kind == InteractivePaste.Wake && Pane is { } resumed)
                     {
-                        await ClosePaneAsync(resumed, TmuxPaneState.Alive);
-                        Room.SetClosed(AgentId, true);
+                        if (await ClosePaneAsync(resumed, TmuxPaneState.Alive)) Room.SetClosed(AgentId, true);
                     }
                 }
                 finally
@@ -647,12 +671,7 @@ public partial class Repl
                     pane = Pane;
                 }
 
-                if (pane is not null)
-                {
-                    await ClosePaneAsync(pane, stop.PaneState);
-                }
-
-                Room.SetClosed(AgentId, true);
+                if (pane is null || await ClosePaneAsync(pane, stop.PaneState)) Room.SetClosed(AgentId, true);
 
                 return $"error: child failed: {_request.Runner} exited";
             }
@@ -664,6 +683,7 @@ public partial class Repl
         private async Task<InteractiveStop> NextStopAsync(InteractiveRun run, TmuxInteractivePane pane, CancellationToken cancellationToken)
         {
             var next = run.Stops.Reader.ReadAsync(cancellationToken).AsTask();
+            var submissionDeadline = _repl._interactiveTime.GetUtcNow() + InteractiveStartTimeout;
             var waitingForInput = false;
             try
             {
@@ -676,6 +696,13 @@ public partial class Repl
                     }
 
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (run.CorePaste && _repl._interactiveTime.GetUtcNow() >= submissionDeadline)
+                    {
+                        lock (_lock)
+                        {
+                            if (_pending is not null) return InteractiveStop.TurnFailed("no matching prompt hook from the Core terminal");
+                        }
+                    }
                     var state = await Panes.PaneStateAsync(pane, cancellationToken);
                     if (next.IsCompletedSuccessfully)
                     {
@@ -703,10 +730,11 @@ public partial class Repl
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                if (Panes is HerdrCorePanes && !OwnsCoreTurn(run)) return InteractiveStop.Canceled;
                 using var escape = new CancellationTokenSource();
                 if (await Panes.SendKeysAsync(pane, ["Escape"], escape.Token) is { } failure)
                 {
-                    _repl.LogViewerFailures([failure]);
+                    _repl.LogInteractiveFailures([failure]);
                 }
 
                 return InteractiveStop.Canceled;
@@ -771,7 +799,7 @@ public partial class Repl
                         }
                     }
 
-                    await ExitPaneAsync();
+                    if (!await ExitPaneAsync()) return;
                     Room.SetClosed(AgentId, true);
                     _repl.LogChat("closed", AgentId, null, $"idle for agents.{_request.Runner}.idleMinutes");
                 }
@@ -822,6 +850,7 @@ public partial class Repl
             }
 
             _idleTimer.Dispose();
+            if (Panes is HerdrCorePanes core && Pane is { } pane) core.Forget(pane);
             Interlocked.Exchange(ref _agySubmission, null)?.TrySetCanceled();
             if (Interlocked.Exchange(ref _agyFolder, null) is { } folder)
             {
@@ -838,6 +867,10 @@ public partial class Repl
     private sealed class InteractiveRun
     {
         public Channel<InteractiveStop> Stops { get; } = Channel.CreateUnbounded<InteractiveStop>(new UnboundedChannelOptions { SingleReader = true });
+
+        // Protected by InteractiveChild._lock. Agy's initial -i is already at its hook, not a Core paste.
+        public bool CorePaste { get; set; }
+        public string? SubmittedText { get; set; }
 
         /// <summary>Touched only by the run's own flow.</summary>
         public HashSet<string> Dialogs { get; } = new(StringComparer.Ordinal);

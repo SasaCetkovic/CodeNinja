@@ -66,6 +66,8 @@
     <EmbeddedResource Include="Prompts\claude-variant.md" LogicalName="CodeNinja.Prompts.claude.md" />
     <EmbeddedResource Include="Config/DefaultProfiles.json" LogicalName="CodeNinja.Config.DefaultProfiles.json" />
     <EmbeddedResource Include="Config/DefaultProviders.json" LogicalName="CodeNinja.Config.DefaultProviders.json" />
+    <EmbeddedResource Include="HerdrApp/codeninja.svg;HerdrApp/mods/codeninja/main.js;HerdrApp/mods/codeninja/bridge.js;HerdrApp/mods/codeninja/mod.json"
+                      LogicalName="CodeNinja.HerdrApp.%(Filename)%(Extension)" WithCulture="false" />
     <EmbeddedResource Include="CodeIntel/Queries/**/tags.scm" LogicalName="$([System.String]::Copy('CodeNinja.%(Identity)').Replace('/', '.').Replace('\', '.'))" />
     <EmbeddedResource Include="CodeIntel/Queries/**/supplement.scm" LogicalName="$([System.String]::Copy('CodeNinja.%(Identity)').Replace('/', '.').Replace('\', '.'))" />
     <None Include="..\..\LICENSE" Link="CodeIntel/Queries/LICENSE" CopyToOutputDirectory="PreserveNewest" />

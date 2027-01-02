@@ -81,7 +81,7 @@ internal sealed class ChatRoom
         }
     }
 
-    private ChatMemberState State(string agent)
+    internal ChatMemberState State(string agent)
     {
         lock (_closed)
         {

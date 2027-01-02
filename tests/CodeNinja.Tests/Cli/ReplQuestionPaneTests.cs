@@ -215,6 +215,7 @@ public sealed partial class ReplQuestionPaneTests : IDisposable
         string[] split;
         await using (var repl = await CreateAsync([root, child], tmux, terminal))
         {
+            repl.HerdrPanelConnection = () => true;
             var running = Task.Run(() => repl.RunAsync());
             split = await tmux.QuestionSplit(1).WaitAsync(Wait);
             var (feed, inbox) = Files(split);
@@ -225,6 +226,9 @@ public sealed partial class ReplQuestionPaneTests : IDisposable
                 ReadShared(feed));
             // The status line follows the feed: it is on stderr while the pane waits.
             await Until(() => _stderr.ToString().Contains("Question #1 (agent-1): answer in its pane", StringComparison.Ordinal));
+            // The connected Herdr panel must not duplicate an existing viewer's question or give it a second inbox.
+            Assert.Empty(repl.HerdrPanelSnapshot()["questions"]!.AsArray());
+            Assert.NotNull(await AnswerPanelAsync(repl, ParentId, "1", "1"));
 
             File.AppendAllText(inbox, "2\n");
             await input.Reading(2).WaitAsync(Wait);
@@ -644,6 +648,7 @@ public sealed partial class ReplQuestionPaneTests : IDisposable
         var child = new Handler(Ask(), Text("child final"));
         await using (var repl = await CreateAsync([root, child], tmux, new OneShotTerminal(_stdout, _stderr)))
         {
+            repl.HerdrPanelConnection = () => true;
             Assert.Equal(0, await repl.RunOneShotAsync("go").WaitAsync(Wait));
         }
 

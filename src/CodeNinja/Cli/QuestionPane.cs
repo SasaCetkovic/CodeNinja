@@ -9,9 +9,10 @@ internal static class QuestionPane
         return Question(recordId) + ": " + agent;
     }
 
-    public static string StatusLine(long? recordId, string agent)
+    public static string StatusLine(long? recordId, string agent, bool panel = false)
     {
-        return $"{Question(recordId)} ({agent}): answer in its pane";
+        var where = panel ? "the CodeNinja panel in Herdr" : "its pane";
+        return $"{Question(recordId)} ({agent}): answer in {where}";
     }
 
     public const string NoReplyLine = "main could not reply; type an option number or your own answer.";
@@ -137,7 +138,7 @@ internal static class QuestionPane
     }
 
     // The parser stores the default's text, so duplicate options are indistinguishable.
-    private static int DefaultNumber(QuestionVerdict verdict)
+    internal static int DefaultNumber(QuestionVerdict verdict)
     {
         for (var i = 0; i < verdict.Options.Count; i++)
         {

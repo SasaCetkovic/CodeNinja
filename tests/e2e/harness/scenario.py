@@ -334,9 +334,9 @@ class Scenario:
             env.pop(name, None)
         # A host CODEX_HOME wins over ~/.codex, so it would hand the scenario the host's Codex CLI sign-in.
         env.pop("CODEX_HOME", None)
-        # Inside a Herdr pane the interactive REPL would report its state into the host's pane.
+        # A fresh test PTY isn't the host's Herdr pane or Core terminal.
         for name in ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_BIN_PATH", "HERDR_SOCKET_PATH", "HERDR_TAB_ID",
-                     "HERDR_WORKSPACE_ID"):
+                     "HERDR_WORKSPACE_ID", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "OSC7577_TOKEN"):
             env.pop(name, None)
         env.setdefault("TERM", "xterm")
         env.setdefault("DOTNET_NOLOGO", "1")

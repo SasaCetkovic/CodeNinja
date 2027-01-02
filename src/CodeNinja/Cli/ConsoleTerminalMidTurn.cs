@@ -27,7 +27,7 @@ public partial class ConsoleTerminal
             }
             catch (Exception ex) when (ex is InvalidOperationException or IOException)
             {
-                // The terminal went away.
+                _terminalLost = true;
             }
             finally
             {

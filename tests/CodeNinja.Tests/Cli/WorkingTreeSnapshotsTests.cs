@@ -150,12 +150,13 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
         Write(repo, "old name", "rename me\n");
         TestGit.Commit(repo);
         Assert.Equal(new GitSummary("topic/one", 0), await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None));
+        Assert.Equal(new GitSummary("topic/one", 0, 0, 0), await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None, includeLines: true));
 
         Write(repo, "both", "staged\n");
         Write(repo, "added", "new\n");
         TestGit.Run(repo, "add", "both", "added");
         TestGit.Run(repo, "mv", "old name", "new name");
-        Write(repo, "both", "modified again\n");
+        Write(repo, "both", "modified again\nand extended\n");
         File.Delete(Path.Combine(repo, "unstaged"));
         Write(repo, "new/one", "one\n");
         Write(repo, OperatingSystem.IsWindows() ? "new/two" : "new/two\nlines", "two\n");
@@ -163,6 +164,8 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
         var before = TestGit.Fingerprint(repo);
 
         Assert.Equal(new GitSummary("topic/one", 6), await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None));
+        // Count the final contents of "both" once, the staged addition and the unstaged deletion, not the rename or untracked files.
+        Assert.Equal(new GitSummary("topic/one", 6, 3, 2), await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None, includeLines: true));
         Assert.Equal(before, TestGit.Fingerprint(repo));
     }
 
@@ -220,6 +223,7 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
         Write(repo, "added", "new\n");
         TestGit.Run(repo, "add", "added");
         Assert.Equal(new GitSummary("new", 1), await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None));
+        Assert.Equal(new GitSummary("new", 1), await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None, includeLines: true));
         await Assert.ThrowsAsync<IOException>(() => WorkingTreeSnapshots.StatusAsync(repo, true, new CodeNinja.Config.ProcessRunOptions(), CancellationToken.None));
 
         TestGit.Commit(repo);
@@ -259,6 +263,7 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
     public async Task PaneStatusIsAbsentForPlainDirectoriesAndFailedInspections()
     {
         Assert.Null(await WorkingTreeSnapshots.PaneStatusAsync(_root, CancellationToken.None));
+        Assert.Null(await WorkingTreeSnapshots.PaneStatusAsync(_root, CancellationToken.None, includeLines: true));
         var repo = NewRepository();
         Write(repo, ".git/index", "not an index");
         Assert.Null(await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None));
@@ -268,8 +273,9 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
     public async Task PassiveSnapshotsAndChildStatusNeverRunLocalFiltersOrFsmonitor()
     {
         var repo = NewRepository();
-        Write(repo, ".gitattributes", "*.txt filter=check\n");
+        Write(repo, ".gitattributes", "*.txt filter=check diff=check\n");
         Write(repo, "a.txt", "before\n");
+        File.WriteAllBytes(Path.Combine(repo, "data.bin"), [0, 1]);
         TestGit.Commit(repo);
         var marker = Path.Combine(_root, "ran");
         var touch = $"touch {ShellQuote.Quote(marker)}";
@@ -286,6 +292,10 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
         Assert.Equal(0, status.ExitCode);
         Assert.Contains(" M a.txt", status.StandardOutput);
         Assert.Equal(1, (await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None))?.Changes);
+        TestGit.Run(repo, "config", "diff.external", touch);
+        TestGit.Run(repo, "config", "diff.check.textconv", $"{touch}; cat");
+        File.WriteAllBytes(Path.Combine(repo, "data.bin"), [0, 2, 3]);
+        Assert.True(await WorkingTreeSnapshots.PaneStatusAsync(repo, CancellationToken.None, includeLines: true) is { Changes: 2, Added: 1, Deleted: 1 });
         Assert.False(File.Exists(marker));
 
         TestGit.Run(repo, "config", "--unset", "filter.check.process");

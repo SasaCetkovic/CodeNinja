@@ -19,10 +19,16 @@ public partial class Repl
 
     private QuestionSettings QuestionLimits => _settings.Agents?.Questions ?? new QuestionSettings();
 
-    private async Task<(OpenQuestion? Question, string? Detail, string? Escalate)> AskUserAsync(QuestionAsker asker, long? recordId,
-        QuestionVerdict verdict, ForkTurn fork, CancellationToken cancellationToken)
+    private async Task<(OpenQuestion? Question, string? Detail, string? Escalate)> AskUserAsync(
+        QuestionAsker asker,
+        long? recordId,
+        QuestionVerdict verdict,
+        ForkTurn fork,
+        CancellationToken cancellationToken)
     {
-        if (!_chatPaneOn || Viewers is not { } panes)
+        // Existing viewers own their question inbox. Never offer the same decision to two UIs.
+        var panes = _chatPaneOn ? Viewers : null;
+        if (panes is null && (!_rootWakes || !await ReadyForPanelQuestionAsync(cancellationToken)))
         {
             if (Interlocked.Exchange(ref _questionNoteLogged, 1) == 0)
             {
@@ -37,6 +43,11 @@ public partial class Repl
         if (!asker.Room.Scheduler.HasQuestionLeft(limits.EffectiveMaxPerWindow))
         {
             return (null, QuestionPane.BudgetDetail(limits.EffectiveMaxPerWindow), null);
+        }
+
+        if (panes is null && !CanShowPanelQuestion(verdict))
+        {
+            return (null, "the Herdr panel cannot display this question in full", null);
         }
 
         string? escalate = null;
@@ -65,13 +76,32 @@ public partial class Repl
             return (null, QuestionPane.BudgetDetail(limits.EffectiveMaxPerWindow), escalate);
         }
 
-        var question = await OpenQuestionPaneAsync(panes, asker, recordId, verdict, fork, limits.EffectiveTimeoutMinutes, cancellationToken);
+        var question = panes is null
+            ? OpenHerdrPanelQuestion(asker, verdict, fork, cancellationToken)
+            : await OpenQuestionPaneAsync(panes, asker, recordId, verdict, fork, limits.EffectiveTimeoutMinutes, cancellationToken);
+        if (question is null)
+        {
+            return (null, QuestionPane.PaneFailedDetail, escalate);
+        }
 
-        return question is null ? (null, QuestionPane.PaneFailedDetail, escalate) : (question, null, escalate);
+        AnnounceQuestion(question, recordId, asker.Agent);
+        return (question, null, escalate);
     }
 
-    private async Task<OpenQuestion?> OpenQuestionPaneAsync(ViewerPanes panes, QuestionAsker asker, long? recordId, QuestionVerdict verdict,
-        ForkTurn fork, int timeoutMinutes, CancellationToken cancellationToken)
+    private TimeSpan QuestionTimeout(int minutes)
+    {
+        var timeout = _questionMinute * minutes;
+        return timeout < _MaxQuestionTimeout ? timeout : _MaxQuestionTimeout;
+    }
+
+    private async Task<OpenQuestion?> OpenQuestionPaneAsync(
+        ViewerPanes panes,
+        QuestionAsker asker,
+        long? recordId,
+        QuestionVerdict verdict,
+        ForkTurn fork,
+        int timeoutMinutes,
+        CancellationToken cancellationToken)
     {
         var number = Interlocked.Increment(ref _questionPanesOpened);
         var files = Path.Combine(_sessionFolder, $"{asker.Room.Chat.SessionId}.question-{number}");
@@ -102,25 +132,32 @@ public partial class Repl
             pane.WriteLine(line);
         }
 
-        var timeout = _questionMinute * timeoutMinutes;
-        var question = new OpenQuestion(pane, verdict, fork, timeoutMinutes,
-            timeout < _MaxQuestionTimeout ? timeout : _MaxQuestionTimeout, _questionTime);
-        question.Start((line, token) => PollInboxAsync(pane.InboxPath, line, token), _lifetime.Token);
-        OpenHerdrQuestion(question, DisplayText.Safe(DisplayText.OneLine(verdict.Text)));
-        try
-        {
-            _toolActivity.WriteStatus(QuestionPane.StatusLine(recordId, asker.Agent));
-        }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
-        {
-            // The pane is open either way.
-        }
-
+        var question = new OpenQuestion(pane, verdict, fork, timeoutMinutes, QuestionTimeout(timeoutMinutes), _questionTime);
+        question.Start(token => PollInboxAsync(pane.InboxPath, line => question.TrySubmit(line), token), _lifetime.Token);
         return question;
     }
 
-    private async Task<string> AnswerInPaneAsync(OpenQuestion question, QuestionAsker asker, JsonLinesOutput? jsonLines, string? callId, long? recordId,
-        string? escalate, CancellationToken cancellationToken)
+    private void AnnounceQuestion(OpenQuestion question, long? recordId, string agent)
+    {
+        OpenHerdrQuestion(question, DisplayText.Safe(DisplayText.OneLine(question.Verdict.Text)));
+        try
+        {
+            _toolActivity.WriteStatus(QuestionPane.StatusLine(recordId, agent, panel: question.Panel is not null));
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            // The question is open either way.
+        }
+    }
+
+    private async Task<string> AnswerInPaneAsync(
+        OpenQuestion question,
+        QuestionAsker asker,
+        JsonLinesOutput? jsonLines,
+        string? callId,
+        long? recordId,
+        string? escalate,
+        CancellationToken cancellationToken)
     {
         string? typed = null;
         var canceled = false;
@@ -137,6 +174,11 @@ public partial class Repl
             }
             finally
             {
+                // Remove the panel's input route under _herdrLock before disposing its timer.
+                if (question.Panel is not null)
+                {
+                    CloseHerdrQuestion(question);
+                }
                 await question.StopAsync();
             }
         }
@@ -146,18 +188,21 @@ public partial class Repl
         {
             (true, _, _) => ("canceled", null, "error: canceled", null),
             (false, { } text, _) => ("operator", text, QuestionPane.OperatorResult(text), null),
+            (_, _, { } option) when question.Disconnected => ("default", option, QuestionFork.DefaultResult(option), "the Herdr panel disconnected"),
+            _ when question.Disconnected => ("none", null, QuestionFork.DecideYourselfResult, "the Herdr panel disconnected"),
             (false, null, { } option) => ("default", option, QuestionPane.TimeoutDefaultResult(option, minutes), QuestionPane.TimeoutDetail(minutes)),
             _ => ("none", (string?)null, QuestionPane.TimeoutDecideYourselfResult(minutes), QuestionPane.TimeoutDetail(minutes))
         };
 
         ResolveQuestion(asker, recordId, source, answer);
-        // Closing must survive child cancellation; tmux has its own timeouts.
-        using (var closing = new CancellationTokenSource())
+        if (question.Pane is { } pane)
         {
-            LogViewerFailures(await Viewers!.CloseQuestionAsync(question.Pane, closing.Token));
+            // Closing must survive child cancellation; tmux has its own timeouts.
+            using var closing = new CancellationTokenSource();
+            LogViewerFailures(await Viewers!.CloseQuestionAsync(pane, closing.Token));
+            CloseHerdrQuestion(question);
         }
 
-        CloseHerdrQuestion(question);
         SettleQuestion(jsonLines, asker, callId, recordId, question.Verdict.Wire, escalate, source, question.FollowUps, answer, detail);
         if (canceled)
         {
@@ -167,7 +212,12 @@ public partial class Repl
         return result;
     }
 
-    private async Task ConverseAsync(OpenQuestion question, QuestionAsker asker, long? recordId, JsonLinesOutput? jsonLines, ChannelReader<string> lines,
+    private async Task ConverseAsync(
+        OpenQuestion question,
+        QuestionAsker asker,
+        long? recordId,
+        JsonLinesOutput? jsonLines,
+        ChannelReader<string> lines,
         CancellationToken cancellationToken)
     {
         var verdict = question.Verdict;
@@ -200,9 +250,16 @@ public partial class Repl
 
             reply = string.IsNullOrWhiteSpace(reply) ? null : reply.Trim();
             question.Exchange.Add(new InputReplyExchange(line, reply));
-            foreach (var feedLine in reply is null ? [QuestionPane.NoReplyLine] : QuestionPane.ReplyFeedLines(reply))
+            if (question.Panel is { } panel)
             {
-                question.Pane.WriteLine(feedLine);
+                PublishPanelReply(panel, reply);
+            }
+            else if (question.Pane is { } pane)
+            {
+                foreach (var feedLine in reply is null ? [QuestionPane.NoReplyLine] : QuestionPane.ReplyFeedLines(reply))
+                {
+                    pane.WriteLine(feedLine);
+                }
             }
 
             question.RestartTimer();
@@ -239,8 +296,13 @@ public partial class Repl
         }
     }
 
-    private sealed class OpenQuestion(TmuxQuestionPane pane, QuestionVerdict verdict, ForkTurn fork, int timeoutMinutes,
-        TimeSpan timeout, TimeProvider clock)
+    private sealed class OpenQuestion(
+        TmuxQuestionPane? pane,
+        QuestionVerdict verdict,
+        ForkTurn fork,
+        int timeoutMinutes,
+        TimeSpan timeout,
+        TimeProvider clock)
     {
         private readonly TaskCompletionSource<string?> _answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Channel<string> _lines = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
@@ -250,7 +312,13 @@ public partial class Repl
         private Task _conversing = Task.CompletedTask;
         private CancellationTokenSource? _stopConversing;
 
-        public TmuxQuestionPane Pane { get; } = pane;
+        public TmuxQuestionPane? Pane { get; } = pane;
+
+        public HerdrPanelQuestion? Panel { get; init; }
+
+        public bool Settled => _answer.Task.IsCompleted;
+
+        public bool Disconnected { get; private set; }
 
         public QuestionVerdict Verdict { get; } = verdict;
 
@@ -263,7 +331,7 @@ public partial class Repl
 
         public int FollowUps { get; set; }
 
-        public void Start(Func<Action<string>, CancellationToken, Task> poll, CancellationToken lifetime)
+        public void Start(Func<CancellationToken, Task> poll, CancellationToken lifetime)
         {
             _timer.Token.Register(() => _answer.TrySetResult(null));
             _timer.CancelAfter(timeout);
@@ -271,8 +339,14 @@ public partial class Repl
             _stopReading = stop;
             using (ExecutionContext.SuppressFlow())
             {
-                _reading = Task.Run(() => poll(OnLine, stop.Token), stop.Token);
+                _reading = Task.Run(() => poll(stop.Token), stop.Token);
             }
+        }
+
+        public void Disconnect()
+        {
+            // StopAsync awaits the monitor before reading this flag. A timeout may already have won.
+            Disconnected = _answer.TrySetResult(null);
         }
 
         public void Converse(Func<ChannelReader<string>, CancellationToken, Task> converse, CancellationToken cancellationToken)
@@ -339,22 +413,30 @@ public partial class Repl
         }
 
         // An explicit choice must not wait behind a follow-up request.
-        private void OnLine(string line)
+        public bool TrySubmit(string line)
         {
-            if (_answer.Task.IsCompleted)
+            if (Settled)
             {
-                return;
+                return false;
+            }
+
+            if (QuestionPane.Option(line, Verdict.Options) is { } option)
+            {
+                return _answer.TrySetResult(option);
+            }
+
+            // A panel click is acknowledged before the reply classifier runs. Accept one typed line at a time.
+            if (Panel is { } panel)
+            {
+                if (panel.Pending)
+                {
+                    return false;
+                }
+                panel.Pending = true;
             }
 
             _timer.CancelAfter(timeout);
-            if (QuestionPane.Option(line, Verdict.Options) is { } option)
-            {
-                _answer.TrySetResult(option);
-            }
-            else if (line.Trim().Length > 0)
-            {
-                _lines.Writer.TryWrite(line);
-            }
+            return !string.IsNullOrWhiteSpace(line) && !Settled && _lines.Writer.TryWrite(line);
         }
     }
 }

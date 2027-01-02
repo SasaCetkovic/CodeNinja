@@ -7,6 +7,7 @@ using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tests.Search;
+using CodeNinja.Tests.Session;
 using CodeNinja.Utilities;
 using static CodeNinja.Tests.Cli.ScriptedProvider;
 
@@ -96,6 +97,7 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
                 SessionFolder = Sessions, ProfileName = "parent", UserHomeOverride = Home, InitialMode = mode,
                 XdgConfigHomeOverride = Path.Combine(_root, "config"),
                 HookExecutor = hooks, DecisionEngine = engine, InteractiveTime = time,
+                HerdrEnvironment = key => settings.Herdr?.Panes == true && key == "HC_TERMINAL_ID" ? "t7" : null,
                 ResolveExecutable = resolveExecutable ?? (name => name switch { "tmux" => Path.Combine(_root, "tmux"), "claude" => ClaudePath, _ => null }),
                 TmuxRunner = script.Tmux,
                 TmuxEnvironment = name => name switch { "TMUX" => "/tmp/tmux-1/default,1,0", "TMUX_PANE" => "%0", _ => null }
@@ -976,6 +978,73 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         string stderr = Stderr();
         Assert.Single(stderr.Split('\n'), l => l.StartsWith("Agent 1: started", StringComparison.Ordinal));
         Assert.Single(stderr.Split('\n'), l => l == "Agent 1: completed (0 tool calls)");
+    }
+
+    [PlatformFact(Needs.Unix | Needs.Python3)]
+    public async Task Core_LeavesDialogsToTheOperator_RetainsAKeptPane_AndNeverPostsAManualAnswerAsTheWake()
+    {
+        var hc = HerdrCorePanesTests.WriteHc(Path.Combine(_root, "hc"));
+        string FileInRoot(string name) => Path.Combine(_root, name);
+        File.WriteAllText(FileInRoot("mode"), "relay");
+        File.WriteAllText(FileInRoot("screen"), InteractiveRelayTests.TrustDialog);
+        var engine = new RecordingDecisionEngine((_, _, _) => Task.FromResult(DialogPick("Yes, I trust this folder", 1)));
+        var settings = Settings(tmux: false, idleMinutes: 1, jev: new JevSettings(ApiKey: "", Enabled: true)) with { Herdr = new HerdrSettings(Panes: true) };
+        var parent = new ScriptedProvider(Agent(), Text("root answer"));
+        var input = new GatedInput("delegate it");
+        var time = new ManualTimeProvider();
+        using var timeout = new CancellationTokenSource(Wait);
+        string wake;
+        await using (var repl = await CreateAsync(parent, new ClaudeScript(), Gated(input), settings, engine: engine, time: time,
+            resolveExecutable: name => name switch { "hc" => hc, "claude" => ClaudePath, _ => null }))
+        {
+            var running = repl.RunAsync(timeout.Token);
+            await WaitUntil(() => Stderr().Contains(Repl.ClaudeDialogLeft));
+            Assert.Empty(engine.Requests);
+            File.Delete(FileInRoot("screen"));
+            var claude = FakeClaude.From(["--settings", File.ReadAllText(FileInRoot("settings"))], "t1b");
+            await claude.SessionStart();
+            await WaitUntil(() => File.Exists(FileInRoot("sending")));
+            File.Delete(FileInRoot("sending"));
+            await claude.Prompt("explain the map");
+            await claude.Stop("task answer");
+            await WaitUntil(() => input.Reads >= 2);
+
+            // The operator has changed keep; an idle close must not abandon the handle or reopen a duplicate.
+            File.WriteAllText(FileInRoot("mode"), "keep");
+            time.Advance(TimeSpan.FromMinutes(1));
+            await WaitUntil(() => File.Exists(FileInRoot("kept")));
+            File.WriteAllText(FileInRoot("mode"), "relay");
+
+            // Core has no tmux chat inbox: send the operator mention through the panel.
+            repl.HerdrPanelConnection = () => true;
+            Assert.Null(await repl.HandleHerdrPanelAsync(new()
+            {
+                ["session"] = ParentId, ["action"] = "chat", ["text"] = "@agent-1 report your findings"
+            }, timeout.Token));
+            await WaitUntil(() => File.Exists(FileInRoot("sending")));
+            wake = File.ReadAllText(FileInRoot("prompt"));
+            Assert.Contains("report your findings", wake);
+
+            // Core waits for a human draft. These hooks must complete without waiting for the delayed send.
+            await claude.Prompt("manual draft");
+            await claude.PostTool();
+            await claude.Stop("private answer").WaitAsync(timeout.Token);
+            await claude.Prompt("other draft");
+            await claude.StopFailure("failed", "private failure");
+            File.Delete(FileInRoot("sending"));
+            await claude.Prompt(wake.ReplaceLineEndings("\r\n"));
+            await claude.Stop("wake answer");
+            await WaitUntil(() => ChatText().Contains("wake answer"));
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        Assert.DoesNotContain("private answer", ChatText());
+        Assert.DoesNotContain("private failure", ChatText());
+        Assert.Equal(["explain the map", "task answer", "manual draft", "private answer", "other draft", wake, "wake answer"], Transcript().Select(m => m.Text));
+        var calls = File.ReadLines(FileInRoot("calls")).Select(line => JsonElement.Parse(line).GetProperty("method").GetString()).ToArray();
+        Assert.Single(calls, method => method == "terminal.run");
+        Assert.DoesNotContain("terminal.keys", calls);
     }
 
     [InteractiveRelayTheory]
