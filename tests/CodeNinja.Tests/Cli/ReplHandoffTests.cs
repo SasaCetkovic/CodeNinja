@@ -265,7 +265,7 @@ public sealed class ReplHandoffTests : IDisposable
         var input = new List<object>
         {
             "Fix login", (Action)(() => File.WriteAllText(changedFile, "after\n")),
-            "Keep the API", "/HANDOFF sKiPnOtEs"
+            "Keep the API", "/HANDOFF sKiP-nOtEs"
         };
         if (answer != null) input.Add(answer);
         await using var repl = await CreateReplAsync(handler, new ScriptedInput(input.ToArray()));
@@ -294,7 +294,7 @@ public sealed class ReplHandoffTests : IDisposable
         string oldId = "";
         string handoff = "";
         await using var repl = await CreateReplAsync(handler, new ScriptedInput(
-            "Fix login", CaptureSessionId(id => oldId = id), "/handoff skipNotes",
+            "Fix login", CaptureSessionId(id => oldId = id), "/handoff skip-notes",
             (Action)(() =>
             {
                 handoff = Assert.Single(HandoffFiles());
@@ -333,7 +333,7 @@ public sealed class ReplHandoffTests : IDisposable
     }
 
     [Theory]
-    [InlineData("/handoff skipNotes extra")]
+    [InlineData("/handoff skip-notes extra")]
     [InlineData("/handoff skip")]
     [InlineData("/handoff review")]
     [InlineData("/handoff review file extra")]
@@ -344,7 +344,7 @@ public sealed class ReplHandoffTests : IDisposable
 
         Assert.Equal(0, await repl.RunAsync());
 
-        Assert.Contains("Usage: /handoff, /handoff skipNotes, or /handoff review <file>", _stdout.ToString());
+        Assert.Contains("Usage: /handoff, /handoff skip-notes, or /handoff review <file>", _stdout.ToString());
         AssertNoHandoff();
         Assert.Single(handler.Bodies);
     }
@@ -353,11 +353,11 @@ public sealed class ReplHandoffTests : IDisposable
     public async Task SkipNotes_EmptyTranscript_ShowsHelpAndDoesNotOfferHandoff()
     {
         var handler = new ScriptedHandler();
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput("/help", "/handoff skipNotes", "/exit"));
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("/help", "/handoff skip-notes", "/exit"));
 
         Assert.Equal(0, await repl.RunAsync());
 
-        Assert.Contains("/handoff skipNotes    Write the handoff from local facts", _stdout.ToString());
+        Assert.Contains("/handoff skip-notes   Write the handoff from local facts", _stdout.ToString());
         Assert.Contains("Nothing to hand off: this session has no messages yet.", _stdout.ToString());
         AssertNoHandoff();
         Assert.Empty(handler.Bodies);
@@ -367,7 +367,7 @@ public sealed class ReplHandoffTests : IDisposable
     public async Task SkipNotes_RestrictedMode_RequiresProjectTrust()
     {
         var handler = new ScriptedHandler([Content("hello")]);
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff skipNotes", "/exit"), restricted: true);
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff skip-notes", "/exit"), restricted: true);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -382,9 +382,9 @@ public sealed class ReplHandoffTests : IDisposable
         var handler = new ScriptedHandler([Content("hello")]);
         await using var repl = await CreateReplAsync(handler, TextReader.Null);
 
-        Assert.Equal(0, await repl.RunOneShotAsync("/handoff skipNotes"));
+        Assert.Equal(0, await repl.RunOneShotAsync("/handoff skip-notes"));
 
-        Assert.EndsWith("\n/handoff skipNotes", Assert.Single(UserTexts(Assert.Single(handler.Bodies))));
+        Assert.EndsWith("\n/handoff skip-notes", Assert.Single(UserTexts(Assert.Single(handler.Bodies))));
         AssertNoHandoff();
     }
 
@@ -396,7 +396,7 @@ public sealed class ReplHandoffTests : IDisposable
             [ToolCall("p1", "Write", new { file_path = planPath, content = "# Fix login\n" })],
             [Content("plan written")]);
         await using var repl = await CreateReplAsync(handler,
-            new ScriptedInput("Plan the login fix", "/handoff skipNotes", "n", "/exit"), mode: AgentMode.Plan);
+            new ScriptedInput("Plan the login fix", "/handoff skip-notes", "n", "/exit"), mode: AgentMode.Plan);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -414,7 +414,7 @@ public sealed class ReplHandoffTests : IDisposable
         File.WriteAllText(Handoffs, "block the handoffs directory");
         var handler = new ScriptedHandler([Content("hello")], [Content("again")]);
         await using var repl = await CreateReplAsync(handler,
-            new ScriptedInput("Fix login", "/handoff skipNotes", "next", "/exit"));
+            new ScriptedInput("Fix login", "/handoff skip-notes", "next", "/exit"));
 
         Assert.Equal(0, await repl.RunAsync());
 

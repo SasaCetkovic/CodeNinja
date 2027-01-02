@@ -151,7 +151,7 @@ In a trusted project, grant each extra folder first (`codeninja trust grant ../s
 
 ### Handoff
 
-`/handoff` writes the task, changes, commands, latest test output, plan and model notes to `.agents/handoffs/`. It asks the model for notes **before** offering a fresh session, even if you decline. Use `/handoff skipNotes` to build the file locally without that model request.
+`/handoff` writes the task, changes, commands, latest test output, plan and model notes to `.agents/handoffs/`. It asks the model for notes **before** offering a fresh session, even if you decline. Use `/handoff skip-notes` to build the file locally without that model request.
 
 For either command, `e` edits the file, Enter starts fresh and `n` stays in the original session with the file saved. If you continue, your next prompt sends the handoff. Your goal, added directories and chat carry over; sub-agents and file claims don't.
 

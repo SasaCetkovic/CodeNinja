@@ -12,7 +12,7 @@ public partial class Repl
 {
     private const string _HandoffQuestion = "Start a fresh session from it?";
     private const string _HandoffOffer = _HandoffQuestion + " [Y/e/n]";
-    private const string _HandoffUsage = "Usage: /handoff, /handoff skipNotes, or /handoff review <file>";
+    private const string _HandoffUsage = "Usage: /handoff, /handoff skip-notes, or /handoff review <file>";
 
     // Only operator turns can read an answer. A chat wake may have interrupted an existing prompt.
     private async Task<InputOutcome> OperatorTurnEndAsync(TurnResult result, InputOutcome outcome, CancellationToken cancellationToken)
