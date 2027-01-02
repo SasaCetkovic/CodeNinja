@@ -4,13 +4,35 @@ namespace CodeNinja.Session;
 
 public sealed partial class SessionChat
 {
-    private long _lastLoadedIntegrationId;
-    private (string Status, string Text)? _latestVerification;
+    internal sealed record Verification(string Status, SessionChatMessage Message);
 
-    // Display only committed reports and public build notices, never raw Verify results.
+    // Both indexes are in committed message order. Raw Verify results aren't chat records.
+    private readonly List<Verification> _reports = [];
+    private readonly List<Verification> _notices = [];
+
     internal (string Status, string Text)? LatestVerification
     {
-        get { lock (_lock) return _latestVerification; }
+        get
+        {
+            lock (_lock)
+            {
+                var report = _reports.LastOrDefault();
+                var notice = _notices.LastOrDefault();
+                var latest = (report?.Message.Id ?? 0) > (notice?.Message.Id ?? 0) ? report : notice;
+                return latest is null ? null : (latest.Status, latest.Message.Text);
+            }
+        }
+    }
+
+    // Rejoin companions for handoff without inferring results from the text of ordinary posts.
+    private IEnumerable<(SessionChatMessage Message, string? Integration)> MessagesWithReports()
+    {
+        var index = 0;
+        foreach (var message in _messages)
+        {
+            var linked = index < _reports.Count && _reports[index].Message.Id == message.Id;
+            yield return (message, linked ? _reports[index++].Status : null);
+        }
     }
 
     private string? ValidateIntegration(string sender, string? integration)
@@ -46,7 +68,7 @@ public sealed partial class SessionChat
     private bool LoadIntegration(JsonElement root)
     {
         if (_messages.Count == 0 || _messages[^1] is not { IsQuestion: false, AgentReply: false, Issue: null } message ||
-            message.Id == _lastLoadedIntegrationId || root.GetProperty("id").GetInt64() != message.Id ||
+            message.Id == _reports.LastOrDefault()?.Message.Id || root.GetProperty("id").GetInt64() != message.Id ||
             root.GetProperty("sessionId").GetString() != SessionId || ReadTime(root) != message.Timestamp ||
             string.IsNullOrWhiteSpace(message.Text) || root.GetProperty("summary").GetString() != message.Text ||
             root.GetProperty("result").GetString() is not { } result || ValidateIntegration(message.Sender, result) is not null)
@@ -54,8 +76,7 @@ public sealed partial class SessionChat
             return false;
         }
 
-        _lastLoadedIntegrationId = message.Id;
-        _latestVerification = (result, message.Text);
+        _reports.Add(new(result, message));
         return true;
     }
 }

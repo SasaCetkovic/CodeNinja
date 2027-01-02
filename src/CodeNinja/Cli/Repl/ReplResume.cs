@@ -72,6 +72,10 @@ public partial class Repl
         }
         else
         {
+            if (ConversationTurns.HasUncollectedAgents(session.Transcript))
+            {
+                status += " An earlier delegation was interrupted before its results were collected. Agents were not restarted.";
+            }
             _terminal.SetHistory(ExtractPromptHistory(session.Transcript));
             var lastExchange = ExtractLastExchange(session.Transcript);
             if (_interactiveStarted)
@@ -247,6 +251,8 @@ public partial class Repl
 
             if (message.Role == ChatRole.User)
             {
+                // A collection request belongs to the prompt (or steering) that led to the delegation.
+                if (message.AdditionalProperties?.ContainsKey(PromptProvenance.SettledAgents) == true) continue;
                 prompt = ExtractUserPrompt(message);
                 break;
             }
@@ -275,7 +281,7 @@ public partial class Repl
             }
 
             var kind = text[_ContextOpen.Length..(headerEnd - 1)];
-            if (kind is not ("mode" or "dirs" or "plan" or "goal" or "chat" or "handoff" or "hook" or "skill-hint"))
+            if (kind is not ("mode" or "dirs" or "plan" or "goal" or "chat" or "handoff" or "hook" or "skill-hint" or _ReviewWorkflowKind))
             {
                 break;
             }
@@ -504,6 +510,12 @@ public partial class Repl
         if (!_interactiveStarted && _settings.Effort is { } level && profile.MatchEffort(level) is null)
         {
             _terminal.WriteError(profile.UnsupportedEffort(level));
+            return null;
+        }
+
+        if (_systemPromptOverride is not null && ProtocolClientSupport.SystemPromptConflict(profile) is { } conflict)
+        {
+            _terminal.WriteError(conflict);
             return null;
         }
 

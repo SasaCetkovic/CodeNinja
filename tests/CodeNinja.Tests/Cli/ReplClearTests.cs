@@ -175,6 +175,9 @@ public sealed class ReplClearTests : IDisposable
 
     private static int CountOf(string text, string value) => Regex.Matches(text, Regex.Escape(value)).Count;
 
+    private static string FreshTurnPrefix() =>
+        AgentMode.Edit.ContextBlock() + "\n" + Repl.ReviewWorkflowBlock(new ChatPromptTools(CanPost: true, CanRead: true), main: true) + "\n";
+
     [Fact]
     public async Task HappyPath_StartsAFreshSession_WithAnEmptyConversation_AndLeavesTheOldFileAsItWas()
     {
@@ -206,13 +209,13 @@ public sealed class ReplClearTests : IDisposable
         Assert.DoesNotContain("cannot", _stderr.ToString());
 
         // No request for /clear, and no handoff file. The fresh session's first request holds the same prefix and tools
-        // and one user message: the mode block and the prompt.
+        // and one user message: the mode, review workflow and prompt.
         Assert.Equal(3, handler.Bodies.Count);
         Assert.False(Directory.Exists(Path.Combine(Project, ".agents")));
         var fresh = Messages(handler.Bodies[2]);
         Assert.Equal(2, fresh.Count);
         Assert.Equal(Text(Messages(handler.Bodies[0])[0]), Text(fresh[0]));
-        Assert.Equal(AgentMode.Edit.ContextBlock() + "\ngo on", Text(fresh[1]));
+        Assert.Equal(FreshTurnPrefix() + "go on", Text(fresh[1]));
         using (var first = JsonDocument.Parse(handler.Bodies[0]))
         using (var next = JsonDocument.Parse(handler.Bodies[2]))
         {
@@ -292,7 +295,7 @@ public sealed class ReplClearTests : IDisposable
         Assert.Contains("No goal set. Usage: /goal <condition>, /goal clear", StdoutLines());
         // The fresh session's prompt carries no goal block and gets no check.
         Assert.Equal(3, handler.Bodies.Count);
-        Assert.Equal(AgentMode.Edit.ContextBlock() + "\nhi", Text(Messages(handler.Bodies[2]).Last()));
+        Assert.Equal(FreshTurnPrefix() + "hi", Text(Messages(handler.Bodies[2]).Last()));
         string oldFile = SessionStore.PathFor(Sessions, oldId);
         string newFile = OtherSessionFile(oldId);
         Assert.Empty(SessionFiles.Events(newFile, "goal"));
@@ -326,7 +329,7 @@ public sealed class ReplClearTests : IDisposable
         Assert.Equal(4, handler.Bodies.Count);
         var fresh = Messages(handler.Bodies[3]);
         Assert.Equal(2, fresh.Count);
-        Assert.Equal(AgentMode.Edit.ContextBlock() + "\ngo on", Text(fresh[1]));
+        Assert.Equal(FreshTurnPrefix() + "go on", Text(fresh[1]));
         Assert.Equal(3, SessionFiles.All(Sessions).Count);
 
         // The handoff file is still there to use again.

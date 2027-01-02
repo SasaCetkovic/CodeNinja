@@ -16,10 +16,10 @@ public partial class Repl
 
     private void ShowInputStatus(MidTurnInput input, string status)
     {
-        var label = input.Kind == MidTurnInputKind.Steer ? "steer" : "follow-up";
         try
         {
-            _toolActivity.WriteStatus(string.Create(CultureInfo.InvariantCulture, $"[#{input.Id}] {label} {status}: {MidTurnInbox.Preview(input.Text)}"));
+            _toolActivity.WriteStatus(string.Create(CultureInfo.InvariantCulture,
+                $"[#{input.Id}] {MidTurnInbox.DisplayKind(input.Kind)} {status}: {MidTurnInbox.DisplayNotice(input)}"));
         }
         catch
         {
@@ -30,8 +30,16 @@ public partial class Repl
     // Local history needs the original steers and delivery order, before trimming and escaping.
     private (string? Text, SteerBatch? Batch) RootToolResultSuffix(CancellationToken cancellationToken)
     {
-        var chat = RootChatBlock();
-        var batch = _midTurn.TakeSteers(cancellationToken);
+        string? chat = null;
+        try
+        {
+            chat = RootChatBlock();
+        }
+        catch
+        {
+            // Chat delivery must not strand the steer already reserved for a receipt.
+        }
+        var batch = ToolInvoker.AgentWait is AgentWait wait ? wait.TakeSteers(cancellationToken) : _midTurn.TakeSteers(cancellationToken);
         var steer = batch == null ? null : FormatSteerBlock(batch.Inputs.Select(text => text.Trim()).ToArray());
         var suffix = (steer, chat) switch
         {
@@ -93,7 +101,8 @@ public partial class Repl
         Func<bool>? handOffAfterRound = null,
         CancellationToken cancellationToken = default,
         PromptProvenance? provenance = null,
-        FollowUpDelivery? delivery = null)
+        FollowUpDelivery? delivery = null,
+        bool operatorTask = false)
     {
         var planPath = (string?)null;
         var toolCalls = 0;
@@ -101,65 +110,89 @@ public partial class Repl
         var nextBlocks = contextBlocks;
         var nextLeading = leadingUnit;
         var nextProvenance = provenance;
+        var start = Session.Transcript.Count;
+        var captureInput = _midTurnEnabled;
+        var initialDelivery = delivery;
+        IAsyncDisposable? listener = null;
         SteerBatch? continuation = null;
-        TurnResult result;
+        var finished = false;
 
-        while (true)
+        ValueTask StopListenerAsync()
         {
-            var start = Session.Transcript.Count;
-            await using (_midTurnEnabled ? _terminal.BeginMidTurnInput(_midTurn.Enqueue, _midTurn.WithdrawNewest) : null)
+            var active = listener;
+            listener = null;
+            return active?.DisposeAsync() ?? ValueTask.CompletedTask;
+        }
+
+        try
+        {
+            if (captureInput) listener = _terminal.BeginMidTurnInput(_midTurn.Enqueue, _midTurn.WithdrawNewest);
+            while (true)
             {
                 var loop = RootTurnLoop(handOffAfterRound);
-                loop.PromptCommitted = continuation?.Delivered ?? (delivery == null ? null : delivery.Commit);
-                if (_herdrCanResume && start == 0)
+                loop.PromptCommitted = delivery == null ? null : delivery.Commit;
+                if (continuation is { } batch)
+                {
+                    loop.PromptCommitted = () =>
+                    {
+                        continuation = null;
+                        batch.Delivered();
+                    };
+                }
+                if (_herdrCanResume && Session.Transcript.Count == 0)
                 {
                     loop.PromptCommitted += ReportHerdrPromptCommitted;
                 }
 
-                result = await loop.RunTurnAsync(nextPrompt, _currentPrefix, cancellationToken, nextBlocks, nextLeading, nextProvenance);
-            }
+                var result = operatorTask && captureInput && ToolInvoker.HookRunner?.MayRunPostToolUse("Agent") != true
+                    ? await RunOperatorResponseAsync(loop, nextPrompt, nextBlocks, nextLeading, nextProvenance, cancellationToken)
+                    : await loop.RunTurnAsync(nextPrompt, _currentPrefix, cancellationToken, nextBlocks, nextLeading, nextProvenance);
+                planPath = result.PlanPath ?? planPath;
+                toolCalls += result.ToolCalls;
 
-            if (result.PlanPath != null)
-            {
-                planPath = result.PlanPath;
-            }
+                if (!captureInput || !result.IsSuccess || result.IsCanceled)
+                    return result with { PlanPath = planPath, ToolCalls = toolCalls };
 
-            toolCalls += result.ToolCalls;
-
-            if (!_midTurnEnabled)
-            {
-                break;
-            }
-
-            delivery?.RecordHistory();
-            RecordDeliveredSteers(start);
-            if (!result.IsSuccess || result.IsCanceled)
-            {
-                // A continuation's first commit is its user prompt. A later failure must not replay it.
-                if (Session.Transcript.Count == start)
+                continuation = _midTurn.TakeSteers(cancellationToken);
+                if (continuation == null && listener != null)
                 {
-                    continuation?.Restore();
+                    // Hand input back only when no continuation is pending. An Enter already in flight
+                    // can finish enqueueing during shutdown; drain it without starting a second editor.
+                    await StopListenerAsync();
+                    continuation = _midTurn.TakeSteers(cancellationToken);
                 }
 
-                _midTurn.SaveDrafts(delivery?.Pending);
-                break;
-            }
+                if (continuation == null)
+                {
+                    finished = !cancellationToken.IsCancellationRequested;
+                    return result with { PlanPath = planPath, ToolCalls = toolCalls };
+                }
 
-            delivery = null;
-            continuation = _midTurn.TakeSteers(cancellationToken);
-            if (continuation == null)
-            {
-                break;
+                // Steers that missed the last tool result need a continuation turn.
+                delivery = null;
+                nextPrompt = string.Join("\n\n", continuation.Inputs.Select(text => text.Trim()));
+                nextBlocks = BeginTurn().ToList();
+                nextLeading = null;
+                nextProvenance = PromptProvenance.Steering(continuation.Inputs);
             }
-
-            // Steers that missed the last tool result need a continuation turn.
-            nextPrompt = string.Join("\n\n", continuation.Inputs.Select(text => text.Trim()));
-            nextBlocks = BeginTurn().ToList();
-            nextLeading = null;
-            nextProvenance = PromptProvenance.Steering(continuation.Inputs);
         }
-
-        return result with { PlanPath = planPath, ToolCalls = toolCalls };
+        finally
+        {
+            try
+            {
+                await StopListenerAsync();
+            }
+            finally
+            {
+                if (captureInput)
+                {
+                    continuation?.Restore();
+                    if (!finished) _midTurn.SaveDrafts(initialDelivery?.Pending);
+                    initialDelivery?.RecordHistory();
+                    RecordDeliveredSteers(start);
+                }
+            }
+        }
     }
 
     internal static string FormatSteerBlock(IReadOnlyList<string> messages)

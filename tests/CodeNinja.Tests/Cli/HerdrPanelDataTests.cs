@@ -43,11 +43,31 @@ public sealed class HerdrPanelDataTests : IDisposable
         Assert.Equal("src/file.cs", (string?)snapshot["claims"]![0]!["path"]);
         Assert.Equal("assigned", (string?)snapshot["issues"]![0]!["status"]);
         Assert.Equal("agent-1", (string?)snapshot["issues"]![0]!["assignee"]);
+        Assert.False(snapshot["issues"]![0]!["assigneeAvailable"]!.GetValue<bool>());
+        Assert.True(chat.ReadIssue(id, out _)!.AssigneeAvailable);
+        Assert.Equal("please investigate", (string?)snapshot["issues"]![0]!["evidence"]);
+        Assert.Equal("2", (string?)snapshot["issues"]![0]!["latestUpdateId"]);
+        Assert.Equal("main", (string?)snapshot["issues"]![0]!["author"]);
+        Assert.Equal((string?)snapshot["messages"]![1]!["time"], (string?)snapshot["issues"]![0]!["time"]);
+        Assert.Equal((string?)snapshot["messages"]![2]!["time"], (string?)snapshot["verificationReports"]![0]!["time"]);
+        room.SetClosed("agent-1", false);
+        Assert.True(Repl.HerdrPanelChat(room)["issues"]![0]!["assigneeAvailable"]!.GetValue<bool>());
         Assert.Equal("partial", (string?)snapshot["verification"]!["status"]);
         Assert.Equal("build only", (string?)snapshot["verification"]!["text"]);
         Assert.Contains(chat.TakeUnread("main")!.Messages, message => message.Id == id);
         Assert.Null(chat.Post("main", "fixed", null, issue: new("close", id)).Error);
-        Assert.Empty(Repl.HerdrPanelChat(room)["issues"]!.AsArray());
+        room.Claims.Change("agent-1", "release", "src/file.cs", null, chat);
+        var closed = Repl.HerdrPanelChat(room);
+        Assert.Empty(closed["issues"]!.AsArray());
+        Assert.Equal("fixed", (string?)closed["closedIssues"]![0]!["evidence"]);
+        Assert.Equal("release", (string?)closed["claimHistory"]![0]!["action"]);
+        Assert.Equal("2", (string?)closed["claimHistory"]![0]!["seq"]);
+        Assert.Empty(closed["claims"]!.AsArray());
+        chat.Close();
+        using var next = SessionChat.ContinueFrom(chat, "new", Limits);
+        var carried = Repl.HerdrPanelChat(new ChatRoom(next, 0, default));
+        Assert.Empty(carried["claimHistory"]!.AsArray());
+        Assert.False(carried["closedIssues"]![0]!["assigneeAvailable"]!.GetValue<bool>());
     }
 
     [Fact]
@@ -128,6 +148,104 @@ public sealed class HerdrPanelDataTests : IDisposable
         Assert.Equal(Enumerable.Range(37 - messages.Count, messages.Count).Select(i => (long)i), messages.Select(m => (long)m!["id"]!));
         Assert.EndsWith("雪…", (string?)messages[^1]!["text"]);
         Assert.True(JsonValues.FromNode(snapshot).GetRawText().Length < 650_000);
+    }
+
+    [Fact]
+    public void ReviewPreservesExactMessageIdsAndSanitizesEachExcerpt()
+    {
+        File.WriteAllLines(SessionChat.PathFor(_root, "root"),
+            ["""{"t":"msg","id":9007199254740992,"sessionId":"root","ts":"2026-01-01T00:00:00Z","sender":"main","text":"previous"}"""]);
+        using var chat = SessionChat.Open(_root, "root", Limits, out var skipped);
+        Assert.Equal(0, skipped);
+        var opening = chat.Post("main", new string('雪', 510) + "🌞more", null, issue: new("open")).Message!;
+        Assert.Null(chat.Post("main", "fixed\nnow\u001b", null, issue: new("close", opening.Id)).Error);
+        Assert.Null(chat.Post("main", "tests\r\npassed", null, integration: "passed").Error);
+        var snapshot = Repl.HerdrPanelChat(new ChatRoom(chat, 0, default));
+        var issue = snapshot["closedIssues"]![0]!;
+        Assert.Equal(opening.Id, (long)issue["id"]!);
+        Assert.Equal("9007199254740993", (string?)issue["idText"]);
+        Assert.Equal("9007199254740994", (string?)issue["latestUpdateId"]);
+        Assert.Equal("9007199254740995", (string?)snapshot["verificationReports"]![0]!["idText"]);
+        Assert.Equal("9007199254740995", (string?)snapshot["messages"]![3]!["idText"]);
+        Assert.EndsWith("雪…", (string?)issue["text"]);
+        Assert.Equal("fixed now_", (string?)issue["evidence"]);
+        Assert.Null(issue["assigneeAvailable"]);
+        Assert.Equal("tests passed", (string?)snapshot["verificationReports"]![0]!["text"]);
+    }
+
+    [Fact]
+    public void ReviewCountsBeforeQuotasAndEscapedSectionsLeaveRoomForAFullFrame()
+    {
+        using var chat = new SessionChat(_root, "root", Limits);
+        var room = new ChatRoom(chat, 0, default);
+        // Private-use characters require six bytes each, even with the bridge's relaxed encoder.
+        var text = new string('\uE000', 4096);
+        for (var i = 0; i < 80; i++)
+        {
+            chat.AddMember($"agent-{i + 1}", text);
+            room.Claims.Change("main", "claim", $"{i:D2}/{text}", null, chat);
+            var opening = chat.Post("main", text, null, issue: new("open")).Message!;
+            if (i % 2 == 0) Assert.Null(chat.Post("main", text, null, issue: new("close", opening.Id)).Error);
+            Assert.Null(chat.Post("main", text, null, integration: "partial").Error);
+            Assert.Null(chat.Post("verify", text, null).Error);
+        }
+        var snapshot = Repl.HerdrPanelChat(room);
+        var counts = snapshot["reviewCounts"]!.AsObject();
+        Assert.Equal(6, counts.Count);
+        foreach (var (key, count) in counts)
+        {
+            Assert.Equal(key is "issues" or "closedIssues" ? 40 : 80, int.Parse(count!.ToString(), CultureInfo.InvariantCulture));
+            Assert.InRange(snapshot[key]!.AsArray().Count, 1, 19);
+        }
+        Assert.Equal("80", (string?)snapshot["claimHistory"]![0]!["seq"]);
+        Assert.Equal("build notice", (string?)snapshot["verification"]!["status"]);
+        Assert.Equal("partial", (string?)snapshot["verificationReports"]![0]!["status"]);
+        var review = new JsonObject();
+        foreach (var key in counts.Select(pair => pair.Key).Append("reviewCounts").Append("verification")) review[key] = snapshot[key]!.DeepClone();
+        static int Size(JsonObject data) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(data, CommonJsonContext.Relaxed.JsonObject).Length;
+        Assert.InRange(Size(review), 90 * 1024, 128 * 1024);
+        var questions = new JsonArray();
+        for (var i = 0; i < 8; i++)
+        {
+            questions.Add((JsonNode)new JsonObject
+            {
+                ["id"] = Guid.NewGuid().ToString("N"), ["agent"] = "agent-9223372036854775807", ["text"] = text[..4086],
+                ["options"] = new JsonArray([.. Enumerable.Repeat((string)text[..1], 10).Select(option => (JsonNode?)option)]),
+                ["default"] = 10, ["timeoutMinutes"] = 100, ["followUps"] = true, ["reply"] = text[..1536]
+            });
+        }
+        snapshot["questions"] = questions;
+        snapshot["sessions"] = new JsonArray([.. Enumerable.Range(1, 10).Select(_ => new JsonObject { ["id"] = Guid.NewGuid().ToString(), ["modified"] = "2026-01-01T00:00:00.0000000Z" })]);
+        snapshot["project"] = text;
+        snapshot["goal"] = text[..2000];
+        snapshot["metadataPadding"] = text; // More than the remaining status, branch and bridge envelope fields combined.
+        Assert.InRange(Size(snapshot), 800 * 1024, 1024 * 1024);
+    }
+
+    [Theory]
+    [InlineData("/clear")]
+    [InlineData("/fork 1")]
+    public async Task NewRoomsNeverProjectThePreviousSessionsReportsOrOwnership(string command)
+    {
+        using var terminal = new ConsoleTerminal(new StringReader($"review\n{command}\n/exit\n"), TextWriter.Null, TextWriter.Null);
+        using var provider = new ScriptedProvider(
+            FakeChatSse.ToolCall("ChatPost", new { file_action = "claim", path = "src/file.cs" }, "claim"),
+            FakeChatSse.ToolCall("ChatPost", new { text = "tests pending", integration = "partial" }, "report"),
+            FakeChatSse.Text("finished"));
+        await using var repl = await CreateAsync(terminal, provider);
+        var source = repl.HerdrPanelSnapshot()["session"]!.GetValue<string>();
+        Assert.Equal(0, await repl.RunAsync());
+        var destination = repl.HerdrPanelSnapshot();
+        Assert.NotEqual(source, (string?)destination["session"]);
+        Assert.Empty(destination["claims"]!.AsArray());
+        Assert.Empty(destination["claimHistory"]!.AsArray());
+        Assert.Empty(destination["verificationReports"]!.AsArray());
+        Assert.Null(destination["verification"]);
+        using var original = SessionChat.Open(SessionChat.FolderFor(Project), source, Limits, out var skipped);
+        Assert.Equal(0, skipped);
+        var restored = Repl.HerdrPanelChat(new ChatRoom(original, 0, default));
+        Assert.Equal("partial", (string?)restored["verification"]!["status"]);
+        Assert.Empty(restored["claimHistory"]!.AsArray());
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using CodeNinja.Prompts;
+using CodeNinja.Providers;
 using CodeNinja.Providers.ChatGpt;
 using Microsoft.Extensions.Logging;
 
@@ -70,11 +71,18 @@ internal sealed partial class SessionCommand(
     }
 
     // Check for a prompt source before creating a worktree or starting Docker, without consuming piped input.
-    internal static bool CheckJsonlPrompt(string? prompt, IStandardStreams io)
+    internal static bool CheckOneShotPrompt(string? prompt, string? systemPrompt, bool jsonl, IStandardStreams io)
     {
-        if (prompt != null || io.IsInputRedirected) return true;
+        if (systemPrompt is not null && (string.IsNullOrWhiteSpace(systemPrompt) || systemPrompt.Contains('\0')))
+        {
+            io.Error.WriteLine("--system-prompt requires nonblank text without NUL characters.");
+            return false;
+        }
 
-        io.Error.WriteLine("--output-format jsonl needs a one-shot prompt: pass --prompt or pipe it on stdin.");
+        if (prompt != null || (systemPrompt is null && !jsonl) || io.IsInputRedirected) return true;
+
+        var option = systemPrompt is null ? "--output-format jsonl" : "--system-prompt";
+        io.Error.WriteLine($"{option} needs a one-shot prompt: pass --prompt or pipe it on stdin.");
         return false;
     }
 
@@ -185,6 +193,7 @@ internal sealed partial class SessionCommand(
             {
                 ProfileName = profileName,
                 InitialMode = mode,
+                SystemPromptOverride = request.SystemPrompt,
                 DeferRepoMap = true,
                 LogContext = request.LogContext,
                 Prompts = prompts,
@@ -231,6 +240,7 @@ internal sealed partial class SessionCommand(
             {
                 ProfileName = chosen.Name,
                 InitialMode = mode,
+                SystemPromptOverride = request.SystemPrompt,
                 LogContext = request.LogContext,
                 Prompts = start.Prompts,
                 ChatGptSignIn = chosen.SignIn,
@@ -364,7 +374,16 @@ internal sealed partial class SessionCommand(
         }
 
         // A bad prompt variant or missing sign-in is a configuration error. Fail before starting any MCP server.
-        start.Prompts.Resolve(profile.PromptVariant);
+        if (start.Request.SystemPrompt is null)
+        {
+            start.Prompts.Resolve(profile.PromptVariant);
+        }
+        else if (ProtocolClientSupport.SystemPromptConflict(profile) is { } conflict)
+        {
+            ProfileError.WriteLine(conflict);
+            return false;
+        }
+
         if (!TryGetSignIn(profile, profileName, out var signIn))
         {
             missingCredentials = true;

@@ -290,7 +290,7 @@ public class MeaiContractTests
     public async Task R4_FiccConcurrentInvocation_MaintainsIterationIndexAndCallOrder()
     {
         // Given AllowConcurrentInvocation=true and one assistant message with three calls
-        var recordedInvocations = new List<(int iteration, int callIndex, string callId)>();
+        var recordedInvocations = new List<(int iteration, int callIndex, string callId, int count, bool sameCall)>();
         var resultsOrder = new List<string>();
         var lockObj = new object();
 
@@ -337,7 +337,9 @@ public class MeaiContractTests
             {
                 lock (lockObj)
                 {
-                    recordedInvocations.Add((context.Iteration, context.FunctionCallIndex, context.CallContent.CallId));
+                    var batch = CodeNinja.Tools.WriteSequencer.CurrentBatch(context.Messages);
+                    recordedInvocations.Add((context.Iteration, context.FunctionCallIndex, context.CallContent.CallId, context.FunctionCount,
+                        batch.Count == 3 && ReferenceEquals(batch[context.FunctionCallIndex], context.CallContent) && ReferenceEquals(FunctionInvokingChatClient.CurrentContext, context)));
                 }
 
                 // Add inverted artificial delays so executions finish in reverse order (call_2 first, then call_1, then call_0)
@@ -366,6 +368,7 @@ public class MeaiContractTests
         // Then Iteration and FunctionCallIndex are correct for each call, and the results come out in call order (R4)
         Assert.True(recordedInvocations.Count == 3, $"{R4Fallback} (expected 3 recorded invocations, got {recordedInvocations.Count})");
 
+        Assert.All(recordedInvocations, invocation => Assert.True(invocation.count == 3 && invocation.sameCall, R4Fallback));
         var inv0 = recordedInvocations.FirstOrDefault(i => i.callId == "call_0");
         var inv1 = recordedInvocations.FirstOrDefault(i => i.callId == "call_1");
         var inv2 = recordedInvocations.FirstOrDefault(i => i.callId == "call_2");

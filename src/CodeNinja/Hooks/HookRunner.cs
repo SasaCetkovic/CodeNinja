@@ -51,6 +51,9 @@ public class HookRunner
         };
     }
 
+    // A custom runner can override dispatch. Never substitute a receipt for its final tool output.
+    internal bool MayRunPostToolUse(string tool) => GetType() != typeof(HookRunner) || ResolveMatchingHooks("PostToolUse", tool).Count != 0;
+
     private IReadOnlyList<HookCommandEntry> ResolveMatchingHooks(string eventName, string? target)
     {
         var matchers = GetMatchersForEvent(eventName);

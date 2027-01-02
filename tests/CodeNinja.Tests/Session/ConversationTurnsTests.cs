@@ -70,6 +70,58 @@ public sealed class ConversationTurnsTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void DeferredCallsRequireMatchingCommittedResultsAndAFinalAnswer(bool simultaneousSteer, bool corrupt)
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            path = store.FilePath;
+            store.AppendUnit(Prompt("delegate"));
+            var call = new FunctionCallContent("slow", "Agent")
+            {
+                AdditionalProperties = new AdditionalPropertiesDictionary { [PromptProvenance.DeferredAgent] = "agent-2" }
+            };
+            store.AppendUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, [call]),
+                [new ChatMessage(ChatRole.Tool, [new FunctionResultContent("slow", "receipt")])]));
+            store.AppendUnit(Reply("coordinating"));
+            store.AppendUnit(Prompt("change direction", PromptProvenance.Steering(["change direction"])));
+            store.AppendUnit(Reply("waiting"));
+        }
+
+        // A crash leaves a well-paired tool exchange and real assistant text, but no final delegation result.
+        var (resumed, loaded) = SessionStore.Open(path);
+        using (resumed)
+        {
+            Assert.False(Assert.Single(resumed.ReadTurns().Turns).Complete);
+            Assert.True(ConversationTurns.HasUncollectedAgents(loaded.Units.SelectMany(unit => unit.Messages).ToArray()));
+            Assert.Throws<InvalidOperationException>(() => resumed.ReadTurns().Cut(1));
+            var source = PromptProvenance.AgentResults(new() { ["slow"] = corrupt ? "agent-1" : "agent-2" }, simultaneousSteer ? ["another steer"] : null);
+            resumed.AppendUnit(Prompt("NOT operator input", source));
+            Assert.False(Assert.Single(resumed.ReadTurns().Turns).Complete);
+            resumed.AppendUnit(Reply("final result"));
+            var history = resumed.ReadTurns();
+            Assert.Equal(new ConversationTurn(1, "delegate", 0, 7, !corrupt), Assert.Single(history.Turns));
+            if (corrupt)
+            {
+                Assert.Throws<InvalidOperationException>(() => history.Cut(1));
+                return;
+            }
+            var transcript = history.Cut(1).Units.SelectMany(unit => unit.Messages).ToList();
+            Assert.Equal(new CodeNinja.Cli.Repl.ResumedExchange(simultaneousSteer ? "another steer" : "change direction", "final result"),
+                CodeNinja.Cli.Repl.ExtractLastExchange(transcript));
+            Assert.DoesNotContain("NOT operator input", CodeNinja.Cli.Repl.ExtractPromptHistory(transcript));
+            var facts = Handoff.WithLatestInstructions(new HandoffFacts("delegate", [], null, null), transcript);
+            Assert.DoesNotContain("NOT operator input", facts.OriginalTask);
+            Assert.Contains("change direction", facts.OriginalTask);
+            Assert.Equal(simultaneousSteer, facts.OriginalTask.Contains("another steer", StringComparison.Ordinal));
+            Assert.Equal(5, loaded.Units.Count);
+        }
+    }
+
     [Fact]
     public void CutAndCopyRequireBothPinnedSpellingsAtTheirOriginalBoundaries()
     {

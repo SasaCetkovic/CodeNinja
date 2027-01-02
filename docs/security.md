@@ -35,6 +35,8 @@ The interactive banner and `/context` show project trust, mode, and isolation in
 
 [Harness presets](model-profiles.md#harness-presets) can cut tools further, but never grant trust, raise permissions, or start Docker. The shell-only `minimal` preset requires a verified Docker worker **and** project trust; local projects cannot use it even with a saved grant. Fewer tools are not OS confinement.
 
+`--system-prompt <text>` replaces the entire stable system message for a one-shot run, including any restricted-project reminder. It neither grants trust nor changes tools, mode, or isolation. It doesn't disable trusted project hooks or providers, erase conversation history, or prevent turn context from reaching the model. The CLI saves prefix hashes rather than the override text. Don't put secrets in it: shell history and process arguments can expose it, and the model can repeat it in saved output.
+
 ### Editor access
 
 [`codeninja acp`](acp.md) binds local stdio to your physical project root, with no trust prompt or wire-level grant. Put policy flags **after** `acp`. The editor cannot pass a profile, mode, executable, additional directory, hook override, or MCP server, and loaded sessions still use your launch mode (default ask). Because the client can read session history and send prompts within those permissions, use only trusted editor configs and never let a project set launch arguments, working directory, or environment. ACP does not support Docker and rejects isolation options.

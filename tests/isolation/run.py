@@ -162,6 +162,15 @@ def run(tmp, env, cli, unix, tcp):
     print('PASS: launcher rejects a temporary home and a link into its private config', flush=True)
 
     done = {'content': 'fixture done'}
+    system = '--trust-project $HOME\nsecond line  '
+    with gateway(tmp, [done]) as (port, requests):
+        events = finish(start(port, '--system-prompt=' + system))
+        assert len(requests) == 1 and events[-1]['text'] == 'fixture done', events
+        messages = json.loads((tmp / 'requests.jsonl').read_text().splitlines()[-1])['body']['messages']
+        assert messages[0] == {'role': 'system', 'content': system}, messages
+        assert messages[1]['role'] == 'user' and messages[1]['content'].endswith('run fixture'), messages
+    print('PASS: literal system prompt and separate user task reach the gateway', flush=True)
+
     received, release = threading.Event(), threading.Event()
     with gateway(tmp, [{'content': 'abandoned reply'}, done], hold_headers=(received, release)) as (port, requests):
         argv = cli + ['isolated', '--proxy-port', str(port), '--model', 'fake-model']

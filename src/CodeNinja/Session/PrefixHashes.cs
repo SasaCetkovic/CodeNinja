@@ -22,6 +22,7 @@ public sealed record PrefixHashes(
         ArgumentNullException.ThrowIfNull(parts);
         ArgumentNullException.ThrowIfNull(tools);
 
+        parts = parts.Effective();
         return new PrefixHashes(
             Hash(CanonicalToolsJson(tools)),
             Hash(parts.Variant),

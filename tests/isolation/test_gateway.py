@@ -18,6 +18,12 @@ def worker():
 
 
 class GatewayTests(unittest.TestCase):
+    def test_only_an_opted_in_launcher_receives_the_system_prompt_handshake(self):
+        with patch.dict(gateway.os.environ, {}, clear=True):
+            self.assertEqual(gateway.ready_frame(), b'CN02')
+            gateway.os.environ['CODENINJA_GATEWAY_READY'] = 'CN03'
+            self.assertEqual(gateway.ready_frame(), b'CN03')
+
     def test_disconnect_at_headers_or_in_stream_drains_only_current_response(self):
         for failure in ([BrokenPipeError()], [None, ConnectionResetError()]):
             with self.subTest(failure=failure), patch.object(gateway, 'sys') as pipes:

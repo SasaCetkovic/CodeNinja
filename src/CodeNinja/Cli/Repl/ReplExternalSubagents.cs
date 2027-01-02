@@ -118,7 +118,10 @@ public partial class Repl
             string.IsNullOrWhiteSpace(type?.Body) ? null : type.Body.Trim(),
             Tools: type?.Tools,
             SessionName: ExternalSessionName(childScope.Child.SessionId, call.Description),
-            AdditionalDirectories: SnapshotAdditionalDirectories());
+            AdditionalDirectories: SnapshotAdditionalDirectories())
+        {
+            Started = () => (ToolInvoker.AgentWait as AgentWait)?.Started(childScope.Spawn.Agent, joined: false)
+        };
 
         var started = $"started: {DisplayText.Safe(call.Description)} ({child.Started})";
         if (runner == ExternalRunner.Agy)

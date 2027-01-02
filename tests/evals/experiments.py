@@ -13,6 +13,16 @@ MARKERS = {"glm": "never drift into Chinese on your own.", "kimi": "never inside
            "descriptive": "A reply without tool calls ends the turn."}
 DEFAULT_SHELL = {"darwin": "Zsh", "win32": "PowerShell"}.get(sys.platform, "Bash")
 LEAN = {DEFAULT_SHELL, "Read", "Grep", "Edit", "Write"}
+# Exact bytes from the standard root harness; review changes before updating this allowance.
+ROOT_REVIEW_WORKFLOW = '''<cn-context kind="review-workflow">
+Before wrapping substantive delegated, implementation or review work, check ChatRead {"issues":"open"}. Check existing issues to avoid duplicate reports.
+Use ChatPost issue_action=open: Open each actionable defect, blocker or missing check that needs a decision once. Include location/evidence, impact and next action. Use the existing issue ID when known. Don't open issues for progress, speculation, declined suggestions or a clean review.
+Assign, reassign/unassign or close with an explicit disposition; leave gaps that still need action open. At meaningful checkpoints or task completion, post one integration (passed, failed, partial or not_run) with checks, results and gaps. Don't claim unrun checks or report on greetings/read-only Q&A. Integration never closes an issue.
+Use file_action for advisory claims. Claim/release contested paths for edit coordination only; transfer explicitly. Claims do not grant permission and aren't needed for read-only work or every write.
+If a post is refused or unavailable, include the evidence and reporting gap in your concise final answer. Mention only someone who needs to act.
+</cn-context>
+'''
+MODE_BLOCK = re.compile(r'^(<cn-context kind="mode">(?:ask|edit):).*?</cn-context>\n')
 # Names and contents of the reviewed inventory-v1 copy. Do not refresh without reviewing the new fixture.
 FIXTURE_HASH = "c00d0ec7ca54bfd0699d6ff9b7f2d90545bbc310ae39efb173c19baea5ee563b"
 
@@ -117,7 +127,7 @@ def normalize_paths(text, repo):
     return text
 
 
-def evidence(row, bodies, repo):
+def evidence(row, bodies, repo, first_prompt=None):
     """Keep a digest of paired controls, never the requests. Ignore only the intended variable."""
     name = row["experiment"]
     tools = bodies[0]["tools"]
@@ -154,10 +164,17 @@ def evidence(row, bodies, repo):
             control.pop("tools")
             path_rule = re.sub(r'^\. [^;\n]+ absolute `file_path`;', '. absolute `file_path`;', suffix)
             history[0]["content"] = prompt + marker + path_rule
+            first_user = next((message for message in history if message["role"] == "user"), None)
+            mode = MODE_BLOCK.match(first_user["content"]) if first_user else None
+            if row["harnessPreset"] == "standard" and not {"ChatPost", "ChatRead"} <= names:
+                raise ValueError("unexpected tool set for review workflow")
+            workflow = ROOT_REVIEW_WORKFLOW if row["harnessPreset"] == "standard" else ""
+            if first_prompt is None or mode is None or first_user["content"][mode.end():] != workflow + first_prompt:
+                raise ValueError("unexpected first task or review workflow")
+            first_user["content"] = first_user["content"][:mode.end()] + first_prompt
             for message in history:
                 if message["role"] == "user":
-                    message["content"] = re.sub(r'^(<cn-context kind="mode">(?:ask|edit):).*?</cn-context>\n',
-                                                r'\1</cn-context>\n', message["content"])
+                    message["content"] = MODE_BLOCK.sub(r'\1</cn-context>\n', message["content"])
         elif name != "meter":
             history[0]["content"] = marker + suffix
         controls.append(dict(control, messages=history))

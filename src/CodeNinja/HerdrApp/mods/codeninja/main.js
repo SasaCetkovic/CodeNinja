@@ -38,19 +38,25 @@ function button(t, id, text, click, primary = false) {
   return click ? el.cursor_pointer().hover(s => s.opacity(0.82)).on_click((_e, cx) => click(cx)) : el.opacity(0.5);
 }
 
-function review(t, d) {
-  const v = d.verification;
-  return list()
-    .child(section(t, "Verification"))
-    .child(v ? card(t).child(line(v.status).font_semibold()).child(line(v.text)) : label(t, "No verification report yet."))
-    .child(section(t, `Findings · ${d.issues.length}`))
-    .children(d.issues.map(i => card(t)
-      .child(row().child(line(`#${i.id} · ${i.from}`).font_medium().flex_1()).child(label(t, i.status)))
-      .child(line(i.text)).when(Boolean(i.assignee), el => el.child(label(t, `Assigned to ${i.assignee}`)))))
-    .when(!d.issues.length, el => el.child(label(t, "No findings reported.")))
-    .child(section(t, `File claims · ${d.claims.length}`))
-    .children(d.claims.map(c => card(t).child(line(c.path)).child(label(t, c.owner))))
-    .when(!d.claims.length, el => el.child(label(t, "No active claims.")));
+function finding(t, i) {
+  const update = i.latestUpdateId && i.latestUpdateId !== i.idText;
+  const by = [update && `#${i.latestUpdateId}`, update && i.author, i.time].filter(Boolean).join(" · ");
+  return card(t)
+    .child(row().child(line(`#${i.idText} · ${i.from}`).font_medium().flex_1()).child(label(t, i.status)))
+    .child(line(i.text))
+    .when(Boolean(i.assignee), el => el.child(label(t, `Assigned to ${i.assignee}${i.assigneeAvailable === false ? " (unavailable)" : ""}`)))
+    .when(Boolean(by), el => el.child(label(t, by)))
+    .when(Boolean(i.evidence && (update || i.evidence !== i.text)), el => el.child(line(`${i.status === "closed" ? "Disposition" : "Update"}: ${i.evidence}`)));
+}
+
+function verification(t, r) {
+  return card(t).child(line(r.status).font_semibold()).child(line(r.text))
+    .when(Boolean(r.idText), el => el.child(label(t, [`#${r.idText}`, r.from, r.time].filter(Boolean).join(" · "))));
+}
+
+function claimChange(t, c) {
+  const who = c.action === "transfer" ? `${c.previousOwner} → ${c.newOwner}` : c.action === "claim" ? c.newOwner : c.previousOwner;
+  return card(t).child(line(c.path)).child(label(t, [c.action, who, c.time].filter(Boolean).join(" · ")));
 }
 
 // Keep the expensive selectable rows mounted while the parent ticks its clock.
@@ -485,8 +491,29 @@ export default class CodeNinja extends View {
       .when(Boolean(props()?.overlay), el => el.child(button(t, "close", "×", () => closeOverlay(props().overlay)).py(2).mr(6)));
   }
 
+  review(t, d) {
+    const content = list().child(label(t, "Session history · local times · full reports in chat by message ID"));
+    const group = (title, key, paint) => {
+      const rows = d[key] ?? [], count = d.reviewCounts?.[key] ?? rows.length;
+      const amount = rows.length < count ? `showing ${rows.length} of ${count}` : String(count);
+      content.child(section(t, `${title} · ${amount}`)).children(rows.map(item => paint(t, item)));
+    };
+    group("Unresolved findings", "issues", finding);
+    content.child(label(t, "All findings: ChatRead issues=all · one: ChatRead issue_id=<ID>"));
+    group("Active file claims · this room", "claims", (t, c) => card(t).child(line(c.path)).child(label(t, c.owner)));
+    if (d.verification) content.child(section(t, "Latest verification")).child(verification(t, d.verification));
+    else {
+      group("Main integration reports", "verificationReports", verification);
+      group("Public build notices", "buildNotices", verification);
+    }
+    group("Closed findings", "closedIssues", finding);
+    group("Recent claim actions · this room only", "claimHistory", claimChange);
+    return content;
+  }
+
   toolbar(t, v) {
     const d = v.data, place = v.place;
+    const unresolved = d.reviewCounts?.issues ?? d.issues.length;
     const showMain = !this.tabsEnabled() && place.selected && agentTabs(place, d).some(c => c.terminal === place.selected);
     const toggle = (page, title) => div().id(`page-${page}`).min_w(0).px(7).py(4).rounded(5).cursor_pointer().text_size(12).font_medium()
       .when(v.page === page, el => el.bg(t.selected)).when(page === "Questions", el => el.text_color(t.blocked).font_semibold())
@@ -497,7 +524,7 @@ export default class CodeNinja extends View {
       .child(div().id("goal").flex_1().min_w(0).truncate().text_size(12).text_color(t.muted)
         .when(Boolean(d.goal), el => el.tooltip(d.goal).child(d.goal)))
       .when(d.questions.length > 0, el => el.child(toggle("Questions", `Needs you (${d.questions.length})`)))
-      .child(toggle("Review", d.issues.length ? `Review (${d.issues.length})` : "Review"))
+      .child(toggle("Review", unresolved ? `Review (${unresolved})` : "Review"))
       .child(toggle("Sessions", v.page === "Sessions" ? "Sessions  ×" : "Sessions")
         .when(v.page === "Sessions", el => el.tooltip("Hide sessions (Esc)")));
   }
@@ -529,7 +556,7 @@ export default class CodeNinja extends View {
     const chat = this.chat(t, v);
     if (v.page === "Chat") return root.child(chat);
     const wide = this.width / (settings().zoom || 1) >= 600;
-    const content = v.page === "Sessions" ? this.sessions(t, v, place) : v.page === "Review" ? review(t, d) : this.questions(t, v);
+    const content = v.page === "Sessions" ? this.sessions(t, v, place) : v.page === "Review" ? this.review(t, d) : this.questions(t, v);
     const companion = viewport(v.page.toLowerCase(), content).border_color(t.border)
       .when(wide, el => el.border_l(1)).when(!wide, el => el.border_b(1));
     return root.child((wide ? h_flex() : v_flex()).items_stretch().flex_1().min_h(0).min_w(0).overflow_hidden()

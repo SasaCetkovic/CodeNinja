@@ -15,6 +15,20 @@ namespace CodeNinja.Tools;
 // The result owns these submissions until it commits or returns them to the inbox.
 internal sealed record SteerBatch(long Order, string[] Inputs, Action Restore, Action Delivered);
 
+// Only the interactive root installs this observer. Register before any validation or policy decision.
+internal interface IAgentWait
+{
+    AgentInvocation? Register(FunctionInvocationContext context);
+    string? Interlock(AIFunction tool);
+}
+
+internal abstract class AgentInvocation
+{
+    public bool Deferred { get; protected set; }
+    public Action<string>? Report { get; set; }
+    public abstract Task<string> RunAsync(AIFunction function, AIFunctionArguments arguments);
+}
+
 /// <summary>
 ///     A failed or blocked call must return a result to the model without throwing into FICC or terminating the turn.
 /// </summary>
@@ -119,6 +133,9 @@ public sealed partial class ToolInvoker
     internal Action<string, string, string, AIFunctionArguments>? SuccessfulOutput { get; set; }
 
     internal Func<CancellationToken, (string? Text, SteerBatch? Batch)>? ResultSuffixWithSteers { get; set; }
+    internal IAgentWait? AgentWait { get; set; }
+
+    internal string LimitAgentOutput(string output, string callId) => Truncate(output, callId, ToolTruncation.Head);
 
     // Preparing the transcript can fail and be retried. Only a successful commit consumes a batch.
     internal (string[] Inputs, Action? Commit) PrepareResultSteers(IEnumerable<string> callIds)
@@ -203,7 +220,7 @@ public sealed partial class ToolInvoker
     {
         // If a handler invokes another tool, its scope must not be visible to the nested call's hooks.
         _handlerPolicy.Value = null;
-        var policy = new PolicyScope();
+        var policy = new PolicyScope { Agent = AgentWait?.Register(context) };
         var debug = _logger.IsEnabled(LogLevel.Debug);
         var started = debug ? Stopwatch.GetTimestamp() : 0;
         var report = CallStarted != null || CallCompleted != null || debug ? new CallReport() : null;
@@ -239,7 +256,14 @@ public sealed partial class ToolInvoker
         result = AppendSuffix(context, result, cancellationToken);
         if (report != null)
         {
-            Finish(context, report, result, finished, debug, started);
+            if (policy.Agent is { Deferred: true } agent)
+            {
+                agent.Report = answer => Finish(context, report, answer, finished, debug, started);
+            }
+            else
+            {
+                Finish(context, report, result, finished, debug, started);
+            }
         }
 
         return result;
@@ -525,6 +549,12 @@ public sealed partial class ToolInvoker
             return stopped;
         }
 
+        if (AgentWait?.Interlock(call.Function) is { } reason)
+        {
+            MarkBlocked(call.Report, ToolCallOutcome.BlockedByGate, reason);
+            return "error: " + reason;
+        }
+
         if (CheckArguments(call) is { } rejected)
         {
             return rejected;
@@ -550,6 +580,10 @@ public sealed partial class ToolInvoker
         {
             FinishMutation(call);
         }
+
+        // Only a call with no applicable post-hook can be deferred. A receipt is not a successful output
+        // to archive, and the original worker still owns its completion event.
+        if (call.Policy.Agent is { Deferred: true }) return ComposeResult(output, call.PreToolUse, null);
 
         var (postResult, postCompleted) = await RunPostToolUseAsync(call, output.Text);
 
@@ -689,6 +723,8 @@ public sealed partial class ToolInvoker
     {
         var receipt = ObserveWrite is { } observe && EditTarget(call.Function, call.Arguments) is { } path ? observe(path) : null;
         var output = await InvokeWithTimeoutAsync(call);
+        if (call.Policy.Agent is { Deferred: true }) return new ToolOutput(output, true, true);
+
         var succeeded = !output.StartsWith("error:", StringComparison.Ordinal);
         if (succeeded)
         {
@@ -921,6 +957,7 @@ public sealed partial class ToolInvoker
         // Managed tools own their cancellation cleanup; wait for it before releasing session resources.
         if (function is ToolFunction { ManagesOwnTimeout: true })
         {
+            if (call.Policy.Agent is { } agent) return await agent.RunAsync(function, arguments);
             return ResultToString(await function.InvokeAsync(arguments, cancellationToken));
         }
 
@@ -1282,6 +1319,7 @@ public sealed partial class ToolInvoker
         private bool _registrationClosed;
         private Action<bool>? _settled;
 
+        public AgentInvocation? Agent { get; init; }
         public bool Allowed { get; set; }
 
         public bool Register(Action<bool> settled)

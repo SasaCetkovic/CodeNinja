@@ -24,7 +24,8 @@ public sealed record CliRequest(
     OutputFormat OutputFormat = OutputFormat.Text,
     string? WorktreeName = null,
     IReadOnlyList<string>? AdditionalDirectories = null,
-    string? MovedFrom = null);
+    string? MovedFrom = null,
+    string? SystemPrompt = null);
 
 internal sealed partial class CommandLineBuilder
 {
@@ -155,6 +156,12 @@ internal sealed partial class CommandLineBuilder
 
         if (parseResult.GetValue(options.ListProfilesOption))
         {
+            if (parseResult.GetResult(options.SystemPromptOption) is not null)
+            {
+                _streams.Error.WriteLine("--system-prompt cannot be used with --list-profiles.");
+                return 2;
+            }
+
             await ExecuteListProfilesAsync(cancellationToken, trustProject, restricted);
 
             return 0;
@@ -168,7 +175,7 @@ internal sealed partial class CommandLineBuilder
             return 2;
         }
 
-        if (arguments.OutputFormat == OutputFormat.Jsonl && !SessionCommand.CheckJsonlPrompt(arguments.Prompt, _streams))
+        if (!SessionCommand.CheckOneShotPrompt(arguments.Prompt, arguments.SystemPrompt, arguments.OutputFormat == OutputFormat.Jsonl, _streams))
         {
             return 2;
         }
@@ -300,7 +307,8 @@ internal sealed partial class CommandLineBuilder
             arguments.OutputFormat,
             worktreeName,
             additionalDirs.Count > 0 ? additionalDirs : null,
-            arguments.MovedFrom);
+            arguments.MovedFrom,
+            arguments.SystemPrompt);
 
         return await session.RunAsync(request, cancellationToken);
     }
@@ -366,6 +374,14 @@ internal sealed partial class CommandLineBuilder
         var parseResult = rootCommand.Parse(args, new ParserConfiguration { ResponseFileTokenReplacer = null });
         if (parseResult.Errors.Count > 0)
         {
+            // An unsupported subcommand can report both the unknown option and its literal value.
+            if (parseResult.UnmatchedTokens.Any(token => token == "--system-prompt" ||
+                    token.StartsWith("--system-prompt=", StringComparison.Ordinal) || token.StartsWith("--system-prompt:", StringComparison.Ordinal)))
+            {
+                _streams.Error.WriteLine("--system-prompt is only supported for one-shot sessions.");
+                return Task.FromResult(2);
+            }
+
             foreach (var error in parseResult.Errors)
             {
                 _streams.Error.WriteLine(error.Message);
@@ -380,6 +396,13 @@ internal sealed partial class CommandLineBuilder
                 .Any(result => !result.Implicit && result.Option.Name is "--restricted" or "--trust-project" or "--trust-worktree"))
         {
             _streams.Error.WriteLine("Root trust flags cannot precede a subcommand. For Docker, place isolated first.");
+            return Task.FromResult(2);
+        }
+
+        if (parseResult.CommandResult.Command is not RootCommand && parseResult.RootCommandResult.Children.OfType<OptionResult>()
+                .Any(result => !result.Implicit && result.Option.Name == "--system-prompt"))
+        {
+            _streams.Error.WriteLine("--system-prompt is a one-shot session option; for Docker, place it after isolated.");
             return Task.FromResult(2);
         }
 
@@ -627,7 +650,14 @@ internal sealed partial class CommandLineBuilder
         OutputFormat OutputFormat,
         string? WorktreeName,
         IReadOnlyList<string> AdditionalDirectories,
-        string? MovedFrom);
+        string? MovedFrom,
+        string? SystemPrompt);
+
+    internal static Option<string?> CreateSystemPromptOption() => new("--system-prompt")
+    {
+        Description = "Replace the system prompt with literal text for this one-shot run (-p or piped stdin)",
+        HelpName = "text"
+    };
 
     private sealed class RootOptions
     {
@@ -683,6 +713,8 @@ internal sealed partial class CommandLineBuilder
             Description = "Prompt to execute in one-shot mode"
         };
 
+        public Option<string?> SystemPromptOption { get; } = CreateSystemPromptOption();
+
         public Option<string?> ModeOption { get; } = new("--mode")
         {
             Description = "Mode: ask, plan or edit (default: ask)"
@@ -714,6 +746,7 @@ internal sealed partial class CommandLineBuilder
             rootCommand.Add(ResumeOption);
             rootCommand.Add(MovedFromOption);
             rootCommand.Add(PromptOption);
+            rootCommand.Add(SystemPromptOption);
             rootCommand.Add(ModeOption);
             rootCommand.Add(OutputFormatOption);
             rootCommand.Add(WorktreeOption);
@@ -783,7 +816,8 @@ internal sealed partial class CommandLineBuilder
                 outputFormat,
                 worktreeName,
                 additionalDirs,
-                movedFrom);
+                movedFrom,
+                parseResult.GetValue(SystemPromptOption));
 
             return true;
         }

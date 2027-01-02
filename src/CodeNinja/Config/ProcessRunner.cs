@@ -16,6 +16,7 @@ public sealed record ProcessRunOptions(
 {
     // Chunk readers call this on either pipe, even after capture stops. Only signal activity here; never block.
     internal Action? OnOutputActivity { get; init; }
+    internal Action? OnStarted { get; init; }
     internal int TailChars { get; init; }
     internal bool ReportCancellation { get; init; }
 }
@@ -97,6 +98,15 @@ public static class ProcessRunner
         // instead issue a single tracked kill below, outside the canceling thread.
         using var cancelRegistration = options.ReportCancellation ? default : cancellationToken.Register(static state => KillTree((Process)state!), process);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
+
+        // A start notification must never prevent reaping the process or draining its pipes.
+        try
+        {
+            options.OnStarted?.Invoke();
+        }
+        catch
+        {
+        }
 
         var interrupted = false;
         var reaped = true;

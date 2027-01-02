@@ -47,6 +47,7 @@ public partial class Repl : IAsyncDisposable
 
     private readonly CancellationTokenSource _lifetime;
     private readonly Lock _loadLock = new();
+    private Task _operatorDrain = Task.CompletedTask;
     private readonly Task? _loadTask;
     private readonly ILogger<Repl> _logger;
     private readonly SessionLogContext _logContext;
@@ -62,6 +63,7 @@ public partial class Repl : IAsyncDisposable
     // Only root requests count toward the context meter, even across /profile switches.
     private readonly PromptTokenTracker _promptTokens = new();
     private readonly PromptLibrary _prompts;
+    private readonly string? _systemPromptOverride;
 
     private readonly Func<string, int, CancellationToken, Task<RepoMapSnapshot>> _repoMapFactory;
     private readonly SensitiveFiles _sensitiveFiles;
@@ -147,6 +149,7 @@ public partial class Repl : IAsyncDisposable
         _userHomeOverride = options.UserHomeOverride;
         _xdgConfigHomeOverride = options.XdgConfigHomeOverride;
         _prompts = options.Prompts ?? PromptLibrary.BuiltIn;
+        _systemPromptOverride = options.SystemPromptOverride;
         _resolveExecutable = options.ResolveExecutable ?? services.ExecutableResolver.Resolve;
         JsonLines = RequireTerminalEventStream(terminal, options.JsonLines);
 
@@ -227,7 +230,7 @@ public partial class Repl : IAsyncDisposable
 
     private IReadOnlyList<AITool> Tools { get; set; }
 
-    private ToolInvoker ToolInvoker { get; set; }
+    internal ToolInvoker ToolInvoker { get; private set; }
 
     private HookRunner HookRunner { get; set; } = null!;
 
@@ -251,6 +254,10 @@ public partial class Repl : IAsyncDisposable
         {
             return;
         }
+
+        // The initial Agent workers do not belong to the chat scheduler's wake drain. Their cancellation
+        // cleanup still uses the room, relay, stores and providers, even after FICC returned a receipt.
+        await _operatorDrain;
 
         if (_loadTask is not null)
         {
@@ -752,15 +759,32 @@ public partial class Repl : IAsyncDisposable
             ShowSkillCall(skillUnit);
         }
 
-        var result = await RunRootTurnAsync(
-            prompt,
-            contextBlocks,
-            skillUnit,
-            cancellationToken: cancellationToken,
-            provenance: PromptProvenance.FromEditor(editorInput),
-            delivery: delivery);
+        var drain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_loadLock)
+        {
+            if (_disposed) return InputOutcome.End;
+            _operatorDrain = drain.Task;
+        }
 
-        return await FinishTurnAsync(result, cancellationToken);
+        TurnResult result;
+        try
+        {
+            using var active = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            result = await RunRootTurnAsync(
+                prompt,
+                contextBlocks,
+                skillUnit,
+                cancellationToken: active.Token,
+                provenance: PromptProvenance.FromEditor(editorInput),
+                delivery: delivery,
+                operatorTask: true);
+        }
+        finally
+        {
+            drain.TrySetResult();
+        }
+
+        return _lifetime.IsCancellationRequested ? InputOutcome.End : await FinishTurnAsync(result, cancellationToken);
     }
 
     // Accepting a plan starts another turn that needs its own Stop hooks and goal check.
@@ -1067,6 +1091,10 @@ public partial class Repl : IAsyncDisposable
     private List<string> PrepareTurnContextBlocks(MergedHookResult? promptHookResult = null, string? extraBlock = null, string? skillHint = null)
     {
         var contextBlocks = BeginTurn().ToList();
+        if (RootReviewWorkflowBlock() is { } workflow)
+        {
+            contextBlocks.Add(workflow);
+        }
 
         if (!string.IsNullOrEmpty(_pendingHandoffContext))
         {
@@ -1497,6 +1525,8 @@ public partial class Repl : IAsyncDisposable
         var previousProvider = _provider;
         _store = store;
         Session = session;
+        _reviewUnitsChecked = 0;
+        _reviewWorkflowCommitted = false;
         SessionCallIds = callIds;
         _recordedPrefix = hashes;
         HookRunner = bound.HookRunner;

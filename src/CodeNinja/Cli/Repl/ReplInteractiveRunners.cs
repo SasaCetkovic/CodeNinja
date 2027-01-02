@@ -144,6 +144,7 @@ public partial class Repl
                     (member, messageId, operatorMentionId, token) => RunInteractiveWakeAsync(started, messageId, operatorMentionId, token),
                     () => ReleaseInteractiveChild(started));
                 interactive.Joined(live.EarlierMessages);
+                (ToolInvoker.AgentWait as AgentWait)?.Started(agent, joined: true);
                 if (child.Runner == ExternalRunner.Agy)
                 {
                     const string channel = "interactive · chat joined";
@@ -216,12 +217,9 @@ public partial class Repl
                "Neither filter marks messages read.\n" +
                "- `codeninja-chat claim <path>` claims one project-relative file for coordination only; it grants no permissions. " +
                "Only its owner can `codeninja-chat release <path>` or `codeninja-chat transfer <path> <agent>`.\n" +
-               "- Report a new actionable defect once with `codeninja-chat post --issue open -- 'evidence and impact'` instead of a duplicate broadcast. " +
-               "Use `codeninja-chat read --issues open` (or `all`) or `codeninja-chat read --issue-id 12` for the opening ID. Within your task, take unassigned work with " +
-               "`codeninja-chat post --issue assign --issue-id 12 --assignee self -- 'scope'`; wait for the receipt. Report your fix and checks or gaps with " +
-               "`codeninja-chat post --issue ready --issue-id 12 -- 'evidence'`. Only main closes issues. Assignment grants no permissions and only explicit mentions can wake.\n" +
                "New chat messages also reach you with your tool results and prompts. ChatPost and ChatRead mean " +
-               "`codeninja-chat post` and `codeninja-chat read`; after_id, requests_only=true and claims_offset mean `--after`, `--requests-only` and `--claims-offset`.";
+               "`codeninja-chat post` and `codeninja-chat read`; after_id, requests_only=true and claims_offset mean `--after`, `--requests-only` and `--claims-offset`.\n\n" +
+               InteractiveReviewWorkflowBlock();
     }
 
     private string? StartInteractiveRelay()

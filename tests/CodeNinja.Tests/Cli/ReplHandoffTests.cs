@@ -96,8 +96,14 @@ public sealed class ReplHandoffTests : IDisposable
     private static string ToolCall(string id, string name, object arguments) =>
         FakeChatSse.ToolCall(name, arguments, id, finishReason: "tool_calls");
 
-    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, TextReader input, AgentMode mode = AgentMode.Edit,
-        HookSettings? hooks = null, IHookProcessExecutor? hookExecutor = null, Action<ConsoleTerminal>? terminalCreated = null)
+    private async Task<Repl> CreateReplAsync(
+        ScriptedHandler handler,
+        TextReader input,
+        AgentMode mode = AgentMode.Edit,
+        HookSettings? hooks = null,
+        IHookProcessExecutor? hookExecutor = null,
+        Action<ConsoleTerminal>? terminalCreated = null,
+        bool restricted = false)
     {
         var settings = new Settings(
             DefaultProfile: "p",
@@ -106,7 +112,7 @@ public sealed class ReplHandoffTests : IDisposable
             ],
             Tools: new ToolSettings(MaxIterations: 10),
             Hooks: hooks,
-            Jev: new JevSettings(ApiKey: ""));
+            Jev: new JevSettings(ApiKey: "")) { Restricted = restricted };
         var terminal = new ConsoleTerminal(input, _stdout, _stderr, width: 200);
         terminalCreated?.Invoke(terminal);
         return await TestRepl.CreateAsync(Project, settings, settings.ProfileNamed("p"), terminal,
@@ -141,6 +147,9 @@ public sealed class ReplHandoffTests : IDisposable
         Directory.Exists(Handoffs) ? Directory.GetFiles(Handoffs).Order(StringComparer.Ordinal).ToArray() : [];
 
     private static int CountOf(string text, string value) => Regex.Matches(text, Regex.Escape(value)).Count;
+
+    private static string FirstTurnContext(AgentMode mode) =>
+        mode.ContextBlock() + "\n" + Repl.ReviewWorkflowBlock(new ChatPromptTools(CanPost: true, CanRead: true), main: true) + "\n";
 
     [Fact]
     public async Task HappyPath_WritesTheFile_StartsAFreshSession_AndLinksBothFiles()
@@ -193,7 +202,7 @@ public sealed class ReplHandoffTests : IDisposable
         var fresh = Messages(handler.Bodies[3]);
         Assert.Equal(2, fresh.Count);
         Assert.Equal(Text(Messages(handler.Bodies[0])[0]), Text(fresh[0]));
-        Assert.Equal(AgentMode.Edit.ContextBlock() + "\n" + Handoff.ContextBlock(text) + "\ngo on", Text(fresh[1]));
+        Assert.Equal(FirstTurnContext(AgentMode.Edit) + Handoff.ContextBlock(text) + "\ngo on", Text(fresh[1]));
 
         // The old file holds the history plus the notes request and its answer, then the handoff event; the fresh
         // file has the same event after its header and its own baseline, then only its own turn. No offer or status
@@ -238,9 +247,188 @@ public sealed class ReplHandoffTests : IDisposable
         Assert.Single(HandoffFiles());
         string session = SessionFiles.Single(Sessions);
         Assert.Equal(["Fix login", "hello", UserTexts(handler.Bodies[1]).Last(), Notes, "next", "again"],
-            SessionFiles.Transcript(session).Select(m => m.Text.Replace(AgentMode.Edit.ContextBlock() + "\n", "")));
+            SessionFiles.Transcript(session).Select(m => m.Text.Replace(FirstTurnContext(AgentMode.Edit), "")));
         Assert.Empty(SessionFiles.Events(session, "handoff"));
         Assert.Equal(6, Messages(handler.Bodies[2]).Count);
+    }
+
+    [Theory]
+    [InlineData("n")]
+    [InlineData(null)]
+    public async Task SkipNotes_DeclineOrEof_WritesOnlyLocalFactsAndKeepsTheSession(string? answer)
+    {
+        TestGit.Run(Project, "init", "-q");
+        string changedFile = Path.Combine(Project, "login.txt");
+        File.WriteAllText(changedFile, "before\n");
+        TestGit.Commit(Project);
+        var handler = new ScriptedHandler([Content("hello")], [Content("will do")]);
+        var input = new List<object>
+        {
+            "Fix login", (Action)(() => File.WriteAllText(changedFile, "after\n")),
+            "Keep the API", "/HANDOFF sKiPnOtEs"
+        };
+        if (answer != null) input.Add(answer);
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput(input.ToArray()));
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(2, handler.Bodies.Count);
+        string session = SessionFiles.Single(Sessions);
+        Assert.Empty(SessionFiles.Events(session, repl, "handoff"));
+        Assert.Equal(["Fix login", "hello", "Keep the API", "will do"],
+            SessionFiles.Transcript(session, repl).Select(m => m.Text.Replace(FirstTurnContext(AgentMode.Edit), "")));
+        string text = File.ReadAllText(Assert.Single(HandoffFiles()));
+        Assert.Contains($"sourceSession: {SessionFiles.IdOf(session)}\n", text);
+        Assert.Contains("reviewed: true\n", text);
+        Assert.Contains("## Original task\n\nFix login\n\nLatest user instructions:\n\nKeep the API", text);
+        Assert.Contains("## Files changed\n\n- M login.txt\n", text);
+        Assert.DoesNotContain("review-workflow", text);
+        Assert.EndsWith("## Notes\n\nThe model's notes are missing: skipped at your request\n", text);
+        Assert.Contains("[Y/e/n]", _stdout.ToString());
+    }
+
+    [Fact]
+    public async Task SkipNotes_Accept_LinksSessionsAndSendsHandoffOnlyWithTheNextPrompt()
+    {
+        var handler = new ScriptedHandler([Content("old answer")], [Content("fresh answer")]);
+        string oldId = "";
+        string handoff = "";
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput(
+            "Fix login", CaptureSessionId(id => oldId = id), "/handoff skipNotes",
+            (Action)(() =>
+            {
+                handoff = Assert.Single(HandoffFiles());
+                Assert.Single(handler.Bodies);
+                Assert.Equal(oldId, SessionFiles.IdOf(SessionFiles.Single(Sessions)));
+            }),
+            "y",
+            (Action)(() =>
+            {
+                Assert.Single(handler.Bodies);
+                OtherSessionFile(oldId);
+            }),
+            "go on", "/exit"));
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(2, handler.Bodies.Count);
+        string oldFile = SessionStore.PathFor(Sessions, oldId);
+        string freshFile = OtherSessionFile(oldId);
+        string relative = Path.GetRelativePath(Project, handoff).Replace(Path.DirectorySeparatorChar, '/');
+        foreach (string session in new[] { oldFile, freshFile })
+        {
+            var events = session == freshFile ? SessionFiles.Events(session, repl, "handoff") : SessionFiles.Events(session, "handoff");
+            var link = Assert.Single(events);
+            Assert.Equal(oldId, link.GetProperty("from").GetString());
+            Assert.Equal(SessionFiles.IdOf(freshFile), link.GetProperty("to").GetString());
+            Assert.Equal(relative, link.GetProperty("file").GetString());
+        }
+        Assert.Equal(2, SessionFiles.Transcript(oldFile).Count);
+
+        var fresh = Messages(handler.Bodies[1]);
+        Assert.Equal(2, fresh.Count);
+        Assert.Equal("system", fresh[0].GetProperty("role").GetString());
+        Assert.Equal(FirstTurnContext(AgentMode.Edit) + Handoff.ContextBlock(File.ReadAllText(handoff)) + "\ngo on",
+            Assert.Single(UserTexts(handler.Bodies[1])));
+    }
+
+    [Theory]
+    [InlineData("/handoff skipNotes extra")]
+    [InlineData("/handoff skip")]
+    [InlineData("/handoff review")]
+    [InlineData("/handoff review file extra")]
+    public async Task MalformedHandoff_ShowsUsageWithoutWritingOrRequestingNotes(string command)
+    {
+        var handler = new ScriptedHandler([Content("hello")]);
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", command, "/exit"));
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Contains("Usage: /handoff, /handoff skipNotes, or /handoff review <file>", _stdout.ToString());
+        AssertNoHandoff();
+        Assert.Single(handler.Bodies);
+    }
+
+    [Fact]
+    public async Task SkipNotes_EmptyTranscript_ShowsHelpAndDoesNotOfferHandoff()
+    {
+        var handler = new ScriptedHandler();
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("/help", "/handoff skipNotes", "/exit"));
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Contains("/handoff skipNotes    Write the handoff from local facts", _stdout.ToString());
+        Assert.Contains("Nothing to hand off: this session has no messages yet.", _stdout.ToString());
+        AssertNoHandoff();
+        Assert.Empty(handler.Bodies);
+    }
+
+    [Fact]
+    public async Task SkipNotes_RestrictedMode_RequiresProjectTrust()
+    {
+        var handler = new ScriptedHandler([Content("hello")]);
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff skipNotes", "/exit"), restricted: true);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Contains("/handoff requires project trust.", _stderr.ToString());
+        AssertNoHandoff();
+        Assert.Single(handler.Bodies);
+    }
+
+    [Fact]
+    public async Task SkipNotes_InOneShot_RemainsPromptText()
+    {
+        var handler = new ScriptedHandler([Content("hello")]);
+        await using var repl = await CreateReplAsync(handler, TextReader.Null);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("/handoff skipNotes"));
+
+        Assert.EndsWith("\n/handoff skipNotes", Assert.Single(UserTexts(Assert.Single(handler.Bodies))));
+        AssertNoHandoff();
+    }
+
+    [Fact]
+    public async Task SkipNotes_AtPlanOffer_RunsAsALocalSlashCommand()
+    {
+        string planPath = Path.Combine(Project, ".agents", "plans", "login.md");
+        var handler = new ScriptedHandler(
+            [ToolCall("p1", "Write", new { file_path = planPath, content = "# Fix login\n" })],
+            [Content("plan written")]);
+        await using var repl = await CreateReplAsync(handler,
+            new ScriptedInput("Plan the login fix", "/handoff skipNotes", "n", "/exit"), mode: AgentMode.Plan);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(2, handler.Bodies.Count);
+        string text = File.ReadAllText(Assert.Single(HandoffFiles()));
+        Assert.Contains("## Active plan\n\n.agents/plans/login.md", text);
+        Assert.Contains("The model's notes are missing: skipped at your request", text);
+        Assert.Empty(SessionFiles.Events(SessionFiles.Single(Sessions), repl, "planAccepted"));
+    }
+
+    [Fact]
+    public async Task SkipNotes_WriteFailure_LeavesTheNextPromptInTheOriginalSession()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Handoffs)!);
+        File.WriteAllText(Handoffs, "block the handoffs directory");
+        var handler = new ScriptedHandler([Content("hello")], [Content("again")]);
+        await using var repl = await CreateReplAsync(handler,
+            new ScriptedInput("Fix login", "/handoff skipNotes", "next", "/exit"));
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Contains("cannot write handoff", _stderr.ToString());
+        AssertNoHandoff();
+        Assert.Equal(2, handler.Bodies.Count);
+        Assert.Equal("next", UserTexts(handler.Bodies[1]).Last());
+        Assert.Empty(SessionFiles.Events(SessionFiles.Single(Sessions), repl, "handoff"));
+    }
+
+    private void AssertNoHandoff()
+    {
+        Assert.Empty(HandoffFiles());
+        Assert.DoesNotContain("[Y/e/n]", _stdout.ToString());
     }
 
     [Fact]
@@ -315,6 +503,6 @@ public sealed class ReplHandoffTests : IDisposable
             calls);
         Assert.All(executor.Payloads.Where(p => p.GetProperty("hook_event_name").GetString() == "SessionStart"),
             p => Assert.Equal("startup", p.GetProperty("source").GetString()));
-        Assert.StartsWith(AgentMode.Plan.ContextBlock() + "\n<cn-context kind=\"handoff\">\n", UserTexts(handler.Bodies[2]).Single());
+        Assert.StartsWith(FirstTurnContext(AgentMode.Plan) + "<cn-context kind=\"handoff\">\n", UserTexts(handler.Bodies[2]).Single());
     }
 }

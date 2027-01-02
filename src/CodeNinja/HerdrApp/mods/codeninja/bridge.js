@@ -110,6 +110,50 @@ function validQuestion(q) {
     && q.options.length <= 10 && q.options.every(text) && (q.reply == null || text(q.reply));
 }
 
+const decimalId = value => matches(value, /^[1-9][0-9]{0,18}$/) && (value.length < 19 || value <= "9223372036854775807");
+const time = value => matches(value, /^\d\d:\d\d:\d\d$/) ? value : null;
+const plain = value => text(value) && !control.test(value) ? value : null;
+const verdicts = ["passed", "failed", "partial", "not_run"];
+
+// Review is an additive, read-only projection. A damaged optional row must not
+// disconnect Chat or prevent an answer to a live question.
+function normalizeReview(data) {
+  const history = ["closedIssues", "claimHistory", "verificationReports", "buildNotices", "reviewCounts"].some(key => key in data);
+  const legacy = data.verification;
+  data.verification = !history && [...verdicts, "build notice"].includes(legacy?.status) && plain(legacy.text)
+    ? { status: legacy.status, text: legacy.text } : null;
+  const counts = {};
+  function section(key, limit, normalize) {
+    const rows = Array.isArray(data[key]) ? data[key].slice(0, limit).map(normalize).filter(Boolean) : [];
+    const total = data.reviewCounts?.[key];
+    counts[key] = Number.isSafeInteger(total) && total >= rows.length ? total : rows.length;
+    data[key] = rows;
+  }
+  function finding(i, closed) {
+    const id = decimalId(i?.idText) ? i.idText : Number.isSafeInteger(i?.id) && i.id > 0 ? String(i.id) : null;
+    if (!id || !plain(i.from) || !plain(i.text) || !(closed ? i.status === "closed" : ["open", "assigned", "ready"].includes(i.status))) return null;
+    return { idText: id, from: i.from, text: i.text, status: i.status, assignee: plain(i.assignee),
+      assigneeAvailable: typeof i.assigneeAvailable === "boolean" ? i.assigneeAvailable : null,
+      latestUpdateId: decimalId(i.latestUpdateId) ? i.latestUpdateId : null, author: plain(i.author), time: time(i.time), evidence: plain(i.evidence) };
+  }
+  function report(r, notice) {
+    if (!decimalId(r?.idText) || !plain(r.text) || (notice ? r.from !== "verify" || r.status !== "build notice"
+        : r.from !== "main" || !verdicts.includes(r.status))) return null;
+    return { idText: r.idText, text: r.text, status: r.status, from: r.from, time: time(r.time) };
+  }
+  section("issues", 20, i => finding(i, false));
+  section("closedIssues", 20, i => finding(i, true));
+  section("verificationReports", 12, r => report(r, false));
+  section("buildNotices", 12, r => report(r, true));
+  section("claims", 32, c => plain(c?.path) && plain(c.owner) && c);
+  section("claimHistory", 20, c => {
+    if (!decimalId(c?.seq) || !plain(c.path) || !["claim", "transfer", "release"].includes(c.action)) return null;
+    if (c.action !== "claim" && !plain(c.previousOwner) || c.action !== "release" && !plain(c.newOwner)) return null;
+    return { ...c, time: time(c.time) };
+  });
+  data.reviewCounts = counts;
+}
+
 const snapshotText = Symbol("snapshotText");
 
 async function snapshot(place, previous) {
@@ -121,10 +165,12 @@ async function snapshot(place, previous) {
   const data = JSON.parse(raw);
   if (!fresh(data) || data.version !== 1 || data.channel !== place.target.channel || data.terminal !== place.target.terminal
       || !matches(data.session, sessionId) || !["working", "blocked", "idle"].includes(data.state)
-      || !["agents", "messages", "issues", "claims", "sessions", "questions"].every(k => Array.isArray(data[k]) && data[k].every(v => v && typeof v === "object"))
-      || !data.messages.every(m => Number.isSafeInteger(m.id) && m.id > 0 && text(m.from) && text(m.text)
-        && (m.tag == null || text(m.tag)) && (m.time == null || matches(m.time, /^\d\d:\d\d:\d\d$/)))
+      || !["agents", "messages", "sessions", "questions"].every(k => Array.isArray(data[k]) && data[k].every(v => v && typeof v === "object"))
+      || !data.messages.every(m => m.id > 0 && (Number.isSafeInteger(m.id) || decimalId(m.idText) && Number(m.idText) === m.id)
+        && text(m.from) && text(m.text) && (m.tag == null || text(m.tag)) && (m.time == null || time(m.time)))
       || data.questions.length > 8 || !data.questions.every(validQuestion)) throw new Error("Unavailable session");
+  for (const message of data.messages) if (!Number.isSafeInteger(message.id)) message.id = message.idText;
+  normalizeReview(data);
   data[snapshotText] = raw;
   return data;
 }

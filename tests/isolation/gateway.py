@@ -77,6 +77,11 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
 
+def ready_frame():
+    # CN03 images bundle a CLI that accepts --system-prompt. Keep CN02 for older launchers.
+    return b'CN03' if os.environ.get('CODENINJA_GATEWAY_READY') == 'CN03' else b'CN02'
+
+
 def main(model, mode):
     os.umask(0o077)
     # Check the effective mount, not just the requested Docker arguments. Never write a probe
@@ -92,7 +97,7 @@ def main(model, mode):
                 'profiles': [{'name': 'isolated', 'type': 'main', 'provider': 'isolated', 'model': model}]}
     (config / 'settings.json').write_text(json.dumps(settings), encoding='utf-8')
     with HTTPServer(('127.0.0.1', 8123), Handler) as server:
-        sys.stdout.buffer.write(b'CN02')
+        sys.stdout.buffer.write(ready_frame())
         sys.stdout.buffer.flush()
         while True:
             ready, _, _ = select.select([server, sys.stdin], [], [])

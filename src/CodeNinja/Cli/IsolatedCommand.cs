@@ -17,11 +17,12 @@ internal static class IsolatedCommand
         var trust = new Option<bool>("--trust-project") { Description = "Enable project integrations inside this container" };
         var restricted = new Option<bool>("--restricted") { Description = "Ignore project configuration and integrations (default)" };
         var prompt = new Option<string>("--prompt", "-p") { Description = "One-shot prompt; otherwise read stdin or open the REPL" };
+        var systemPrompt = CommandLineBuilder.CreateSystemPromptOption();
         var format = new Option<string>("--output-format") { Description = "One-shot output: text (default) or jsonl" };
         var harness = new Option<string>("--harness") { Description = "Tool preset: standard, lean, minimal (trusted only) or custom" };
         var command = new Command("isolated", "Run the current directory in a disposable local Docker container")
         {
-            port, model, mode, trust, restricted, prompt, format, harness
+            port, model, mode, trust, restricted, prompt, systemPrompt, format, harness
         };
         command.SetAction(async (args, token) =>
         {
@@ -57,7 +58,8 @@ internal static class IsolatedCommand
             }
 
             // docker exec -i can make terminal input look like a pipe when stdout is redirected.
-            if (output == "jsonl" && !SessionCommand.CheckJsonlPrompt(text, streams))
+            var system = args.GetValue(systemPrompt);
+            if (!SessionCommand.CheckOneShotPrompt(text, system, output == "jsonl", streams))
             {
                 return 2;
             }
@@ -92,7 +94,7 @@ internal static class IsolatedCommand
             using var hangup = PosixSignalRegistration.Create(PosixSignal.SIGHUP, Stop);
             try
             {
-                var options = new DockerSession(proxyPort, modelName, trusted, permission, output, text, preset);
+                var options = new DockerSession(proxyPort, modelName, trusted, permission, output, text, preset, system);
                 return await options.RunAsync(streams, lifetime.Token);
             }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested)

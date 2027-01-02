@@ -79,7 +79,9 @@ At `Implement in edit mode?`, press Enter to accept (keeping later prompts in ed
 
 Suggestions fit below the prompt. In a one-row pane, Enter submits the typed text without accepting a hidden suggestion. File suggestions load in the background. Discovery has a two-second deadline; filtering a large file list can finish later.
 
-While a turn runs, start typing to steer at the next tool boundary (`steer>`) or press `Tab` to queue a follow-up (`queue>`). With bracketed paste, you can paste multiple lines directly into `steer>` and edit them before pressing Enter. If a queued command switches sessions mid-paste, the whole draft is discarded. Match the number in `[#1] steer queued` or `[#2] follow-up queued` to its `delivered` notice. Delivery means the message entered the transcript or a local command was dispatched, not that the work succeeded.
+While a turn runs, type a steer (`steer>`) or press `Tab` to queue a follow-up (`queue>`). With bracketed paste, you can paste multiple lines directly into `steer>` and edit them before pressing Enter. If a queued command switches sessions mid-paste, the whole draft is discarded. Queue and delivery notices show the full steer, including in scrollback. Match the number in `[#1] steer queued` or `[#2] follow-up queued` to its `delivered` notice. Delivery means the message entered the transcript or a local command was dispatched, not that the work succeeded.
+
+**Waiting on several agents?** Press Enter in `steer>` to reach main [while the children keep working](docs/interactive-input.md#when-main-is-waiting-for-parallel-agents). For a parallel batch of `Agent` calls, main gets completed answers and a receipt for each agent still running. Main can reply and use available chat tools now. Other tools wait until the remaining answers arrive together in an extra model request. Mixed tool batches, single calls and matching `Agent` post-hooks still wait for normal completion.
 
 Press `Ctrl+R` on an empty line to recall undelivered messages, or to edit [unsent drafts](docs/interactive-input.md) after a failed or cancelled turn or a paused or impossible goal. Interrupted edits return at successive prompts, oldest first.
 
@@ -89,9 +91,12 @@ Pass `-p` (`--prompt`) or pipe a prompt on stdin. One-shot runs default to ask m
 
 ```bash
 codeninja -p "Review the current diff for missing tests"
+codeninja --system-prompt 'Answer in Spanish.' -p 'Explain the entry point.'
 codeninja --mode edit -p "Fix the failing parser test and rerun it"
 codeninja -p "Explain the last commit" --output-format jsonl | jq -c .type
 ```
+
+`--system-prompt <text>` replaces the whole system message for this invocation, including the usual project instructions, skill catalog and repo map. It doesn't replace the user prompt, conversation history or turn context, and it doesn't change [trust or permissions](docs/security.md). Pass it again on resume. Use literal text, not a filename or a secret. For [Docker](docs/isolation.md), put it after `isolated`.
 
 Stdout holds only the answer; progress and errors go to stderr. Use `--output-format jsonl` for [JSON Lines](docs/jsonl-output.md) events. Without a prompt or redirected stdin, JSONL mode exits `2` before creating a worktree or starting Docker. Exit codes are `0` for success, `1` for failure or cancellation, and `2` for usage, settings, or prerequisite errors (a blocked tool call alone doesn't fail the run).
 
@@ -146,7 +151,9 @@ In a trusted project, grant each extra folder first (`codeninja trust grant ../s
 
 ### Handoff
 
-`/handoff` summarizes the task, changes, commands, latest test output, plan, and notes into `.agents/handoffs/` so you can continue in a fresh session (`e` edits, Enter continues, `n` stays). Your goal, added directories, and chat carry over, though sub-agents don't.
+`/handoff` writes the task, changes, commands, latest test output, plan and model notes to `.agents/handoffs/`. It asks the model for notes **before** offering a fresh session, even if you decline. Use `/handoff skipNotes` to build the file locally without that model request.
+
+For either command, `e` edits the file, Enter starts fresh and `n` stays in the original session with the file saved. If you continue, your next prompt sends the handoff. Your goal, added directories and chat carry over; sub-agents and file claims don't.
 
 #### Automatic handoff
 
@@ -426,11 +433,13 @@ Start CodeNinja inside [Herdr Core](docs/herdr-app.md#interactive-claude-and-agy
 
 This changes how selected runners launch, not which runner is selected. Interactive children join chat and receive a roster even if chat is empty. You can type in the child's terminal or mention the child. After `idleMinutes` of inactivity (default 30), the terminal closes; a permitted mention wake can reopen the same conversation while the parent is live. Wakes wait for the input prompt and are refused if the child's original mode or directories are no longer permitted. Ctrl+C cancels startup or a wake.
 
-Both runners default to print mode, also used for one-shot runs, Windows, or unavailable pane backends. The answer goes to the parent, not the chat. For interactive children, CodeNinja prefers Herdr 1 splits, then Core terminals, then tmux. Agy's launch status distinguishes `print · final answer only` from `interactive · chat joined`. Interactive Agy (tested with 1.6.4) loads relay hooks in a private `--add-dir` folder without changing your existing hooks. `codeninja-chat` is intercepted, not run as a shell command; `[codeninja-chat ok]` with `posted message #…` confirms a post despite the intentional denial. Answer trust and approvals in the pane or configure [Jev startup decisions](docs/jev.md#agydialog) for startup. See [interactive relay and wake details](docs/herdr.md#interactive-claude-and-agy).
+Both runners default to print mode, also used for one-shot runs, Windows, or unavailable pane backends. The answer goes to the parent, not the chat. For interactive children, CodeNinja prefers Herdr 1 splits, then Core terminals, then tmux. Agy's launch status distinguishes `print · final answer only` from `interactive · chat joined`. Interactive Agy (tested with 1.6.4) loads relay hooks in a private `--add-dir` folder without changing your existing hooks. `codeninja-chat` is intercepted, not run as a shell command; `[codeninja-chat ok]` with `posted message #…` confirms a post despite the intentional denial. On [Herdr Core](docs/jev.md#herdr-core-and-startup-dialogs), answer dialogs in the child terminal named in the notice. Jev can answer supported startup dialogs only on Herdr 1 or tmux. See [interactive relay and wake details](docs/herdr.md#interactive-claude-and-agy).
 
 ## Session chat
 
 Main and CodeNinja children share `ChatPost` and `ChatRead`. Set `mentions` to notify idle agents. Running agents receive messages with their next tool result or prompt. Once a child reads a peer's mention, unrelated unread posts won't trigger a second run. Follow-ups queued during a successful main wake run before the next prompt. In interactive sessions, mentioning `main` while it waits on a child can trigger a tool-free side reply. These attempts and wake runs share `chat.maxWakeRuns` (default `10`) per prompt or operator post. When the budget runs out, ordinary delivery continues. One-shot runs never wake main or start these side replies.
+
+For delegated, implementation and review work, agents with chat tools receive instructions to report actionable findings, coordinate edits and record checks and gaps. Main checks open issues before reporting results. Reports are explicit posts, not automatic conclusions from a transcript. [Herdr App's Review tab](docs/herdr-app.md#use-the-panel) shows open and closed findings, active and recently released claims, verification reports and public build notices.
 
 A `ChatPost` activity line shows the attempted call. Look for `posted message #…` to confirm that the chat stored it. `[no message]` marks a file action, not a post. Rejected calls show an error.
 

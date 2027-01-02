@@ -43,6 +43,7 @@ public partial class Repl
             var spawn = new AgentSpawn(ChatAgentId(child.SessionId), child.SessionId, spawnCallId, start.Call.Description,
                 start.ProfileOrRunner, start.Call.Context ?? "fresh", start.Call.ReviewOf, start.Call.Replaces);
 
+            (ToolInvoker.AgentWait as AgentWait)?.Allocated(spawn);
             return new ChildScope(child, store, _chat.Room.Chat, spawn, logContext, logScope, hooks, identity, start.Mode);
         }
         catch

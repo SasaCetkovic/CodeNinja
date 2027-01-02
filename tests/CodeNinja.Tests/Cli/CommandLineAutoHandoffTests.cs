@@ -176,6 +176,21 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     private static string[] Types(JsonElement[] events) => events.Select(e => e.GetProperty("type").GetString()!).ToArray();
 
     [Fact]
+    public async Task SystemPromptSurvivesNotesAndAutomaticContinuationWithoutBeingStored()
+    {
+        WriteSettings();
+        Script(request => Threshold(request));
+        const string system = "literal-override-only";
+        var run = await RunAsync("-p", "Read notes", "--system-prompt", system);
+
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        Assert.Equal(5, _requests.Count);
+        Assert.All(_requests, messages => Assert.Equal(system, Assert.Single(messages, m => m.Role == ChatRole.System).Text));
+        Assert.DoesNotContain(system, File.ReadAllText(Assert.Single(HandoffFiles())));
+        Assert.All(SessionFiles.All(SessionFolder), path => Assert.DoesNotContain(system, File.ReadAllText(path)));
+    }
+
+    [Fact]
     public async Task Threshold_WritesAnUnreviewedHandoff_ContinuesInAFreshSession_AndExits0()
     {
         WriteSettings();

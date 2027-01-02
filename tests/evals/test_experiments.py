@@ -119,12 +119,32 @@ class ExperimentTests(unittest.TestCase):
                              {"role": "user", "content": '<cn-context kind="mode">ask: read-only.</cn-context>\nInspect'},
                              {"role": "assistant", "tool_calls": [{"id": "one"}]},
                              {"role": "tool", "tool_call_id": "one", "content": "result"}]}
-        control = experiments.evidence(row, [body], repo)["controlHash"]
+        control = experiments.evidence(row, [body], repo, "Inspect")["controlHash"]
         for i, original in ((0, "A reply"), (0, "Instructions"), (1, "ask")):
             changed = deepcopy(body)
             message = changed["messages"][i]
             message["content"] = message["content"].replace(original, "edit" if i else "New " + original)
-            self.assertNotEqual(control, experiments.evidence(row, [changed], repo)["controlHash"])
+            self.assertNotEqual(control, experiments.evidence(row, [changed], repo, "Inspect")["controlHash"])
+
+        standard = deepcopy(body)
+        standard["tools"] += [{"function": {"name": n}} for n in ("Agent", "Delete", "ChatRead", "ChatPost")]
+        standard_row = dict(row, harnessPreset="standard")
+        mode = '<cn-context kind="mode">ask: read-only, extra tools.</cn-context>\n'
+        workflow = experiments.ROOT_REVIEW_WORKFLOW
+        standard["messages"][1]["content"] = mode + workflow + "Inspect"
+        self.assertEqual(control, experiments.evidence(standard_row, [standard], repo, "Inspect")["controlHash"])
+        self.assertEqual(mode + workflow + "Inspect", standard["messages"][1]["content"])
+        for tail in ("Inspect", workflow.replace("checks", "unrelated") + "Inspect", "Inspect" + workflow,
+                     workflow + "Changed task", workflow * 2 + "Inspect"):
+            changed = deepcopy(standard)
+            changed["messages"][1]["content"] = mode + tail
+            with self.assertRaisesRegex(ValueError, "unexpected first task or review workflow"):
+                experiments.evidence(standard_row, [changed], repo, "Inspect")
+        later = {**standard, "messages": standard["messages"] + [{"role": "user", "content": "Inspect again"}]}
+        changed = deepcopy(later)
+        changed["messages"][-1]["content"] = workflow + "Inspect again"
+        self.assertNotEqual(experiments.evidence(standard_row, [standard, later], repo, "Inspect")["controlHash"],
+                            experiments.evidence(standard_row, [standard, changed], repo, "Inspect")["controlHash"])
 
     def test_meter_requires_one_numeric_block_after_a_complete_batch(self):
         calls = [{"id": name} for name in ("one", "two", "three")]

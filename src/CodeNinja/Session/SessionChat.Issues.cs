@@ -31,11 +31,12 @@ public sealed partial class SessionChat
     private const int _IssuePreviewLimit = 5;
     private const int _IssueExcerptLimit = 320;
 
-    private sealed record IssueState(SessionChatMessage Opening, SessionChatMessage Latest, string Status, string? Assignee);
+    internal sealed record IssueState(SessionChatMessage Opening, SessionChatMessage Latest, string Status, string? Assignee);
 
     // Opening IDs only increase; an unresolved page can jump to an opening ID without traversing history.
     private readonly SortedList<long, IssueState> _issues = [];
     private readonly SortedList<long, IssueState> _unresolvedIssues = [];
+    private readonly List<IssueState> _closedIssues = []; // Close ID order, not opening ID order.
     private readonly SortedSet<long> _priorityIssues = [];
     private long _lastIssueUpdateId;
     private long _lastIssueReminderId;
@@ -132,7 +133,11 @@ public sealed partial class SessionChat
         };
 
         _issues[id] = next;
-        if (next.Status == "closed") _unresolvedIssues.Remove(id);
+        if (next.Status == "closed")
+        {
+            _unresolvedIssues.Remove(id);
+            _closedIssues.Add(next);
+        }
         else _unresolvedIssues[id] = next;
         if (next.Status is "open" or "ready") _priorityIssues.Add(id);
         else _priorityIssues.Remove(id);

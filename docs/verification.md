@@ -142,6 +142,8 @@ Live observations (`L…`) detect some source and output drift, but can't exclud
 
 For matching compiler locations, the `verify` chat sender can mention a native file claimant or matching last writer without including compiler prose. When `chat.maxMessageChars` allows, the notice also names the agent in the text so main knows not to repeat the mention. The mention doesn't guarantee the agent woke up or started a fix. Changed ownership, stale inputs or caller output policy can suppress notices. A later successful build can announce recovery without waking anyone or retrying tests.
 
+The Herdr App’s **Review** tab separates public `verify` build notices from main’s explicit `ChatPost` integration reports (`passed`, `failed`, `partial` or `not_run`). A recovery notice says nothing about tests. Main should include the checks, results and remaining gaps in the report. Both lists show recent excerpts with message IDs; the full posts stay in session chat across resume and handoff. Private Verify output never populates either list automatically.
+
 The live output lock coordinates participating Verify calls across processes sharing the project state directory. Raw commands, other CLIs, editors and separate state directories bypass it. Schedule checks sharing outputs after the queue drains.
 
 If Verify reports an unsafe live lane, **confirm that all build and test processes have stopped and clean their outputs first**. Then remove `verify.dirty` from the project state directory beside the session files (under `$XDG_STATE_HOME/codeninja/sessions/`, default `~/.local/state/codeninja/sessions/`). Don't delete `verify.lock`: its presence alone isn't evidence of an active run.

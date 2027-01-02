@@ -24,6 +24,8 @@ public sealed record ReplOptions
 
     public string? ProfileName { get; init; }
 
+    internal string? SystemPromptOverride { get; init; }
+
     public AgentMode InitialMode { get; init; } = AgentMode.Ask;
 
     public IHookProcessExecutor? HookExecutor { get; init; }

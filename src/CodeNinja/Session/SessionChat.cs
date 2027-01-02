@@ -240,9 +240,9 @@ public sealed partial class SessionChat : IDisposable
         {
             chat._lifecycleAgents.UnionWith(source._lifecycleAgents);
             chat._highestLifecycleAgent = source._highestLifecycleAgent;
-            foreach (var message in source._messages)
+            foreach (var (message, integration) in source.MessagesWithReports())
             {
-                chat.AddCommittedMessage(message with { SessionId = sessionId });
+                chat.AddCommittedMessage(message with { SessionId = sessionId }, integration);
             }
         }
 
@@ -409,14 +409,9 @@ public sealed partial class SessionChat : IDisposable
                 return new ChatPostResult(null, "error: cannot save the chat message: " + DisplayText.OneLine(ex.Message), WriteFailed: true);
             }
 
-            AddCommittedMessage(message);
+            AddCommittedMessage(message, integration);
             cursorError = skipMainDelivery ? SkipDeliveryLocked(MainAgent, message.Id) : null;
-
-            if (integration is not null)
-            {
-                _latestVerification = (integration, message.Text);
-                if (_unresolvedIssues.Count > 0) outstandingIssues = IssuePreview();
-            }
+            if (integration is not null && _unresolvedIssues.Count > 0) outstandingIssues = IssuePreview();
         }
 
         ReportCursorError(cursorError);
@@ -1058,9 +1053,10 @@ public sealed partial class SessionChat : IDisposable
         WriteLine(lines, new SessionChatHeaderLine(Timestamp(time), Schema, Version, SessionId,
             _lifecycleAgents.Count == 0 ? null : [.. _lifecycleAgents.OrderBy(AgentNumber)]));
 
-        foreach (var message in _messages)
+        foreach (var (message, integration) in MessagesWithReports())
         {
             WriteEntry(lines, message);
+            if (integration is not null) WriteIntegration(lines, message, integration);
         }
 
         if (_messages.Count > 0 && _cursors.GetValueOrDefault(MainAgent) > 0)

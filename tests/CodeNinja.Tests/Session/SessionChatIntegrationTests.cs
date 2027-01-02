@@ -46,20 +46,54 @@ public sealed class SessionChatIntegrationTests : IDisposable
         Assert.Equal(3, loaded.Post("main", "next", null).Message!.Id);
     }
 
-    [Fact]
-    public void Integration_HandoffCarriesTheMessageButDoesNotRepeatTheReport()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Integration_ClosedHandoffPreservesReportsWithoutNewPostsOrDelivery(bool noticeLast)
     {
-        using var source = new SessionChat(_root, "root", _limits);
-        Assert.Null(source.Post("main", "Build passed", null, integration: "passed").Error);
-        using var next = SessionChat.ContinueFrom(source, "next", _limits);
-        next.Save();
+        File.WriteAllLines(SessionChat.PathFor(_root, "root"), ["""{"t":"header","schema":"codeninja.chat","version":1,"sessionId":"root"}"""]);
+        using var source = SessionChat.Open(_root, "root", _limits, out var skipped);
+        Assert.Equal(0, skipped);
+        Assert.Null(source.Post("main", "Passed in prose", null).Error);
+        Assert.Null(source.Post("main", "Build failed", null, integration: "failed").Error);
+        Assert.Null(source.Post("verify", "Build recovered", null).Error);
+        Assert.Null(source.Post("main", "Tests pending", null, integration: "partial").Error);
+        if (noticeLast) Assert.Null(source.Post("verify", "Another build", null).Error);
+        source.Close();
 
+        using var restored = SessionChat.Open(_root, "root", _limits, out skipped);
+        Assert.Equal(0, skipped);
+        restored.Close();
+        using var next = SessionChat.ContinueFrom(restored, "next", _limits);
+        var added = new List<long>();
+        next.MessageAdded += m => added.Add(m.Id);
+        next.Save();
+        Assert.Empty(added);
+        Assert.Null(next.TakeUnread("main"));
         var lines = SessionFiles.Lines(next.FilePath);
-        var message = Assert.Single(lines, line => line.GetProperty("t").GetString() == "msg");
-        Assert.Equal("Build passed", message.GetProperty("text").GetString());
-        Assert.Equal("next", message.GetProperty("sessionId").GetString());
-        Assert.DoesNotContain(lines, line => line.GetProperty("t").GetString() == "integration");
-        Assert.Single(SessionFiles.Lines(source.FilePath), line => line.GetProperty("t").GetString() == "integration");
+        foreach (var index in new[] { 3, 6 })
+        {
+            var message = lines[index - 1];
+            var report = lines[index];
+            Assert.Equal("msg", message.GetProperty("t").GetString());
+            Assert.Equal("integration", report.GetProperty("t").GetString());
+            Assert.Equal("next", report.GetProperty("sessionId").GetString());
+            Assert.Equal(message.GetProperty("id").GetInt64(), report.GetProperty("id").GetInt64());
+            Assert.Equal(message.GetProperty("text").GetString(), report.GetProperty("summary").GetString());
+        }
+        next.Close();
+        using var loaded = SessionChat.Open(_root, "next", _limits, out skipped);
+        Assert.Equal(0, skipped);
+        foreach (var chat in new[] { source, restored, next, loaded })
+        {
+            var review = chat.ReadReview();
+            Assert.Equal([4L, 2L], review.VerificationReports.Rows.Select(r => r.Message.Id));
+            Assert.Equal(noticeLast ? new[] { 5L, 3L } : [3L], review.BuildNotices.Rows.Select(r => r.Message.Id));
+            Assert.All(review.VerificationReports.Rows, r => Assert.Equal(chat.SessionId, r.Message.SessionId));
+            Assert.Equal(noticeLast ? "build notice" : "partial", review.LatestVerification!.Value.Status);
+        }
+        Assert.Null(loaded.TakeUnread("main"));
+        Assert.Equal(source.LastId + 1, loaded.Post("main", "next", null).Message!.Id);
     }
 
     [Fact]
@@ -84,6 +118,8 @@ public sealed class SessionChatIntegrationTests : IDisposable
         using var chat = new SessionChat(folder, "root", _limits);
         Assert.True(chat.Post("main", "all tests passed", null, integration: "passed").WriteFailed);
         Assert.Empty(chat.Messages);
+        Assert.Null(chat.LatestVerification);
+        Assert.Empty(chat.ReadReview().VerificationReports.Rows);
 
         File.Delete(folder);
         Assert.Equal(1, chat.Post("main", "ordinary post", null).Message!.Id);
@@ -117,5 +153,8 @@ public sealed class SessionChatIntegrationTests : IDisposable
         using var loaded = SessionChat.Open(_root, "root", _limits, out var skipped);
         Assert.Equal(9, skipped);
         Assert.Equal([1L, 2L, 3L, 4L], loaded.Messages.Select(m => m.Id));
+        var entry = Assert.Single(loaded.ReadReview().VerificationReports.Rows);
+        Assert.Equal(4, entry.Message.Id);
+        Assert.Equal("passed", entry.Status);
     }
 }

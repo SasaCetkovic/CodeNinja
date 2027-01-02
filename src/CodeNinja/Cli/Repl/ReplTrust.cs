@@ -31,7 +31,7 @@ public partial class Repl
         var verify = _harness.VerifyEnabled && available.Any(t => t.Name == VerifyToolSettings.ToolName);
         var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skills.Text,
             prompts: _prompts, shellTool: _shellTool, restricted: _settings.Restricted, toolNames: _harness.ToolNames,
-            mcpDiscovery: discovery, verify: verify);
+            mcpDiscovery: discovery, verify: verify, systemPromptOverride: _systemPromptOverride);
         return !discovery && _settings.Mcp?.Exposure == McpSettings.Discovery ? PromptAssembler.WithoutMcpHint(parts) : parts;
     }
 

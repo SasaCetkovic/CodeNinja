@@ -10,6 +10,10 @@ public sealed class PromptProvenance
     private const string _SyntheticOrigin = "cn.syntheticOrigin";
     private const string _EditorInput = "cn.editorInput";
     private const string _Steers = "cn.steers";
+    internal const string DeferredAgent = "cn.deferredAgent";
+    internal const string SettledAgents = "cn.settledAgents";
+
+    private JsonElement? Settled { get; init; }
 
     private readonly string? _origin;
     private readonly string? _editorInput;
@@ -30,6 +34,9 @@ public sealed class PromptProvenance
 
     internal static PromptProvenance Steering(string[] steers) => new(origin: "steer", steers: steers);
 
+    internal static PromptProvenance AgentResults(Dictionary<string, string> settled, string[]? steers) =>
+        new(origin: steers == null ? "agent-results" : "steer", steers: steers) { Settled = MeaiJson.ToElement(settled) };
+
     internal static void RecordPrompt(ChatMessage message, int promptStart, string prompt, PromptProvenance? provenance)
     {
         var properties = message.AdditionalProperties ??= new AdditionalPropertiesDictionary();
@@ -43,6 +50,8 @@ public sealed class PromptProvenance
         {
             properties[_EditorInput] = input;
         }
+
+        if (provenance?.Settled is { } settled) properties[SettledAgents] = settled;
 
         if (provenance?._steers is { } steers)
         {
@@ -62,15 +71,13 @@ public sealed class PromptProvenance
     internal static bool TryGetEditorInput(ChatMessage message, out string? input)
     {
         input = null;
-        if (message.AdditionalProperties is not { } props ||
-            !props.TryGetValue(_PromptStart, out var value) ||
-            value is not JsonElement { ValueKind: JsonValueKind.Number } start ||
-            !start.TryGetInt32(out var offset) || offset < 0 || offset > message.Text.Length)
+        if (!TryGetPromptStart(message, out var offset))
         {
             return false;
         }
 
-        if (!props.ContainsKey(_SyntheticOrigin))
+        var props = message.AdditionalProperties!;
+        if (!props.ContainsKey(_SyntheticOrigin) && !props.ContainsKey(SettledAgents))
         {
             props.TryGetValue(_EditorInput, out var editorInput);
             input = editorInput switch
@@ -84,9 +91,17 @@ public sealed class PromptProvenance
         return true;
     }
 
+    internal static bool TryGetPromptStart(ChatMessage message, out int offset)
+    {
+        offset = 0;
+        return message.AdditionalProperties is { } props && props.TryGetValue(_PromptStart, out var value) &&
+               value is JsonElement { ValueKind: JsonValueKind.Number } start &&
+               start.TryGetInt32(out offset) && offset >= 0 && offset <= message.Text.Length;
+    }
+
     // A corrupt marker is not a legacy prompt, and an unknown synthetic source is not an operator.
     internal static bool HasMarkers(ChatMessage message) => message.AdditionalProperties is { } props &&
-        (props.ContainsKey(_PromptStart) || props.ContainsKey(_EditorInput) || props.ContainsKey(_SyntheticOrigin) || props.ContainsKey(_Steers));
+        (props.ContainsKey(_PromptStart) || props.ContainsKey(_EditorInput) || props.ContainsKey(_SyntheticOrigin) || props.ContainsKey(_Steers) || props.ContainsKey(SettledAgents));
 
     internal static bool TryGetTurnSource(ChatMessage message, out string? input, out string? origin)
     {
@@ -103,13 +118,14 @@ public sealed class PromptProvenance
                    (!props.TryGetValue(_EditorInput, out var editor) || editor is string or JsonElement { ValueKind: JsonValueKind.String });
         }
 
-        origin = props[_SyntheticOrigin] switch
+        if (!props.TryGetValue(_SyntheticOrigin, out var source)) return false;
+        origin = source switch
         {
             string text => text,
             JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
             _ => null
         };
-        return !props.ContainsKey(_EditorInput) && origin is "stop" or "steer" or "goal-continuation" or "plan-approval" or
+        return !props.ContainsKey(_EditorInput) && origin is "stop" or "steer" or "agent-results" or "goal-continuation" or "plan-approval" or
             "chat-wake" or "handoff-notes" or "handoff-continuation";
     }
 

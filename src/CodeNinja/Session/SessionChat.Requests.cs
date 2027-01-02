@@ -16,10 +16,11 @@ public sealed partial class SessionChat
     }
 
     // Called after a successful append, or while replaying committed history on resume or handoff.
-    private void AddCommittedMessage(SessionChatMessage message)
+    private void AddCommittedMessage(SessionChatMessage message, string? integration = null)
     {
         _messages.Add(message);
-        if (message.Sender == "verify" && !message.IsQuestion) _latestVerification = ("build notice", message.Text);
+        if (message.Sender == "verify" && !message.IsQuestion) _notices.Add(new("build notice", message));
+        if (integration is not null) _reports.Add(new(integration, message));
         if (message.Issue is { } issue)
         {
             ApplyIssue(message, issue);

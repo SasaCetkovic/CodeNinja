@@ -74,6 +74,9 @@ public class TurnLoop
     // A queued prompt is delivered when recorded, even if the request or the rest of the turn fails.
     internal Action? PromptCommitted { get; set; }
 
+    // An interactive operator turn can own cancellation across several streams and a delegated-work join.
+    internal CancellationTokenSource? CancellationOwner { get; set; }
+
     /// <summary>Keep per-turn context in the user message so the cached system prefix stays unchanged.</summary>
     public async Task<TurnResult> RunTurnAsync(
         string userPrompt,
@@ -92,7 +95,8 @@ public class TurnLoop
         // A new prompt or a hook continuation is a change, so identical calls are counted per turn.
         _toolInvoker?.ResetRepeats();
 
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var localCancellation = CancellationOwner == null ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null;
+        var linkedCts = CancellationOwner ?? localCancellation!;
         TurnResult result;
         var turn = new TurnProgress();
         Action<string> onPlanWritten = turn.RecordPlan;
@@ -103,7 +107,7 @@ public class TurnLoop
 
         try
         {
-            using var cancelRegistration = _terminal.RegisterTurnCancellation(linkedCts);
+            using var cancelRegistration = CancellationOwner == null ? _terminal.RegisterTurnCancellation(linkedCts) : null;
             linkedCts.Token.ThrowIfCancellationRequested();
             CommitPrompt(userPrompt, contextBlocks, leadingUnit, provenance);
 
@@ -150,9 +154,14 @@ public class TurnLoop
             }
         }
 
-        // Ctrl+C can arrive during the final commit. Check after unregistering the handler;
-        // the round is already saved and must not go through the partial-commit path again.
-        if (linkedCts.IsCancellationRequested)
+        return CheckFinalCancellation(result, linkedCts.Token);
+    }
+
+    // The operator can hold the Ctrl+C registration across streams. Check again after unregistering;
+    // the round is already saved and must not go through the partial-commit path again.
+    internal TurnResult CheckFinalCancellation(TurnResult result, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
         {
             // A cancellation during the final commit can leave a complete-looking reply. It isn't a cut point.
             try

@@ -70,7 +70,20 @@ public partial class Repl
         private bool IsAgy => _request.Runner == ExternalRunner.Agy;
         public string WakeText => IsAgy ? AgyWakePrompt : WakePrompt;
         private string DialogLeft => IsAgy ? "answer Antigravity CLI's dialog in its pane" : ClaudeDialogLeft;
+        private StartupDialogPoint DialogPoint => IsAgy ? _repl._agyDialogPoint : _repl._claudeDialogPoint;
         private StartupDialog? Dialog(string? screen) => IsAgy ? AgyDialogScreen.Parse(screen) : ClaudeDialogScreen.Parse(screen);
+
+        private string DialogNotice(TmuxInteractivePane pane, bool parsedStartup = false, bool missingCapture = false)
+        {
+            if (Panes is not HerdrCorePanes) return DialogLeft;
+
+            // Core constructs the child handle only after validating its local terminal ID.
+            var runner = IsAgy ? "Antigravity CLI" : "Claude Code";
+            var action = missingCapture ? $"check {runner} in" : $"answer {runner}'s dialog in";
+            var notice = $"{action} Core terminal {pane.Id} (Herdr App → Agents, or hc attach {pane.Id} on the same Core).";
+            return parsedStartup && _repl._decisions.CanAsk(DialogPoint) ? notice + " Jev can't safely answer on Core." : notice;
+        }
+
         public string Description { get; }
 
         public string JsonLabel { get; }
@@ -317,7 +330,7 @@ public partial class Repl
                 }
 
                 var status = ready ? $"waiting for the turn in the {_request.Runner} pane to finish"
-                    : !IsAgy || AgyDialogScreen.HasFooter(screen) ? DialogLeft : "waiting for Antigravity CLI's input prompt in its pane";
+                    : !IsAgy || AgyDialogScreen.HasFooter(screen) ? DialogNotice(pane, missingCapture: screen is null) : "waiting for Antigravity CLI's input prompt in its pane";
                 if (status != told)
                 {
                     _repl.ChildStatus(Scope.Child.SessionId, status);
@@ -357,7 +370,7 @@ public partial class Repl
                         {
                             // Core cannot condition keys on the dialog still being visible. Queued Enter
                             // can arrive after an operator answered, even if the client disconnected.
-                            if (Panes is HerdrCorePanes) _repl.ChildStatus(Scope.Child.SessionId, DialogLeft);
+                            if (Panes is HerdrCorePanes) _repl.ChildStatus(Scope.Child.SessionId, DialogNotice(pane, parsedStartup: true));
                             else await AnswerDialogAsync(pane, dialog, started.Task, cancellationToken);
                         }
                     }
@@ -365,7 +378,7 @@ public partial class Repl
                     {
                         // A dialog CodeNinja cannot read is the user's to answer.
                         unreadTold = true;
-                        _repl.ChildStatus(Scope.Child.SessionId, DialogLeft);
+                        _repl.ChildStatus(Scope.Child.SessionId, DialogNotice(pane));
                     }
 
                     var remaining = deadline - time.GetUtcNow();
@@ -389,9 +402,8 @@ public partial class Repl
         private async Task AnswerDialogAsync(TmuxInteractivePane pane, StartupDialog dialog, Task started, CancellationToken cancellationToken)
         {
             var input = new StartupDialogInput(dialog.Screen, dialog.Options, Description, Mode.ToWire());
-            StartupDialogPoint point = IsAgy ? _repl._agyDialogPoint : _repl._claudeDialogPoint;
             using var pending = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var deciding = _repl._decisions.RunAsync(point, input, pending.Token);
+            var deciding = _repl._decisions.RunAsync(DialogPoint, input, pending.Token);
             if (IsAgy && await Task.WhenAny(started, deciding) == started)
             {
                 // The user answered first. Let PreInvocation proceed before its hook times out.
@@ -724,7 +736,7 @@ public partial class Repl
                     waitingForInput = IsAgy && AgyDialogScreen.HasFooter(screen);
                     if (IsAgy ? waitingForInput && !wasWaiting : Dialog(screen) is { } dialog && run.Dialogs.Add(dialog.Key))
                     {
-                        _repl.ChildStatus(Scope.Child.SessionId, DialogLeft);
+                        _repl.ChildStatus(Scope.Child.SessionId, DialogNotice(pane));
                     }
                 }
             }

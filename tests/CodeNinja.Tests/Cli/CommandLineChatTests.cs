@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Session;
 using Microsoft.Extensions.AI;
@@ -53,12 +54,17 @@ public sealed class CommandLineChatTests : IDisposable
         var first = await ProgramHarness.RunAsync(["-p", "post it"], clientFactory: _ => client, stateHome: _stateHome);
         Assert.True(first.ExitCode == 0, first.Stderr);
         string sessionFolder = SessionPaths.GetSessionFolder(_projectRoot, _stateHome);
-        string id = SessionFiles.IdOf(SessionFiles.Single(sessionFolder));
+        string path = SessionFiles.Single(sessionFolder);
+        string id = SessionFiles.IdOf(path);
         Assert.True(File.Exists(SessionChat.PathFor(SessionChat.FolderFor(_projectRoot), id)));
+        Assert.True(Repl.HasReviewWorkflowPrefix(SessionFiles.Transcript(path)[0]));
 
         var second = await ProgramHarness.RunAsync(["--resume", id], typedLines: ["read it"], clientFactory: _ => client, stateHome: _stateHome);
 
         Assert.True(second.ExitCode == 0, second.Stderr);
+        var prompts = SessionFiles.Transcript(path).Where(m => m.Role == ChatRole.User).ToArray();
+        Assert.Single(prompts, Repl.HasReviewWorkflowPrefix);
+        Assert.Equal("read it", prompts[^1].Text);
         string read = client.ToolResult("read-1");
         Assert.StartsWith("Agents: main (you, running)\n{\"id\":1,", read);
         Assert.Contains("\"sender\":\"main\",\"mentions\":[],\"text\":\"remember me\"", read);

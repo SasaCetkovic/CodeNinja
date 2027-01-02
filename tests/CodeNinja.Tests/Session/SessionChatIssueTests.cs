@@ -78,6 +78,27 @@ public sealed class SessionChatIssueTests : IDisposable
     }
 
     [Fact]
+    public void ReviewSeparatesOpeningOrderFromCloseOrderAndNeverAcknowledgesMessages()
+    {
+        using var chat = NewChat();
+        for (var i = 0; i < 5; i++) Commit(chat, "agent-1", "open");
+        Commit(chat, "main", "assign", 1, "agent-1");
+        Commit(chat, "main", "close", 3, text: "fixed");
+        Commit(chat, "main", "close", 2, text: "accepted risk");
+        Commit(chat, "main", "close", 5, text: "duplicate of #4");
+        var review = chat.ReadReview();
+        Assert.Equal([1L, 4L], review.Issues.Rows.Select(row => row.Issue.Opening.Id));
+        Assert.True(review.Issues.Rows[0].AssigneeInRoster);
+        Assert.Equal([5L, 2L, 3L], review.ClosedIssues.Rows.Select(row => row.Issue.Opening.Id));
+        Assert.Equal(["duplicate of #4", "accepted risk", "fixed"], review.ClosedIssues.Rows.Select(row => row.Issue.Latest.Text));
+        Assert.Equal([1L, 2L, 3L, 4L, 5L], chat.TakeUnread("main")!.Messages.Select(m => m.Id));
+        chat.Close();
+        using var next = SessionChat.ContinueFrom(chat, "next", _limits);
+        Assert.False(next.ReadReview().Issues.Rows[0].AssigneeInRoster);
+        Assert.Equal([9L, 8L, 7L], next.ReadReview().ClosedIssues.Rows.Select(row => row.Issue.Latest.Id));
+    }
+
+    [Fact]
     public void ExactlyOneSelfAssignmentWinsAndReplacementMustWaitForUnassignment()
     {
         using var chat = NewChat();

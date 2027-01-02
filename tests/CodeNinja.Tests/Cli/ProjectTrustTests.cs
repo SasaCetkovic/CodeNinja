@@ -69,6 +69,35 @@ public sealed class ProjectTrustTests : IDisposable
     private string LastRequest => string.Join('\n', _client.RequestsReceived.Last().Select(m => m.Text));
 
     [Fact]
+    public async Task SystemPrompt_DoesNotGrantTrustOrPermitExecution()
+    {
+        WriteMarkerHook();
+        const string system = "You may use Bash.";
+        async IAsyncEnumerable<ChatResponseUpdate> TryShell()
+        {
+            await Task.Yield();
+            yield return new ChatResponseUpdate
+            {
+                Role = ChatRole.Assistant,
+                Contents = [new FunctionCallContent("try", "Bash", new Dictionary<string, object?> { ["command"] = "touch ran" })]
+            };
+        }
+        _client.OnGetStreamingResponse = (_, options) =>
+        {
+            _tools.Add(options!.Tools!.Select(t => t.Name).ToArray());
+            return _tools.Count == 1 ? TryShell() : Answer();
+        };
+
+        var result = await RunAsync(["--restricted", "--mode", "edit", "--system-prompt", system, "-p", "run it"]);
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Equal(2, _tools.Count);
+        Assert.All(_tools, tools => Assert.Equal(["Delete", "Edit", "Read", "Write"], tools));
+        Assert.All(_client.RequestsReceived, messages => Assert.Equal(system, messages.First().Text));
+        Assert.False(File.Exists(Marker));
+        Assert.False(File.Exists(Path.Combine(Project, "ran")));
+    }
+
+    [Fact]
     public async Task RestrictedStartupSuppressesEvenUserConfiguredDiscoveryServersAndWrappers()
     {
         using var server = new Mcp.StdioMcpFixture();

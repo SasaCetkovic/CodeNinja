@@ -216,6 +216,77 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.False(Directory.Exists(Path.GetDirectoryName(claude.Socket)));
     }
 
+    [InteractiveRelayTheory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task SteeredParallelRunner_ReleasesOnlyAfterStartAndKeepsOriginalWorker(bool interactive, bool cancel)
+    {
+        var terminal = new ReplSteeringTests.SteeringTestTerminal(["delegate"]);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pasted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var script = new ClaudeScript
+        {
+            OnPaste = async (claude, text, _) =>
+            {
+                await claude.Prompt(text);
+                pasted.TrySetResult();
+                await release.Task.WaitAsync(Wait);
+                if (!cancel) await claude.Stop("runner-final");
+            }
+        };
+        var signal = Path.Combine(_root, "release");
+        var runner = interactive ? ClaudePath : TestScripts.WriteExecutable(Path.Combine(_root, "print"), $$"""
+            #!/usr/bin/env bash
+            while [[ ! -e {{ShellQuote.Quote(signal)}} ]]; do sleep 0.02; done
+            echo '{"type":"result","subtype":"success","is_error":false,"result":"runner-final","session_id":"s1"}'
+            """);
+        var parent = new ScriptedProvider(async (number, _, token) =>
+        {
+            if (number == 1)
+            {
+                terminal.EmitMidTurn(MidTurnInputKind.Steer, "change direction during startup");
+                return FakeChatSse.ToolCalls(("Agent", new { description = "worker", prompt = "explain the map", model = "claude" }, "spawn"),
+                    ("Agent", new { description = "invalid", prompt = "do nothing", subagent_type = "unknown-fixture-type" }, "bad"));
+            }
+            if (number == 2)
+            {
+                if (interactive) await pasted.Task.WaitAsync(Wait, token);
+                if (cancel) terminal.CancelTurn();
+                else File.WriteAllText(signal, "done");
+                release.TrySetResult();
+                return Text("coordinated");
+            }
+            return Text("complete");
+        });
+        using var timeout = new CancellationTokenSource(Wait);
+        await using (var repl = await CreateAsync(parent, script, terminal, Settings(interactive),
+                         resolveExecutable: name => name switch { "tmux" => Path.Combine(_root, "tmux"), "claude" => runner, _ => null }))
+        {
+            await repl.RunAsync(timeout.Token);
+        }
+        await script.Done.WaitAsync(Wait);
+        Assert.False(timeout.IsCancellationRequested);
+        Assert.Equal(cancel ? 2 : 3, parent.Requests.Length);
+        var receipt = ToolResult(parent.Requests[1], "spawn");
+        Assert.Contains("agent-1 is still running", receipt);
+        Assert.Contains(interactive ? "ChatPost" : "cannot receive chat", receipt);
+        Assert.Contains("error:", ToolResult(parent.Requests[1], "bad"));
+        Assert.Single(terminal.DeliveryNotices);
+        Assert.Equal(interactive ? 1 : 0, script.Claudes.Length);
+        if (cancel)
+        {
+            Assert.Contains(terminal.Errors, line => line.Contains("not collected", StringComparison.Ordinal));
+            Assert.DoesNotContain(Transcript(), item => item.Text == "runner-final");
+        }
+        else
+        {
+            Assert.Contains("runner-final", parent.Requests[2].GetProperty("messages").EnumerateArray().Last().GetProperty("content").GetString());
+            Assert.Single(Transcript(), item => item.Text == "runner-final");
+        }
+    }
+
     private string PrintArgs => Path.Combine(_root, "args");
 
     private string PrintRunner() => TestScripts.WriteExecutable(Path.Combine(_root, "fake-claude"), $$"""
@@ -980,6 +1051,10 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.Single(stderr.Split('\n'), l => l == "Agent 1: completed (0 tool calls)");
     }
 
+    private const string CoreClaudeDialogNotice = "Agent 1: answer Claude Code's dialog in Core terminal t1b (Herdr App → Agents, or hc attach t1b on the same Core).";
+    private const string CoreClaudeCheckNotice = "Agent 1: check Claude Code in Core terminal t1b (Herdr App → Agents, or hc attach t1b on the same Core).";
+    private const string CoreJevSuffix = " Jev can't safely answer on Core.";
+
     [PlatformFact(Needs.Unix | Needs.Python3)]
     public async Task Core_LeavesDialogsToTheOperator_RetainsAKeptPane_AndNeverPostsAManualAnswerAsTheWake()
     {
@@ -988,7 +1063,8 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         File.WriteAllText(FileInRoot("mode"), "relay");
         File.WriteAllText(FileInRoot("screen"), InteractiveRelayTests.TrustDialog);
         var engine = new RecordingDecisionEngine((_, _, _) => Task.FromResult(DialogPick("Yes, I trust this folder", 1)));
-        var settings = Settings(tmux: false, idleMinutes: 1, jev: new JevSettings(ApiKey: "", Enabled: true)) with { Herdr = new HerdrSettings(Panes: true) };
+        var settings = Settings(tmux: false, idleMinutes: 1, jev: new JevSettings(ApiKey: "", Enabled: true,
+            Agy: new JevAgySettings(new JevDecisionPointSettings(Enabled: false)))) with { Herdr = new HerdrSettings(Panes: true) };
         var parent = new ScriptedProvider(Agent(), Text("root answer"));
         var input = new GatedInput("delegate it");
         var time = new ManualTimeProvider();
@@ -998,14 +1074,43 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
             resolveExecutable: name => name switch { "hc" => hc, "claude" => ClaudePath, _ => null }))
         {
             var running = repl.RunAsync(timeout.Token);
-            await WaitUntil(() => Stderr().Contains(Repl.ClaudeDialogLeft));
-            Assert.Empty(engine.Requests);
-            File.Delete(FileInRoot("screen"));
+            await WaitUntil(() => Stderr().Contains(CoreClaudeDialogNotice + CoreJevSuffix));
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            File.WriteAllText(FileInRoot("screen"), "private approval prompt\nEnter to confirm");
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            Assert.Single(Stderr().Split('\n'), line => line == CoreClaudeDialogNotice + CoreJevSuffix);
+            Assert.Single(Stderr().Split('\n'), line => line == CoreClaudeDialogNotice);
+            Assert.DoesNotContain("terminal.send", HerdrCorePanesTests.ReadMethods(_root));
+
+            // Startup is authoritative, but a missing capture is not an input prompt or a detected dialog.
+            File.WriteAllText(FileInRoot("screen-unavailable"), "");
             var claude = FakeClaude.From(["--settings", File.ReadAllText(FileInRoot("settings"))], "t1b");
             await claude.SessionStart();
+            await WaitUntil(() => Stderr().Contains(CoreClaudeCheckNotice));
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            File.Delete(FileInRoot("screen-unavailable"));
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            Assert.Single(Stderr().Split('\n'), line => line == CoreClaudeCheckNotice);
+            Assert.Equal(2, Stderr().Split('\n').Count(line => line == CoreClaudeDialogNotice));
+            Assert.DoesNotContain("terminal.send", HerdrCorePanesTests.ReadMethods(_root));
+            File.Delete(FileInRoot("screen"));
+            await WaitUntil(() => time.NextDueIn is not null);
+            time.Advance(Repl.InteractivePoll);
             await WaitUntil(() => File.Exists(FileInRoot("sending")));
             File.Delete(FileInRoot("sending"));
             await claude.Prompt("explain the map");
+
+            // Mid-run delivery still deduplicates by parsed key, not by whether the dialog disappears.
+            File.WriteAllText(FileInRoot("screen"), InteractiveRelayTests.TrustDialog);
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            Assert.Equal(3, Stderr().Split('\n').Count(line => line == CoreClaudeDialogNotice));
+            File.WriteAllText(FileInRoot("screen"), InteractiveRelayTests.TrustDialog.Replace("work2", "different-workspace"));
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            Assert.Equal(4, Stderr().Split('\n').Count(line => line == CoreClaudeDialogNotice));
+            File.Delete(FileInRoot("screen"));
             await claude.Stop("task answer");
             await WaitUntil(() => input.Reads >= 2);
 
@@ -1042,9 +1147,64 @@ public sealed class ReplInteractiveClaudeTests : IDisposable
         Assert.DoesNotContain("private answer", ChatText());
         Assert.DoesNotContain("private failure", ChatText());
         Assert.Equal(["explain the map", "task answer", "manual draft", "private answer", "other draft", wake, "wake answer"], Transcript().Select(m => m.Text));
-        var calls = File.ReadLines(FileInRoot("calls")).Select(line => JsonElement.Parse(line).GetProperty("method").GetString()).ToArray();
+        var calls = HerdrCorePanesTests.ReadMethods(_root);
         Assert.Single(calls, method => method == "terminal.run");
+        Assert.Equal(2, calls.Count(method => method == "terminal.send"));
         Assert.DoesNotContain("terminal.keys", calls);
+        Assert.DoesNotContain("terminal.interrupt", calls);
+        Assert.Empty(engine.Requests);
+        string stderr = Stderr();
+        Assert.Single(stderr.Split('\n'), line => line == CoreClaudeDialogNotice + CoreJevSuffix);
+        Assert.DoesNotContain("hc attach t7", stderr);
+        Assert.DoesNotContain("private approval prompt", stderr);
+        Assert.DoesNotContain("Yes, I trust this folder", stderr);
+        Assert.DoesNotContain("different-workspace", stderr);
+        Assert.DoesNotContain(SessionFiles.Lines(Path.ChangeExtension(ChildFile(), "log.jsonl")), line => line.GetProperty("kind").GetString() == "jev");
+    }
+
+    [PlatformFact(Needs.Unix | Needs.Python3)]
+    public Task Core_ParsedDialogDoesNotMentionJev_WhenJevIsOff() => CoreStartupEndsAsync(new JevSettings(ApiKey: "", Enabled: false));
+
+    [PlatformFact(Needs.Unix | Needs.Python3)]
+    public Task Core_ParsedDialogDoesNotMentionJev_WhenThePointIsDisabled_AndCtrlCCancelsStartup() => CoreStartupEndsAsync(
+        new JevSettings(ApiKey: "", Enabled: true, Claude: new JevClaudeSettings(new JevDecisionPointSettings(Enabled: false))), cancel: true);
+
+    [PlatformFact(Needs.Unix | Needs.Python3)]
+    public Task Core_ParsedDialogDoesNotMentionJev_WhenNoEngineIsAvailable() => CoreStartupEndsAsync(new JevSettings(ApiKey: "", Enabled: true), hasEngine: false);
+
+    private async Task CoreStartupEndsAsync(JevSettings jev, bool hasEngine = true, bool cancel = false)
+    {
+        var hc = HerdrCorePanesTests.WriteHc(Path.Combine(_root, "hc"));
+        File.WriteAllText(Path.Combine(_root, "mode"), "relay");
+        File.WriteAllText(Path.Combine(_root, "screen"), InteractiveRelayTests.TrustDialog);
+        var engine = hasEngine ? new RecordingDecisionEngine((_, _, _) => Task.FromResult(DialogPick("Yes, I trust this folder", 1))) : null;
+        var settings = Settings(tmux: false, jev: jev) with { Herdr = new HerdrSettings(Panes: true) };
+        var parent = cancel ? new ScriptedProvider(Agent()) : new ScriptedProvider(Agent(), Text("root answer"));
+        var terminal = Terminal("delegate it\n");
+        var time = new ManualTimeProvider();
+        using var timeout = new CancellationTokenSource(Wait);
+        await using (var repl = await CreateAsync(parent, new ClaudeScript(), terminal, settings, engine: engine, time: time,
+            resolveExecutable: name => name switch { "hc" => hc, "claude" => ClaudePath, _ => null }))
+        {
+            var running = repl.RunAsync(timeout.Token);
+            await WaitUntil(() => Stderr().Contains(CoreClaudeDialogNotice));
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            if (cancel) terminal.HandleCancelKey();
+            else time.Advance(Repl.InteractiveStartTimeout);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        if (cancel) Assert.Contains("Agent 1: canceled (0 tool calls)", Stderr());
+        else Assert.Equal(Repl.ClaudeDidNotStart, ToolResult(parent.Requests[1], "spawn"));
+        Assert.Single(Stderr().Split('\n'), line => line == CoreClaudeDialogNotice);
+        Assert.DoesNotContain(CoreJevSuffix, Stderr());
+        Assert.Empty(engine?.Requests ?? []);
+        var calls = HerdrCorePanesTests.ReadMethods(_root);
+        Assert.Single(calls, method => method == "terminal.kill");
+        Assert.DoesNotContain("terminal.send", calls);
+        Assert.DoesNotContain("terminal.keys", calls);
+        Assert.DoesNotContain("terminal.interrupt", calls);
+        Assert.DoesNotContain(SessionFiles.Lines(Path.ChangeExtension(ChildFile(), "log.jsonl")), line => line.GetProperty("kind").GetString() == "jev");
     }
 
     [InteractiveRelayTheory]

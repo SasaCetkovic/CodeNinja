@@ -12,7 +12,7 @@ public partial class Repl
 {
     private const string _HandoffQuestion = "Start a fresh session from it?";
     private const string _HandoffOffer = _HandoffQuestion + " [Y/e/n]";
-    private const string _HandoffUsage = "Usage: /handoff, or /handoff review <file>";
+    private const string _HandoffUsage = "Usage: /handoff, /handoff skipNotes, or /handoff review <file>";
 
     // Only operator turns can read an answer. A chat wake may have interrupted an existing prompt.
     private async Task<InputOutcome> OperatorTurnEndAsync(TurnResult result, InputOutcome outcome, CancellationToken cancellationToken)
@@ -73,7 +73,7 @@ public partial class Repl
         return InputOutcome.Continue;
     }
 
-    private async Task HandoffAsync(CancellationToken cancellationToken)
+    private async Task HandoffAsync(bool skipNotes, CancellationToken cancellationToken)
     {
         if (Session.Transcript.Count == 0)
         {
@@ -81,7 +81,7 @@ public partial class Repl
             return;
         }
 
-        var written = await WriteHandoffAsync(reviewed: true, skipNotes: false, cancellationToken);
+        var written = await WriteHandoffAsync(reviewed: true, skipReason: skipNotes ? "skipped at your request" : null, cancellationToken);
 
         if (written.Path is not { } path || written.Relative is not { } relative)
         {
@@ -102,7 +102,7 @@ public partial class Repl
         }
     }
 
-    private async Task<HandoffWritten> WriteHandoffAsync(bool reviewed, bool skipNotes, CancellationToken cancellationToken)
+    private async Task<HandoffWritten> WriteHandoffAsync(bool reviewed, string? skipReason, CancellationToken cancellationToken)
     {
         if (_settings.Restricted)
         {
@@ -119,9 +119,9 @@ public partial class Repl
             return HandoffWritten.WasCanceled;
         }
 
-        var notes = skipNotes
-            ? new HandoffNotes(null, Handoff.NotesTooFull, Canceled: false)
-            : await RequestHandoffNotesAsync(cancellationToken);
+        var notes = skipReason == null
+            ? await RequestHandoffNotesAsync(cancellationToken)
+            : new HandoffNotes(null, skipReason, Canceled: false);
 
         if (notes.Canceled)
         {
@@ -161,7 +161,7 @@ public partial class Repl
 
     private async Task<AutoHandoffOutcome> AutoHandoffAsync(bool skipNotes, JsonLinesOutput? jsonLines, CancellationToken cancellationToken)
     {
-        var written = await WriteHandoffAsync(reviewed: false, skipNotes, cancellationToken);
+        var written = await WriteHandoffAsync(reviewed: false, skipReason: skipNotes ? Handoff.NotesTooFull : null, cancellationToken);
 
         if (written.Canceled)
         {

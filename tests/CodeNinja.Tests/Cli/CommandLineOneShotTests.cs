@@ -3,6 +3,8 @@ using System.Security.Principal;
 using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Session;
+using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 using Xunit;
 
@@ -170,6 +172,190 @@ public sealed class CommandLineOneShotTests : IDisposable
         SessionFiles.Transcript(SessionFiles.Latest(SessionFolder))
             .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
             .Single(r => r.CallId == "call_w").Result?.ToString();
+
+    [Theory]
+    [InlineData("-p")]
+    [InlineData("--prompt")]
+    [InlineData("stdin")]
+    public async Task SystemPrompt_ReplacesTheWholePrefixNotTheUserTask(string source)
+    {
+        const string system = "  @not-a-file\r\nα `Bash` --mode edit  \n";
+        File.WriteAllText(Path.Combine(_projectRoot, "AGENTS.md"), "not sent");
+        ChatMessage[] sent = [];
+        string[] task = source == "stdin" ? [] : [source, "user task"];
+        var run = await RunAsync(["--system-prompt", system, .. task], messages =>
+        {
+            sent = messages.ToArray();
+            return Answer("ok");
+        }, stdin: source == "stdin" ? "user task\n" : null);
+
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        Assert.Equal(system, Assert.Single(sent, m => m.Role == ChatRole.System).Text);
+        var user = Assert.Single(sent, m => m.Role == ChatRole.User).Text;
+        Assert.StartsWith(AgentMode.Ask.ContextBlock(Shells.ToolName(null)), user);
+        Assert.EndsWith("user task", user);
+        Assert.DoesNotContain("@not-a-file", user + run.Stdout + run.Stderr);
+    }
+
+    [Theory]
+    [InlineData("", "-p", "task")]
+    [InlineData(" \n", "-p", "task", "--worktree", "untouched")]
+    [InlineData("private-value\0", "-p", "task", "--output-format", "jsonl")]
+    [InlineData("private-value")]
+    [InlineData("private-value", "--list-profiles")]
+    [InlineData("private-value", "profiles", "list")]
+    [InlineData("private-value", "isolated", "--proxy-port", "1234", "--model", "m", "-p", "task")]
+    public async Task SystemPrompt_UsageErrorsBeforeTrustOrStartup(string system, params string[] args)
+    {
+        var userRoot = Path.Combine(_root, "user");
+        var run = await ProgramHarness.RunAsync(["--system-prompt", system, .. args], userRoot: userRoot, trustProject: false, trustAnswer: "trust");
+        Assert.Equal(2, run.ExitCode);
+        Assert.Empty(run.Stdout);
+        Assert.Contains("--system-prompt", run.Stderr);
+        Assert.DoesNotContain("private-value", run.Stderr);
+        Assert.False(File.Exists(Path.Combine(userRoot, "config", "codeninja", "settings.json")));
+    }
+
+    [Fact]
+    public async Task SystemPrompt_UnsupportedSubcommandDoesNotEchoTheLiteral()
+    {
+        var run = await ProgramHarness.RunAsync(["acp", "--system-prompt", "private-value"]);
+        Assert.Equal(2, run.ExitCode);
+        Assert.Empty(run.Stdout);
+        Assert.Contains("--system-prompt", run.Stderr);
+        Assert.DoesNotContain("private-value", run.Stderr);
+    }
+
+    [Fact]
+    public async Task SystemPrompt_SkipsUnusableVariantButNotEmptyStdin()
+    {
+        var path = Path.Combine(_projectRoot, ".codeninja", "settings.json");
+        File.WriteAllText(path, File.ReadAllText(path).Replace("\"model\":", "\"promptVariant\":\"missing-variant\",\"model\":"));
+        var normal = await RunAsync(["-p", "task"]);
+        Assert.Equal(2, normal.ExitCode);
+        Assert.Contains("missing-variant", normal.Stderr);
+        var empty = await RunAsync(["--system-prompt", "literal"], stdin: " \n");
+        Assert.Equal(2, empty.ExitCode);
+        Assert.Contains("Prompt cannot be empty", empty.Stderr);
+        var run = await RunAsync(["--system-prompt=--restricted", "-p", "task"], messages => Answer(messages.First().Text));
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        Assert.Equal("--restricted\n", run.Stdout);
+    }
+
+    [Fact]
+    public async Task SystemPrompt_ResumeUsesThisInvocationsOverrideAndOnlyPersistsEffectiveHashes()
+    {
+        const string initial = "first-private-override";
+        const string changed = "changed-private-override";
+        var instructions = Path.Combine(_projectRoot, "AGENTS.md");
+        File.WriteAllText(instructions, "first instructions");
+        var first = await RunAsync(["-p", "first", "--mode", "edit", "--system-prompt", initial], _ => Answer("retained answer"));
+        Assert.True(first.ExitCode == 0, first.Stderr);
+        var path = SessionFiles.Single(SessionFolder);
+        var header = PrefixHashes.FromJson(SessionFiles.Lines(path)[0].GetProperty("prefix"));
+        Assert.Equal(PrefixHashes.Compute([], new PrefixParts(initial, "")) with { Tools = header.Tools }, header);
+        File.WriteAllText(instructions, "updated instructions");
+        var file = Path.Combine(_projectRoot, "denied");
+        foreach (var system in new[] { initial, changed, null })
+        {
+            string[] option = system is null ? [] : ["--system-prompt", system];
+            ChatMessage[] sent = [];
+            var run = await RunAsync(["--resume", SessionFiles.IdOf(path), "-p", "next", .. option], messages =>
+            {
+                sent = messages.ToArray();
+                return system is null ? WriteThenAnswer(sent, file) : Answer("done");
+            });
+            Assert.True(run.ExitCode == 0, run.Stderr);
+            Assert.Contains(sent, message => message.Role == ChatRole.Assistant && message.Text == "retained answer");
+            var prefix = Assert.Single(sent, message => message.Role == ChatRole.System).Text;
+            if (system is null) Assert.Contains("updated instructions", prefix);
+            else Assert.Equal(system, prefix);
+            Assert.Equal(system != initial, run.Stderr.Contains("prefix changed", StringComparison.Ordinal));
+            Assert.DoesNotContain("private-override", run.Stderr + run.Stdout);
+        }
+        var events = SessionFiles.Events(path, "prefix");
+        Assert.Equal(2, events.Count);
+        Assert.Equal(["variant"], header.ChangedParts(PrefixHashes.FromJson(events[0].GetProperty("prefix"))));
+        Assert.False(File.Exists(file));
+        Assert.StartsWith("tool call blocked", WriteResultOfLatestSession());
+        Assert.All(Directory.EnumerateFiles(SessionFolder, "*", SearchOption.AllDirectories), entry => Assert.DoesNotContain("private-override", File.ReadAllText(entry)));
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> Delegate(string context, string model)
+    {
+        await Task.Yield();
+        var args = new Dictionary<string, object?> { ["description"] = "inspect", ["prompt"] = "child task", ["context"] = context, ["model"] = model };
+        yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new FunctionCallContent("spawn", "Agent", args)] };
+    }
+
+    [Theory]
+    [InlineData("fork")]
+    [InlineData("fresh")]
+    public async Task SystemPrompt_OnlyNativeForksInheritTheLiteral(string context)
+    {
+        File.WriteAllText(Path.Combine(_projectRoot, "AGENTS.md"), "worker instructions");
+        var requests = new List<ChatMessage[]>();
+        var run = await RunAsync(["--system-prompt", "root literal", "-p", "delegate"], messages =>
+        {
+            requests.Add(messages.ToArray());
+            return requests.Count == 1 ? Delegate(context, "mock") : Answer("done");
+        });
+
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        Assert.Equal(3, requests.Count);
+        Assert.Equal("root literal", requests[0].First().Text);
+        Assert.Equal("root literal", requests[2].First().Text);
+        var child = Assert.Single(requests[1], m => m.Role == ChatRole.System).Text;
+        if (context == "fork") Assert.Equal("root literal", child);
+        else
+        {
+            Assert.Contains("worker instructions", child);
+            Assert.Contains("fresh sub-agent", child);
+            Assert.DoesNotContain("root literal", child);
+        }
+    }
+
+    [Theory]
+    [InlineData("chat-completions", "messages")]
+    [InlineData("responses", "instructions")]
+    [InlineData("anthropic", "system")]
+    public async Task SystemPrompt_ConflictingExtraBlocksStartResumeAndForkBeforeProviderCall(string protocol, string field)
+    {
+        File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), $$$"""
+            {"defaultProfile":"safe","providers":{"mock":{"endpoint":"https://mock.example.com","apiKey":"fake","protocol":"{{{protocol}}}"}},
+             "profiles":[{"name":"safe","type":"main","provider":"mock","model":"m"},
+                         {"name":"conflict","type":"main","provider":"mock","model":"m","extras":{"{{{field}}}":"private-extra"}}]}
+            """);
+        const string system = "private-literal";
+        var requests = new List<ChatMessage[]>();
+        var run = await RunAsync(["--system-prompt", system, "-p", "delegate"], messages =>
+        {
+            requests.Add(messages.ToArray());
+            return requests.Count == 1 ? Delegate("fork", "conflict") : Answer("done");
+        });
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        Assert.Equal(2, requests.Count);
+        var result = Assert.Single(requests[1].SelectMany(m => m.Contents.OfType<FunctionResultContent>())).Result!.ToString();
+        Assert.Contains($"extras.{field}", result);
+        Assert.DoesNotContain("private-", result);
+
+        var path = SessionFiles.Single(SessionFolder);
+        var before = File.ReadAllText(path);
+        foreach (var resume in new string[][] { [], ["--resume", SessionFiles.IdOf(path)] })
+        {
+            var rejected = await RunAsync([.. resume, "--profile", "conflict", "--system-prompt", system, "--output-format", "jsonl", "-p", "task"], messages =>
+            {
+                requests.Add(messages.ToArray());
+                return Answer("unexpected");
+            });
+            Assert.Equal(2, rejected.ExitCode);
+            Assert.Empty(rejected.Stdout);
+            Assert.Contains($"extras.{field}", rejected.Stderr);
+            Assert.DoesNotContain("private-", rejected.Stderr);
+            Assert.Equal(before, File.ReadAllText(path));
+            Assert.Equal(2, requests.Count);
+        }
+    }
 
     // The run's text and its tool line stay off stdout, whichever way the prompt arrives.
     [Theory]

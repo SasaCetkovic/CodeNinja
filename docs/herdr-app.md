@@ -51,7 +51,7 @@ By default, use Herdr's **Agents** sidebar to peek at children. For an extra tab
 | --- | --- |
 | **Status bar** | One line shows elapsed time, state, mode, turns, active agents, profile, model, effort, context tokens and percentage, changed files, added and deleted lines, and branch. Scroll horizontally in a narrow pane. Hover over **Context** for input tokens, output tokens and cost. `~` marks an estimate, `*` a partial total and `?` an unknown value. |
 | **Chat** | Post to [session chat](../README.md#session-chat) as the operator. Try `@agent-1 What did you find?` to reach a child. `@main` or no mention asks for a tool-free side reply. Assign work at the main prompt. |
-| **Review** | Read unresolved findings, assignees, advisory file claims and main's latest verification report. The panel doesn't run checks or resolve findings. |
+| **Review** | See open and closed findings, assignees and dispositions, active claims and recent file activity, main's verification reports and public build notices. The badge counts unresolved findings only. The panel doesn't run checks or resolve findings. |
 | **Sessions** | Focus a live local session, or choose **New session** or **Resume…** and confirm with **New tab** (Enter). Resume runs `codeninja --resume <id>` in the displayed project. Normal trust checks still apply. |
 
 The branch and change counts come from CodeNinja's project, including when `-w` selects another worktree. The terminal's branch is a fallback until the project reports its own. **Files** includes untracked files. The green `+` and red `−` totals compare tracked text against HEAD, combining staged and unstaged edits. They exclude untracked files, binaries and submodules. Unavailable counts are omitted. Git polling pauses when the panel disconnects unless the tmux status pane still needs it.
@@ -68,6 +68,12 @@ Chat shows the session in one scrollable list, with each message's number, local
 
 Send one line at a time (up to 4,000 characters, or the lower `chat.maxMessageChars` for chat). If confirmation times out, check the session before sending again.
 
+### Review the session
+
+Review shows recent activity from the current session, not a project-wide audit. The badge counts open, assigned and ready issues. A closed finding shows its disposition. Verification reports come from main’s explicit posts, separately from shared build notices. A passing report doesn’t close any issue. Opening Review doesn’t mark chat messages as read.
+
+Lists show how many entries fit when the panel omits older rows. Use `ChatRead {"issues":"all"}` or `ChatRead {"issue_id":12}` for older findings. Check the message number in chat for the full text of a shortened report. Saved findings and reports survive resume and handoff. Claims, transfers and releases apply only to the current live room, even when you reopen the same session. Run `codeninja integration update herdr-app` after upgrading to see these sections.
+
 ### Answer a question
 
 Keep the panel visible while children work. When a CodeNinja child calls `RequestInput`, main first tries to answer from its history. If the question reaches you, **Needs you** opens without taking keyboard focus. Choose an option or type in the question's reply field. Sending a chat message still posts to the team; it does not answer the question. Once the questions are resolved, the previous view returns. Answer trust requests and CLI approvals in the terminal.
@@ -78,7 +84,7 @@ Herdr 1 and tmux question panes take precedence. The panel only takes questions 
 
 On macOS or Linux, install and sign in to the CLI you want. Set `herdr.panes: true` and enable `agents.claude.interactive` or `agents.agy.interactive` as in the [runner example](../README.md#interactive-claude-and-agy-children). Restart CodeNinja. Neither the mod nor tmux is required.
 
-Core creates a child terminal, **not a split**. Select the child's tab under **Agents** in the CodeNinja panel, peek from Herdr App's sidebar or use `hc ls` and `hc attach <terminal>` from another shell. Answer startup dialogs yourself. CodeNinja doesn't queue Jev dialog keys on Core because they could arrive after the dialog changes. Leave its labels and `keep` setting alone: CodeNinja checks ownership before sending input or closing the terminal. The hook relay handles chat and completion, including [mention wakes and idle timeouts](herdr.md#interactive-claude-and-agy).
+Core creates a child terminal, **not a split**. Select the child's tab under **Agents** in the CodeNinja panel, peek from Herdr App's sidebar or use `hc ls` and `hc attach <terminal>` from another shell. Answer startup dialogs yourself in the child terminal named in the notice, not in **Needs you**. [Jev skips CLI dialogs on Core](jev.md#herdr-core-and-startup-dialogs) because queued keys could arrive after the dialog changes. Leave its labels and `keep` setting alone: CodeNinja checks ownership before sending input or closing the terminal. The hook relay handles chat and completion, including [mention wakes and idle timeouts](herdr.md#interactive-claude-and-agy).
 
 Core can delay a chat wake while you type in a child's terminal. If the send times out, CodeNinja does not retry or interrupt the terminal. Canceling a wake only requests a stop after the runner's hook confirms the automatic prompt. For a CLI that does not report status, CodeNinja requests Escape rather than Core's default Ctrl+C.
 
@@ -96,7 +102,7 @@ CodeNinja prefers Herdr 1, then Core, then tmux for interactive children. With a
 
 With automatic Chat or `panel: true`, CodeNinja publishes snapshots **even after you close the panel**. A random Core label (`codeninja.bridge`) points the mod to `<app-home>/codeninja-live/<id>/`. The label isn't a password. Protect the app home, Core access and installed mods: another process with your account's access could read session data or act as the operator. Read-only sidebar viewers also display the child's task and output in Core.
 
-Snapshots include project paths, session IDs, goal, usage, agent descriptions, team chat, questions and answers, findings, file claims and verification reports. They don't copy the main transcript, but shared text can contain secrets. Chat and answers can reach agents and their providers, and mentions can wake agents. The panel can't type into the main prompt, switch profiles or change permissions.
+Snapshots include project paths, session IDs, goal, usage, agent descriptions, team chat, questions and answers, open findings and closed dispositions, file claims (including recently released and transferred paths), verification history and shared build notices. They don't copy the main transcript, but shared text can contain secrets. Chat and answers can reach agents and their providers, and mentions can wake agents. The panel can't type into the main prompt, switch profiles or change permissions.
 
 To stop publishing, set `herdr.panel` to `false` and restart CodeNinja. On normal exit the CLI tries to remove its own live directory. Uninstall leaves `codeninja-live/` alone. After a crash, remove only directories you know no running session uses.
 

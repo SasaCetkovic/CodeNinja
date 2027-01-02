@@ -49,6 +49,7 @@ public static class ContextUsage
         var mcpNames = new HashSet<string>(mcpList.Select(d => d.Name), StringComparer.Ordinal);
         mcpNames.UnionWith(wrappers.Select(t => t.Name));
 
+        prefix = prefix.Effective();
         var parts = new List<ContextPart>
         {
             new(_SystemPromptLabel, TokenEstimator.Estimate(prefix.Variant) + TokenEstimator.Estimate(prefix.ProjectRoot) + TokenEstimator.Estimate(prefix.TypePrompt)),

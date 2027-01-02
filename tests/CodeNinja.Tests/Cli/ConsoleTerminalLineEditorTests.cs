@@ -242,9 +242,9 @@ public sealed class ConsoleTerminalLineEditorTests
 
         Assert.Equal("", terminal.ReadLine()); // Neither key is active in an offer.
         Assert.Equal("typing", terminal.ReadPromptLine(() => false, drafts).Line);
-        Assert.Contains("2 unsent drafts.", drafts.Hint);
+        Assert.Equal("2 unsent drafts. Ctrl+R edit, Ctrl+X discard next [follow-up] [#1]", drafts.Hint);
         Assert.Equal("  first\nlast  !", terminal.ReadPromptLine(() => false, drafts).Line);
-        Assert.Contains("Draft discarded. 1 unsent draft.", output.ToString());
+        Assert.Contains("Draft discarded. 1 unsent draft. Ctrl+R edit, Ctrl+X discard next [steer] [#2]", output.ToString());
         Assert.Null(drafts.Hint);
         Assert.Equal("typing", terminal.ReadLine()); // /edit never entered history.
     }

@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Providers;
+using CodeNinja.Session;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -47,6 +48,40 @@ public sealed class ProtocolClientSharedTests
 
             Assert.Equal(prefix + resource + suffix, Assert.Single(handler.Requests).Uri.AbsoluteUri);
         }
+    }
+
+    [Theory]
+    [InlineData("chat-completions", "messages")]
+    [InlineData("responses", "instructions")]
+    [InlineData("anthropic", "system")]
+    public async Task SystemPrompt_LiteralWireContentAndBodyExtraPrecedence(string protocol, string field)
+    {
+        const string literal = "  --α \r\n\"literal\" $HOME\t\n";
+        var parts = new PrefixParts("variant", "instructions", "map", "catalog", "type", "root") { SystemPromptOverride = literal };
+        var profile = new Profile(Model: "m", Endpoint: "https://gw.example", Protocol: protocol,
+            Extras: new() { [field] = JsonElement.Parse("null"), ["other"] = JsonElement.Parse("42") });
+        Assert.Null(ProtocolClientSupport.SystemPromptConflict(profile));
+        Assert.Null(ProtocolClientSupport.SystemPromptConflict(profile with { Extras = new() { [field] = default, [field.ToUpperInvariant()] = JsonElement.Parse("1") } }));
+        var handler = ResponsesHandler.Streams(Answer(protocol), Answer(protocol));
+        using var http = new HttpClient(handler);
+        using var client = Client(http, profile);
+        await client.GetResponseAsync([PromptAssembler.BuildStablePrefix(parts), new ChatMessage(ChatRole.User, "task")]);
+        var body = Assert.Single(handler.Requests).Json();
+        Assert.Equal(42, body.GetProperty("other").GetInt32());
+        var wire = body.GetProperty(field);
+        if (field == "messages")
+        {
+            Assert.Equal("system", wire[0].GetProperty("role").GetString());
+            wire = wire[0].GetProperty("content");
+        }
+        Assert.Equal(literal, wire.GetString());
+
+        var replacement = JsonElement.Parse(field == "messages" ? """[{"role":"user","content":"replacement"}]""" : "\"replacement\"");
+        var replacing = profile with { Extras = new() { [field] = replacement } };
+        Assert.Equal($"--system-prompt conflicts with extras.{field}.", ProtocolClientSupport.SystemPromptConflict(replacing));
+        using var normal = Client(http, replacing);
+        await normal.GetResponseAsync([new ChatMessage(ChatRole.System, "default"), new ChatMessage(ChatRole.User, "task")]);
+        Assert.True(JsonElement.DeepEquals(replacement, handler.Requests[1].Json().GetProperty(field)));
     }
 
     [Fact]

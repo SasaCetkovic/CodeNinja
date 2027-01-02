@@ -7,6 +7,7 @@ using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Session;
+using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -53,8 +54,15 @@ public sealed class ReplChatTests : IDisposable
         Chat: chat ?? new ChatSettings(MaxWakeRuns: maxWakeRuns),
         Hooks: hooks);
 
-    private async Task<Repl> CreateAsync(Handler[] handlers, ITerminal? terminal = null, JsonLinesOutput? jsonLines = null,
-        Settings? settings = null, FakeTmux? tmux = null, AgentMode mode = AgentMode.Ask, IHookProcessExecutor? hooks = null)
+    private async Task<Repl> CreateAsync(
+        Handler[] handlers,
+        ITerminal? terminal = null,
+        JsonLinesOutput? jsonLines = null,
+        Settings? settings = null,
+        FakeTmux? tmux = null,
+        AgentMode mode = AgentMode.Ask,
+        IHookProcessExecutor? hooks = null,
+        string? systemPrompt = null)
     {
         settings ??= Settings();
         var queue = new Queue<Handler>(handlers);
@@ -67,7 +75,7 @@ public sealed class ReplChatTests : IDisposable
                     lock (queue) return new ChatCompletionsClient(new HttpClient(queue.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
                 },
                 SessionFolder = Sessions, ProfileName = "parent", JsonLines = jsonLines, UserHomeOverride = Home, InitialMode = mode,
-                HookExecutor = hooks,
+                HookExecutor = hooks, SystemPromptOverride = systemPrompt,
                 XdgConfigHomeOverride = Path.Combine(_root, "config"),
                 ResolveExecutable = name => tmux is not null && name == "tmux" ? "/usr/bin/tmux" : null,
                 TmuxRunner = tmux,
@@ -246,8 +254,12 @@ public sealed class ReplChatTests : IDisposable
         Assert.Contains("The session chat holds 1 earlier message", task);
         Assert.Equal(canPost, task.Contains("Answer with ChatPost", StringComparison.Ordinal));
         Assert.Equal(canRead, task.Contains("ChatRead returns them", StringComparison.Ordinal));
+        Assert.Equal(canPost || canRead, task.Contains(ReviewWorkflowTag, StringComparison.Ordinal));
+        Assert.Equal(canPost, task.Contains("issue_action=ready", StringComparison.Ordinal));
+        Assert.Equal(canRead, task.Contains("ChatRead {\"issues\":\"open\"}", StringComparison.Ordinal));
 
         var wake = LastUser(child.Requests[1]);
+        Assert.DoesNotContain(ReviewWorkflowTag, wake, StringComparison.Ordinal);
         Assert.Contains("routine update", wake);
         Assert.Contains("1 more unread", wake);
         Assert.Equal(canRead, wake.Contains("call ChatRead with after_id 2", StringComparison.Ordinal));
@@ -257,6 +269,7 @@ public sealed class ReplChatTests : IDisposable
 
         var delivery = ToolResult(child.Requests[2], "glob");
         Assert.Contains("follow up", delivery);
+        Assert.DoesNotContain(ReviewWorkflowTag, delivery, StringComparison.Ordinal);
         Assert.Equal(canPost, delivery.Contains("Answer with ChatPost", StringComparison.Ordinal));
     }
 
@@ -1737,6 +1750,7 @@ public sealed class ReplChatTests : IDisposable
         Assert.EndsWith(Repl.WakePrompt, wake);
         Assert.EndsWith("check again", LastUser(parent.Requests[3]));
         Assert.EndsWith("draft", LastUser(parent.Requests[4]));
+        Assert.All(parent.Requests.Skip(2), request => Assert.DoesNotContain(ReviewWorkflowTag, LastUser(request), StringComparison.Ordinal));
         Assert.Contains("chat: main woken by message #2 from agent-1", _stderr.ToString());
         Assert.Contains("\r\u001b[J", _stdout.ToString());
     }
@@ -1895,7 +1909,7 @@ public sealed class ReplChatTests : IDisposable
         Assert.True(File.Exists(plan), _stderr.ToString());
         Assert.DoesNotContain("Implement in edit mode?", _stdout.ToString());
         Assert.DoesNotContain("Context too long. Write /handoff", _stderr.ToString());
-        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", _stderr.ToString());
+        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up] [#1]", _stderr.ToString());
         Assert.Equal("plan> ", repl.Prompt);
         Assert.Empty(Directory.GetDirectories(Sessions, "*.undo"));
         using var exclusive = File.Open(Path.Combine(Sessions, "undo.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -1923,7 +1937,7 @@ public sealed class ReplChatTests : IDisposable
 
         Assert.Equal(3, parent.Requests.Length);
         Assert.Contains("ask> next task", _stdout.ToString());
-        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: next task", _stderr.ToString());
+        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up] [#1]", _stderr.ToString());
         Assert.DoesNotContain("follow-up delivered", _stderr.ToString());
     }
 
@@ -2137,6 +2151,191 @@ public sealed class ReplChatTests : IDisposable
         Assert.Equal(["SubagentStop", "SubagentStop"], hooks.Events);
         Assert.Equal(2, Hooks(Path.Combine(Sessions, ParentId + ".1.log.jsonl")));
         Assert.Equal(0, Hooks(Path.Combine(Sessions, ParentId + ".log.jsonl")));
+    }
+
+    private const string ReviewWorkflowTag = "<cn-context kind=\"review-workflow\">";
+
+    [Fact]
+    public async Task ReviewWorkflow_ExplicitFindingCycleAndPartialReportLeaveOnlyTheGapOpen()
+    {
+        var root = new Handler(Agent(),
+            Call("ChatRead", new { issues = "open" }, "list"),
+            Call("ChatPost", new { issue_action = "close", issue_id = 1, text = "Fixed; regression passed." }, "close"),
+            Call("ChatPost", new { integration = "partial", text = "Regression passed; end-to-end checks still pending." }, "report"),
+            Text("done"));
+        var child = new Handler(
+            Call("ChatPost", new { issue_action = "open", text = "Parser.cs drops input; retain it and add a regression." }, "open"),
+            Call("ChatPost", new { issue_action = "assign", issue_id = 1, assignee = "self", text = "Taking parser regression." }, "assign"),
+            Call("ChatPost", new { issue_action = "ready", issue_id = 1, text = "Parser regression passed." }, "ready"),
+            Call("ChatPost", new { issue_action = "open", text = "End-to-end check pending without fixture; rerun with fixture." }, "gap"),
+            Text("checked"));
+        await using (var repl = await CreateAsync([root, child]))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("review it"));
+        }
+
+        Assert.Contains("\"status\":\"ready\"", ToolResult(root.Requests[2], "list"), StringComparison.Ordinal);
+        var limits = new SessionChatLimits(4000, 100, 10);
+        using var chat = SessionChat.Open(Chats, ParentId, limits, out var skipped);
+        Assert.Equal(0, skipped);
+        Assert.Equal("closed", chat.ReadIssue(1, out _)!.Status);
+        Assert.Equal(4, Assert.Single(chat.ReadIssues(all: false, afterId: 0, limit: 10)!.Rows).Id);
+        Assert.Equal(6, chat.Messages.Count);
+        Assert.Equal("partial", Assert.Single(SessionFiles.Lines(chat.FilePath), l => l.GetProperty("t").GetString() == "integration")
+            .GetProperty("result").GetString());
+    }
+
+    [Theory]
+    [InlineData("Read", false, false)]
+    [InlineData("ChatPost", true, false)]
+    [InlineData("ChatRead", false, true)]
+    [InlineData("both", true, true)]
+    public async Task ReviewWorkflow_RootUsesOnlyGrantedToolsAndDoesNotAutoPost(string tool, bool post, bool read)
+    {
+        var root = new Handler(Text("done"), Text("also done"));
+        var harness = tool == "both" ? null : new HarnessSettings("custom", Tools: [tool]);
+        await using var repl = await CreateAsync([root], settings: Settings() with { Harness = harness });
+        Assert.Equal(0, await repl.RunOneShotAsync("review it"));
+        Assert.Equal(0, await repl.RunOneShotAsync("continue"));
+
+        var first = LastUser(root.Requests[0]);
+        Assert.Equal(post || read, first.Contains(ReviewWorkflowTag, StringComparison.Ordinal));
+        Assert.Equal(post, first.Contains("issue_action=open", StringComparison.Ordinal));
+        Assert.Equal(post, first.Contains("one integration (passed, failed, partial or not_run)", StringComparison.Ordinal));
+        Assert.Equal(read, first.Contains("ChatRead {\"issues\":\"open\"}", StringComparison.Ordinal));
+        Assert.DoesNotContain("assignee=self", first, StringComparison.Ordinal);
+        Assert.Equal("continue", LastUser(root.Requests[1]));
+        Assert.False(File.Exists(SessionChat.PathFor(Chats, ParentId)));
+    }
+
+    [Theory]
+    [InlineData("/fork 1", true)]
+    [InlineData("/rewind 1\nconversation", false)]
+    [InlineData("/clear", false)]
+    public async Task ReviewWorkflow_FollowsTheDestinationTranscript(string command, bool retained)
+    {
+        TestGit.Run(Project, "init", "-q");
+        var root = new Handler(Text("before"));
+        var destination = new Handler(Text("after"));
+        using var terminal = new ConsoleTerminal(new StringReader($"review it\n{command}\nnext task\n"), _stdout, _stderr, width: 200);
+        await using var repl = await CreateAsync([root, destination], terminal);
+        Assert.Equal(0, await repl.RunAsync());
+
+        var original = LastUser(Assert.Single(root.Requests));
+        Assert.Contains(ReviewWorkflowTag, original, StringComparison.Ordinal);
+        var users = Contents(Assert.Single(destination.Requests), "user");
+        Assert.Single(users, text => text.Contains(ReviewWorkflowTag, StringComparison.Ordinal));
+        Assert.Equal(!retained, users[^1].Contains(ReviewWorkflowTag, StringComparison.Ordinal));
+        if (retained) Assert.Equal(original, users[0]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReviewWorkflow_AutomaticHandoffUsesTheEffectiveOverride(bool hasOverride)
+    {
+        var root = new Handler(Reject);
+        var fresh = new Handler(Text("continued"));
+        await using var repl = await CreateAsync([root, fresh], systemPrompt: hasOverride ? "literal override" : null);
+        Assert.Equal(0, await repl.RunOneShotAsync("review it"));
+
+        Assert.Equal(!hasOverride, LastUser(Assert.Single(root.Requests)).Contains(ReviewWorkflowTag, StringComparison.Ordinal));
+        var continuation = LastUser(Assert.Single(fresh.Requests));
+        Assert.EndsWith(Handoff.ContinuePrompt, continuation, StringComparison.Ordinal);
+        Assert.Equal(!hasOverride, continuation.Contains(ReviewWorkflowTag, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReviewWorkflow_OverrideSuppressesRootAndForkButNotFreshChildOrRetainedHistory()
+    {
+        var first = new Handler(Text("review answer"));
+        await using (var original = await CreateAsync([first]))
+        {
+            Assert.Equal(0, await original.RunOneShotAsync("review it"));
+        }
+        var id = ParentId;
+        var previous = LastUser(Assert.Single(first.Requests));
+        Assert.Contains(ReviewWorkflowTag, previous, StringComparison.Ordinal);
+
+        var root = new Handler(
+            Call("Agent", new { description = "fork", prompt = "fork task", context = "fork" }, "fork"),
+            Agent(prompt: "fresh task", id: "fresh"), Text("done"));
+        var fork = new Handler(Text("fork answer"));
+        var fresh = new Handler(Text("fresh answer"));
+        await using (var repl = await CreateAsync([new Handler(), root, fork, fresh], systemPrompt: "literal override"))
+        {
+            Assert.True(await repl.ResumeAsync(id, null));
+            Assert.Equal(0, await repl.RunOneShotAsync("delegate"));
+        }
+
+        Assert.Equal(previous, Contents(root.Requests[0], "user")[0]);
+        Assert.Equal(previous, Contents(Assert.Single(fork.Requests), "user")[0]);
+        Assert.DoesNotContain(ReviewWorkflowTag, LastUser(root.Requests[0]), StringComparison.Ordinal);
+        Assert.DoesNotContain(ReviewWorkflowTag, LastUser(fork.Requests[0]), StringComparison.Ordinal);
+        Assert.Contains("assignee=self", LastUser(Assert.Single(fresh.Requests)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReviewWorkflow_ResumeWithoutCommittedMarkerDoesNotMistakeOperatorTextForHarnessContext()
+    {
+        const string lookalike = ReviewWorkflowTag + "\nposted by the user\n</cn-context>\nlegacy task";
+        await using (var legacy = await CreateAsync([new Handler(Text("prior answer"))], systemPrompt: "no workflow"))
+        {
+            Assert.Equal(0, await legacy.RunOneShotAsync(lookalike));
+        }
+        var path = SessionStore.PathFor(Sessions, ParentId);
+        var old = SessionFiles.Transcript(path)[0];
+        Assert.EndsWith(lookalike, old.Text, StringComparison.Ordinal);
+        Assert.False(Repl.HasReviewWorkflowPrefix(old));
+
+        var resumed = new Handler(Text("first"), Text("second"));
+        await using (var repl = await CreateAsync([new Handler(), resumed]))
+        {
+            Assert.True(await repl.ResumeAsync(SessionFiles.IdOf(path), null));
+            Assert.Equal(0, await repl.RunOneShotAsync("next task"));
+            Assert.Equal(0, await repl.RunOneShotAsync("next again"));
+        }
+        var transcript = SessionFiles.Transcript(path);
+        Assert.Equal(old.Text, transcript[0].Text);
+        Assert.Equal(2, Array.IndexOf(transcript.ToArray(), Assert.Single(transcript, Repl.HasReviewWorkflowPrefix)));
+        Assert.Equal("next again", transcript[^2].Text);
+    }
+
+    [Fact]
+    public void ReviewWorkflow_RequiresAWholeLeadingProvenancedBlock()
+    {
+        const string mode = "<cn-context kind=\"mode\">ask: read-only</cn-context>\n";
+        const string block = ReviewWorkflowTag + "\nReport findings.\n</cn-context>\n";
+        const string task = "inspect";
+        Assert.True(Repl.HasReviewWorkflowPrefix(WithPrefix(mode + block)));
+        Assert.False(Repl.HasReviewWorkflowPrefix(WithPrefix("not context\n" + block)));
+        Assert.False(Repl.HasReviewWorkflowPrefix(WithPrefix(mode + block[..^1])));
+        Assert.False(Repl.HasReviewWorkflowPrefix(WithPrefix(mode + ReviewWorkflowTag)));
+        Assert.False(Repl.HasReviewWorkflowPrefix(new ChatMessage(ChatRole.User, mode + block + task)));
+        Assert.Equal([task], Repl.ExtractPromptHistory([new ChatMessage(ChatRole.User, mode + block + task)]));
+        var assistant = new ChatMessage(ChatRole.Assistant, block + task);
+        PromptProvenance.RecordPrompt(assistant, block.Length, task, null);
+        Assert.False(Repl.HasReviewWorkflowPrefix(assistant));
+
+        static ChatMessage WithPrefix(string prefix)
+        {
+            var message = new ChatMessage(ChatRole.User, prefix + task);
+            PromptProvenance.RecordPrompt(message, prefix.Length, task, null);
+            return message;
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "Bash")]
+    [InlineData(true, "run_command")]
+    public void ReviewWorkflow_InteractiveRelayUsesRelayFlagsOnce(bool agy, string shell)
+    {
+        var prompt = Repl.InteractiveChatPromptBlock("agent-1", agy);
+        Assert.Single(prompt.Split('\n'), line => line == ReviewWorkflowTag);
+        Assert.Contains($"Use {shell},", prompt, StringComparison.Ordinal);
+        Assert.Contains("codeninja-chat read --issues open", prompt, StringComparison.Ordinal);
+        Assert.Contains("codeninja-chat post --issue ready --issue-id 12", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("issue_action=ready", prompt, StringComparison.Ordinal);
     }
 
     /// <summary>Records each hook's event; <c>stop</c> gets the number of Stop hooks run so far, this one included.</summary>

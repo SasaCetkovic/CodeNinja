@@ -15,9 +15,9 @@ namespace CodeNinja.Tests.Cli;
 ///     when no further tool call runs, FIFO follow-up execution after the active turn, abort cleanup, and interactive
 ///     <see cref="ConsoleTerminal.BeginMidTurnInput" /> keyboard capture, output buffering, cancel and draft handoff.
 /// </summary>
-public sealed class ReplSteeringTests : IDisposable
+public sealed partial class ReplSteeringTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("cn-steer-").FullName;
+    private readonly string _root = ProjectTrust.Canonical(Directory.CreateTempSubdirectory("cn-steer-").FullName);
 
     private string Project => Path.Combine(_root, "project");
     private string Home => Path.Combine(_root, "home");
@@ -29,7 +29,7 @@ public sealed class ReplSteeringTests : IDisposable
         Directory.CreateDirectory(Home);
     }
 
-    public void Dispose() => Directory.Delete(_root, true);
+    public void Dispose() => TestGit.DeleteTempTree(_root);
 
     private static Settings CreateSettings() => new(
         DefaultProfile: "test",
@@ -53,9 +53,14 @@ public sealed class ReplSteeringTests : IDisposable
         }
     }
 
-    private async Task<Repl> CreateReplAsync(ScriptedChatClient client, ITerminal terminal, PromptHook? hook = null, bool modelMeter = false)
+    private async Task<Repl> CreateReplAsync(
+        ScriptedChatClient client,
+        ITerminal terminal,
+        PromptHook? hook = null,
+        bool modelMeter = false,
+        Settings? settings = null)
     {
-        var settings = CreateSettings();
+        settings ??= CreateSettings();
         if (modelMeter) settings = settings with { Context = new ContextSettings(ModelMeter: true) };
         if (hook != null)
         {
@@ -208,7 +213,7 @@ public sealed class ReplSteeringTests : IDisposable
         Assert.Equal(beforePrompt ? Array.Empty<string>() : ["late steer"], terminal.Delivered);
         Assert.Equal(beforePrompt ? Array.Empty<string>() : ["[#1] steer delivered: late steer"], terminal.DeliveryNotices);
         Assert.Contains(terminal.Errors, line => line.Contains(beforePrompt ? "2 unsent drafts." : "1 unsent draft.") &&
-            line.EndsWith(beforePrompt ? "[steer]: late steer" : "[follow-up]: next", StringComparison.Ordinal));
+            line.EndsWith(beforePrompt ? "[steer] [#1]" : "[follow-up] [#2]", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -330,7 +335,7 @@ public sealed class ReplSteeringTests : IDisposable
         await using var repl = await CreateReplAsync(client, terminal, hook);
         await repl.RunAsync();
 
-        Assert.Contains("2 unsent drafts. Ctrl+R edit, Ctrl+X discard next [follow-up]: not committed", terminal.Errors);
+        Assert.Contains("2 unsent drafts. Ctrl+R edit, Ctrl+X discard next [follow-up] [#4]", terminal.Errors);
         Assert.Equal(["accepted"], terminal.Delivered);
         Assert.Equal(["start", "blocked", "accepted", "not committed"], hook.Prompts);
         Assert.Contains("blocked by hook", terminal.Errors);
@@ -365,7 +370,7 @@ public sealed class ReplSteeringTests : IDisposable
         Assert.Equal(beforeCommit ? Array.Empty<string>() : ["next"], terminal.Delivered);
         Assert.Equal(beforeCommit ? Array.Empty<string>() : ["[#1] follow-up delivered: next"], terminal.DeliveryNotices);
         Assert.Contains(terminal.Errors, line => line.Contains(beforeCommit ? "2 unsent drafts." : "1 unsent draft.") &&
-            line.EndsWith(beforeCommit ? "[follow-up]: next" : "[follow-up]: later", StringComparison.Ordinal));
+            line.EndsWith(beforeCommit ? "[follow-up] [#1]" : "[follow-up] [#2]", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -408,7 +413,7 @@ public sealed class ReplSteeringTests : IDisposable
         Assert.Contains("duplicate\n\ncorrection", result.Result!.ToString());
         Assert.Equal(["duplicate", "correction"], terminal.Delivered);
         Assert.Equal(["[#1] steer delivered: duplicate", "[#3] steer delivered: correction"], terminal.DeliveryNotices);
-        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: not delivered", terminal.Errors);
+        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up] [#4]", terminal.Errors);
         Assert.Equal(["read twice", "duplicate", "correction"], Repl.ExtractPromptHistory(SessionFiles.Transcript(SessionFiles.Single(Sessions))));
     }
 
@@ -476,7 +481,7 @@ public sealed class ReplSteeringTests : IDisposable
         Assert.Single(client.RequestsReceived);
         Assert.Empty(terminal.Delivered);
         Assert.Empty(terminal.DeliveryNotices);
-        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", terminal.Errors);
+        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up] [#1]", terminal.Errors);
     }
 
     [Theory]
@@ -505,7 +510,7 @@ public sealed class ReplSteeringTests : IDisposable
         Assert.Equal(2, client.RequestsReceived.Count);
         Assert.Empty(terminal.Delivered);
         Assert.Empty(terminal.DeliveryNotices);
-        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", terminal.Errors);
+        Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up] [#1]", terminal.Errors);
         Assert.Contains(terminal.Errors, line => line.Contains(canceled ? "goal check was canceled" : "goal check failed"));
     }
 
@@ -535,7 +540,7 @@ public sealed class ReplSteeringTests : IDisposable
         {
             Assert.Empty(terminal.Delivered);
             Assert.Empty(terminal.DeliveryNotices);
-            Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", terminal.Errors);
+            Assert.Contains("1 unsent draft. Ctrl+R edit, Ctrl+X discard next [follow-up] [#1]", terminal.Errors);
         }
         else
         {
@@ -603,7 +608,7 @@ public sealed class ReplSteeringTests : IDisposable
             switch (++prompts)
             {
                 case 1:
-                    Assert.Contains("3 unsent drafts. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", drafts.Hint);
+                    Assert.Equal("3 unsent drafts. Ctrl+R edit, Ctrl+X discard next [follow-up] [#1]", drafts.Hint);
                     return "before edit";
                 case 2:
                     return drafts.TakeDraft()!.Value.Text;
@@ -993,16 +998,17 @@ public sealed class ReplSteeringTests : IDisposable
 #pragma warning restore CS0162
     }
 
-    private sealed class SteeringTestTerminal(IEnumerable<string> prompts) : ITerminal
+    internal sealed class SteeringTestTerminal(IEnumerable<string> prompts) : ITerminal
     {
         private readonly Queue<string> _prompts = new(prompts);
-        private readonly List<string> _errors = [];
+        private readonly ConcurrentQueue<string> _errors = new();
         private Action<MidTurnInput>? _activeHandler;
 
-        public IReadOnlyList<string> Errors => _errors;
+        public IReadOnlyList<string> Errors => _errors.ToArray();
         public string[] DeliveryNotices => _errors.Where(line => line.Contains(" delivered:", StringComparison.Ordinal)).ToArray();
         public bool ReasoningVisible { get; set; } = true;
-        public int Width => 80;
+        public int Width { get; init; } = 80;
+        public Action<string>? OnError { get; init; }
 
         public void EmitMidTurn(MidTurnInputKind kind, string text) => _activeHandler?.Invoke(new MidTurnInput(kind, text));
 
@@ -1012,10 +1018,16 @@ public sealed class ReplSteeringTests : IDisposable
         public IInputDrafts? Drafts { get; private set; }
         public int DraftResets { get; private set; }
         public int Listeners { get; private set; }
+        public Action? BeforeListenerDispose { get; set; }
         public List<string?> Delivered { get; } = [];
 
         public Action? OnCompleted { get; set; }
-        public void ResponseCompleted(string text, string? reasoning) => OnCompleted?.Invoke();
+        public Action<string>? OnResponse { get; set; }
+        public void ResponseCompleted(string text, string? reasoning)
+        {
+            OnCompleted?.Invoke();
+            OnResponse?.Invoke(text);
+        }
         public void AddHistoryEntry(string? line) => Delivered.Add(line);
         public void ClearPromptDraft() => DraftResets++;
         public MidTurnInput? Withdraw() => _withdraw!();
@@ -1027,7 +1039,12 @@ public sealed class ReplSteeringTests : IDisposable
             _activeHandler = onInput;
             _withdraw = withdraw;
 
-            return new AsyncScope(() => { _activeHandler = null; _withdraw = null; });
+            return new AsyncScope(() =>
+            {
+                BeforeListenerDispose?.Invoke();
+                _activeHandler = null;
+                _withdraw = null;
+            });
         }
 
         public PromptRead ReadPromptLine(Func<bool> preempt, IInputDrafts drafts)
@@ -1042,16 +1059,25 @@ public sealed class ReplSteeringTests : IDisposable
         public void WriteReasoningDelta(string delta) { }
         public void CollapseReasoning(TimeSpan duration) { }
         public void WriteRetry(string reason) { }
-        public void WriteError(string error) => _errors.Add(error);
+        public void WriteError(string error)
+        {
+            OnError?.Invoke(error);
+            _errors.Enqueue(error);
+        }
         public void WriteToolActivity(string lines) { }
         public bool FailRegistration { get; set; }
         public bool CancelRegistration { get; set; }
+        public Action? OnUnregister { get; set; }
         public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)
         {
             if (FailRegistration) throw new IOException("before commit");
             if (CancelRegistration) cts.Cancel();
             _activeTurn = cts;
-            return new Scope(() => _activeTurn = null);
+            return new Scope(() =>
+            {
+                OnUnregister?.Invoke();
+                _activeTurn = null;
+            });
         }
 
         private sealed class Scope(Action onDispose) : IDisposable

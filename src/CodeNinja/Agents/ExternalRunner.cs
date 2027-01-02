@@ -17,7 +17,10 @@ public sealed record ExternalRunRequest(
     string? ResumeId = null,
     IReadOnlyList<string>? Tools = null,
     string? SessionName = null,
-    IReadOnlyList<string>? AdditionalDirectories = null);
+    IReadOnlyList<string>? AdditionalDirectories = null)
+{
+    internal Action? Started { get; init; }
+}
 
 public sealed record ExternalRunResult(bool Succeeded, string Text, string? SessionId);
 
@@ -332,7 +335,7 @@ public static class ExternalRunner
         {
             run = await ProcessRunner.RunAsync(
                 startInfo,
-                new ProcessRunOptions(MaxCapturedChars: 0, OnStdoutLine: output.OnStdoutLine, OnStderrLine: output.OnStderrLine),
+                new ProcessRunOptions(MaxCapturedChars: 0, OnStdoutLine: output.OnStdoutLine, OnStderrLine: output.OnStderrLine) { OnStarted = request.Started },
                 cancellationToken);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException && !output.CallbackFailed)

@@ -8,6 +8,13 @@ namespace CodeNinja.Tests.Cli;
 public sealed class ContextUsageTests
 {
     [Fact]
+    public void SystemPrompt_CountsOnlyTheEffectiveText()
+    {
+        var parts = new PrefixParts("variant", "instructions", "map", "catalog", "type", "root") { SystemPromptOverride = "  literal\n" };
+        Assert.Equal(ContextUsage.MeasureParts(new PrefixParts("  literal\n", ""), [], [], []), ContextUsage.MeasureParts(parts, [], [], []));
+    }
+
+    [Fact]
     public void History_ResultOrArgumentWithNoJsonForm_ThrowsNotSupportedException()
     {
         ChatMessage[] badCall =

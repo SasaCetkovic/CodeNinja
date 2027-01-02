@@ -293,7 +293,7 @@ def trial(command, revision, task, pair, variant, repetition, timeout, proxy_por
                             if archive_variant:
                                 archive_ledger.evidence(row, bodies, Path(work.repo), fake.script, fake.sizes, events)
                             else:
-                                row.update(experiments.evidence(row, bodies, Path(work.repo)))
+                                row.update(experiments.evidence(row, bodies, Path(work.repo), task["prompts"][0]))
                         except (KeyError, TypeError, ValueError, IndexError):
                             row.update(verdict="evaluator_error", reason="controls")
     except subprocess.TimeoutExpired:

@@ -353,6 +353,13 @@ internal static class ProtocolClientSupport
         headers.TryAddWithoutValidation(name, value);
     }
 
+    // A body extra can replace the entire field carrying the requested system prompt.
+    public static string? SystemPromptConflict(Profile profile)
+    {
+        var field = IsResponses(profile) ? "instructions" : IsAnthropic(profile) ? "system" : "messages";
+        return BodyExtras(profile).Any(extra => extra.Key == field) ? $"--system-prompt conflicts with extras.{field}." : null;
+    }
+
     public static IEnumerable<KeyValuePair<string, JsonElement>> BodyExtras(Profile profile)
     {
         if (profile.Extras == null)

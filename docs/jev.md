@@ -4,7 +4,7 @@ Jev is an optional TypeSafe model that can handle [eight decisions](#decision-po
 
 > **Data sent to TypeSafe.** Jev is off by default. CodeNinja sends nothing to TypeSafe until you enable Jev in your [user settings](../README.md#settings) and supply an API key; exporting the key alone isn't enough.
 >
-> When enabled, CodeNinja sends context to `https://api.typesafe.ai`: prompts; search queries and matching snippets (with absolute paths for hits outside the project); skill names and descriptions; delegated tasks, agent types, and candidate profile metadata (never endpoints, keys, or sign-ins); tool names, inputs, and hook reasons; interactive `claude` and `agy` startup dialog screens (including workspace paths); sub-agent questions and options; and lines typed in the question pane with recent follow-ups. [Sensitive files](../README.md#sensitive-files) are stripped from search hits, and tool inputs targeting a sensitive `file_path` have all other top-level values withheld.
+> When enabled, CodeNinja sends context to `https://api.typesafe.ai`: prompts; search queries and matching snippets (with absolute paths for hits outside the project); skill names and descriptions; delegated tasks, agent types, and candidate profile metadata (never endpoints, keys, or sign-ins); tool names, inputs, and hook reasons; interactive `claude` and `agy` startup dialog screens on tmux or Herdr 1 (including workspace paths); sub-agent questions and options; and lines typed in the question pane with recent follow-ups. [Sensitive files](../README.md#sensitive-files) are stripped from search hits, and tool inputs targeting a sensitive `file_path` have all other top-level values withheld.
 
 ## Turning Jev on and off
 
@@ -135,7 +135,13 @@ Jev sees the dialog screen text, option labels, the child's task description, an
 
 In an [interactive Agy pane](../README.md#interactive-claude-and-agy-children) on tmux or Herdr 1, Jev can answer the Antigravity CLI workspace trust prompt before the first `PreInvocation`. It sees the same inputs as `claude.dialog`. CodeNinja checks the dialog again before sending keys. Agy may remember the answer. Disable `jev.agy.dialog.enabled` to always make that choice yourself. Other prompts are yours to answer; the five-minute startup timeout includes the wait.
 
-In [Herdr Core](herdr-app.md#interactive-claude-and-agy), both Claude and Agy leave startup dialogs to you. CodeNinja skips Jev's dialog decisions because queued keystrokes could arrive after the dialog changes.
+### Herdr Core and startup dialogs
+
+When Claude Code or Antigravity CLI waits for a dialog in Herdr Core, CodeNinja points you to the child terminal. [Open that terminal and answer the dialog there](herdr-app.md#interactive-claude-and-agy). The panel's [**Needs you** card](herdr-app.md#answer-a-question) is for CodeNinja sub-agent `RequestInput` questions, not CLI trust or approval dialogs. `input.escalate` and `input.reply` can still work with a connected panel.
+
+CodeNinja skips `claude.dialog` and `agy.dialog` on Core: queued keys could arrive after the dialog changes. Even when the notice mentions Jev, no dialog screen is sent to TypeSafe, no dialog keys are sent to the terminal, and no `kind: "jev"` record for that dialog is written to the child log.
+
+For automatic startup dialog answers, use an interactive child on Herdr 1 or tmux. CodeNinja prefers Herdr 1, then Core, then tmux; setting `tmux.enabled: true` alone won't override Core. To use tmux inside Core, run CodeNinja in a real tmux session, set `tmux.enabled: true` and `herdr.panes: false`, keep the desired runner interactive, and restart CodeNinja. This turns off Herdr panes and automatic Chat, not Core status. Alternatively, `herdr.core: false` disables all Core integration, including the App panel and recovery; tmux is then available if enabled in a real tmux session and Herdr 1 isn't selected. Remember that trust choices can persist.
 
 ### `input.escalate`
 

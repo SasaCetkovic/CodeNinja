@@ -117,6 +117,7 @@ public partial class Repl
         room.Scheduler.BudgetExhausted += (agent, messageId) => ReportWakeBudget(agent, messageId);
         room.WriteFailed += (agent, reason) => LogChat("writeFailed", agent, null, reason);
         chat.CursorWriteFailed += reason => LogChat("writeFailed", SessionChat.MainAgent, null, reason);
+        room.Claims.Changed += () => _herdrPanel?.RequestRefresh();
         chat.MessageAdded += message =>
         {
             _herdrPanel?.RequestRefresh();
@@ -806,6 +807,7 @@ public partial class Repl
 
         // Guarded by ChatState.Lock.
         public bool InAgentRun { get; set; }
+        public bool MainReleased { get; set; }
     }
 
     private sealed class ChatState(ChatRoom room)
@@ -850,8 +852,29 @@ public partial class Repl
         {
             lock (Lock)
             {
-                return !Closed && Children.Exists(c => c.InAgentRun && c.AgentId == sender);
+                return !Closed && Children.Exists(c => c.InAgentRun && !c.MainReleased && c.AgentId == sender);
             }
+        }
+
+        // Main can now answer directly. Invalidate an active agent batch under the same lock as publication;
+        // the fork loop also rechecks queued messages with NeedsFork. Operator questions are separate batches.
+        public void ReleaseMain(IReadOnlySet<string> agents)
+        {
+            CancellationTokenSource? obsolete = null;
+            lock (Lock)
+            {
+                foreach (var child in Children)
+                {
+                    if (agents.Contains(child.AgentId)) child.MainReleased = true;
+                }
+                if (_activeFork is { } active && active.Messages.Exists(message => agents.Contains(message.Sender)))
+                {
+                    obsolete = active.Cancellation;
+                    _activeFork = null;
+                }
+            }
+
+            CancelFork(obsolete);
         }
 
         public void EnqueueMainFork(SessionChatMessage message, Func<IReadOnlyList<SessionChatMessage>, CancellationToken, Task> run, CancellationToken lifetime)

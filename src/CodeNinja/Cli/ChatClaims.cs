@@ -7,7 +7,19 @@ namespace CodeNinja.Cli;
 /// <summary>Advisory only. Claims live with the room, not an individual agent run.</summary>
 internal sealed class ChatClaims
 {
+    internal sealed record ChangeRecord(long Sequence, DateTime Timestamp, string Action, string Path, string? PreviousOwner, string? NewOwner);
+    internal sealed record ReviewSnapshot(IReadOnlyList<KeyValuePair<string, string>> Active, int Total, IReadOnlyList<ChangeRecord> Recent, long Changes);
+
     private readonly SortedDictionary<string, string> _owners = new(ProjectPaths.Comparer);
+    private readonly Queue<ChangeRecord> _recent = new(64);
+    private long _sequence;
+
+    public event Action? Changed;
+
+    internal ReviewSnapshot ReadReview()
+    {
+        lock (_owners) return new(_owners.Take(32).ToArray(), _owners.Count, _recent.Reverse().Take(20).ToArray(), _sequence);
+    }
 
     public string Change(string agent, string action, string path, string? to, SessionChat chat)
     {
@@ -49,6 +61,11 @@ internal sealed class ChatClaims
             return "error: 'to' is only valid for transfer";
         }
 
+        return ChangeOwner(agent, action, file, to);
+    }
+
+    private string ChangeOwner(string agent, string action, string file, string? to)
+    {
         var label = JsonText.Quote(file);
         lock (_owners)
         {
@@ -57,26 +74,25 @@ internal sealed class ChatClaims
                 return $"error: {label} is claimed by {owner}; only {owner} can release or transfer it";
             }
 
-            if (action == "claim")
-            {
-                _owners[file] = agent;
-                return $"claimed {label} as {agent}";
-            }
+            if (action == "claim" && owner == agent) return $"claimed {label} as {agent}";
+            if (action != "claim" && owner is null) return $"error: {label} is not claimed";
 
-            if (owner is null)
-            {
-                return $"error: {label} is not claimed";
-            }
+            var next = action == "claim" ? agent : to;
+            if (next is null) _owners.Remove(file);
+            else _owners[file] = next;
 
-            if (action == "release")
-            {
-                _owners.Remove(file);
-                return $"released {label} as {agent}";
-            }
-
-            _owners[file] = to!;
-            return $"transferred {label} from {agent} to {to}";
+            if (_recent.Count == 64) _recent.Dequeue();
+            var excerpt = file.Length <= 256 ? file : file[..(char.IsHighSurrogate(file[254]) ? 254 : 255)] + "…";
+            _recent.Enqueue(new(++_sequence, DateTime.UtcNow, action, excerpt, owner, next));
         }
+
+        Changed?.Invoke();
+        return action switch
+        {
+            "claim" => $"claimed {label} as {agent}",
+            "release" => $"released {label} as {agent}",
+            _ => $"transferred {label} from {agent} to {to}"
+        };
     }
 
     internal IReadOnlyDictionary<string, string> Snapshot()

@@ -253,6 +253,9 @@ public sealed class ReplGoalTests : IDisposable
 
     private static string Type(JsonElement e) => e.GetProperty("type").GetString()!;
 
+    private static string FreshTurnPrefix() =>
+        AgentMode.Edit.ContextBlock() + "\n" + Repl.ReviewWorkflowBlock(new ChatPromptTools(CanPost: true, CanRead: true), main: true) + "\n";
+
     [Fact]
     public async Task SetAndMet_RunsTheConditionAsAPrompt_ContinuesWhileNotMet_AndEndsAchieved()
     {
@@ -272,10 +275,10 @@ public sealed class ReplGoalTests : IDisposable
         Assert.True(IsCheck(handler.Bodies[2], "count the lines of notes.txt", 1));
         Assert.True(IsCheck(handler.Bodies[4], "count the lines of notes.txt", 2));
 
-        // The directive's user message: the mode block, the goal block, then the condition verbatim; the continuation's:
-        // the goal block and the check's reason.
+        // The directive starts with the fresh-session context, then the goal block and verbatim condition.
+        // The continuation carries only the goal block and the check's reason.
         string goalBlock = GoalCheck.ContextBlock("count the lines of notes.txt");
-        Assert.Equal(AgentMode.Edit.ContextBlock() + "\n" + goalBlock + "\ncount the lines of notes.txt", LastUserText(handler.Bodies[0]));
+        Assert.Equal(FreshTurnPrefix() + goalBlock + "\ncount the lines of notes.txt", LastUserText(handler.Bodies[0]));
         Assert.Equal(goalBlock + "\nThe goal is not met yet: The line count is missing.", LastUserText(handler.Bodies[3]));
 
         var stderr = StderrLines();
@@ -720,7 +723,7 @@ public sealed class ReplGoalTests : IDisposable
         Assert.True(IsCheck(handler.Bodies[6], "tests pass", 2));
         // The fresh session's first user message shows the goal after the handoff block.
         string first = LastUserText(handler.Bodies[5]);
-        Assert.StartsWith(AgentMode.Edit.ContextBlock() + "\n<cn-context kind=\"handoff\">\n", first);
+        Assert.StartsWith(FreshTurnPrefix() + "<cn-context kind=\"handoff\">\n", first);
         Assert.EndsWith("\n</cn-context>\n" + GoalCheck.ContextBlock("tests pass") + "\ngo on", first);
         var files = SessionFiles.All(Sessions);
         Assert.Equal(2, files.Count);
@@ -750,7 +753,7 @@ public sealed class ReplGoalTests : IDisposable
 
         Assert.Equal(6, cleared.Bodies.Count);
         string first = LastUserText(cleared.Bodies[5]);
-        Assert.StartsWith(AgentMode.Edit.ContextBlock() + "\n<cn-context kind=\"handoff\">\n", first);
+        Assert.StartsWith(FreshTurnPrefix() + "<cn-context kind=\"handoff\">\n", first);
         Assert.EndsWith("\n</cn-context>\ngo on", first);
         Assert.DoesNotContain("kind=\"goal\"", first);
 
@@ -767,7 +770,7 @@ public sealed class ReplGoalTests : IDisposable
 
         Assert.Equal(7, replaced.Bodies.Count);
         string directive = LastUserText(replaced.Bodies[5]);
-        Assert.StartsWith(AgentMode.Edit.ContextBlock() + "\n<cn-context kind=\"handoff\">\n", directive);
+        Assert.StartsWith(FreshTurnPrefix() + "<cn-context kind=\"handoff\">\n", directive);
         Assert.EndsWith("\n</cn-context>\n" + GoalCheck.ContextBlock("lint is clean") + "\nlint is clean", directive);
         Assert.Single(Regex.Matches(directive, "<cn-context kind=\"goal\">"));
         Assert.DoesNotContain("tests pass", directive[directive.LastIndexOf("</cn-context>\n<cn-context kind=\"goal\">", StringComparison.Ordinal)..]);
@@ -800,7 +803,7 @@ public sealed class ReplGoalTests : IDisposable
         }
 
         Assert.Equal(3, handler.Bodies.Count);
-        Assert.Equal(AgentMode.Edit.ContextBlock() + "\n" + GoalCheck.ContextBlock("/exit when done") + "\n/exit when done",
+        Assert.Equal(FreshTurnPrefix() + GoalCheck.ContextBlock("/exit when done") + "\n/exit when done",
             LastUserText(handler.Bodies[0]));
         Assert.True(IsCheck(handler.Bodies[1], "/exit when done", 1));
         Assert.Equal("next", LastPrompt(handler.Bodies[2]));
@@ -884,7 +887,7 @@ public sealed class ReplGoalTests : IDisposable
         Assert.Equal(4, handler.Bodies.Count);
         Assert.Equal("second\n", _stdout.ToString());
         string goalBlock = GoalCheck.ContextBlock("say second");
-        Assert.Equal(AgentMode.Edit.ContextBlock() + "\n" + goalBlock + "\nsay second", LastUserText(handler.Bodies[0]));
+        Assert.Equal(FreshTurnPrefix() + goalBlock + "\nsay second", LastUserText(handler.Bodies[0]));
         Assert.True(IsCheck(handler.Bodies[1], "say second", 1));
         Assert.Equal(goalBlock + "\nThe goal is not met yet: Not yet.", LastUserText(handler.Bodies[2]));
         Assert.True(IsCheck(handler.Bodies[3], "say second", 2));

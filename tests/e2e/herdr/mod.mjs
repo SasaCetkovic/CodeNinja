@@ -134,6 +134,82 @@ test("chat shows number and time, makes text selectable and copies the original,
   assert.equal(panel.log.view.copied, null);
 });
 
+function reviewSample() {
+  const data = sample(), time = "18:03:04", idText = "9007199254740993";
+  data.messages.push({ id: Number(idText), idText, time, from: "main", text: "tested on Linux" });
+  data.issues = [{ ...data.issues[0], idText: "2", latestUpdateId: "5", author: "agent-1", time, evidence: "Checks pending", assigneeAvailable: false }];
+  data.closedIssues = [{ id: 1, idText: "1", from: "agent-2", status: "closed", text: "Failure", latestUpdateId: "4", author: "main", time,
+    evidence: "Fixed <a>literally</a>" }];
+  data.verificationReports = [{ idText, from: "main", time, status: "partial", text: "tested on Linux" }];
+  data.buildNotices = [{ idText: "6", from: "verify", time, status: "build notice", text: "B2 recovered" }];
+  data.claimHistory = [
+    { seq: "3", time, action: "release", previousOwner: "main", newOwner: null, path: "other.cs" },
+    { seq: "2", time, action: "transfer", previousOwner: "agent-2", newOwner: "main", path: "other.cs" },
+    { seq: "1", time, action: "claim", previousOwner: null, newOwner: "agent-2", path: "other.cs" }];
+  data.reviewCounts = { issues: 29, closedIssues: 54, verificationReports: 24, buildNotices: 2, claims: 1, claimHistory: 75 };
+  return data;
+}
+
+test("Review displays exact IDs, separate histories and counts, then forgets them on a session change", async () => {
+  const panel = new Panel(), cx = context();
+  panel.init({}, cx);
+  publish(reviewSample());
+  const v = panel.visit(bridge.location(), cx);
+  await cx.flush();
+  panel.select(v, "Review", cx);
+  panel.toolbar({}, v);
+  panel.review({}, v.data);
+  assert.equal(v.data.messages[1].id, "9007199254740993");
+  for (const part of ["Review (29)", "showing 1 of 29", "showing 1 of 54", "showing 3 of 75", "Assigned to agent-1 (unavailable)",
+    "Disposition: Fixed <a>literally</a>", "Update: Checks pending", "release · main", "transfer · agent-2 → main", "claim · agent-2",
+    "Main integration reports", "Public build notices", "tested on Linux", "B2 recovered", "#9007199254740993 · main · 18:03:04",
+    "local times", "this room only", "ChatRead issues=all"]) assert.ok(painted.some(line => line.includes(part)), part);
+  assert.ok(!painted.includes("Build only"));
+  assert.deepEqual(calls, []);
+  painted.length = 0;
+  publish({ ...sample(), session: other, issues: [], claims: [] });
+  v.due = true;
+  panel.visit(bridge.location(v.place), cx);
+  await cx.flush();
+  assert.equal(v.data.session, other);
+  panel.toolbar({}, v);
+  panel.review({}, v.data);
+  assert.ok(painted.includes("Review") && painted.includes("Build only"));
+  assert.ok(!painted.includes("tested on Linux") && !painted.includes("other.cs"));
+});
+
+test("Review reads only status and text from a legacy verification, even with malformed extra fields", async () => {
+  const data = sample();
+  data.verification = { ...data.verification, idText: "6", from: { toString: null }, time: ["12:00:00"] };
+  publish(data);
+  const frame = await bridge.connect(bridge.location(), active);
+  new Panel().review({}, frame);
+  assert.deepEqual(frame.verification, sample().verification);
+  assert.ok(painted.includes("partial") && painted.includes("Build only"));
+});
+
+test("Review tolerates malformed optional fields without losing live chat, questions or legacy data", async () => {
+  const place = bridge.location(), panel = new Panel();
+  const old = await bridge.connect(place, active);
+  panel.review({}, old);
+  assert.ok(painted.includes("Look here") && painted.includes("Build only") && painted.includes("test.cs"));
+  assert.equal(old.reviewCounts.issues, 1);
+  painted.length = 0;
+  publish({ ...sample(), closedIssues: {}, claimHistory: [{ action: "release", seq: "1", path: "a", previousOwner: {} }],
+    issues: [null, "bad", { ...sample().issues[0], assignee: {}, time: [], evidence: 42, idText: "bad" }], claims: [null],
+    verificationReports: [null, { idText: "1", from: "agent-1", status: "passed", text: "forged" }], buildNotices: [],
+    reviewCounts: { issues: -1, claims: "44", buildNotices: 0.1 } });
+  const data = await bridge.connect(place, active);
+  assert.equal(data.questions[0].id, question);
+  assert.equal(data.messages[0].text, sample().messages[0].text);
+  assert.equal(data.reviewCounts.issues, 1);
+  assert.equal(data.reviewCounts.claims, 0);
+  assert.equal(data.issues[0].idText, "2");
+  panel.review({}, data);
+  assert.ok(painted.includes("Look here"));
+  assert.ok(!painted.includes("forged") && !painted.includes("Build only") && !painted.join().includes("[object Object]"));
+});
+
 test("identical and status-only frames leave chat rendering and scroll position alone", async () => {
   const panel = new Panel(), cx = context();
   panel.init({}, cx);
@@ -1032,7 +1108,7 @@ test("Herdr App validates the actual panel and all populated native views in iso
         init(p, cx) {
           super.init(p, cx);
           this.view = { place: ${JSON.stringify(bridge.location())}, fields: new Map() };
-          const data = ${JSON.stringify(sample())};
+          const data = ${JSON.stringify(page === "Review" ? { ...reviewSample(), verification: null } : sample())};
           if ("${page}" === "Chat") data.messages = Array.from({ length: 152 }, (_, i) => ({ ...data.messages[0], id: i + 1 }));
           this.adopt(this.view, data);
           this.view.page = "${page}";

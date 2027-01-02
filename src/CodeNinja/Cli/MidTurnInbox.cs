@@ -11,6 +11,8 @@ internal sealed class MidTurnInbox(Action<MidTurnInput>? queued = null, Action<M
     private readonly Queue<MidTurnInput> _drafts = new();
     private long _sequence;
 
+    public event Action? SteerQueued;
+
     public void Enqueue(MidTurnInput input)
     {
         if (string.IsNullOrWhiteSpace(input.Text))
@@ -25,6 +27,9 @@ internal sealed class MidTurnInbox(Action<MidTurnInput>? queued = null, Action<M
             // A concurrent tool must not announce delivery before the queue notice.
             queued?.Invoke(input);
         }
+
+        // The owner rechecks pending input under the same lock as recall. Never run it under this lock.
+        if (input.Kind == MidTurnInputKind.Steer) SteerQueued?.Invoke();
     }
 
     public MidTurnInput? WithdrawNewest()
@@ -127,10 +132,8 @@ internal sealed class MidTurnInbox(Action<MidTurnInput>? queued = null, Action<M
                 }
 
                 var noun = _drafts.Count == 1 ? "draft" : "drafts";
-                var label = next.Kind == MidTurnInputKind.Steer ? "steer" : "follow-up";
-
                 return string.Create(CultureInfo.InvariantCulture,
-                    $"{_drafts.Count} unsent {noun}. Ctrl+R edit, Ctrl+X discard next [{label}]: {Preview(next.Text)}");
+                    $"{_drafts.Count} unsent {noun}. Ctrl+R edit, Ctrl+X discard next [{DisplayKind(next.Kind)}] [#{next.Id}]");
             }
         }
     }
@@ -153,11 +156,23 @@ internal sealed class MidTurnInbox(Action<MidTurnInput>? queued = null, Action<M
         }
     }
 
-    public static string Preview(string text)
+    public static string DisplayKind(MidTurnInputKind kind) => kind == MidTurnInputKind.Steer ? "steer" : "follow-up";
+
+    public static string DisplayNotice(MidTurnInput input)
     {
         const int maxChars = 80;
-        var single = DisplayText.Safe(DisplayText.OneLine(text));
+        var single = DisplayText.Safe(DisplayText.OneLine(input.Text));
+        if (input.Kind == MidTurnInputKind.Steer || single.Length <= maxChars)
+        {
+            return single;
+        }
 
-        return single.Length <= maxChars ? single : single[..(maxChars - 1)] + "…";
+        var cut = maxChars - 1;
+        if (char.IsSurrogatePair(single, cut - 1))
+        {
+            cut--;
+        }
+
+        return single[..cut] + "…";
     }
 }

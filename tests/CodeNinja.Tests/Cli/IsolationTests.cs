@@ -63,6 +63,48 @@ public sealed class IsolationTests : IDisposable
     }
 
     [Theory]
+    [InlineData("  ", "-p", "task")]
+    [InlineData("x\0y", "-p", "task")]
+    [InlineData("literal")]
+    public async Task InvalidSystemPromptFailsBeforeDocker(string system, params string[] args)
+    {
+        Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", Path.Combine(_root, "missing"));
+        var result = await ProgramHarness.RunAsync(["isolated", "--model", "m", "--proxy-port", "1", "--system-prompt", system, .. args]);
+        Assert.Equal(2, result.ExitCode);
+        Assert.Empty(result.Stdout);
+        Assert.Contains("--system-prompt", result.Stderr);
+    }
+
+    [Fact]
+    public void SystemPromptIsNotForwardedToAnOlderImageOrPrintedOnFailure()
+    {
+        const string system = "private-literal";
+        var session = new DockerSession(4422, "fake", false, AgentMode.Ask, "text", "user task", systemPrompt: system);
+        var supervisor = session.ContainerArgs("name", "1000:1000", "/tmp/work space");
+        Assert.Contains("CODENINJA_GATEWAY_READY=CN03", supervisor);
+        Assert.DoesNotContain(system, string.Join(' ', supervisor));
+        using var errors = new StringWriter();
+        Assert.Null(session.WorkerArgs("name", false, "CN02"u8, errors));
+        Assert.Contains("Rebuild", errors.ToString());
+        Assert.DoesNotContain(system, errors.ToString());
+        Assert.Throws<InvalidDataException>(() => session.WorkerArgs("name", false, "XXXX"u8, errors));
+    }
+
+    [Fact]
+    public void SystemPromptIsOneLiteralWorkerArgumentAndUserPromptStaysOffArgv()
+    {
+        const string system = "--trust-project $HOME\n'quoted' text  ";
+        var session = new DockerSession(4422, "fake", false, AgentMode.Ask, "text", "user task", systemPrompt: system);
+        var args = session.WorkerArgs("name", false, "CN03"u8, TextWriter.Null);
+        Assert.NotNull(args);
+        var command = DockerSession.StartInfo("/usr/bin/docker", args);
+        Assert.Equal("--system-prompt=" + system, command.ArgumentList[^1]);
+        Assert.Contains("--restricted", command.ArgumentList);
+        Assert.DoesNotContain("--trust-project", command.ArgumentList);
+        Assert.DoesNotContain("user task", command.ArgumentList);
+    }
+
+    [Theory]
     [InlineData("/")]
     [InlineData("/home")]
     [InlineData("/home/operator")]
@@ -202,7 +244,9 @@ public sealed class IsolationTests : IDisposable
         Assert.Equal("type=bind,source=/tmp/work space,target=/workspace,bind-recursive=disabled" + (mode == AgentMode.Ask ? ",readonly" : ""), bind);
         Assert.Equal(expected, args[^1]); // Supervisor verifies the effective mount before declaring readiness.
         Assert.DoesNotContain("secret prompt", args);
-        var worker = session.WorkerArgs("name", tty: false);
+        Assert.DoesNotContain("CODENINJA_GATEWAY_READY=CN03", args);
+        var worker = session.WorkerArgs("name", false, "CN02"u8, TextWriter.Null);
+        Assert.NotNull(worker);
         Assert.Contains("--isolation-worker", worker);
         Assert.Contains(trusted ? "--trust-project" : "--restricted", worker);
         Assert.Contains(expected, worker);

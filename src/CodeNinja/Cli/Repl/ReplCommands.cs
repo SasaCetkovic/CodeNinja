@@ -155,6 +155,7 @@ public partial class Repl
             "Write a handoff and offer a fresh session",
             [
                 "  /handoff              Write a handoff file and offer to continue in a fresh session",
+                "  /handoff skipNotes    Write the handoff from local facts without asking the model for notes",
                 "                        /handoff review <file> opens a handoff in $EDITOR or $VISUAL and marks it reviewed"
             ],
             RunsBeforeLoad: false,
@@ -351,14 +352,15 @@ public partial class Repl
             return false;
         }
 
-        if (words.Length > 1)
+        var skipNotes = words.Length == 2 && string.Equals(words[1], "skipNotes", StringComparison.OrdinalIgnoreCase);
+        if (words.Length > 1 && !skipNotes)
         {
             _terminal.WriteLine(_HandoffUsage);
 
             return false;
         }
 
-        await HandoffAsync(cancellationToken);
+        await HandoffAsync(skipNotes, cancellationToken);
 
         return false;
     }

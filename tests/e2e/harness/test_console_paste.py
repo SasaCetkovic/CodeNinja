@@ -295,7 +295,7 @@ class RealConsolePasteTests(TempDirTestCase):
         since = len(session.raw)
         session.write(b"\x03")  # Ctrl+C during the outstanding provider request.
         self.wait_paste_on(session, since)
-        self.assertIn("2 unsent drafts. Ctrl+R edit, Ctrl+X discard next [follow-up]: /edit", session.stderr_tail())
+        self.assertIn("2 unsent drafts. Ctrl+R edit, Ctrl+X discard next [follow-up] [#1]", session.stderr_tail())
         self.assertIn("ask> ", scenario.strip_ansi(bytes(session.raw[since:]).decode()))
         self.assertEqual(len(provider.bodies()), 1)
 

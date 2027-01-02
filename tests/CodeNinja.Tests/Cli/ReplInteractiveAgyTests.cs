@@ -56,14 +56,17 @@ public sealed class ReplInteractiveAgyTests : IDisposable
         AgentMode mode = AgentMode.Ask,
         IReadOnlyList<string>? directories = null,
         int? maxWakeRuns = null,
-        int? maxDeliveryMessages = null)
+        int? maxDeliveryMessages = null,
+        string? coreHc = null)
     {
         var settings = new Settings(
             DefaultProfile: "parent",
             Profiles: [new("parent", Model: "parent-model", Endpoint: "https://example.com/v1", ApiKey: "key", PromptVariant: "glm"), TestProfiles.Shipped("agy")],
-            Jev: new JevSettings(ApiKey: "", Enabled: engine is not null),
+            Jev: new JevSettings(ApiKey: "", Enabled: engine is not null,
+                Claude: coreHc is null ? null : new JevClaudeSettings(new JevDecisionPointSettings(Enabled: false))),
             Hooks: stop is null ? null : new HookSettings(SubagentStop: [new("*", [new(Command: "stop")])], MaxStopContinuations: 1),
-            Tmux: new TmuxSettings(true),
+            Tmux: new TmuxSettings(coreHc is null),
+            Herdr: coreHc is null ? null : new HerdrSettings(Panes: true),
             Chat: new ChatSettings(MaxWakeRuns: maxWakeRuns, MaxDeliveryMessages: maxDeliveryMessages),
             Agents: new AgentsSettings(
                 Runners: defaultRunner ? new Dictionary<string, string> { ["*"] = "agy" } : null,
@@ -76,7 +79,8 @@ public sealed class ReplInteractiveAgyTests : IDisposable
             SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(parent, disposeHandler: false), profile, sessionCallIds: ids),
             SessionFolder = Sessions, ProfileName = "parent", UserHomeOverride = Directory.CreateDirectory(Path.Combine(_root, "home")).FullName,
             XdgConfigHomeOverride = Path.Combine(_root, "config"), InteractiveTime = time,
-            ResolveExecutable = name => name switch { "tmux" => Path.Combine(_root, "tmux"), "agy" => printRunner ?? AgyPath, _ => null },
+            ResolveExecutable = name => name switch { "hc" => coreHc, "tmux" => Path.Combine(_root, "tmux"), "agy" => printRunner ?? AgyPath, _ => null },
+            HerdrEnvironment = name => coreHc is not null && name == "HC_TERMINAL_ID" ? "t7" : null,
             HookExecutor = stop, DecisionEngine = engine, InitialMode = mode,
             AdditionalDirectories = directories, AdditionalDirectoryTrusted = _ => true,
             TmuxRunner = _tmux,
@@ -121,6 +125,70 @@ public sealed class ReplInteractiveAgyTests : IDisposable
         Assert.False(_tmux.IsOpen(agy.Pane));
         Assert.False(Directory.Exists(agy.Folder));
         Assert.False(Directory.Exists(Path.GetDirectoryName(agy.Socket)));
+    }
+
+    [PlatformFact(Needs.Unix | Needs.Python3)]
+    public async Task Core_LeavesStartupAndMidRunDialogsManual_AndUsesTheLaunchTask()
+    {
+        const string notice = "Agent 1: answer Antigravity CLI's dialog in Core terminal t1b (Herdr App → Agents, or hc attach t1b on the same Core).";
+        const string startupNotice = notice + " Jev can't safely answer on Core.";
+        var hc = HerdrCorePanesTests.WriteHc(Path.Combine(_root, "hc"));
+        var screen = Path.Combine(_root, "screen");
+        File.WriteAllText(Path.Combine(_root, "mode"), "relay");
+        File.WriteAllText(screen, AgyDialogScreenTests.Trust);
+        var engine = new RecordingDecisionEngine((_, _, _) => throw new InvalidOperationException("Core should not ask Jev about the dialog"));
+        var parent = new ScriptedProvider(Agent(), Text("done"));
+        var time = new ManualTimeProvider();
+        using var errors = new StringWriter();
+        var errorWriter = TextWriter.Synchronized(errors);
+        string[] StatusLines()
+        {
+            lock (errorWriter) return errors.ToString().Split('\n');
+        }
+        var terminal = new ConsoleTerminal(new StringReader("delegate it\n"), TextWriter.Null, errorWriter, onExit: _ => { }, width: 200);
+        using var timeout = new CancellationTokenSource(Wait);
+        await using (var repl = await CreateAsync(parent, time: time, engine: engine, interactiveTerminal: terminal, coreHc: hc))
+        {
+            var running = repl.RunAsync(timeout.Token);
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            Assert.Single(StatusLines(), line => line == startupNotice);
+            Assert.DoesNotContain("terminal.send", HerdrCorePanesTests.ReadMethods(_root));
+
+            File.Delete(screen);
+            using var launchArgs = JsonDocument.Parse(File.ReadAllText(Path.Combine(_root, "agy-args")));
+            var args = launchArgs.RootElement.EnumerateArray().Select(arg => arg.GetString()!).ToArray();
+            var agy = await StartAsync(opened: (args, "t1b"));
+            Assert.Equal("CodeNinja task:\n" + TaskText, agy.Prompt);
+
+            // While the footer stays visible, don't repeat the notice. It can reappear with a new approval.
+            File.WriteAllText(screen, "private Agy approval\n↑/↓ Navigate · enter Confirm");
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            Assert.Single(StatusLines(), line => line == notice);
+            File.Delete(screen);
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            File.WriteAllText(screen, "other private Agy approval\n↑/↓ Navigate · enter Confirm");
+            await HerdrCorePanesTests.PollScreenAsync(_root, time, timeout.Token);
+            Assert.Equal(2, StatusLines().Count(line => line == notice));
+            File.Delete(screen);
+            await StopAsync(agy, "answer");
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        Assert.Equal("answer", ToolResult(parent.Requests[1], "spawn"));
+        Assert.Equal([TaskText, "answer"], SessionFiles.Transcript(ChildFile).Select(m => m.Text));
+        Assert.Empty(_tmux.Named("split-window"));
+        Assert.Empty(engine.Requests);
+        Assert.Single(StatusLines(), line => line == startupNotice);
+        Assert.DoesNotContain(StatusLines(), line => line.Contains("hc attach t7") || line.Contains("/tmp/project") ||
+            line.Contains("private Agy approval") || line.Contains("Yes, I trust this folder"));
+        Assert.DoesNotContain(SessionFiles.Lines(Path.ChangeExtension(ChildFile, "log.jsonl")), line => line.GetProperty("kind").GetString() == "jev");
+        var calls = HerdrCorePanesTests.ReadMethods(_root);
+        Assert.Single(calls, method => method == "terminal.run");
+        Assert.DoesNotContain("terminal.send", calls);
+        Assert.DoesNotContain("terminal.keys", calls);
+        Assert.DoesNotContain("terminal.interrupt", calls);
     }
 
     [PlatformFact(Needs.Unix)]
@@ -593,9 +661,9 @@ public sealed class ReplInteractiveAgyTests : IDisposable
         return args[Array.IndexOf(args, name) + 1];
     }
 
-    private async Task<Agy> StartAsync(int step = 1, string? conversation = null)
+    private async Task<Agy> StartAsync(int step = 1, string? conversation = null, (string[] Split, string Pane)? opened = null)
     {
-        var (split, pane) = await _opened.Reader.ReadAsync().AsTask().WaitAsync(Wait);
+        var (split, pane) = opened ?? await _opened.Reader.ReadAsync().AsTask().WaitAsync(Wait);
         string path = Path.Combine(Argument(split, "--add-dir"), ".agents", "hooks.json");
         var hooks = JsonElement.Parse(File.ReadAllText(path)).EnumerateObject().First().Value;
         string command = hooks.GetProperty("PreInvocation")[0].GetProperty("command").GetString()!;

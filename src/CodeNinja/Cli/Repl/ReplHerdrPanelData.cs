@@ -93,8 +93,10 @@ public partial class Repl
             var row = new JsonObject
             {
                 ["id"] = message.Id, ["from"] = PanelText(message.Sender, 32), ["text"] = text,
-                ["time"] = message.Timestamp.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)
+                ["time"] = PanelTime(message.Timestamp)
             };
+            // A Review reference can exceed JavaScript's safe integer range; keep Chat addressable too.
+            if (message.Id > 9_007_199_254_740_991L) row["idText"] = message.Id.ToString(CultureInfo.InvariantCulture);
             if (PanelMessageTag(message) is { } tag) row["tag"] = tag;
             row.WriteTo(size);
             size.Flush();
@@ -140,29 +142,82 @@ public partial class Repl
         }
 
         var messages = HerdrPanelMessages(chat, out var truncated);
-        var issues = new JsonArray();
-        foreach (var issue in chat.ReadIssues(all: false, afterId: 0, limit: 20)?.Rows ?? [])
+        var snapshot = HerdrPanelReview(room);
+        snapshot["agents"] = agents;
+        snapshot["messages"] = messages;
+        snapshot["messagesTruncated"] = truncated;
+        snapshot["maxMessageChars"] = chat.MaxMessageChars;
+        return snapshot;
+    }
+
+    private static string PanelTime(DateTime utc) => utc.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+
+    private static JsonObject HerdrPanelReview(ChatRoom room)
+    {
+        var review = room.Chat.ReadReview();
+        var claims = room.Claims.ReadReview();
+        static string? Owner(string? owner) => owner is null ? null : PanelText(owner, 32);
+        JsonObject Finding(SessionChat.ReviewIssue row)
         {
-            issues.Add((JsonNode)new JsonObject
+            var (opening, latest, status, assignee) = row.Issue;
+            return new JsonObject
             {
-                ["id"] = issue.Id, ["from"] = issue.Reporter, ["text"] = PanelText(issue.Description, 512),
-                ["status"] = issue.Status, ["assignee"] = issue.Assignee
-            });
+                ["id"] = opening.Id, ["idText"] = opening.Id.ToString(CultureInfo.InvariantCulture),
+                ["from"] = PanelText(opening.Sender, 32), ["text"] = PanelText(opening.Text, 512),
+                ["status"] = status, ["assignee"] = Owner(assignee),
+                ["assigneeAvailable"] = assignee is null ? null : row.AssigneeInRoster && room.State(assignee) != ChatMemberState.Closed,
+                ["latestUpdateId"] = latest.Id.ToString(CultureInfo.InvariantCulture), ["author"] = PanelText(latest.Sender, 32),
+                ["time"] = PanelTime(latest.Timestamp), ["evidence"] = PanelText(latest.Text, 512)
+            };
         }
-
-        var claims = new JsonArray();
-        foreach (var (path, owner) in room.Claims.Snapshot().Take(32))
+        static JsonObject Verification(SessionChat.Verification entry) => new()
         {
-            claims.Add((JsonNode)new JsonObject { ["path"] = PanelText(path, 256), ["owner"] = PanelText(owner, 32) });
-        }
+            ["idText"] = entry.Message.Id.ToString(CultureInfo.InvariantCulture), ["from"] = PanelText(entry.Message.Sender, 32),
+            ["time"] = PanelTime(entry.Message.Timestamp), ["status"] = entry.Status, ["text"] = PanelText(entry.Message.Text, 1200)
+        };
 
+        // 112 KiB for the six independent sections; the remaining 16 KiB cover keys, counts
+        // and the legacy latest report (at most 2,000 UTF-16 units, six bytes each escaped).
         return new JsonObject
         {
-            ["agents"] = agents, ["messages"] = messages, ["messagesTruncated"] = truncated, ["maxMessageChars"] = chat.MaxMessageChars,
-            ["issues"] = issues, ["claims"] = claims,
-            ["verification"] = chat.LatestVerification is { } report
+            ["issues"] = ReviewRows(review.Issues.Rows.Select(Finding), 24),
+            ["closedIssues"] = ReviewRows(review.ClosedIssues.Rows.Select(Finding), 24),
+            ["verificationReports"] = ReviewRows(review.VerificationReports.Rows.Select(Verification), 16),
+            ["buildNotices"] = ReviewRows(review.BuildNotices.Rows.Select(Verification), 16),
+            ["claims"] = ReviewRows(claims.Active.Select(pair => new JsonObject
+            {
+                ["path"] = PanelText(pair.Key, 256), ["owner"] = Owner(pair.Value)
+            }), 16),
+            ["claimHistory"] = ReviewRows(claims.Recent.Select(change => new JsonObject
+            {
+                ["seq"] = change.Sequence.ToString(CultureInfo.InvariantCulture), ["action"] = change.Action,
+                ["path"] = PanelText(change.Path, 256), ["previousOwner"] = Owner(change.PreviousOwner),
+                ["newOwner"] = Owner(change.NewOwner), ["time"] = PanelTime(change.Timestamp)
+            }), 16),
+            ["reviewCounts"] = new JsonObject
+            {
+                ["issues"] = review.Issues.Total, ["closedIssues"] = review.ClosedIssues.Total,
+                ["verificationReports"] = review.VerificationReports.Total, ["buildNotices"] = review.BuildNotices.Total,
+                ["claims"] = claims.Total, ["claimHistory"] = claims.Changes
+            },
+            ["verification"] = review.LatestVerification is { } report
                 ? new JsonObject { ["status"] = report.Status, ["text"] = PanelText(report.Text, 2000) } : null
         };
+    }
+
+    private static JsonArray ReviewRows(IEnumerable<JsonObject> rows, int budgetKiB)
+    {
+        var result = new JsonArray();
+        using var size = new Utf8JsonWriter(Stream.Null);
+        size.WriteStartArray();
+        foreach (var row in rows)
+        {
+            row.WriteTo(size);
+            size.Flush();
+            if (size.BytesCommitted + 1 > budgetKiB * 1024) break;
+            result.Add((JsonNode)row);
+        }
+        return result;
     }
 
     private static string PanelText(string text, int limit)

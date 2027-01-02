@@ -35,6 +35,7 @@ public partial class Repl
         return new ToolFunction(
             "Agent",
             "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; effort is one level from that profile's | separated options; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" +
+            (_terminal is OneShotTerminal or AcpTerminal ? "" : "When the user steers during parallel Agent calls, still-running agents may return receipts. Their final results follow automatically; do not relaunch or poll. End the interim response to wait.\n") +
             (_harness.ToolNames is null ? catalog.Text : catalog.Describe(allowExternal: false)) +
             ProfileCatalogText(),
             """
@@ -178,6 +179,11 @@ public partial class Repl
             return _harness.ToolNames is not null
                 ? "error: external profiles cannot enforce this harness tool list"
                 : await RunHarnessChildAsync(resolution, arguments, call, cancellationToken);
+        }
+
+        if (call.Fork && parent.Parts.SystemPromptOverride is not null && ProtocolClientSupport.SystemPromptConflict(resolution.Profile) is { } conflict)
+        {
+            return "error: " + conflict;
         }
 
         if (SignInProblem(resolution.Profile) is { } signInProblem)
@@ -364,6 +370,7 @@ public partial class Repl
             ? verify ? parent.Parts : PromptAssembler.WithoutVerifyHint(parent.Parts, _shellTool)
             : parent.Parts with
             {
+                SystemPromptOverride = null,
                 Variant = PromptAssembler.ResolveVariant(resolution.Profile, _prompts, _shellTool, _harness.ToolNames, discovery, verify: verify),
                 TypePrompt = call.Type?.Body ?? (_harness.Includes(RequestInputTool.Name) ? _DefaultSubagentPrompt :
                     "You are a fresh sub-agent. Complete the delegated task within the supplied mode and write scope. You cannot delegate further. Return your answer to the parent."),
@@ -464,8 +471,7 @@ public partial class Repl
         var invoker = _toolInvokers.Create(_sessionFolder, child.SessionId, _toolSettings, plan.Gate, childScope.Hooks, childScope.Identity);
 
         // Native types keep the standard schemas for prefix stability, but the gate can deny those tools.
-        var chatTools = new ChatPromptTools(CanUseChatTool(ChatTools.PostName), CanUseChatTool(ChatTools.ReadName));
-        bool CanUseChatTool(string name) => plan.Tools.OfType<AIFunction>().Any(tool => tool.Name == name && plan.Gate.Check(tool, new AIFunctionArguments()) is null);
+        var chatTools = ReviewChatCapabilities(plan.Tools, plan.Gate);
 
         invoker.SetLoopLimit(profile.LoopLimit, plan.Resolution.ProfileName);
         invoker.ResultSuffix = () => room.TakeDeliveryBlock(agent, tools: chatTools);
@@ -532,9 +538,14 @@ public partial class Repl
 
     private async Task<string> RunChildTurnsAsync(ChildRun run, LiveChild live, CancellationToken cancellationToken)
     {
+        (ToolInvoker.AgentWait as AgentWait)?.Started(run.AgentId, joined: true);
         var blocks = await ChildContextBlocksAsync(run.Plan, cancellationToken);
         var roster = run.Room.RosterLine(run.AgentId, bounded: true, tools: run.ChatTools);
         blocks.Add(SessionChat.JoinBlock(run.AgentId, roster, live.EarlierMessages, run.ChatTools));
+        if (run.Plan.Parts.SystemPromptOverride == null && ReviewWorkflowBlock(run.ChatTools, main: false) is { } workflow)
+        {
+            blocks.Add(workflow);
+        }
 
         // Routing needs the original text, but the model must not mistake prompt text for context tags.
         var result = await RunChildLoopAsync(run, HookModels.EscapeContextTags(run.Plan.Call.Prompt), blocks, cancellationToken);

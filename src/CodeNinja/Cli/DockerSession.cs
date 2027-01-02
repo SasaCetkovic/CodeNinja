@@ -5,7 +5,15 @@ using CodeNinja.Tools;
 
 namespace CodeNinja.Cli;
 
-internal sealed partial class DockerSession(int port, string model, bool trusted, AgentMode mode, string format, string? prompt, string? harness = null)
+internal sealed partial class DockerSession(
+    int port,
+    string model,
+    bool trusted,
+    AgentMode mode,
+    string format,
+    string? prompt,
+    string? harness = null,
+    string? systemPrompt = null)
 {
     private const string Image = "codeninja-isolation:1";
     private static readonly string[] DockerLocations = ["/usr/bin/docker", "/usr/local/bin/docker", "/opt/homebrew/bin/docker"];
@@ -51,13 +59,9 @@ internal sealed partial class DockerSession(int port, string model, bool trusted
             var toWorker = supervisor.StandardInput.BaseStream;
             var ready = new byte[4];
             await fromWorker.ReadExactlyAsync(ready, startup.Token);
-            if (!ready.AsSpan().SequenceEqual("CN02"u8))
-            {
-                throw new InvalidDataException("Invalid isolation image.");
-            }
-
             var tty = prompt is null && !streams.IsInputRedirected && !streams.IsOutputRedirected;
-            var exec = StartInfo(executable, WorkerArgs(name, tty));
+            if (WorkerArgs(name, tty, ready, streams.Error) is not { } arguments) return 2;
+            var exec = StartInfo(executable, arguments);
             exec.RedirectStandardInput = prompt is not null;
             using var worker = Process.Start(exec) ?? throw new IOException();
             using var active = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -112,16 +116,33 @@ internal sealed partial class DockerSession(int port, string model, bool trusted
         "--pids-limit=512", "--memory=2g", "--log-driver=none", "--workdir=/workspace",
         "--tmpfs=/tmp:rw,nosuid,nodev,size=512m,mode=1777",
         "--mount", $"type=bind,source={root},target=/workspace,bind-recursive=disabled" + (mode == AgentMode.Ask ? ",readonly" : ""),
-        "--entrypoint=/usr/bin/env", Image, .. WorkerEnvironment, "/usr/bin/python3", "-I", "-B", "/opt/codeninja/gateway.py", model, mode.ToWire()
+        "--entrypoint=/usr/bin/env", Image, .. WorkerEnvironment,
+        .. systemPrompt is null ? Array.Empty<string>() : ["CODENINJA_GATEWAY_READY=CN03"],
+        "/usr/bin/python3", "-I", "-B", "/opt/codeninja/gateway.py", model, mode.ToWire()
     ];
 
-    internal string[] WorkerArgs(string name, bool tty) =>
-    [
-        "exec", tty ? "-it" : "-i", name, "/usr/bin/env", .. WorkerEnvironment,
-        "/usr/bin/dotnet", "/opt/codeninja/CodeNinja.dll", "--isolation-worker", "--profile", "isolated",
-        trusted ? "--trust-project" : "--restricted", "--mode", mode.ToWire(), "--output-format", format,
-        .. harness is null ? Array.Empty<string>() : ["--harness", harness]
-    ];
+    internal string[]? WorkerArgs(string name, bool tty, ReadOnlySpan<byte> ready, TextWriter error)
+    {
+        // CN02's CLI parser can print the entire unrecognized option, including its value.
+        if (systemPrompt is not null && ready.SequenceEqual("CN02"u8))
+        {
+            error.WriteLine("--system-prompt requires an updated codeninja-isolation:1 image. Rebuild it from the matching CodeNinja checkout.");
+            return null;
+        }
+        if (!ready.SequenceEqual(systemPrompt is null ? "CN02"u8 : "CN03"u8))
+        {
+            throw new InvalidDataException("Invalid isolation image.");
+        }
+
+        return
+        [
+            "exec", tty ? "-it" : "-i", name, "/usr/bin/env", .. WorkerEnvironment,
+            "/usr/bin/dotnet", "/opt/codeninja/CodeNinja.dll", "--isolation-worker", "--profile", "isolated",
+            trusted ? "--trust-project" : "--restricted", "--mode", mode.ToWire(), "--output-format", format,
+            .. harness is null ? Array.Empty<string>() : ["--harness", harness],
+            .. systemPrompt is null ? Array.Empty<string>() : ["--system-prompt=" + systemPrompt]
+        ];
+    }
 
     internal static ProcessStartInfo StartInfo(string executable, string[] arguments)
     {

@@ -12,8 +12,29 @@ public sealed class HerdrCorePanesTests : IDisposable
     private string Project => Directory.CreateDirectory(Path.Combine(_root, "project's dir")).FullName;
     private string Hc => Path.Combine(_root, "hc");
     private TmuxInteractiveRequest Request => new("private title", Project, ["/bin/sh", "-c", "printf %s \"$1\" >received", "sh", Secret]);
-    private JsonElement[] Calls => File.ReadLines(Path.Combine(_root, "calls")).Select(line => JsonElement.Parse(line)).ToArray();
-    private string[] Methods => Calls.Select(call => call.GetProperty("method").GetString()!).ToArray();
+    private JsonElement[] Calls => ReadCalls(_root);
+    private string[] Methods => ReadMethods(_root);
+
+    private static JsonElement[] ReadCalls(string root)
+    {
+        var path = Path.Combine(root, "calls");
+        return File.Exists(path) ? File.ReadLines(path).Select(line => JsonElement.Parse(line)).ToArray() : [];
+    }
+
+    internal static string[] ReadMethods(string root) => ReadCalls(root).Select(call => call.GetProperty("method").GetString()!).ToArray();
+
+    internal static async Task PollScreenAsync(string root, ManualTimeProvider time, CancellationToken cancellationToken)
+    {
+        var reads = ReadMethods(root).Count(method => method == "terminal.read");
+        // If a hook won the last startup wait, the discarded delay may still fire before the next screen poll.
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (time.NextDueIn is { } delay) time.Advance(delay);
+            while (time.NextDueIn is null) await Task.Delay(10, cancellationToken);
+            if (ReadMethods(root).Count(method => method == "terminal.read") > reads) return;
+        }
+    }
     private void Mode(string mode) => File.WriteAllText(Path.Combine(_root, "mode"), mode);
     public void Dispose() => Directory.Delete(_root, true);
 
@@ -50,7 +71,12 @@ public sealed class HerdrCorePanesTests : IDisposable
                         child = subprocess.Popen(p['argv'], cwd=p['cwd'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
                     elif mode == 'relay':
                         argv = shlex.split(script.read_text())
-                        (root / 'settings').write_text(argv[argv.index('--settings') + 1])
+                        if '--settings' in argv:
+                            (root / 'settings').write_text(argv[argv.index('--settings') + 1])
+                        else:
+                            # Capture only the fake Agy relay folder and launch prompt, inside the private test root.
+                            args = ['--add-dir', argv[argv.index('--add-dir') + 1], '-i', argv[argv.index('-i') + 1]]
+                            (root / 'agy-args').write_text(json.dumps(args))
                         Path(str(script) + '.ready').touch()
                     elif mode == 'remote': record['address'] = 'another/t1b'
                     elif mode == 'self': record['address'] = 't7'
@@ -75,7 +101,8 @@ public sealed class HerdrCorePanesTests : IDisposable
                     elif method == 'terminal.read':
                         assert p.get('lines', 0) == 0
                         screen = root / 'screen'
-                        response['result'] = dict(text=screen.read_text() if screen.exists() else 'visible\nscreen', complete=True, how='screen')
+                        if (root / 'screen-unavailable').exists(): response['error'] = {'data': {'kind': 'not_found'}}
+                        else: response['result'] = dict(text=screen.read_text() if screen.exists() else 'visible\nscreen', complete=True, how='screen')
                     elif method == 'terminal.kill':
                         response['error'] = {'data': {'kind': 'not_found'}} # rm won the race
                     elif method == 'terminal.send' and mode == 'lost':

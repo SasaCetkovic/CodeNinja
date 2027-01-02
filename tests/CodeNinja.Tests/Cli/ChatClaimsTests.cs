@@ -178,6 +178,43 @@ public sealed class ChatClaimsTests : IDisposable
     }
 
     [Fact]
+    public void OnlyTransitionsRefreshAndEnterRoomLocalHistory()
+    {
+        var changes = new List<long>();
+        _claims.Changed += () => changes.Add(_claims.ReadReview().Changes);
+        var receipt = Change("agent-1", "claim", @".\src//old\.././file.cs");
+        Assert.Equal(receipt, Change("agent-1", "claim"));
+        Assert.StartsWith("error:", Change("main", "claim"));
+        Assert.StartsWith("transferred", Change("agent-1", "transfer", to: "@main"));
+        Assert.StartsWith("released", Change("main", "release"));
+        Assert.StartsWith("error:", Change("main", "release"));
+        Assert.Equal([1L, 2L, 3L], changes);
+        var snapshot = _claims.ReadReview();
+        Assert.Empty(snapshot.Active);
+        Assert.Equal(["release", "transfer", "claim"], snapshot.Recent.Select(r => r.Action));
+        Assert.All(snapshot.Recent, r => Assert.Equal("src/file.cs", r.Path));
+        Assert.Equal(["main", "agent-1", null], snapshot.Recent.Select(r => r.PreviousOwner));
+        Assert.Equal([null, "main", "agent-1"], snapshot.Recent.Select(r => r.NewOwner));
+        Assert.Empty(_chat.Messages);
+        Assert.False(File.Exists(_chat.FilePath));
+    }
+
+    [Fact]
+    public void CountsIncludeEvictedHistoryButOnlyActiveOwnersKeepFullPaths()
+    {
+        var prefix = new string('a', 254) + "🌞";
+        for (var i = 1; i <= 80; i++) Change("main", "claim", $"{prefix}/{i:D2}");
+        var snapshot = _claims.ReadReview();
+        Assert.Equal(80, snapshot.Total);
+        Assert.Equal(32, snapshot.Active.Count);
+        Assert.Equal(80, snapshot.Changes);
+        Assert.Equal(Enumerable.Range(61, 20).Reverse().Select(i => (long)i), snapshot.Recent.Select(r => r.Sequence));
+        Assert.All(snapshot.Recent, r => Assert.Equal(new string('a', 254) + "…", r.Path));
+        Assert.Equal("main", _claims.Owner(prefix + "/01"));
+        Assert.Empty(new ChatRoom(_chat, 0, default).Claims.ReadReview().Recent);
+    }
+
+    [Fact]
     public void ClaimsBelongToOneLiveRoom()
     {
         Assert.StartsWith("error:", Change("operator", "claim"));

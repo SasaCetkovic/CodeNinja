@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
@@ -56,6 +57,8 @@ internal sealed class ConversationTurns(SessionStore source, byte[] snapshot, IR
     {
         var turns = new List<ConversationTurn>();
         var attached = false;
+        var segmentsAnswered = false;
+        var pending = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var index = 0; index < units.Count;)
         {
             var start = index;
@@ -75,9 +78,16 @@ internal sealed class ConversationTurns(SessionStore source, byte[] snapshot, IR
                 break;
             }
 
+            if (input != null)
+            {
+                pending.Clear();
+                segmentsAnswered = true;
+            }
+            segmentsAnswered &= Settle(user.UserMessage, origin, pending);
             var answered = false;
             while (index < units.Count && units[index] is AssistantExchangeUnit reply)
             {
+                segmentsAnswered &= TrackDelegations(reply.AssistantMessage, pending);
                 index++;
                 // Tool rounds, even fully paired ones with some text, are not a final answer.
                 if (reply.FunctionResults.Count == 0)
@@ -88,10 +98,13 @@ internal sealed class ConversationTurns(SessionStore source, byte[] snapshot, IR
                 }
             }
 
-            answered &= !events.Interrupted.Contains(index);
+            // An interim answer can be a valid segment without being a safe cut yet. Keep this
+            // provisional incompleteness separate from missing answers and corrupt markers.
+            segmentsAnswered &= answered && !events.Interrupted.Contains(index);
+            var complete = segmentsAnswered && pending.Count == 0;
             if (input != null)
             {
-                turns.Add(new ConversationTurn(turns.Count + 1, input, start, index, answered));
+                turns.Add(new ConversationTurn(turns.Count + 1, input, start, index, complete));
                 attached = true;
             }
             else if (origin is "chat-wake" or "handoff-notes" or "handoff-continuation")
@@ -101,7 +114,7 @@ internal sealed class ConversationTurns(SessionStore source, byte[] snapshot, IR
             }
             else if (attached)
             {
-                turns[^1] = turns[^1] with { End = index, Complete = turns[^1].Complete && answered };
+                turns[^1] = turns[^1] with { End = index, Complete = complete };
             }
             else if (start == 0)
             {
@@ -110,6 +123,43 @@ internal sealed class ConversationTurns(SessionStore source, byte[] snapshot, IR
         }
 
         return turns;
+    }
+
+    internal static bool HasUncollectedAgents(IReadOnlyList<ChatMessage> transcript)
+    {
+        var pending = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var message in transcript)
+        {
+            if (message.Role == ChatRole.Assistant && !TrackDelegations(message, pending)) return true;
+            if (message.Role == ChatRole.User && pending.Count != 0 &&
+                (!PromptProvenance.TryGetTurnSource(message, out _, out var origin) || origin is not ("agent-results" or "steer") ||
+                 !Settle(message, origin, pending))) return true;
+        }
+        return pending.Count > 0;
+    }
+
+    private static bool TrackDelegations(ChatMessage message, Dictionary<string, string> pending)
+    {
+        foreach (var call in message.Contents.OfType<FunctionCallContent>())
+        {
+            if (call.AdditionalProperties?.TryGetValue(PromptProvenance.DeferredAgent, out var value) != true) continue;
+            if (call.Name != "Agent" || string.IsNullOrWhiteSpace(call.CallId) || value is not JsonElement { ValueKind: JsonValueKind.String } element ||
+                element.GetString() is not { } agent || !agent.StartsWith(SessionChat.AgentPrefix, StringComparison.Ordinal) ||
+                !long.TryParse(agent.AsSpan(SessionChat.AgentPrefix.Length), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var id) ||
+                id <= 0 || pending.ContainsValue(agent) || !pending.TryAdd(call.CallId, agent)) return false;
+        }
+        return true;
+    }
+
+    private static bool Settle(ChatMessage message, string? origin, Dictionary<string, string> pending)
+    {
+        if (message.AdditionalProperties?.TryGetValue(PromptProvenance.SettledAgents, out var value) != true) return origin != "agent-results";
+        if (origin is not ("agent-results" or "steer") || value is not JsonElement { ValueKind: JsonValueKind.Object } settled || pending.Count == 0) return false;
+        foreach (var pair in settled.EnumerateObject())
+        {
+            if (pair.Value.ValueKind != JsonValueKind.String || !pending.Remove(pair.Name, out var agent) || agent != pair.Value.GetString()) return false;
+        }
+        return pending.Count == 0;
     }
 
     private static bool Identify(ChatMessage message, int start, out string? input, out string? origin)
